@@ -1,11 +1,12 @@
 // node engine/perf/tape.mjs --help
+// node engine/perf/tape.mjs verify <tape> --wasm <core.wasm> [--quiet|-q]
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { coreBuildOf } from '../page/core-meta.ts'
 import { readTape, recorderInitScript, runTape, writeTape } from './tape-lib.mjs'
 
-const usage = `node engine/perf/tape.mjs <command> [--json]
+const usage = `node engine/perf/tape.mjs <command> [--json] [--quiet|-q]
   record --out <stem> [--route clay|columbus] [--demolition drive] [--seconds 30] [--dist <dir>] [--audio-base a.json]
   bench <tape> --wasm <core.wasm> [--reps 1] [--warmup 1]
   bench <tape> --compare <base.wasm> <cand.wasm> [--reps 2] [--warmup 1]
@@ -93,7 +94,8 @@ async function record(opts) {
     if (opts.demolition && !blasts) throw Error('no mover blasts recorded')
     const scene = { route: name, model: car.model, demolition: opts.demolition, fired, blasts, reachedM: drive.reachedM }
     const stem = await writeTape(opts.out, { ...tape, coreBuild, scene, audio })
-    return { ok: true, stem, coreBuild, scene, calls: tape.calls.length, bytes: tape.bytes.length }
+    const hashes = tape.calls.reduce((n, call) => n + (call.outputChecks?.length ?? 0), 0)
+    return { ok: true, stem, coreBuild, scene, calls: tape.calls.length, hashes, bytes: tape.bytes.length }
   } finally {
     try { await browser?.close() } finally {
       try { giveBack() } finally { await site?.stop() }
@@ -118,6 +120,25 @@ function print(result) {
   console.log(result.ok ? 'PASS' : 'FAIL')
 }
 
+function printQuiet(command, result) {
+  if (result.stem) {
+    return console.log(`tape record: ${result.calls} calls, ${result.hashes ?? 0} hashes -> ${result.stem}.{json,bin}`)
+  }
+  if (!result.ok) return print(result)
+  const audioNote = result.audio ? `, audio ${result.audio.matched} matched` : ''
+  if (result.paired) {
+    const calls = result.cand.calls.count
+    const hashes = result.cand.runs.reduce((n, r) => n + r.checks, 0)
+    const delta = result.paired.delta.p50Ms
+    const sign = delta > 0 ? '+' : ''
+    return console.log(`tape ${command}: PASS (${calls} calls, ${hashes} hashes, paired delta p50=${sign}${delta.toFixed(2)} ms, ${result.paired.faster}/${result.paired.deltaMs.length} faster${audioNote})`)
+  }
+  const side = result.wasm
+  const calls = side.calls.count
+  const hashes = side.runs.reduce((n, r) => n + r.checks, 0)
+  return console.log(`tape ${command}: PASS (${calls} calls, ${hashes} hashes, ${side.totalCpuMs.toFixed(1)} ms${audioNote})`)
+}
+
 async function main() {
   const args = process.argv.slice(2)
   const audio = ['audio-base', 'audio-cand', 'max-audio-shift-ms', 'max-audio-p99-ms']
@@ -129,7 +150,7 @@ async function main() {
   }[args.find(arg => !arg.startsWith('-'))] ?? []
   const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
     ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),
-    json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    json: { type: 'boolean' }, quiet: { type: 'boolean', short: 'q' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   for (const key of strings) {
@@ -138,7 +159,7 @@ async function main() {
   const [command, path, second] = positionals
   if (command === 'record' && positionals.length === 1) {
     const result = await record(opts)
-    return opts.json ? console.log(JSON.stringify(result)) : print(result)
+    return opts.json ? console.log(JSON.stringify(result)) : opts.quiet ? printQuiet(command, result) : print(result)
   }
   const compare = opts.compare ? [opts.compare, second] : command === 'diff' ? [opts.base, opts.cand] : undefined
   if (!['bench', 'verify', 'diff'].includes(command) || positionals.length !== (opts.compare ? 3 : 2) ||
@@ -154,6 +175,7 @@ async function main() {
     bounds: { maxShiftMs: Number(opts['max-audio-shift-ms'] ?? 10), maxP99Ms: Number(opts['max-audio-p99-ms'] ?? 10) },
   })
   if (opts.json) console.log(JSON.stringify(result))
+  else if (opts.quiet) printQuiet(command, result)
   else print(result)
   if (!result.ok) process.exitCode = 1
 }

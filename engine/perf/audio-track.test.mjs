@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { coreBuildOf } from '../page/core-meta.ts'
 import { compareAudio, writeTape } from './tape-lib.mjs'
-import { audioRecorderInitScript, compareAudioTracks, normalizeAudioTrack, writeAudioTrack } from './audio-track.mjs'
+import { audioRecorderInitScript, compareAudioTracks, formatAudioCompare, normalizeAudioTrack, writeAudioTrack } from './audio-track.mjs'
 
 const event = { kind: 'blast', scheduledMs: 20, travelMs: 5, pos: [1, 2, 3] }
 const base = normalizeAudioTrack([event, { ...event, kind: 'glass' }, event])
@@ -85,7 +85,11 @@ test('tape and track compare agree on shifts, p99, additions and drops', () => {
     [{ ...base, events: base.events.slice(1) }, false], [{ ...base, events: [] }, false]]) {
     const tape = compareAudio(base.events, cand.events)
     assert.equal(tape.ok, ok)
-    assert.deepEqual(compareAudioTracks(base, cand), { ...tape, verdict: ok ? 'PASS' : 'FAIL' })
+    const { baseCount, candCount, byKind, ...core } = compareAudioTracks(base, cand)
+    assert.deepEqual(core, { ...tape, verdict: ok ? 'PASS' : 'FAIL' })
+    assert.equal(baseCount, base.events.length)
+    assert.equal(candCount, cand.events.length)
+    assert.ok(Array.isArray(byKind) && byKind.length > 0)
   }
   assert.equal(compareAudioTracks(base, shifted(4), { maxP99Ms: 3 }).verdict, 'FAIL')
   assert.deepEqual(compareAudioTracks(base.events.slice(1), base).added, ['blast:1'])
@@ -165,4 +169,109 @@ test('audio CLI accepts leading --json and rejects empty thresholds', async t =>
   for (const flag of ['--max-shift-ms', '--max-p99-ms']) {
     assert.equal(cli('audio-track', ...compare, flag, '').status, 2)
   }
+})
+
+test('normalizeAudioTrack preserves optional meta and keeps 1-arg form backwards-compatible', () => {
+  const withoutMeta = normalizeAudioTrack([event])
+  assert.equal('meta' in withoutMeta, false)
+  assert.deepEqual(withoutMeta, { version: 1, events: [{ ...event, id: 'blast:1' }] })
+  const meta = { route: 'clay', demolition: 'drive', seconds: 30, fired: 24, reachedM: 185, recordedAt: '2026-12-30T00:00:00.000Z' }
+  const withMeta = normalizeAudioTrack([event], meta)
+  assert.deepEqual(withMeta.meta, meta)
+  assert.notEqual(withMeta.meta, meta)
+  assert.equal(withMeta.version, 1)
+  assert.deepEqual(withMeta.events, withoutMeta.events)
+})
+
+test('compareAudioTracks computes baseCount, candCount, sorted byKind deltas and propagates meta', () => {
+  const mk = (kind, n) => Array.from({ length: n }, (_, i) => ({ ...event, kind, scheduledMs: 10 * (i + 1) }))
+  const baseMeta = { route: 'clay', demolition: 'drive', seconds: 30, fired: 20 }
+  const candMeta = { route: 'clay', demolition: 'drive', seconds: 30, fired: 21 }
+  const baseTrack = normalizeAudioTrack([
+    ...mk('hit_brick', 5),
+    ...mk('weapon_boom', 3),
+    ...mk('alpha_same', 2),
+    ...mk('zeta_same', 2),
+    ...mk('hit_leaves', 1),
+  ], baseMeta)
+  const candTrack = normalizeAudioTrack([
+    ...mk('hit_brick', 2),    // delta -3
+    ...mk('hit_leaves', 4),   // delta +3 (tied |delta| with hit_brick, max 4 < 5 so after hit_brick)
+    ...mk('weapon_boom', 3),  // delta 0, max 3
+    ...mk('alpha_same', 2),   // delta 0, max 2, lexicographically before zeta_same
+    ...mk('zeta_same', 2),    // delta 0, max 2
+    ...mk('new_only', 1),     // delta +1
+  ], candMeta)
+  const result = compareAudioTracks(baseTrack, candTrack)
+  assert.equal(result.verdict, 'FAIL')
+  assert.equal(result.baseCount, 13)
+  assert.equal(result.candCount, 14)
+  assert.deepEqual(result.baseMeta, baseMeta)
+  assert.deepEqual(result.candMeta, candMeta)
+  assert.deepEqual(result.byKind, [
+    { kind: 'hit_brick', base: 5, cand: 2, delta: -3 },
+    { kind: 'hit_leaves', base: 1, cand: 4, delta: 3 },
+    { kind: 'new_only', base: 0, cand: 1, delta: 1 },
+    { kind: 'weapon_boom', base: 3, cand: 3, delta: 0 },
+    { kind: 'alpha_same', base: 2, cand: 2, delta: 0 },
+    { kind: 'zeta_same', base: 2, cand: 2, delta: 0 },
+  ])
+  const noMeta = compareAudioTracks(base.events, base.events)
+  assert.equal('baseMeta' in noMeta, false)
+  assert.equal('candMeta' in noMeta, false)
+})
+
+test('formatAudioCompare formats concise summary, caps dropped/added lists and notes invalid timing', () => {
+  const manyBase = normalizeAudioTrack(
+    Array.from({ length: 30 }, (_, i) => ({ ...event, kind: 'hit_brick', scheduledMs: i * 10 }))
+      .concat([{ ...event, kind: 'weapon_boom', scheduledMs: 5 }]),
+    { route: 'clay', demolition: 'drive', seconds: 30, fired: 15, reachedM: 120 },
+  )
+  const manyCand = normalizeAudioTrack([{ ...event, kind: 'weapon_boom', scheduledMs: 5 }])
+  const failed = compareAudioTracks(manyBase, manyCand)
+  const out = formatAudioCompare(failed)
+  assert.match(out, /audio-track compare: FAIL\s+base=31 cand=1 matched=1 dropped=30 added=0/)
+  assert.match(out, /timing shifts invalid while dropped\/added > 0/)
+  assert.match(out, /base meta: route=clay seconds=30 demolition=drive/)
+  assert.match(out, /By kind \(top deltas\):/)
+  assert.match(out, /hit_brick\s+30\s+0\s+-30/)
+  assert.match(out, /dropped \(first 10 of 30\): hit_brick:1, /)
+  assert.equal(out.includes('hit_brick:11'), false)
+  assert.equal(out.includes('hit_brick:30'), false)
+
+  // Truncation past 15 differing kinds.
+  const kindsBase = normalizeAudioTrack(Array.from({ length: 18 }, (_, i) => ({ ...event, kind: `k${String(i).padStart(2, '0')}` })))
+  const kindsCand = normalizeAudioTrack([{ ...event, kind: 'only_cand' }])
+  const truncatedOut = formatAudioCompare(compareAudioTracks(kindsBase, kindsCand))
+  assert.match(truncatedOut, /\.\.\. and 4 more kinds/)
+
+  // PASS with 0 deltas omits invalid timing note and by-kind table.
+  const passedOut = formatAudioCompare(compareAudioTracks(base, base))
+  assert.match(passedOut, /audio-track compare: PASS\s+base=3 cand=3 matched=3 dropped=0 added=0/)
+  assert.equal(passedOut.includes('invalid'), false)
+  assert.equal(passedOut.includes('By kind'), false)
+})
+
+test('CLI compare prints formatted summary without --json and valid full JSON with --json', async t => {
+  const dir = await temp(t)
+  const baseTrack = normalizeAudioTrack(base.events, { route: 'clay', demolition: 'drive', seconds: 30, fired: 10 })
+  const candTrack = normalizeAudioTrack(base.events.slice(1), { route: 'clay', demolition: 'drive', seconds: 30, fired: 9 })
+  const a = await writeAudioTrack(join(dir, 'base.json'), baseTrack)
+  const b = await writeAudioTrack(join(dir, 'cand.json'), candTrack)
+  const script = join(import.meta.dirname, 'audio-track.mjs')
+  const human = spawnSync(process.execPath, [script, 'compare', '--base', a.path, '--cand', b.path], { encoding: 'utf8' })
+  assert.equal(human.status, 1, human.stderr)
+  assert.match(human.stdout, /audio-track compare: FAIL\s+base=3 cand=2/)
+  assert.match(human.stdout, /By kind \(top deltas\):/)
+  assert.match(human.stdout, /blast\s+2\s+1\s+-1/)
+  assert.equal(human.stdout.includes('{ ok:'), false)
+
+  const jsonRun = spawnSync(process.execPath, [script, 'compare', '--base', a.path, '--cand', b.path, '--json'], { encoding: 'utf8' })
+  assert.equal(jsonRun.status, 1, jsonRun.stderr)
+  const parsed = JSON.parse(jsonRun.stdout)
+  assert.equal(parsed.verdict, 'FAIL')
+  assert.equal(parsed.baseCount, 3)
+  assert.equal(parsed.candCount, 2)
+  assert.deepEqual(parsed.byKind[0], { kind: 'blast', base: 2, cand: 1, delta: -1 })
+  assert.deepEqual(parsed.baseMeta, baseTrack.meta)
 })
