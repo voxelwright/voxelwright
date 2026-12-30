@@ -1,9 +1,9 @@
-// @ts-nocheck
 // Reads a baked car for the output gates (#584): the record `<bakeDir>/<id>.json` and its HMS1 sidecars, decoded into
 // plain arrays. Shared by the geometry gates, so one reader owns the wire layout (`core/src/hero_format.rs`).
 // No wasm, no GPU: a baked exterior is at most `MAX_HMS_TRIANGLES` triangles, so JavaScript walks it in milliseconds.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { BakedCarRecord, HmsMesh, Vec3 } from '../shapes.ts'
 
 const VERTEX_BYTES = 20, HEADER = 32, RANGE_BYTES = 16
 
@@ -14,7 +14,7 @@ function half(h: number) {
 }
 
 /** Octahedral normal (two i16) to a unit vector. */
-function unoct(a: number, b: number) {
+function unoct(a: number, b: number): Vec3 {
   let x = a / 32767, y = b / 32767
   const z = 1 - Math.abs(x) - Math.abs(y)
   if (z < 0) { const ox = x; x = (1 - Math.abs(y)) * Math.sign(ox || 1); y = (1 - Math.abs(ox)) * Math.sign(y || 1) }
@@ -27,7 +27,7 @@ function unoct(a: number, b: number) {
  * per vertex arrays (positions in the bake's fine cells), per index a triangle list, and per triangle its range's
  * layer and sub-role and its first vertex's part. Throws on a payload that is not HMS1.
  */
-export function decodeHms(bytes) {
+export function decodeHms(bytes: Uint8Array): HmsMesh {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (bytes.byteLength < HEADER || dv.getUint32(0, true) !== 0x31534d48 || dv.getUint32(4, true) !== bytes.byteLength) throw new Error('not an HMS1 payload')
   const vc = dv.getUint32(8, true), ic = dv.getUint32(12, true), rc = dv.getUint32(16, true)
@@ -54,11 +54,15 @@ export function decodeHms(bytes) {
   return { positions, normals, uvs, layer, flags, sub, part, indices, triLayer, triSub, triPart, triangles: tris }
 }
 
+/** A baked car as the gates read it. `lod1` is its far skin. */
+export interface Bake { record: BakedCarRecord; mesh: HmsMesh; lod1: HmsMesh | null }
+
 /** The record of car `id` and its decoded exterior (and far skin when present): `{ record, mesh, lod1 }`, or null. */
-export function readBake(bakeDir: string, id) {
+export function readBake(bakeDir: string, id: string): Bake | null {
   const path = join(bakeDir, `${id}.json`)
   if (!existsSync(path)) return null
-  const record = JSON.parse(readFileSync(path, 'utf8'))
+  // The bake wrote it. A record without a hero mesh is not a baked car, and that is all that is checked.
+  const record: BakedCarRecord = JSON.parse(readFileSync(path, 'utf8'))
   if (!record.heroMesh?.url) return null
   const load = (d: { url: string }) => decodeHms(new Uint8Array(readFileSync(join(bakeDir, d.url))))
   return { record, mesh: load(record.heroMesh), lod1: record.heroLod1?.url ? load(record.heroLod1) : null }

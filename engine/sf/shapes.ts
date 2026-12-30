@@ -1,6 +1,6 @@
 // Shapes that the car tools of this folder hand to each other. Types only: nothing here runs, so import it with
 // `import type`. What only one module makes and reads is described there, not here.
-import type { Motor } from '../page/living/types.ts'
+import type { Fine, Motor } from '../page/living/types.ts'
 import type { FootProfile } from '../page/wheel-carve.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
 
@@ -22,6 +22,30 @@ export interface DeepPicture { width: number; height: number; depth: number; dat
 
 /** A triangle list with a normal and a picture coordinate for each vertex. */
 export interface Mesh { positions: Floats; normals: Floats; uvs: Floats; indices: Uint32Array<ArrayBuffer> }
+
+/** A picture in a GLB. A file outside the GLB has no `bufferView`. */
+export interface GlbImage { name?: string; mimeType?: string; bufferView?: number }
+/** Where a material names a texture. */
+export interface GlbTextureInfo { index: number; extras?: { edges?: string } }
+/**
+ * What the readers here take from the JSON of a GLB that Blender or assemble/ wrote. Nothing checks a file against it: a
+ * reader refuses what it cannot read. The lists that are not optional are in every GLB with a mesh.
+ */
+export interface GlbJson {
+  nodes?: { name?: string; mesh?: number; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; extras?: Record<string, unknown> }[]
+  meshes: { name?: string; primitives: { attributes: Record<string, number>; indices: number; material?: number }[] }[]
+  accessors: { bufferView: number; byteOffset?: number; componentType: number; count: number; type: string }[]
+  bufferViews: { byteOffset?: number; byteLength: number; byteStride?: number }[]
+  materials?: {
+    pbrMetallicRoughness?: { baseColorTexture?: GlbTextureInfo; baseColorFactor?: number[]; roughnessFactor?: number }
+    normalTexture?: GlbTextureInfo
+    alphaMode?: string
+    /** The maps glTF has no place for (assemble/partmaps.py). */
+    extras?: { maskTexture?: GlbTextureInfo; materialTexture?: GlbTextureInfo }
+  }[]
+  textures?: { source?: number }[]
+  images?: GlbImage[]
+}
 
 /** The one mesh of a simple GLB, with its pictures as the PNG files in it (oracle-diff.ts `readSimpleGlb`). */
 export interface SimpleGlb extends Mesh { basePng: Bytes | null; normalPng: Bytes | null }
@@ -85,12 +109,13 @@ export interface CaptureHeader {
   cellScale?: number
   /** 1 is near and 0 is far. Left out by the oldest captures. */
   reversedZ?: boolean
+  /** The camera's view and projection, column-major. Only the zebra overlay needs it. */
+  vp?: number[]
   [more: string]: unknown
 }
 
-/** A capture as `decodeCapture` gives it: `CAPTURE_PLANES` says how many values each plane has for a pixel. */
-export interface Capture {
-  header: CaptureHeader
+/** What the page drew: `CAPTURE_PLANES` says how many values each plane has for a pixel. */
+export type CapturePlanes = {
   bakedLayer: Bytes
   bakedAlbedo: Bytes
   bakedNormal: Int8Array<ArrayBuffer>
@@ -99,8 +124,11 @@ export interface Capture {
   rawNormal: Int8Array<ArrayBuffer>
   rawWheel: Bytes
   rawDepth: Floats
+  /** Layer, flags, sub-role and part. */
   bakedTags: Bytes
 }
+/** A capture as `decodeCapture` gives it. */
+export interface Capture extends CapturePlanes { header: CaptureHeader }
 
 /** Pixels that hang together and are wrong together. Pixels of the capture. */
 export interface Blob {
@@ -142,7 +170,8 @@ export type SourceViews = Record<string, SourceView>
 
 /** A wheel in the manifest that assemble/ writes beside a car's GLB. Millimetres. */
 export interface ManifestWheel {
-  arch_centre_mm: number[]
+  /** Along and up. */
+  arch_centre_mm: [number, number]
   arch_radius_mm: number
   default_centre_y_mm: number
   default_outer_face_outboard_mm: number
@@ -162,21 +191,22 @@ export interface CarManifest {
 export interface HuskFrame {
   mmPerUnit: number
   /** 1 when the model already faces +x, -1 when it is turned. */
-  sx: number
+  sx: 1 | -1
   groundMm: number
-  centre: number[]
+  centre: Vec3
   lengthMm: number
-  point: (x: number, y: number, z: number) => number[]
+  point: (x: number, y: number, z: number) => Vec3
 }
 
 /** A default wheel in the pack's frame (`huskWheels`). Fine cells. */
 export interface HuskWheel {
   name: string
   axle: 'front' | 'rear'
-  centre: number[]
+  centre: Vec3
   radius: number
   width: number
-  arch: { centre: number[]; radius: number }
+  /** Along and up. */
+  arch: { centre: [number, number]; radius: number }
   lip: number
 }
 
@@ -200,6 +230,28 @@ export interface CoarseCarRecord {
   looks: unknown[]
   variants: { name: string; body: number[]; looks: unknown[] }[]
   coreFrom: string
+}
+
+/** A drawn wheel at rest, in the car's coarse cells. The lowest point is `minY`. */
+export interface HeroWheelProfile { restHubY: number; centerLat: number; radius: number; width: number; minY?: number }
+
+/** The record beside a baked car's HMS1 files (gates/hms-read.ts `readBake`). The bake is retired (#1601): these are kept files. */
+export interface BakedCarRecord {
+  name?: string
+  size: number[]
+  eye: number[]
+  seats: number[][]
+  motor?: Motor
+  body?: CoarseRuns
+  looks?: Fine[]
+  heroWheels?: HeroWheelProfile[]
+  heroMesh: { url: string }
+  /** The far skin. */
+  heroLod1?: { url: string }
+  heroSubMeshes?: { id: string; slot: string; descriptor?: { url: string }; transform: number[] }[]
+  heroSurfaceMask?: { url: string }
+  heroRestBox?: { size: number[]; per: number; low: number[] }
+  [more: string]: unknown
 }
 
 // ── The table of hero cars (hero-vehicles.ts) ──

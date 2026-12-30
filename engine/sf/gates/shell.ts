@@ -1,6 +1,6 @@
-// @ts-nocheck
 // The body shell of a decoded baked car and points sampled over it, for the geometry gates (#584).
 import { HERO_FLAG_DOUBLE_SIDED, MODULAR_PART_START } from '../../page/hero-limits.mjs'
+import type { Bytes, Floats, HmsMesh, Mask, Vec3 } from '../shapes.ts'
 
 /** Layer names by HMS1 layer byte. */
 export const LAYER_NAME = ['paint', 'glass', 'trim', 'chrome', 'lamp', 'cabin', 'badge']
@@ -8,9 +8,9 @@ export const LAYER_NAME = ['paint', 'glass', 'trim', 'chrome', 'lamp', 'cabin', 
 /**
  * A triangle is the car's outside shell unless it is double-sided (liners, rims, flanges), the cabin (layer 5) or a
  * bolt-on or modular part (ids 16 and up: mirrors, spoiler, antenna, exhaust tips, badges).
- * @returns {Uint8Array} 1 per shell triangle
+ * Gives 1 for each shell triangle.
  */
-export function shellTriangles(mesh, { bolts = false }: { bolts?: boolean } = {}): Uint8Array {
+export function shellTriangles(mesh: Pick<HmsMesh, 'triangles' | 'indices' | 'flags' | 'triLayer' | 'triPart'>, { bolts = false }: { bolts?: boolean } = {}): Mask {
   const out = new Uint8Array(mesh.triangles)
   for (let t = 0; t < mesh.triangles; t++) {
     const a = mesh.indices[t * 3]
@@ -22,9 +22,12 @@ export function shellTriangles(mesh, { bolts = false }: { bolts?: boolean } = {}
   return out
 }
 
+/** Which triangles to read, a value for each one. Null: all of them. */
+export type KeepTriangles = ArrayLike<number> | null
+
 /** The bounds `{ min, max }` of the vertices of the triangles `keep` selects. */
-export function boundsOf(mesh, keep: Uint8Array<ArrayBufferLike>) {
-  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
+export function boundsOf(mesh: Pick<HmsMesh, 'triangles' | 'indices' | 'positions'>, keep: KeepTriangles): { min: Vec3; max: Vec3 } {
+  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity]
   for (let t = 0; t < mesh.triangles; t++) {
     if (keep && !keep[t]) continue
     for (let k = 0; k < 3; k++) {
@@ -35,12 +38,15 @@ export function boundsOf(mesh, keep: Uint8Array<ArrayBufferLike>) {
   return { min, max }
 }
 
+/** Points on a car's surface, as `sampleSurface` gives them: one value of each list for each of `n` points. */
+export interface SurfaceSamples { x: Floats; y: Floats; z: Floats; layer: Bytes; part: Bytes; /** The triangle it lies on. */ tri: Uint32Array<ArrayBuffer>; n: number }
+
 /**
  * Points over the selected triangles at about `step` cells apart (barycentric lattice per triangle):
  * `{ x, y, z, layer, part, tri, n }` as parallel typed arrays.
  */
-export function sampleSurface(mesh, keep: Uint8Array<ArrayBuffer> | Uint8Array<ArrayBufferLike>, step = 0.5) {
-  const xs = [], ys = [], zs = [], layers = [], parts = [], tris: number[] = []
+export function sampleSurface(mesh: Pick<HmsMesh, 'triangles' | 'indices' | 'positions' | 'triLayer' | 'triPart'>, keep: KeepTriangles, step = 0.5): SurfaceSamples {
+  const xs: number[] = [], ys: number[] = [], zs: number[] = [], layers: number[] = [], parts: number[] = [], tris: number[] = []
   const P = mesh.positions
   for (let t = 0; t < mesh.triangles; t++) {
     if (keep && !keep[t]) continue
@@ -59,9 +65,12 @@ export function sampleSurface(mesh, keep: Uint8Array<ArrayBuffer> | Uint8Array<A
   return { x: Float32Array.from(xs), y: Float32Array.from(ys), z: Float32Array.from(zs), layer: Uint8Array.from(layers), part: Uint8Array.from(parts), tri: Uint32Array.from(tris), n: xs.length }
 }
 
-/** A uniform hash grid over sample points of one layer: `near(x, y, z, r)` is the distance to the closest one within r, or Infinity. */
-export function pointGrid(samples, layerOf: number, cell = 1) {
-  const cells = new Map(), key = (i: number, j: number, k: number) => (i * 73856093) ^ (j * 19349663) ^ (k * 83492791)
+/** Finds the sample point nearest to a place. */
+export interface PointGrid { near(x: number, y: number, z: number, r: number): number }
+
+/** A uniform hash grid over sample points of one layer (null: of every layer): `near(x, y, z, r)` is the distance to the closest one within r, or Infinity. */
+export function pointGrid(samples: Pick<SurfaceSamples, 'x' | 'y' | 'z' | 'layer' | 'n'>, layerOf: number | null, cell = 1): PointGrid {
+  const cells = new Map<number, number[]>(), key = (i: number, j: number, k: number) => (i * 73856093) ^ (j * 19349663) ^ (k * 83492791)
   for (let n = 0; n < samples.n; n++) {
     if (layerOf !== null && samples.layer[n] !== layerOf) continue
     const kk = key(Math.floor(samples.x[n] / cell), Math.floor(samples.y[n] / cell), Math.floor(samples.z[n] / cell))
@@ -84,20 +93,33 @@ export function pointGrid(samples, layerOf: number, cell = 1) {
 }
 
 /** Where a failing gate writes its crop or overlay: `$VW_GATES_OUT`, else the temp folder's `vw-gates`. */
-export async function gateOutPath(name: string) {
+export async function gateOutPath(name: string): Promise<string> {
   const { mkdirSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path')
   const dir = process.env.VW_GATES_OUT ?? join(tmpdir(), 'vw-gates')
   mkdirSync(dir, { recursive: true })
   return join(dir, name)
 }
 
+export interface PlotOptions {
+  /** The axis one looks along: 'x' from the front, 'z' from the side. */
+  view?: 'x' | 'z'
+  /** Boxes to draw: their middle on the two plotted axes, and half their side. */
+  marks?: { a: number; b: number; r: number }[]
+  /** Where the car's middle is across, for a view from the front. */
+  mid?: number
+  /** Pixels a cell. */
+  scale?: number
+  /** Points to draw in red, a value for each sample. */
+  keep?: ArrayLike<number> | null
+}
+
 /**
  * A PNG of sample points seen along one axis ('x' front, 'z' side) with boxes round `marks` (`{ a, b, r }`: centre on
  * the two plotted axes and half-size, in cells): the picture a failing geometry gate hands back.
  */
-export async function plotSamples(file: string, samples, { view = 'x', marks = [], mid = 0, scale = 5, keep = null } = {}) {
+export async function plotSamples(file: string, samples: Pick<SurfaceSamples, 'x' | 'y' | 'z' | 'layer' | 'n'>, { view = 'x', marks = [], mid = 0, scale = 5, keep = null }: PlotOptions = {}): Promise<string> {
   const { writePng } = await import('../detail.ts'), { writeFileSync } = await import('node:fs')
-  const axes = view === 'x' ? (n: number) => [samples.z[n] - mid, samples.y[n]] : (n: string | number) => [samples.x[n], samples.y[n]]
+  const axes = view === 'x' ? (n: number) => [samples.z[n] - mid, samples.y[n]] : (n: number) => [samples.x[n], samples.y[n]]
   let a0 = Infinity, a1 = -Infinity, b1 = -Infinity
   for (let n = 0; n < samples.n; n++) { const [a, b] = axes(n); if (a < a0) a0 = a; if (a > a1) a1 = a; if (b > b1) b1 = b }
   const W = Math.ceil((a1 - a0) * scale) + 20, H = Math.ceil(b1 * scale) + 20, img = new Uint8Array(W * H * 4).fill(28)
