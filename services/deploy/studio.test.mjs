@@ -496,6 +496,11 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.match(readFileSync(join(out, '_redirects'), 'utf8'), /^\/studio\/b\/:commit\/ \/studio\/podium\/ 302$/m)
     assert.match(readFileSync(join(out, '_headers'), 'utf8'), /Content-Security-Policy/)
     assert.throws(() => readFileSync(join(studio, 'landing.js')), /ENOENT/)
+    // Every script of the site is JavaScript: a TypeScript file copied as it is would stop its page (#2877).
+    const { transform } = createRequire(import.meta.url)('esbuild')
+    const scripts = readdirSync(studio, { recursive: true }).filter((f) => /\.m?js$/.test(f) && !f.startsWith('podium/'))
+    assert.ok(scripts.includes('navigation.js') && scripts.includes('hardware.js'), scripts.join(', '))
+    for (const f of scripts) await transform(readFileSync(join(studio, f), 'utf8'), { loader: 'js' }).catch((e) => assert.fail(`${f} is not JavaScript: ${e.message}`))
 
     const here = dirname(fileURLToPath(import.meta.url))
     const config = (await import('./cloudflare.config.ts')).default

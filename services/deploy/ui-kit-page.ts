@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { HARDWARE_PRESETS } from '../../engine/kit/src/core/hardware-theme.js'
 import { PEDAL_ICONS } from '../../engine/page/pedal-icons.ts'
 import { FINISHES, paintPickerHtml } from '../../engine/page/paint.ts'
@@ -23,7 +22,7 @@ const views = [['components', 'Components'], ['tokens', 'Tokens'], ['themes', 'T
 const themeOptions = Object.entries(HARDWARE_PRESETS).map(([id, { name }]) => `<option value="${id}">${escape(name)}</option>`).join('')
 const picker = (attributes: string, options: string) => `<span class="vx-craft-picker"><select class="vx-craft-well" ${attributes}>${options}</select></span>`
 const themeSelector = () => picker('data-ui-theme aria-label="Hardware finish"', `<option value="" hidden>Workspace build</option>${themeOptions}`)
-const compactTitles = {
+const compactTitles: Readonly<Record<string, string>> = {
   keycaps: 'Mobile Switches &amp; LEDs',
   tachometer: 'Compact Tachometer &amp; HUD',
   touch: 'Capacitive Touch Lenses · Mobile',
@@ -85,7 +84,7 @@ function telemetry() {
 function touch() {
   const lenses = [['boost', 'Boost'], ['left', 'Steer left'], ['right', 'Steer right'], ['drift', 'Drift'], ['brake', 'Brake'], ['gas', 'Gas']]
   return `<div class="ui-city" data-vx-hw="scene-window"><img src="${UI_KIT_PATH}/sf.webp" alt="San Francisco street in sunlight" width="1280" height="720" decoding="async">
-    <div class="ui-lenses">${lenses.map(([id, name]) => `<button type="button" class="ui-glass" data-vx-hw="touch-glass" data-vx-chamfer="octagon" data-touch="${id}" aria-label="${name}"><span aria-hidden="true">${PEDAL_ICONS[id]}</span>${id === 'left' || id === 'right' ? '' : `<small>${name}</small>`}</button>`).join('')}</div></div>`
+    <div class="ui-lenses">${lenses.map(([id, name]) => `<button type="button" class="ui-glass" data-vx-hw="touch-glass" data-vx-chamfer="octagon" data-touch="${id}" aria-label="${name}"><span aria-hidden="true">${PEDAL_ICONS[id as keyof typeof PEDAL_ICONS]}</span>${id === 'left' || id === 'right' ? '' : `<small>${name}</small>`}</button>`).join('')}</div></div>`
 }
 const filter = (attribute: string, items: string[][], active: string, part = 'seg') => items.map(([id, label]) => `<button type="button" class="vx-craft-${part}" data-${attribute}="${id}" aria-pressed="${id === active}">${escape(label)}</button>`).join('')
 const animation = () => `<div class="ui-play">${toggle('animate', 'Play All Animations')}</div>`

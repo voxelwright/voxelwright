@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Use regular Workers Routes to overlay live Custom Domains without transferring them.
 // node deploy/studio-edge.ts <studio|studio-dev|redirects> [--dry-run] [--message <sha>]
 import { spawnSync } from 'node:child_process'
@@ -16,7 +15,7 @@ parseArgs({ args: flags, options: { 'dry-run': { type: 'boolean' }, message: { t
 const cwd = fileURLToPath(new URL('.', import.meta.url))
 const cli = fileURLToPath(new URL('./node_modules/wrangler/bin/wrangler.js', import.meta.url))
 const result = spawnSync(process.execPath, [
-  cli, 'deploy', '--experimental-new-config', '--env', mode, ...flags, '--routes', ...EDGE_ROUTES[mode],
+  cli, 'deploy', '--experimental-new-config', '--env', mode, ...flags, '--routes', ...EDGE_ROUTES[mode as keyof typeof EDGE_ROUTES], // hasOwn above: it is one of them
 ], { cwd, stdio: 'inherit' })
 if (result.error) throw result.error
 process.exitCode = result.status ?? 1

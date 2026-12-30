@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The hardware parts on one board: every part in every state, drawn by the kit's CSS on the left and by the
 // WebGPU pass on the right, in the finishes asked for. One picture a part, at twice size, to hold beside a design.
 //   node services/deploy/parts-bench.ts --out <dir> [--part key,lamp] [--finish obsidian-walnut,glossy-white-ceramic]
@@ -6,12 +5,15 @@
 // It also measures every legend against the pixels drawn under it, on both sides, and exits 1 under 4.5:1.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HARDWARE_PRESETS } from '../../engine/kit/src/core/hardware-theme.js'
 import { HARDWARE_CSS_FILES } from '../../engine/kit/tools/css.mjs'
 import { drawnContrast } from '../../engine/kit/tools/drawn-contrast.mjs'
+import type { Browser } from 'playwright'
+import type { HardwarePresets } from './finish-controls.ts'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = join(here, '../..')
 const cap = (label: string, corner: string) => `<span class="vx-craft-cap">${corner ? `<span class="vx-craft-corner">${corner}</span>` : ''}<span class="vx-craft-legend">${label}</span></span>`
@@ -23,7 +25,7 @@ const toggle = (on: boolean, attrs = '') => `<label class="vx-craft-toggle"><inp
 const range = (kind: string, at: number, attrs = '', size = '') => `<span class="vx-craft-range ${kind}" style="--vx-craft-position:${at};${size}"><input type="range" value="${at * 100}" aria-label="Level" ${attrs}><span class="vx-craft-track"><span class="${kind ? 'vx-craft-cylinder' : 'vx-craft-fader-thumb'}"></span></span></span>`
 
 /** Each part's specimens. A lane that adds a part or a state adds it here, so it is looked at in every finish. */
-export const PARTS = {
+export const PARTS: Readonly<Record<string, string>> = {
   key: ['', 'data-vx-kind="main"'].map((kind) => `<div class="row">${key(kind ? 'Play now' : 'Read', { corner: kind ? 'P' : '1', attrs: kind })}${key(kind ? 'Play now' : 'Read', { corner: kind ? 'P' : '1', attrs: `${kind} ${PRESSED}` })}${key(kind ? 'Play now' : 'Read', { corner: kind ? 'P' : '1', attrs: `${kind} disabled` })}</div>`).join('')
     + `<div class="row big">${key('Play now', { corner: 'P', attrs: 'data-vx-kind="main"' })}${key('GitHub ↗', { corner: '2' })}</div>
 <div class="row">${['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35'].map((c, i) => key(['Amber', 'Tide', 'Lilac', 'Ember'][i], { attrs: `data-cap style="--cap:${c}" aria-pressed="${i === 1}"`, led: true })).join('')}</div>
@@ -51,8 +53,8 @@ ${range('', 0.6, UPRIGHT, 'block-size:180px')}${range('vx-craft-roller', 0.6, UP
 }
 
 const kebab = (k: string) => k.replace(/[A-Z]/g, (l) => '-' + l.toLowerCase())
-export function benchHtml(finish: string, parts = Object.keys(PARTS)) {
-  const { build } = HARDWARE_PRESETS[finish]
+export function benchHtml(finish: string, parts = Object.keys(PARTS)): string {
+  const { build } = (HARDWARE_PRESETS as HardwarePresets)[finish]
   const attrs = Object.entries(build).map(([k, v]) => ` data-vx-${kebab(k)}="${v}"`).join('')
   const style = `--vx-craft-led:${build.lightingColor};--vx-craft-brightness:${build.lightingBrightness}`
   const board = (gpu: boolean) => `<main class="board" data-vx-surface="hardware"${attrs}${gpu ? ' data-vx-gpu-ready' : ''} style="${style}">${parts.map((p) => `<section data-part="${p}" data-contrast="${gpu ? 'WebGPU' : 'CSS'} ${p}">${PARTS[p]}</section>`).join('')}</main>`
@@ -72,7 +74,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!arg('out')) { console.error('usage: parts-bench.ts --out <dir> [--part a,b] [--finish a,b] [--html]'); process.exit(1) }
   const parts = arg('part')?.split(',') ?? Object.keys(PARTS), finishes = arg('finish')?.split(',') ?? Object.keys(HARDWARE_PRESETS)
   for (const p of parts) if (!PARTS[p]) throw new Error(`no part ${p}: ${Object.keys(PARTS).join(', ')}`)
-  for (const f of finishes) if (!HARDWARE_PRESETS[f]) throw new Error(`no finish ${f}: ${Object.keys(HARDWARE_PRESETS).join(', ')}`)
+  for (const f of finishes) if (!(HARDWARE_PRESETS as HardwarePresets)[f]) throw new Error(`no finish ${f}: ${Object.keys(HARDWARE_PRESETS).join(', ')}`)
   mkdirSync(out, { recursive: true })
   const require = createRequire(join(repo, 'engine/package.json'))
   await require('esbuild').build({
@@ -115,29 +117,30 @@ document.documentElement.dataset.gpu = root.getAttribute('data-vx-gpu') ?? 'off'
   if (process.argv.includes('--html')) process.exit(0)
   // a secure context, which WebGPU asks for
   const server = createServer((req, res) => {
-    const name = req.url.slice(1)
+    const name = req.url!.slice(1) // a request to a server always has one
     try { const body = readFileSync(join(out, name)); res.writeHead(200, { 'content-type': name.endsWith('.js') ? 'text/javascript' : 'text/html' }); res.end(body) } catch { res.writeHead(404); res.end() }
   }).listen(0, '127.0.0.1')
   await new Promise((r) => server.once('listening', r))
   const { launchChrome } = await import('../../engine/test/kit.mjs')
-  const browser = await launchChrome()
+  const browser: Browser = await launchChrome()
   try {
     const page = await browser.newPage({ viewport: { width: 1120, height: 900 }, deviceScaleFactor: 2 })
     page.on('pageerror', (e) => console.log('page error', e.message))
     // a shader that does not compile says so here, and the board stays on its CSS
     page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log(m.text().slice(0, 600)) })
     for (const f of finishes) {
-      await page.goto(`http://127.0.0.1:${server.address().port}/${f}.html`)
+      await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/${f}.html`) // a listening TCP server
       const gpu = await page.waitForFunction(() => document.documentElement.dataset.gpu, null, { timeout: 20000 }).then((h) => h.jsonValue(), () => 'timed out')
       // a full-page capture resizes the window under the GPU canvas and catches it empty, so the window is made tall enough first
       const tall = await page.evaluate(() => document.documentElement.scrollHeight)
       await page.setViewportSize({ width: 1120, height: tall })
-      await page.evaluate(async () => { for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame); await window.copied() })
+      await page.evaluate(async () => { for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame); await (window as Window & typeof globalThis & { copied: () => Promise<void> }).copied() })
       for (const p of parts) {
         const box = await page.locator(`[data-part="${p}"]`).first().boundingBox()
-        await page.screenshot({ path: join(out, `${f}-${p}.png`), clip: { x: 0, y: box.y, width: 1120, height: box.height } })
+        await page.screenshot({ path: join(out, `${f}-${p}.png`), clip: { x: 0, y: box!.y, width: 1120, height: box!.height } }) // benchHtml drew this part
       }
-      const { words, faint } = await drawnContrast(page, { within: '.board' })
+      // One legend as drawn-contrast.mjs measures it.
+      const { words, faint }: Record<'words' | 'faint', { ratio: number; mark: string; text: string; where: string }[]> = await drawnContrast(page, { within: '.board' })
       console.log(`${f}: ${parts.length} parts, WebGPU ${gpu === '1' ? 'on' : gpu}, ${words.length} legends, faintest ${Math.min(...words.map((w) => w.ratio)).toFixed(2)}:1`)
       for (const w of faint) console.log(`  FAINT ${w.ratio.toFixed(2)}:1  ${w.mark} "${w.text}" (${w.where})`)
       if (faint.length) process.exitCode = 1

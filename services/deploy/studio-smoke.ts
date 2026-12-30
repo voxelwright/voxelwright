@@ -1,8 +1,7 @@
-// @ts-nocheck
 // Production checks after the public assets have propagated. Never log tokens or response bodies.
 import { AUDIO_PREFIX, WORLD_ORIGIN } from './public-routes.ts'
 
-export async function checkStudioAudio({ fetchImpl = fetch, env = process.env } = {}) {
+export async function checkStudioAudio({ fetchImpl = fetch, env = process.env }: { fetchImpl?: typeof fetch; env?: Readonly<Record<string, string | undefined>> } = {}): Promise<string> {
   const audio = `${WORLD_ORIGIN}${AUDIO_PREFIX}`
   const status = await fetchImpl(`${audio}/api/status`, { redirect: 'error', signal: AbortSignal.timeout(15_000) })
   if (!status.ok || status.headers.get('X-VW-Audio-Origin') !== 'live') {
@@ -11,7 +10,7 @@ export async function checkStudioAudio({ fetchImpl = fetch, env = process.env } 
   await status.body?.cancel()
 
   const { AUDIO_MCP_TOKEN, AUDIO_ACCESS_CLIENT_ID, AUDIO_ACCESS_CLIENT_SECRET } = env
-  const headers = {
+  const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
   }
@@ -39,7 +38,8 @@ export async function checkStudioAudio({ fetchImpl = fetch, env = process.env } 
     signal: AbortSignal.timeout(15_000),
   })
   if (!response.ok) throw new Error(`Audio MCP initialization returned HTTP ${response.status}`)
-  const message = await response.json().catch(() => null)
+  // Taken for a JSON-RPC answer: the line below asks for both parts that are read, and `?.` covers any other shape.
+  const message = await response.json().catch(() => null) as { id?: unknown; result?: { protocolVersion?: unknown } } | null
   if (message?.id !== 1 || !message.result?.protocolVersion) throw new Error('Audio MCP returned no initialization result')
   return 'Audio VPS reached and MCP initialized.'
 }
