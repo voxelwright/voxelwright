@@ -1,21 +1,23 @@
-// @ts-nocheck
 // Pictures of a fitted take, drawn on the CPU: the skinned rig from the side and from behind, one column a frame.
 import { deflateSync, crc32 } from 'node:zlib'
 import { writeFileSync, type PathOrFileDescriptor } from 'node:fs'
 import { pose, skin, fromQuat } from './rig.ts'
 import { fitter } from './fit.ts'
+import type { FittedFrame } from './fit.ts'
 
-export function png(file: PathOrFileDescriptor, w: number, h: number, rgb: Uint8Array<ArrayBuffer>) {
+export type StripView = 'side' | 'back' | 'top'
+
+export function png(file: PathOrFileDescriptor, w: number, h: number, rgb: Uint8Array) {
   const raw = Buffer.alloc(h * (w * 3 + 1))
   for (let y = 0; y < h; y++) Buffer.from(rgb.buffer, rgb.byteOffset + y * w * 3, w * 3).copy(raw, y * (w * 3 + 1) + 1)
-  const part = (t: string, d: Buffer<ArrayBuffer> | NonSharedBuffer) => { const b = Buffer.alloc(12 + d.length); b.writeUInt32BE(d.length); b.write(t, 4, 'latin1'); d.copy(b, 8); b.writeUInt32BE(crc32(b.subarray(4, 8 + d.length)), 8 + d.length); return b }
+  const part = (t: string, d: Buffer) => { const b = Buffer.alloc(12 + d.length); b.writeUInt32BE(d.length); b.write(t, 4, 'latin1'); d.copy(b, 8); b.writeUInt32BE(crc32(b.subarray(4, 8 + d.length)), 8 + d.length); return b }
   const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2
   writeFileSync(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part('IHDR', head), part('IDAT', deflateSync(raw, { level: 6 })), part('IEND', Buffer.alloc(0))]))
 }
 
 let tint: number[][]
-/** Rows of the sheet are [frames, view] with view 'side' | 'back' | 'top'; `size` pixels a cell. */
-export function strip(file: PathOrFileDescriptor, rows, size = 260) {
+/** One picture a frame, `size` pixels a cell. */
+export function strip(file: PathOrFileDescriptor, rows: [frames: FittedFrame[], view: StripView][], size = 260) {
   const { rig } = fitter(), A = rig.asset
   tint ??= Array.from({ length: A.vertexCount }, (_, v) => {
     let best = 0
@@ -26,7 +28,7 @@ export function strip(file: PathOrFileDescriptor, rows, size = 260) {
   const cols = Math.max(...rows.map((r) => r[0].length)), W = cols * size, H = rows.length * size, rgb = new Uint8Array(W * H * 3), depth = new Float32Array(W * H).fill(Infinity)
   for (let i = 0; i < rgb.length; i += 3) { rgb[i] = 26; rgb[i + 1] = 32; rgb[i + 2] = 40 }
   const s = size / 2.05, idx = A.indices
-  rows.forEach(([frames, view], r: number) => frames.forEach((f, c: number) => {
+  rows.forEach(([frames, view], r) => frames.forEach((f, c) => {
     const [rx, rz, h] = f.root, V = skin(rig, pose(rig, f.local.map(fromQuat), f.hip, f.root)), S = Math.sin(h), C = Math.cos(h)
     const ox = c * size, oy = r * size, floor = view === 'top' ? size / 2 : size * 0.93, P = new Float32Array(V.length)
     for (let i = 0; i < V.length; i += 3) {
@@ -50,7 +52,7 @@ export function strip(file: PathOrFileDescriptor, rows, size = 260) {
       }
     }
     // Contacts as four marks under the feet: heel and ball, left and right.
-    f.contacts.forEach((on, i: number) => { if (on) for (let y = 0; y < 5; y++) for (let x = 0; x < 9; x++) { const q = (oy + size - 8 + y) * W + ox + 10 + i * 12 + x, m = i < 2 ? [90, 170, 255] : [255, 150, 80]; for (let e = 0; e < 3; e++) rgb[q * 3 + e] = m[e] } })
+    f.contacts.forEach((on, i) => { if (on) for (let y = 0; y < 5; y++) for (let x = 0; x < 9; x++) { const q = (oy + size - 8 + y) * W + ox + 10 + i * 12 + x, m = i < 2 ? [90, 170, 255] : [255, 150, 80]; for (let e = 0; e < 3; e++) rgb[q * 3 + e] = m[e] } })
   }))
   png(file, W, H, rgb)
 }

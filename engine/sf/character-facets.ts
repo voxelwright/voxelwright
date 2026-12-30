@@ -1,9 +1,34 @@
-// @ts-nocheck
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseCharacterPack, type CharacterAsset, type CharacterImage } from '../page/character-format.ts'
 import { readPng } from './detail.ts'
+import type { CharacterManifest, CharacterManifestEntry } from './character-pack.ts'
+import type { Floats, Mask, Picture } from './shapes.ts'
+
+/** A part of a character with its own corner normals. */
+export interface FacetMesh { pos: Floats; nrm: Floats; uv: Floats; indices: Uint32Array<ArrayBuffer> }
+/** A decimated part, with its tangents as the pack stores them. */
+export interface LowMesh extends FacetMesh { tan: Floats }
+/** How faceted a character's shading is (`facetMetrics`). */
+export interface FacetLook {
+  areaM2: number
+  /** Metres of facet edge to a square metre of surface. */
+  edgeDensity: number
+  /** The share of neighbouring texel pairs that bend gradually. */
+  curvedShare: number
+}
+export interface FacetBakeOptions {
+  source: readonly FacetMesh[]
+  low: readonly LowMesh[]
+  /** Pixels a side. */
+  size?: number
+  maxTurnDeg?: number
+}
+/** Gives a normal map's pixels, or null where there is none to read. */
+export type DecodeMap = (image: CharacterImage) => Picture | null
+/** What is drawn at each texel of a material's `size` by `size` UV grid (`shadingNormalField`). */
+export interface NormalField { size: number; normal: Floats; covered: Mask; texelArea: Floats }
 
 // Style C facets for packed characters (#1065).
 //
@@ -58,7 +83,7 @@ function rasterUv(size: number, u0: number, v0: number, u1: number, v1: number, 
  * falls back to the face's plane. Returns `{ normal: Float32Array(size*size*3), covered: Uint8Array, overlap }`; `overlap`
  * counts texels claimed by two faces more than 30 degrees apart (overlapping UV islands make the transfer ambiguous).
  */
-export function sourceFaceNormals(meshes, size: number, { grow = 4 } = {}) {
+export function sourceFaceNormals(meshes: readonly FacetMesh[], size: number, { grow = 4 } = {}) {
   const normal = new Float32Array(size * size * 3)
   const covered = new Uint8Array(size * size)
   let overlap = 0
@@ -109,7 +134,7 @@ export function sourceFaceNormals(meshes, size: number, { grow = 4 } = {}) {
 }
 
 /** The shader's tangent frame at a texel of a low triangle: `[n, t, b]` after Gram-Schmidt, as evalCharacter builds it. */
-function frameAt(nrm: number[] | Float32Array<ArrayBuffer>, tan: number[] | Float32Array<ArrayBuffer>, a: number, b: number, c: number, w0: number, w1: number, w2: number, out: Float64Array<ArrayBuffer>) {
+function frameAt(nrm: Floats, tan: Floats, a: number, b: number, c: number, w0: number, w1: number, w2: number, out: Float64Array<ArrayBuffer>) {
   let nx = w0 * nrm[a * 3] + w1 * nrm[b * 3] + w2 * nrm[c * 3]
   let ny = w0 * nrm[a * 3 + 1] + w1 * nrm[b * 3 + 1] + w2 * nrm[c * 3 + 1]
   let nz = w0 * nrm[a * 3 + 2] + w1 * nrm[b * 3 + 2] + w2 * nrm[c * 3 + 2]
@@ -136,7 +161,7 @@ function frameAt(nrm: number[] | Float32Array<ArrayBuffer>, tan: number[] | Floa
  * A texel whose source normal faces more than `maxTurnDeg` away from the low surface keeps the low normal: there the
  * UV transfer landed on another layer of cloth.
  */
-export function bakeFacetNormalMap({ source, low, size = 1024, maxTurnDeg = 87 }) {
+export function bakeFacetNormalMap({ source, low, size = 1024, maxTurnDeg = 87 }: FacetBakeOptions) {
   const src = sourceFaceNormals(source, size)
   const ts = new Float32Array(size * size * 3)
   const got = new Uint8Array(size * size)
@@ -197,7 +222,7 @@ export function bakeFacetNormalMap({ source, low, size = 1024, maxTurnDeg = 87 }
  * by the normal map when the material has one (`map` = decoded RGBA `{ width, height, data }` or null). Returns
  * `{ size, normal: Float32Array(size*size*3) in mesh space, covered, texelArea: Float32Array (mesh units² per texel) }`.
  */
-export function shadingNormalField(asset: CharacterAsset, materialIndex: number, map: { width: number; height: number; data: number[] }, size: number) {
+export function shadingNormalField(asset: CharacterAsset, materialIndex: number, map: Picture | null, size: number): NormalField {
   const F = 12
   const sv = asset.staticVertices
   const n = asset.vertexCount
@@ -257,14 +282,14 @@ const CURVE_MIN_DEG = 1.5, CURVE_MAX_DEG = 5
  * CURVE_MAX_DEG), which is what reads as smooth and rubbery. `decodeMap(image)` returns `{ width, height, data }` RGBA
  * or null; pass null to ignore normal maps.
  */
-export function facetMetrics(asset: CharacterAsset, decodeMap, size = 1024) {
+export function facetMetrics(asset: CharacterAsset, decodeMap: DecodeMap | null, size = 1024): FacetLook {
   const m = asset.rootNorm
   const metresPerUnit = Math.hypot(m[0], m[1], m[2]) / 10
   const cosEdge = Math.cos((FACET_EDGE_DEG * Math.PI) / 180)
   const cosLo = Math.cos((CURVE_MIN_DEG * Math.PI) / 180), cosHi = Math.cos((CURVE_MAX_DEG * Math.PI) / 180)
   let area = 0, edge = 0, curved = 0, pairs = 0
   for (let mi = 0; mi < asset.materials.length; mi++) {
-    if (!asset.primitives.some((p: { materialIndex: number }) => p.materialIndex === mi)) continue
+    if (!asset.primitives.some((p) => p.materialIndex === mi)) continue
     const ni = asset.materials[mi].normalImage
     const map = decodeMap && ni >= 0 && asset.images[ni]?.bytes.byteLength ? decodeMap(asset.images[ni]) : null
     const f = shadingNormalField(asset, mi, map, size)
@@ -287,7 +312,7 @@ export function facetMetrics(asset: CharacterAsset, decodeMap, size = 1024) {
 }
 
 /** The source parts of `asset`, one per material: `{ materialIndex, pos, nrm, uv, indices }` with its own corner normals. */
-export function sourceMeshes(asset: import('../page/character-format.ts').CharacterAsset) {
+export function sourceMeshes(asset: CharacterAsset) {
   const F = 12, sv = asset.staticVertices, n = asset.vertexCount
   const pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), uv = new Float32Array(n * 2)
   for (let v = 0; v < n; v++) {
@@ -308,13 +333,13 @@ export const EDGE_RATIO = 1.25
 /** How much more of a pack's surface may bend gradually than its source's. */
 export const CURVE_SLACK = 0.05
 
-function decodeMap(image) {
+function decodeMap(image: CharacterImage) {
   if (image.mimeType !== 'image/png') throw new Error(`normal map is ${image.mimeType}, the check reads PNG`)
   return readPng(image.bytes)
 }
 
 /** Every reason the pack at `path` fails the Style C facet look, and what was measured. */
-export function facetFaults(path: string, reference: { edgeDensity: number; curvedShare: number }) {
+export function facetFaults(path: string, reference: FacetLook | null) {
   const buf = readFileSync(path)
   const asset = parseCharacterPack(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
   const got = facetMetrics(asset, decodeMap)
@@ -333,11 +358,12 @@ export function facetFaults(path: string, reference: { edgeDensity: number; curv
   return { got, faults }
 }
 
-function manifestEntry(file: string) {
+function manifestEntry(file: string): CharacterManifestEntry | null {
   const manifest = join(dirname(file), 'manifest.json')
   if (!existsSync(manifest)) return null
-  const list = JSON.parse(readFileSync(manifest, 'utf8')).characters ?? []
-  return list.find((c: { file: string }) => c.file === basename(file)) ?? null
+  // character-pack.ts writes it.
+  const list = (JSON.parse(readFileSync(manifest, 'utf8')) as Partial<CharacterManifest>).characters ?? []
+  return list.find((c) => c.file === basename(file)) ?? null
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

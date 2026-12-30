@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Frictionless animated character importer & optimizer (`CHR1` pack builder).
 //
 // Takes any rigged, animated `.glb` (e.g. from Just Add Z, Mixamo, Tripo, or Blender) and turns it into a
@@ -34,9 +33,85 @@ import {
   resolveClipAliases,
   writeCharacterPack,
   type CanonicalClipKey,
+  type CharacterAsset,
+  type CharacterClip,
+  type CharacterImage,
   type CharacterMaterial,
 } from '../page/character-format.ts'
 import { bakeCharacterAo } from './character-ao.ts'
+import type { FacetLook } from './character-facets.ts'
+import type { Floats } from './shapes.ts'
+
+/** What is known of any character file, also of one that no manifest names. */
+export interface CharacterFile {
+  /** The slug. */
+  name: string
+  file: string
+  /** Where the page loads it from. */
+  url: string
+  bytes: number
+  updatedAt: string
+}
+/** An entry of manifest.json beside the packs. */
+export interface CharacterManifestEntry extends CharacterFile {
+  /** The name of the file it was made from. */
+  source: string
+  vertices: number
+  triangles: number
+  joints: number
+  clips: string[]
+  clipAliases: CharacterAsset['clipAliases']
+  heightM: number
+  /** These two are from `importCharacterGlb`. */
+  sourceTriangles?: number
+  sourceBytes?: number
+  /** How faceted the source is, where the facet stage ran. */
+  sourceFacets?: FacetLook
+  /** Triangles of the lighter levels (character-dress.ts). */
+  levels?: number[]
+}
+/** `writeManifestSerialized` writes it. */
+export interface CharacterManifest { version: number; characters: CharacterManifestEntry[] }
+
+export type CharacterScope = 'shipped' | 'local'
+/** A character that is there to be played: its manifest entry as far as it has one, and where it is on this machine. */
+export interface ListedCharacter extends CharacterFile, Partial<Omit<CharacterManifestEntry, keyof CharacterFile>> { scope: CharacterScope; path: string }
+
+/** One draw's vertices and triangles, a list for each thing a vertex has. `vCount` vertices. */
+export interface SkinnedMesh {
+  pos: Floats
+  nrm: Floats
+  uv: Floats
+  /** Four a vertex, like `weights`, which are of 65535. */
+  joints: Uint16Array<ArrayBuffer>
+  weights: Uint16Array<ArrayBuffer>
+  indices: Uint32Array<ArrayBuffer>
+  vCount: number
+}
+/** A decimated draw. */
+interface PackedPart extends SkinnedMesh { tan: Floats; materialIndex: number }
+
+export interface CharacterImportOptions {
+  /** The model: a file, or its bytes, which win. One of the two is needed. */
+  glbPath?: string
+  glbBytes?: Uint8Array
+  name?: string
+  outDir?: string
+  /** 0 keeps every triangle. */
+  targetTris?: number
+  heightM?: number
+  /** Pixels a side; 0 keeps the images as they are. */
+  maxTexSize?: number
+  /** For colour textures; `maxTexSize` when left out. */
+  baseTexSize?: number
+  /** Turns the character further after it was made to face forward. */
+  faceOffsetDeg?: number
+  keepRootMotion?: boolean
+  /** Above 0 the facet stage runs. */
+  facetCreaseDeg?: number
+  /** The source's own normal maps. Kept unless the facet stage makes new ones. */
+  keepNormalMaps?: boolean
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const SHIPPED_CHARACTERS_DIR = join(__dirname, 'characters')
@@ -56,9 +131,9 @@ export const JUST_ADD_Z_EXPORTS_DIR = process.env.JUST_ADD_Z_EXPORTS
  */
 export const DEFAULT_FACET_CREASE_DEG = 0
 
-const LOCOMOTION_SLOTS = new Set(['idle', 'walk', 'stroll', 'run', 'sprint', 'crouch', 'crouchWalk'])
+const LOCOMOTION_SLOTS = new Set<string>(['idle', 'walk', 'stroll', 'run', 'sprint', 'crouch', 'crouchWalk'])
 
-export function slugifyCharacterName(raw: string | number | undefined) {
+export function slugifyCharacterName(raw: string | undefined) {
   const base = basename(String(raw || 'character'), extname(String(raw || ''))).toLowerCase()
   const slug = base
     .replace(/[^a-z0-9]+/g, '-')
@@ -89,13 +164,13 @@ export function listJustAddZExports(dir = JUST_ADD_Z_EXPORTS_DIR) {
   return out
 }
 
-function readManifestEntries(dir: string, scope: string) {
+function readManifestEntries(dir: string, scope: CharacterScope): ListedCharacter[] {
   if (!existsSync(dir)) return []
   const manifestPath = join(dir, 'manifest.json')
-  const byFile = new Map()
+  const byFile = new Map<string, ListedCharacter>()
   if (existsSync(manifestPath)) {
     try {
-      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      const parsed: Partial<CharacterManifest> | null = JSON.parse(readFileSync(manifestPath, 'utf8'))
       if (Array.isArray(parsed?.characters)) {
         for (const c of parsed.characters) {
           if (c && typeof c.name === 'string' && typeof c.file === 'string') {
@@ -123,7 +198,7 @@ function readManifestEntries(dir: string, scope: string) {
         path: full,
       })
     } else {
-      const existing = byFile.get(file)
+      const existing = byFile.get(file)!
       existing.bytes = st.size
       existing.url = `/characters/${file}`
     }
@@ -133,30 +208,31 @@ function readManifestEntries(dir: string, scope: string) {
 
 /** Lists all packed/ready characters (local `~/.village/characters` overlaid on shipped `engine/sf/characters`). */
 export function listPackedCharacters({ localDir = LOCAL_CHARACTERS_DIR, shippedDir = SHIPPED_CHARACTERS_DIR } = {}) {
-  const byName = new Map()
+  const byName = new Map<string, ListedCharacter>()
   for (const entry of readManifestEntries(shippedDir, 'shipped')) byName.set(entry.name, entry)
   for (const entry of readManifestEntries(localDir, 'local')) byName.set(entry.name, entry)
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-const manifestQueues = new Map()
+const manifestQueues = new Map<string, Promise<void>>()
 
-export function writeManifestSerialized(dir: string, entry) {
+/** Puts an entry in the folder's manifest.json in place of the one of that name, one write after another. */
+export function writeManifestSerialized(dir: string, entry: CharacterManifestEntry) {
   const key = resolve(dir)
   const prev = manifestQueues.get(key) ?? Promise.resolve()
   const next = prev.then(() => {
     mkdirSync(dir, { recursive: true })
     const manifestPath = join(dir, 'manifest.json')
-    let list = []
+    let list: CharacterManifestEntry[] = []
     if (existsSync(manifestPath)) {
       try {
-        const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+        const parsed: Partial<CharacterManifest> | null = JSON.parse(readFileSync(manifestPath, 'utf8'))
         if (Array.isArray(parsed?.characters)) list = parsed.characters
       } catch { list = [] }
     }
     list = list.filter((c) => c && c.name !== entry.name)
     list.push(entry)
-    list.sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))
+    list.sort((a, b) => a.name.localeCompare(b.name))
     const tmp = `${manifestPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
     writeFileSync(tmp, JSON.stringify({ version: 1, characters: list }, null, 2) + '\n')
     renameSync(tmp, manifestPath)
@@ -165,7 +241,7 @@ export function writeManifestSerialized(dir: string, entry) {
   return next
 }
 
-function finiteNum(raw: number, fallback: number, min: number, max: number) {
+function finiteNum(raw: number | undefined, fallback: number, min: number, max: number) {
   const n = Number(raw)
   if (!Number.isFinite(n)) return fallback
   return Math.max(min, Math.min(max, n))
@@ -173,8 +249,8 @@ function finiteNum(raw: number, fallback: number, min: number, max: number) {
 
 // ── Vertex welding (unindexed soup -> indexed mesh respecting UV & skin boundaries) ──
 
-function weldPrimitive(staticVertices: Float32Array<ArrayBuffer>, skinJoints: Uint16Array<ArrayBuffer>, skinWeights: Uint16Array<ArrayBuffer>, indices: Uint32Array<ArrayBuffer>, firstIndex: number, indexCount: number) {
-  const vertMap = new Map()
+function weldPrimitive(staticVertices: Float32Array<ArrayBuffer>, skinJoints: Uint16Array<ArrayBuffer>, skinWeights: Uint16Array<ArrayBuffer>, indices: Uint32Array<ArrayBuffer>, firstIndex: number, indexCount: number): SkinnedMesh {
+  const vertMap = new Map<string, number>()
   const keptVerts: number[] = []
   const outIdx = new Uint32Array(indexCount)
   const qPos = 1e4
@@ -227,7 +303,7 @@ function weldPrimitive(staticVertices: Float32Array<ArrayBuffer>, skinJoints: Ui
   return { pos, nrm, uv, joints, weights, indices: outIdx, vCount }
 }
 
-async function decimatePrimitive(welded, targetTris: number, facetCreaseDeg = 0) {
+async function decimatePrimitive(welded: SkinnedMesh, targetTris: number, facetCreaseDeg = 0) {
   await MeshoptSimplifier.ready
   const srcTris = Math.floor(welded.indices.length / 3)
   let indices = welded.indices
@@ -303,13 +379,13 @@ async function decimatePrimitive(welded, targetTris: number, facetCreaseDeg = 0)
  * normal, so a facet the decimator cut into several triangles still reads as one plane, while every facet edge
  * stays hard. UV seams and skin data are kept: a split vertex is a copy of its source vertex with a new normal.
  */
-export function creaseNormals(mesh, creaseDeg: number) {
+export function creaseNormals(mesh: SkinnedMesh, creaseDeg: number): SkinnedMesh {
   const { pos, uv, joints, weights, indices } = mesh
   const T = indices.length / 3
   const cosCrease = Math.cos((creaseDeg * Math.PI) / 180)
   // Weld by position only, so a UV seam does not count as a mesh border.
   const pid = new Uint32Array(mesh.vCount)
-  const byPos = new Map()
+  const byPos = new Map<string, number>()
   for (let v = 0; v < mesh.vCount; v++) {
     const key = `${pos[v * 3]},${pos[v * 3 + 1]},${pos[v * 3 + 2]}`
     let id = byPos.get(key)
@@ -340,7 +416,7 @@ export function creaseNormals(mesh, creaseDeg: number) {
   for (let i = 0; i < parent.length; i++) parent[i] = i
   const find = (i: number) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i] } return i }
   const union = (i: number, j: number) => { i = find(i); j = find(j); if (i !== j) parent[Math.max(i, j)] = Math.min(i, j) }
-  const edges = new Map()
+  const edges = new Map<number, number[]>()
   for (let f = 0; f < T; f++) {
     for (let k = 0; k < 3; k++) {
       const pa = pid[indices[f * 3 + k]], pb = pid[indices[f * 3 + (k + 1) % 3]]
@@ -371,8 +447,8 @@ export function creaseNormals(mesh, creaseDeg: number) {
     sum[r * 3] += fn[f * 3] * w; sum[r * 3 + 1] += fn[f * 3 + 1] * w; sum[r * 3 + 2] += fn[f * 3 + 2] * w
   }
   // One output vertex per (source vertex, smoothing group).
-  const outOf = new Map()
-  const src = []
+  const outOf = new Map<number, number>()
+  const src: number[] = []
   const groupOf: number[] = []
   const outIdx = new Uint32Array(indices.length)
   for (let c = 0; c < T * 3; c++) {
@@ -399,9 +475,10 @@ export function creaseNormals(mesh, creaseDeg: number) {
   return out
 }
 
-async function computeMikkTangents(pos: Float32Array<ArrayBuffer>, nrm: Float32Array<ArrayBuffer>, uv: Float32Array<ArrayBuffer>, indices) {
+async function computeMikkTangents(pos: Floats, nrm: Floats, uv: Floats, indices: Uint32Array<ArrayBuffer>) {
   try {
-    const { isReady, generateTangents } = await import('mikktspace')
+    // The installed package has no `isReady`: it is usable as soon as it is loaded, and waiting for nothing does no harm.
+    const { isReady, generateTangents } = await import('mikktspace') as typeof import('mikktspace') & { isReady?: Promise<void> }
     await isReady
     const nIdx = indices.length
     const flatPos = new Float32Array(nIdx * 3)
@@ -436,7 +513,7 @@ async function computeMikkTangents(pos: Float32Array<ArrayBuffer>, nrm: Float32A
   }
 }
 
-function roundFacets({ areaM2, edgeDensity, curvedShare }: { areaM2: number; edgeDensity: number; curvedShare: number }) {
+function roundFacets({ areaM2, edgeDensity, curvedShare }: FacetLook): FacetLook {
   return { areaM2: +areaM2.toFixed(3), edgeDensity: +edgeDensity.toFixed(1), curvedShare: +curvedShare.toFixed(3) }
 }
 
@@ -444,22 +521,22 @@ function roundFacets({ areaM2, edgeDensity, curvedShare }: { areaM2: number; edg
  * Removes the source's normal maps, which were baked against its own mesh, not the decimated one; the facet stage
  * bakes a new one. Images no material uses any more are dropped and the rest are renumbered.
  */
-export function dropNormalMaps(images: readonly import('../page/character-format.ts').CharacterImage[], materials: readonly import('../page/character-format.ts').CharacterMaterial[]) {
-  const used = new Set()
+export function dropNormalMaps(images: readonly CharacterImage[], materials: readonly CharacterMaterial[]) {
+  const used = new Set<number | undefined>()
   for (const m of materials) {
-    for (const k of ['baseColorImage', 'metallicRoughnessImage', 'emissiveImage', 'occlusionImage']) {
-      if (Number.isInteger(m[k]) && m[k] >= 0) used.add(m[k])
+    for (const k of ['baseColorImage', 'metallicRoughnessImage', 'emissiveImage', 'occlusionImage'] as const) {
+      if (Number.isInteger(m[k]) && m[k]! >= 0) used.add(m[k])
     }
   }
   const remap = new Map<number, number>()
-  const kept: import('../page/character-format.ts').CharacterImage[] = []
+  const kept: CharacterImage[] = []
   images.forEach((img, i) => { if (used.has(i)) { remap.set(i, kept.length); kept.push(img) } })
-  const re = (i) => (Number.isInteger(i) && i >= 0 ? remap.get(i) ?? -1 : i)
+  const re = (i: number) => (Number.isInteger(i) && i >= 0 ? remap.get(i) ?? -1 : i)
   return {
     images: kept,
     materials: materials.map((m) => {
       const out = { ...m, normalImage: -1 }
-      for (const k of ['baseColorImage', 'metallicRoughnessImage', 'emissiveImage', 'occlusionImage']) if (k in m) out[k] = re(m[k])
+      for (const k of ['baseColorImage', 'metallicRoughnessImage', 'emissiveImage', 'occlusionImage'] as const) if (k in m) out[k] = re(m[k]!)
       return out
     }),
   }
@@ -467,7 +544,7 @@ export function dropNormalMaps(images: readonly import('../page/character-format
 
 // ── Optional root-motion stripping on locomotion clips ──
 
-function stripLocomotionRootMotion(clips: readonly import('../page/character-format.ts').CharacterClip[], aliases: Readonly<Partial<Record<import('../page/character-format.ts').CanonicalClipKey, number>>>, hipsNode: number, rawHeight: number) {
+function stripLocomotionRootMotion(clips: readonly CharacterClip[], aliases: Readonly<Partial<Record<CanonicalClipKey, number>>>, hipsNode: number, rawHeight: number) {
   if (hipsNode < 0) return clips
   const locoClipIndices = new Set<number>()
   for (const [slot, idx] of Object.entries(aliases)) {
@@ -510,7 +587,7 @@ function hasMagick() {
   return hasMagickCache
 }
 
-function optimizeImages(images: import('../page/character-format.ts').CharacterImage[], materials, maxTexSize: number, baseTexSize, warnings: string[]) {
+function optimizeImages(images: CharacterImage[], materials: readonly CharacterMaterial[], maxTexSize: number, baseTexSize: number, warnings: string[]) {
   if (!maxTexSize || maxTexSize <= 0 || !images.length) return images
   if (!hasMagick()) {
     const msg = `ImageMagick ("magick") not found — skipped downscaling ${images.length} texture(s) to ${maxTexSize}px; packed textures may be oversized`
@@ -519,7 +596,7 @@ function optimizeImages(images: import('../page/character-format.ts').CharacterI
     return images
   }
   const baseImageIndices = new Set(materials.map((m) => m.baseColorImage))
-  const normalImageIndices = new Set(materials.map((m) => m.normalImage).filter((i: number) => i >= 0))
+  const normalImageIndices = new Set(materials.map((m) => m.normalImage).filter((i) => i >= 0))
   const scratch = mkdtempSync(join(tmpdir(), 'vw-chr-tex-'))
   try {
     return images.map((img, i) => {
@@ -564,7 +641,7 @@ export async function importCharacterGlb({
   keepRootMotion = false,
   facetCreaseDeg = DEFAULT_FACET_CREASE_DEG,
   keepNormalMaps,
-}) {
+}: CharacterImportOptions) {
   const t0 = performance.now()
   const warnings: string[] = []
   targetTris = Math.round(finiteNum(targetTris, 16000, 0, 500000))
@@ -574,7 +651,7 @@ export async function importCharacterGlb({
   faceOffsetDeg = finiteNum(faceOffsetDeg, 0, -360, 360)
   facetCreaseDeg = finiteNum(facetCreaseDeg, DEFAULT_FACET_CREASE_DEG, 0, 180)
   keepNormalMaps ??= facetCreaseDeg <= 0
-  const rawBuf = glbBytes ? Buffer.from(glbBytes) : readFileSync(glbPath)
+  const rawBuf = glbBytes ? Buffer.from(glbBytes) : readFileSync(glbPath!)
   const sourceLabel = glbPath ? basename(glbPath) : `${name || 'upload'}.glb`
   const slug = slugifyCharacterName(name || sourceLabel)
   const ab = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength)
@@ -588,7 +665,7 @@ export async function importCharacterGlb({
 
   // Distribute triangle budget proportionally across primitives
   const srcTotalTris = Math.max(1, parsed.triangleCount)
-  const optimizedParts = []
+  const optimizedParts: PackedPart[] = []
   let totalVerts = 0
   let totalIndices = 0
 
@@ -746,7 +823,7 @@ export async function importCharacterGlb({
 async function main() {
   const argv = process.argv.slice(2)
   const has = (flag: string) => argv.includes(flag)
-  const opt = (flag: string, fallback: string | undefined) => {
+  const opt = <T extends string | undefined>(flag: string, fallback: T) => {
     const i = argv.indexOf(flag)
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
   }
@@ -794,7 +871,7 @@ async function main() {
   const resolved = resolve(inputPath)
   if (!existsSync(resolved)) throw new Error(`file not found: ${resolved}`)
 
-  const arg = (flag: string, fallback: number | undefined) => {
+  const arg = <T extends number | undefined>(flag: string, fallback: T) => {
     const raw = opt(flag, undefined)
     if (raw === undefined) return fallback
     const n = Number(raw)

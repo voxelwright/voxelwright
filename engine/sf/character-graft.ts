@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Adds named clips to a shipped `.chr` pack without re-packing anything already in it (#1812). Packing a whole Studio
 // master again decimates the mesh anew and drops whatever the export does not hold, so a new clip goes in by graft:
 // the mesh, skin, materials, images, nodes and every earlier clip's channels stay byte-identical, which the step
@@ -20,8 +19,19 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
-import { CHR_STATIC_FLOATS, parseCharacterAuto, parseCharacterPack, resolveClipAliases, writeCharacterPack } from '../page/character-format.ts'
-import { SHIPPED_CHARACTERS_DIR, writeManifestSerialized } from './character-pack.ts'
+import { CHR_STATIC_FLOATS, parseCharacterAuto, parseCharacterPack, resolveClipAliases, writeCharacterPack, type AnimPath, type CharacterAsset, type CharacterChannel, type CharacterClip, type CharacterNode } from '../page/character-format.ts'
+import { SHIPPED_CHARACTERS_DIR, writeManifestSerialized, type CharacterManifest } from './character-pack.ts'
+
+/** Column-major 4x4: sixteen numbers. */
+type Mat4 = readonly number[]
+/** A node as a clip poses it, or as it rests: a `CharacterNode` is one too. */
+type NodePose = Readonly<Record<AnimPath, readonly number[]>> & { readonly parent: number }
+/** The part of a pack's header a graft looks into (character-format.ts writes it). The rest is only compared. */
+interface PackHeader {
+  clips: { channels: { timesSection: string; valuesSection: string }[] }[]
+  sections: Record<string, { offset: number; byteLength: number }>
+  [more: string]: unknown
+}
 
 /** How far a source skeleton may differ from the pack's: rest transforms in source units (1 unit is about 1 m) and
  * radians, matrix elements, and where the normalised bind joints land in cells (10 cm), which covers the small change
@@ -30,7 +40,7 @@ export const GRAFT_TOLERANCE = { translation: 1e-4, rotation: 1e-3, scale: 1e-4,
 
 // ── Column-major 4x4 matrices ──
 
-function localMatrix({ translation: t, rotation: q, scale: s }: import('../page/character-format.ts').CharacterNode | { translation: number[]; rotation: number[]; scale: number[]; parent: number }) {
+function localMatrix({ translation: t, rotation: q, scale: s }: NodePose): Mat4 {
   const l = Math.hypot(...q) || 1
   const [x, y, z, w] = q.map((v) => v / l)
   return [
@@ -41,14 +51,14 @@ function localMatrix({ translation: t, rotation: q, scale: s }: import('../page/
   ]
 }
 
-const multiply = (a, b: number[] | unknown[]) => a.map((_, i: number) => {
+const multiply = (a: Mat4, b: Mat4) => a.map((_, i) => {
   const c = Math.floor(i / 4), r = i % 4
   return a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]
 })
 
 /** Bind-pose world matrix of a node (identity for -1). */
-function bindWorld(nodes: readonly import('../page/character-format.ts').CharacterNode[] | { translation: number[]; rotation: number[]; scale: number[]; parent: number; }[], i: number) {
-  let m = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+function bindWorld(nodes: readonly NodePose[], i: number) {
+  let m: Mat4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
   for (let k = i; k >= 0; k = nodes[k].parent) m = multiply(localMatrix(nodes[k]), m)
   return m
 }
@@ -56,7 +66,7 @@ function bindWorld(nodes: readonly import('../page/character-format.ts').Charact
 // ── Skeleton ──
 
 /** Node indices of the skin's joints and everything below them. The wrappers above are compared as one frame. */
-function skeletonNodes(asset: import('../page/character-format.ts').CharacterAsset) {
+function skeletonNodes(asset: CharacterAsset) {
   const joints = new Set(asset.jointNodes)
   const inside: number[] = []
   for (let i = 0; i < asset.nodes.length; i++) {
@@ -67,7 +77,7 @@ function skeletonNodes(asset: import('../page/character-format.ts').CharacterAss
   return inside
 }
 
-function byUniqueName(asset: import('../page/character-format.ts').CharacterAsset, indices: number[], label: string) {
+function byUniqueName(asset: CharacterAsset, indices: number[], label: string) {
   const map = new Map<string, number>()
   for (const i of indices) {
     const { name } = asset.nodes[i]
@@ -78,7 +88,7 @@ function byUniqueName(asset: import('../page/character-format.ts').CharacterAsse
 }
 
 /** What differs between the source's skeleton and the pack's; empty when the source's clips will play on the pack. */
-export function skeletonProblems(pack: import('../page/character-format.ts').CharacterAsset, source: import('../page/character-format.ts').CharacterAsset, tol = GRAFT_TOLERANCE) {
+export function skeletonProblems(pack: CharacterAsset, source: CharacterAsset, tol = GRAFT_TOLERANCE) {
   const out: string[] = []
   if (pack.jointNodes.length !== source.jointNodes.length) return [`joint count: pack ${pack.jointNodes.length}, source ${source.jointNodes.length}`]
   for (let j = 0; j < pack.jointNodes.length; j++) {
@@ -88,12 +98,12 @@ export function skeletonProblems(pack: import('../page/character-format.ts').Cha
   if (out.length) return out
   const mine = byUniqueName(pack, skeletonNodes(pack), 'pack'), theirs = byUniqueName(source, skeletonNodes(source), 'source')
   for (const name of theirs.keys()) if (!mine.has(name)) out.push(`node "${name}" is only in the source`)
-  const far = (a: Iterable<unknown> | ArrayLike<unknown>, b: number[] | Float32Array<ArrayBuffer> | readonly [number, number, number]) => Math.max(...Array.from(a, (v, k) => Math.abs(v - b[k])))
+  const far = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.max(...Array.from(a, (v, k) => Math.abs(v - b[k])))
   for (const [name, i] of mine) {
     const k = theirs.get(name)
     if (k === undefined) { out.push(`node "${name}" is missing from the source`); continue }
     const a = pack.nodes[i], b = source.nodes[k]
-    const above = (asset: import('../page/character-format.ts').CharacterAsset, at: import('../page/character-format.ts').CharacterNode) => (at.parent >= 0 ? asset.nodes[at.parent].name : '')
+    const above = (asset: CharacterAsset, at: CharacterNode) => (at.parent >= 0 ? asset.nodes[at.parent].name : '')
     if (mine.has(above(pack, a)) || theirs.has(above(source, b))) {
       if (above(pack, a) !== above(source, b)) out.push(`node "${name}" parent: pack "${above(pack, a)}", source "${above(source, b)}"`)
     } else if (far(bindWorld(pack.nodes, a.parent), bindWorld(source.nodes, b.parent)) > tol.matrix) {
@@ -111,7 +121,7 @@ export function skeletonProblems(pack: import('../page/character-format.ts').Cha
     const name = pack.nodes[pack.jointNodes[j]].name
     const bind = far(pack.inverseBindMatrices.subarray(j * 16, j * 16 + 16), source.inverseBindMatrices.subarray(j * 16, j * 16 + 16))
     if (bind > tol.matrix) out.push(`joint "${name}" bind matrix differs by ${bind.toFixed(5)}`)
-    const cells = (asset: import('../page/character-format.ts').CharacterAsset) => multiply(Array.from(asset.rootNorm), bindWorld(asset.nodes, asset.jointNodes[j])).slice(12, 15)
+    const cells = (asset: CharacterAsset) => multiply(Array.from(asset.rootNorm), bindWorld(asset.nodes, asset.jointNodes[j])).slice(12, 15)
     const moved = far(cells(pack), cells(source))
     if (moved > tol.bindCells) out.push(`joint "${name}" is normalised ${moved.toFixed(3)} cells away from the pack's`)
   }
@@ -120,7 +130,7 @@ export function skeletonProblems(pack: import('../page/character-format.ts').Cha
 
 // ── Graft ──
 
-function checkChannel(clip: import('../page/character-format.ts').CharacterClip, ch: import('../page/character-format.ts').CharacterChannel) {
+function checkChannel(clip: CharacterClip, ch: CharacterChannel) {
   const where = `clip "${clip.name}" ${ch.path} channel`
   const comps = ch.path === 'rotation' ? 4 : 3
   const keys = ch.times.length * (ch.interpolation === 'CUBICSPLINE' ? 3 : 1)
@@ -135,10 +145,10 @@ function checkChannel(clip: import('../page/character-format.ts').CharacterClip,
 export const GROUND_LIMIT_CELLS = 0.5
 
 /** A node's world matrix in the pack's own space: cells, Y up, the floor at 0. */
-const inCells = (pack: import('../page/character-format.ts').CharacterAsset, nodes: { translation: number[]; rotation: number[]; scale: number[]; parent: number; }[] | readonly import('../page/character-format.ts').CharacterNode[], i: number) => multiply(Array.from(pack.rootNorm), bindWorld(nodes, i))
+const inCells = (pack: CharacterAsset, nodes: readonly NodePose[], i: number) => multiply(Array.from(pack.rootNorm), bindWorld(nodes, i))
 
 /** Height of the lowest point of the pack's shoes over the floor in the clip's first frame, in cells. */
-export function firstFrameSole(pack: import('../page/character-format.ts').CharacterAsset, clip) {
+export function firstFrameSole(pack: CharacterAsset, clip: CharacterClip) {
   const pose = pack.nodes.map((n) => ({ translation: [...n.translation], rotation: [...n.rotation], scale: [...n.scale], parent: n.parent }))
   for (const ch of clip.channels) {
     const comps = ch.path === 'rotation' ? 4 : 3, from = ch.interpolation === 'CUBICSPLINE' ? comps : 0
@@ -148,10 +158,10 @@ export function firstFrameSole(pack: import('../page/character-format.ts').Chara
   const feet = new Set<number>()
   pack.jointNodes.forEach((node, j) => { if (/foot|toe/i.test(pack.nodes[node].name)) feet.add(j) })
   if (feet.size < 2) throw new Error('the pack has no foot joints to stand a clip on')
-  const palette = new Map()
+  const palette = new Map<number, Mat4>()
   const joint = (j: number) => {
     if (!palette.has(j)) palette.set(j, multiply(inCells(pack, pose, pack.jointNodes[j]), Array.from(pack.inverseBindMatrices.subarray(j * 16, j * 16 + 16))))
-    return palette.get(j)
+    return palette.get(j)!
   }
   let sole = Infinity
   const V = pack.staticVertices
@@ -174,9 +184,9 @@ export function firstFrameSole(pack: import('../page/character-format.ts').Chara
 }
 
 /** The clip with its hips moved by one amount, so its first frame stands with the soles on the floor. */
-export function groundClip(pack: import('../page/character-format.ts').CharacterAsset, clip) {
+export function groundClip(pack: CharacterAsset, clip: CharacterClip) {
   const hips = pack.bones.hips
-  const at = clip.channels.findIndex((ch: { node: number; path: string }) => ch.node === hips && ch.path === 'translation')
+  const at = clip.channels.findIndex((ch) => ch.node === hips && ch.path === 'translation')
   if (at < 0) throw new Error(`clip "${clip.name}" does not move the hips, so it cannot be stood on the floor`)
   const sole = firstFrameSole(pack, clip)
   if (Math.abs(sole) > GROUND_LIMIT_CELLS) throw new Error(`clip "${clip.name}" starts with its soles ${(sole * 10).toFixed(1)} cm off the floor, more than --ground moves (${GROUND_LIMIT_CELLS * 10} cm)`)
@@ -194,7 +204,7 @@ export function groundClip(pack: import('../page/character-format.ts').Character
 }
 
 /** The pack with the named clips of `source` appended. Throws rather than change anything the pack already holds. */
-export function graftClips(pack: import('../page/character-format.ts').CharacterAsset, source: import('../page/character-format.ts').CharacterAsset, names: string[], { ground = false }: { ground?: boolean } = {}) {
+export function graftClips(pack: CharacterAsset, source: CharacterAsset, names: string[], { ground = false }: { ground?: boolean } = {}) {
   if (!names.length) throw new Error('name at least one clip to take (--clip "Name")')
   const problems = skeletonProblems(pack, source)
   if (problems.length) throw new Error(`the source skeleton does not match the pack's:\n  ${problems.join('\n  ')}`)
@@ -212,7 +222,7 @@ export function graftClips(pack: import('../page/character-format.ts').Character
       checkChannel(clip, ch)
       const node = source.nodes[ch.node]?.name
       if (!at.has(node)) throw new Error(`clip "${name}" moves "${node}", which is not in the pack's skeleton`)
-      return { ...ch, node: at.get(node) }
+      return { ...ch, node: at.get(node)! }
     })
     const fitted = { name: clip.name, duration: clip.duration, channels }
     if (!ground) return fitted
@@ -221,7 +231,8 @@ export function graftClips(pack: import('../page/character-format.ts').Character
     return stood.clip
   })
   const clips = [...pack.clips, ...added]
-  const before = resolveClipAliases(pack.clips), after = resolveClipAliases(clips)
+  // By any name here, as keys are listed: a slot that is not filled is not there.
+  const before: Record<string, number> = resolveClipAliases(pack.clips), after: Record<string, number> = resolveClipAliases(clips)
   const lost = Object.keys(before).filter((key) => after[key] !== before[key])
   if (lost.length) {
     throw new Error(`existing aliases would move: ${lost.map((k) => `${k} from "${clips[before[k]].name}" to "${clips[after[k]]?.name}"`).join(', ')}`)
@@ -233,7 +244,7 @@ export function graftClips(pack: import('../page/character-format.ts').Character
 function rawPack(bytes: Uint8Array<ArrayBuffer>) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const length = view.getUint32(4, true)
-  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)))
+  const header: PackHeader = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)))
   const data = 8 + ((length + 3) & ~3)
   const section = (key: string) => bytes.subarray(data + header.sections[key].offset, data + header.sections[key].offset + header.sections[key].byteLength)
   return { header, section }
@@ -270,9 +281,9 @@ export async function graftCharacterClips({ packPath, sourcePath, names, ground 
   writeFileSync(tmp, bytes)
   renameSync(tmp, packPath)
 
-  let manifest = null
-  try { manifest = JSON.parse(readFileSync(join(dirname(packPath), 'manifest.json'), 'utf8')) } catch (e) { if (e.code !== 'ENOENT') throw e }
-  const entry = manifest?.characters?.find((c: { file: string }) => c.file === basename(packPath))
+  let manifest: Partial<CharacterManifest> | null = null
+  try { manifest = JSON.parse(readFileSync(join(dirname(packPath), 'manifest.json'), 'utf8')) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
+  const entry = manifest?.characters?.find((c) => c.file === basename(packPath))
   if (entry) {
     await writeManifestSerialized(dirname(packPath), {
       ...entry,
@@ -288,7 +299,7 @@ export async function graftCharacterClips({ packPath, sourcePath, names, ground 
 async function main() {
   const argv = process.argv.slice(2)
   const names: string[] = []
-  let sourcePath: string, packPath = join(SHIPPED_CHARACTERS_DIR, 'style-c.chr'), ground = false
+  let sourcePath: string | undefined, packPath = join(SHIPPED_CHARACTERS_DIR, 'style-c.chr'), ground = false
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--clip' && argv[i + 1]) names.push(argv[++i])
     else if (argv[i] === '--into' && argv[i + 1]) packPath = resolve(argv[++i])

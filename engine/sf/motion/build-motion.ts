@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Makes the player's motion set, engine/sf/characters/player.mot, from the takes named in sources.json.
 //
 //   node engine/sf/motion/build-motion.ts [--kept <folder of raw takes>] [--out <file>]
@@ -16,15 +15,37 @@ import { fileURLToPath } from 'node:url'
 import { brotliCompressSync } from 'node:zlib'
 import { FPS, fit, fitter, mirror, readTake, warp } from './fit.ts'
 import { aboutY, act, add, fromQuat, mul, slerp, sub, toQuat } from './rig.ts'
+import type { FittedFrame, Rate, TakeFrame } from './fit.ts'
+import type { Rot, Vec } from './rig.ts'
 
-const facing = (f: { rot: number[][]; hip: number[]; down: number[] }) => { const l = f.rot[0]; return Math.atan2(l[2], l[8]) }
+/** What this file reads of an entry of sources.json. The head of this file says what each does. */
+export interface SourceTake {
+  name: string
+  tags: string[]
+  raw: string
+  rawSha256: string
+  rate: Rate
+  rest?: number
+  from: number
+  to: number
+  loop?: boolean
+  mirror?: string
+}
+/** Frames that start at the origin, and for a loop where the root stands at the frame after the last. */
+interface HomeTake { frames: FittedFrame[]; next?: Vec }
+/** A take as the file has it (kits/characters/motion-set.ts `MotionTake`), before it is packed. */
+export interface MadeTake extends HomeTake { name: string; tags: string[]; mirrored: boolean }
+/** A turn about the vertical, then a move on the ground. */
+interface Step { R: Rot; t: Vec }
+
+const facing = (f: TakeFrame) => { const l = f.rot[0]; return Math.atan2(l[2], l[8]) }
 /** The step on the ground that takes frame `a` to where frame `b` stands and faces. */
-const move = (a: { rot: number[][]; hip: number[]; down: number[] }, b: { rot: number[][]; hip: number[]; down: number[] }) => { const R = aboutY(facing(b) - facing(a)), t = sub(b.hip, act(R, a.hip)); return { R, t: [t[0], 0, t[2]] } }
-const moved = (f: { rot: number[][]; hip: number[]; down: number[] }, { R, t }: { R: number[]; t: number[] }) => ({ rot: f.rot.map(r => mul(R, r)), hip: add(act(R, f.hip), t), down: f.down })
-const back = ({ R, t }: { R: number[]; t: number[] }) => { const Q = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]], v = act(Q, t); return { R: Q, t: [-v[0], 0, -v[2]] } }
+const move = (a: TakeFrame, b: TakeFrame): Step => { const R = aboutY(facing(b) - facing(a)), t = sub(b.hip, act(R, a.hip)); return { R, t: [t[0], 0, t[2]] } }
+const moved = (f: TakeFrame, { R, t }: Step): TakeFrame => ({ rot: f.rot.map(r => mul(R, r)), hip: add(act(R, f.hip), t), down: f.down })
+const back = ({ R, t }: Step): Step => { const Q = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]], v = act(Q, t); return { R: Q, t: [-v[0], 0, -v[2]] } }
 
 /** Fits frames `from` up to `to` so that `to` is `from` again, further along: the last frames ease into the first stride. */
-export function fitLoop(take: { rot: number[][]; hip: number[]; down: number[]; }[], from: number | undefined, to: number | undefined, ease = 10) {
+export function fitLoop(take: TakeFrame[], from: number, to: number, ease = 10) {
   if (from < ease || to >= take.length) throw new Error(`a loop from ${from} to ${to} needs ${ease} frames before it`)
   const D = move(take[from], take[to]), cut = take.slice(from, to), n = cut.length
   for (let i = 1; i <= ease; i++) {
@@ -40,12 +61,12 @@ export function fitLoop(take: { rot: number[][]; hip: number[]; down: number[]; 
 }
 
 /** Every take starts at the origin with heading 0. */
-function home(frames, next: number[] | undefined) {
-  const [x, z, h] = frames[0].root, R = aboutY(-h), to = (r: number[]) => { const p = act(R, [r[0] - x, 0, r[1] - z]); return [p[0], p[2], r[2] - h] }
-  return { frames: frames.map((f: { root: number[] }) => ({ ...f, root: to(f.root) })), next: next && to(next) }
+function home(frames: FittedFrame[], next?: Vec): HomeTake {
+  const [x, z, h] = frames[0].root, R = aboutY(-h), to = (r: Vec) => { const p = act(R, [r[0] - x, 0, r[1] - z]); return [p[0], p[2], r[2] - h] }
+  return { frames: frames.map((f) => ({ ...f, root: to(f.root) })), next: next && to(next) }
 }
 
-export function makeTake(entry, folder: string, flip = false) {
+export function makeTake(entry: SourceTake, folder: string, flip = false) {
   const file = join(folder, entry.raw + '.npz')
   if (!existsSync(file)) throw new Error(`${entry.name}: no raw take at ${file}`)
   const hash = createHash('sha256').update(readFileSync(file)).digest('hex')
@@ -59,7 +80,7 @@ export function makeTake(entry, folder: string, flip = false) {
 
 const swap = (t: string) => t === 'left' ? 'right' : t === 'right' ? 'left' : t
 
-export function encode(takes, joints) {
+export function encode(takes: MadeTake[], joints: readonly string[]) {
   const n = takes.reduce((a, t) => a + t.frames.length, 0), j = joints.length, table = []
   const root = new Float32Array(n * 3), hips = new Float32Array(n * 3), turns = new Uint16Array(n * j * 3), contacts = new Uint8Array(n)
   let at = 0
@@ -68,9 +89,9 @@ export function encode(takes, joints) {
     for (const f of t.frames) {
       // Metres to world cells; steps finer than anybody sees are rounded off so the file packs well.
       root.set([Math.fround(Math.round(f.root[0] * 1e5) / 1e4), Math.round(f.root[1] * 1e5) / 1e4, Math.round(f.root[2] * 1e5) / 1e5], at * 3)
-      hips.set(f.hip.map((v: number) => Math.round(v * 1e5) / 1e4), at * 3)
-      contacts[at] = f.contacts.reduce((a: number, c, i: number) => a | (c ? 1 << i : 0), 0)
-      f.local.forEach((q: number[], k: number) => {
+      hips.set(f.hip.map((v) => Math.round(v * 1e5) / 1e4), at * 3)
+      contacts[at] = f.contacts.reduce((a, c, i) => a | (c ? 1 << i : 0), 0)
+      f.local.forEach((q, k) => {
         let m = 0
         for (let i = 1; i < 4; i++) if (Math.abs(q[i]) > Math.abs(q[m])) m = i
         const s = q[m] < 0 ? -1 : 1, w = [0, 1, 2, 3].filter(i => i !== m).map(i => Math.max(0, Math.min(32767, Math.round((q[i] * s * Math.SQRT2 + 1) * 16383.5))))
@@ -88,7 +109,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const option = (n: string, d: string) => { const i = process.argv.indexOf(n); return i < 0 ? d : process.argv[i + 1] }
   const here = (p: string) => fileURLToPath(new URL(p, import.meta.url))
   const folder = option('--kept', join(homedir(), '.village/engine/motion-2498/kept')), out = option('--out', here('../characters/player.mot'))
-  const sources = JSON.parse(readFileSync(here('sources.json'), 'utf8')), takes = []
+  // Kept by hand beside this file.
+  const sources: { takes: SourceTake[] } = JSON.parse(readFileSync(here('sources.json'), 'utf8')), takes: MadeTake[] = []
   for (const e of sources.takes) {
     takes.push({ name: e.name, tags: e.tags, mirrored: false, ...makeTake(e, folder) })
     if (e.mirror) takes.push({ name: e.mirror, tags: e.tags.map(swap), mirrored: true, ...makeTake(e, folder, true) })
