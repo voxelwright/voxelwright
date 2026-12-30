@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Run the heavy WebGPU checks on a desktop GPU box over SSH (a Tailscale name works): node scripts/check-remote.ts --host=<box>.
 //
 // The world-GPU checks (city, blast, falls) are what time out at 600 s on an integrated GPU. This syncs this worktree,
@@ -11,7 +10,7 @@
 //
 // What it does not do: log in for you (ssh runs with BatchMode, your keys and ~/.ssh/config only, so a host that wants
 // a password fails at once instead of waiting), build SF (use --dist for a build already on the box), or pull files back.
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
@@ -46,11 +45,27 @@ const boxPath = (p: string) => (p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}
 /** A string safe to put inside a POSIX shell script as one word. */
 export const shq = (s: string) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
+/** The command line's options, as `USAGE` tells them. `buildPlan` checks each. */
+export interface RemoteOptions {
+  host?: string
+  only?: string
+  full?: boolean
+  dist?: string | null
+  name?: string
+  keep?: boolean
+  timeout?: string | null
+  ssh?: string
+  /** The worktree that is synced, which names the folder. */
+  cwd?: string
+}
+/** `rsync`, `run` and `cleanup` are argument lists, and `script` is what the box runs from its stdin. */
+export interface RemotePlan { host: string; dir: string; rsync: string[]; run: string[]; script: string; cleanup: string[]; keep: boolean; checks: string }
+
 /**
  * Everything the run would do, as data: the rsync and ssh argument lists and the script the box runs. Throws a message
  * for an input that is unsafe or unusable, so `--dry-run` and a real run reject the same things.
  */
-export function buildPlan({ host, only, full = false, dist = null, name, keep = false, timeout = null, ssh = 'ssh', cwd = process.cwd() }) {
+export function buildPlan({ host, only, full = false, dist = null, name, keep = false, timeout = null, ssh = 'ssh', cwd = process.cwd() }: RemoteOptions): RemotePlan {
   if (!host) throw new Error('--host is required: the ssh name of the GPU box, e.g. --host=4090-desktop')
   if (!HOST.test(host)) throw new Error(`--host "${host}" is not a host name (letters, digits, . _ @ : -; not starting with -)`)
   const checks = only ?? HEAVY_WORLD_GPU.join(',')
@@ -94,14 +109,14 @@ function branchSlug(cwd: string) {
   return b.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'work'
 }
 
-const show = (argv) => argv.map((a: string) => (/^[A-Za-z0-9_./:=@,+-]+$/.test(a) ? a : shq(a))).join(' ')
+const show = (argv: readonly string[]) => argv.map((a) => (/^[A-Za-z0-9_./:=@,+-]+$/.test(a) ? a : shq(a))).join(' ')
 
 /** Runs a command with output passed straight through (so a long run streams); resolves with its exit code. */
-function stream(argv, { stdin = null, onChild = () => {} }: { onChild?: ((c: { kill: (arg0: string) => void; } | null) => void) | (() => void); stdin?: string } = {}) {
+function stream(argv: readonly string[], { stdin = null, onChild = () => {} }: { stdin?: string | null; onChild?: (child: ChildProcess) => void } = {}) {
   return new Promise<number>((resolveCode) => {
     const child = spawn(argv[0], argv.slice(1), { stdio: [stdin === null ? 'ignore' : 'pipe', 'inherit', 'inherit'] })
     onChild(child)
-    if (stdin !== null) { child.stdin.on('error', () => {}); child.stdin.end(stdin) }
+    if (stdin !== null) { child.stdin!.on('error', () => {}); child.stdin!.end(stdin) }
     child.on('error', (e) => { console.error(`check-remote: could not start ${argv[0]}: ${e.message}`); resolveCode(127) })
     child.on('close', (code, signal) => resolveCode(signal ? 128 : code ?? 1))
   })
@@ -123,11 +138,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     },
   })
   if (values.help) { console.log(USAGE); process.exit(0) }
-  let plan
+  let plan: RemotePlan
   try {
     plan = buildPlan({ host: values.host, only: values.only, full: values.full, dist: values.dist ?? null, name: values.name, keep: values.keep, timeout: values.timeout ?? null, ssh: values.ssh ?? 'ssh' })
   } catch (e) {
-    console.error(`check-remote: ${e.message}\n\n${USAGE}`)
+    console.error(`check-remote: ${(e as Error).message}\n\n${USAGE}`)
     process.exit(2)
   }
 
@@ -140,7 +155,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
 
   const t0 = Date.now()
-  let live: { kill: (arg0: string) => void } | null = null
+  let live: ChildProcess | null = null
   let code = 1
   let reached = false
   const stop = (sig: string) => { console.error(`check-remote: got ${sig}, stopping`); live?.kill('SIGTERM') }
@@ -148,15 +163,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     console.error(`check-remote: syncing to ${plan.host}:~/${plan.dir}`)
     // The remote folder's parent must exist before rsync creates the leaf.
-    const made = await stream([...plan.cleanup.slice(0, -1), `mkdir -p -- ${shq(plan.dir)}`], { onChild: (c: { kill: (arg0: string) => void } | null) => { live = c } })
+    const made = await stream([...plan.cleanup.slice(0, -1), `mkdir -p -- ${shq(plan.dir)}`], { onChild: (c) => { live = c } })
     if (made !== 0) { console.error(`check-remote: could not reach ${plan.host} over ssh (exit ${made}); check the name, your keys and that BatchMode ssh works: ssh ${plan.host} true`); code = 3 }
     else {
       reached = true
-      const synced = await stream(plan.rsync, { onChild: (c: { kill: (arg0: string) => void } | null) => { live = c } })
+      const synced = await stream(plan.rsync, { onChild: (c) => { live = c } })
       if (synced !== 0) { console.error(`check-remote: rsync failed (exit ${synced})`); code = 4 }
       else {
         console.error(`check-remote: running ${plan.checks} there (output streams below)`)
-        code = await stream(plan.run, { stdin: plan.script, onChild: (c: { kill: (arg0: string) => void } | null) => { live = c } })
+        code = await stream(plan.run, { stdin: plan.script, onChild: (c) => { live = c } })
       }
     }
   } finally {

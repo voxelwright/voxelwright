@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A change to a component's source reaches main with its documentation reviewed.
 // The stamps catch a change to a bound surface. This catches the rest: when a pull
 // request changes source in a component and touches none of the pages that document
@@ -18,7 +17,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // engine/ holds many parts, each with its own pages: engine/kit, engine/page, engine/core...
-export const component = (path: string) => {
+export const component = (path: string): string | null => {
   const parts = path.split('/')
   if (parts.length < 2) return null
   return (parts[0] === 'engine' || parts[0] === 'kits' || parts[0] === 'games' || parts[0] === 'services') && parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0]
@@ -33,12 +32,16 @@ const quiet = [
   /^(?:guide|\.github|\.agents|\.claude)\//,
 ]
 
-export function uncovered(changed: string[], bindings: { [x: string]: {} }, touched: Set<string>) {
+/** A changed component none of whose pages was touched: its changed files, and the pages that document it. */
+export interface Uncovered { name: string; files: string[]; pages: string[] }
+
+/** `bindings` is guide/bindings.json: for each page, a record keyed by the sources it documents. */
+export function uncovered(changed: readonly string[], bindings: Readonly<Record<string, object>>, touched: ReadonlySet<string>): Uncovered[] {
   const pages = Object.keys(bindings)
-  const docs = (name: string | null) => pages.filter(page => !page.startsWith('.agents/skills/')
+  const docs = (name: string) => pages.filter(page => !page.startsWith('.agents/skills/')
     && (page.startsWith(name + '/')
     || Object.keys(bindings[page]).some(source => component(source) === name)))
-  const byComponent = new Map()
+  const byComponent = new Map<string, string[]>()
   for (const path of changed) {
     const name = component(path)
     if (!name || pages.includes(path) || quiet.some(pattern => pattern.test(path))) continue
@@ -48,7 +51,7 @@ export function uncovered(changed: string[], bindings: { [x: string]: {} }, touc
     .filter(({pages}) => !pages.some(page => touched.has(page)))
 }
 
-export function excuses(text: string) {
+export function excuses(text: string): string[] {
   const found: string[] = []
   for (const match of text.matchAll(/^Docs-unchanged:[ \t]*(\S[^\r\n]*)$/gm)) {
     const reason = match[1].trim()
@@ -60,7 +63,7 @@ export function excuses(text: string) {
 const git = (...args: string[]) => execFileSync('git', args, {encoding: 'utf8', maxBuffer: 32e6, stdio: ['ignore', 'pipe', 'pipe']}).trimEnd()
 const lines = (text: string) => text.split('\n').filter(Boolean)
 
-function hasCommit(ref: string) {
+function hasCommit(ref: string | undefined): ref is string {
   if (!ref) return false
   try {
     git('rev-parse', '--verify', '--quiet', ref + '^{commit}')
@@ -103,13 +106,25 @@ function historyCut(base: string | null) {
   return lines(git('rev-list', `${base}..HEAD`)).some(sha => ends.has(sha))
 }
 
-function readEvent(eventPath: string | undefined) {
+/** What this reads of the event that started the workflow (GITHUB_EVENT_PATH). GitHub writes the file; nothing checks its fields. */
+interface GithubEvent {
+  /** Of a push. */
+  before?: string
+  pull_request?: { number?: number; body?: string | null; base?: { sha?: string } }
+}
+/** What this reads of the pull requests and commits that GitHub's API answers with. */
+interface PullRequest { number: number; body?: string | null; merged_at?: string | null }
+interface PullRequestCommit { commit?: { message?: string } }
+
+type EventRead = { event: GithubEvent; error?: undefined } | { error: `${string}GITHUB_EVENT_PATH${string}`; event?: undefined }
+
+function readEvent(eventPath: string | undefined): EventRead {
   if (!eventPath) return {error: 'GITHUB_EVENT_PATH is not set'}
   if (!existsSync(eventPath)) return {error: `GITHUB_EVENT_PATH does not exist: ${eventPath}`}
   try {
     return {event: JSON.parse(readFileSync(eventPath, 'utf8'))}
   } catch (err) {
-    return {error: `could not parse GITHUB_EVENT_PATH (${eventPath}): ${err.message}`}
+    return {error: `could not parse GITHUB_EVENT_PATH (${eventPath}): ${(err as Error).message}`}
   }
 }
 
@@ -118,12 +133,12 @@ function fail(message: string) {
   process.exitCode = 1
 }
 
-async function githubJson(path: string) {
+async function githubJson(path: string): Promise<unknown> {
   const repo = process.env.GITHUB_REPOSITORY
   if (!repo) return null
   const api = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '')
   const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN
-  const headers = {
+  const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'voxelwright-doc-coverage',
   }
@@ -138,15 +153,15 @@ async function githubJson(path: string) {
 
 const MAX_PUSH_PR_COMMITS = 50
 
-async function resolvePrExcuses(eventName: string, event, base) {
+async function resolvePrExcuses(eventName: string, event: GithubEvent | null, base: string): Promise<string[]> {
   if (eventName === 'pull_request') {
     const number = event?.pull_request?.number
     if (process.env.GITHUB_REPOSITORY && number) {
       try {
-        const pr = await githubJson(`/pulls/${number}`)
+        const pr = await githubJson(`/pulls/${number}`) as PullRequest | null
         return excuses(pr?.body ?? '')
       } catch (err) {
-        console.error(`Note: could not refresh PR #${number} body via GitHub API (${err.message}); falling back to event payload.`)
+        console.error(`Note: could not refresh PR #${number} body via GitHub API (${(err as Error).message}); falling back to event payload.`)
       }
     }
     return excuses(event?.pull_request?.body ?? '')
@@ -157,13 +172,13 @@ async function resolvePrExcuses(eventName: string, event, base) {
       console.error(`Note: push has more than ${MAX_PUSH_PR_COMMITS} commits; checking associated PRs for the newest ${MAX_PUSH_PR_COMMITS} only.`)
       commits.length = MAX_PUSH_PR_COMMITS
     }
-    const seenPrs = new Set()
+    const seenPrs = new Set<number>()
     for (const sha of commits) {
-      let prs
+      let prs: PullRequest[] | null
       try {
-        prs = await githubJson(`/commits/${sha}/pulls`)
+        prs = await githubJson(`/commits/${sha}/pulls`) as PullRequest[] | null
       } catch (err) {
-        console.error(`Note: could not check PRs for commit ${sha.slice(0, 12)} via GitHub API (${err.message}).`)
+        console.error(`Note: could not check PRs for commit ${sha.slice(0, 12)} via GitHub API (${(err as Error).message}).`)
         continue
       }
       if (!Array.isArray(prs)) continue
@@ -176,7 +191,7 @@ async function resolvePrExcuses(eventName: string, event, base) {
         }
         if (!found.length) {
           try {
-            const prCommits = await githubJson(`/pulls/${pr.number}/commits?per_page=100`)
+            const prCommits = await githubJson(`/pulls/${pr.number}/commits?per_page=100`) as PullRequestCommit[] | null
             if (Array.isArray(prCommits)) {
               for (const item of prCommits) {
                 for (const reason of excuses(item?.commit?.message ?? '')) {
@@ -185,7 +200,7 @@ async function resolvePrExcuses(eventName: string, event, base) {
               }
             }
           } catch (err) {
-            console.error(`Note: could not check commits for PR #${pr.number} via GitHub API (${err.message}).`)
+            console.error(`Note: could not check commits for PR #${pr.number} via GitHub API (${(err as Error).message}).`)
           }
         }
       }
@@ -216,7 +231,7 @@ function resolveBaseAndCommits() {
           git(...fetchArgs)
           targetRef = git('rev-parse', 'FETCH_HEAD')
         } catch (err) {
-          return fail(`could not fetch base branch "${baseRef}": ${err.message}`)
+          return fail(`could not fetch base branch "${baseRef}": ${(err as Error).message}`)
         }
       }
     } else if (hasCommit(event.pull_request?.base?.sha)) {
@@ -225,7 +240,7 @@ function resolveBaseAndCommits() {
       return fail('neither GITHUB_BASE_REF nor a local pull_request.base.sha is available')
     }
     const findMergeBase = () => {
-      try { return git('merge-base', targetRef, 'HEAD') } catch { return null }
+      try { return git('merge-base', targetRef!, 'HEAD') } catch { return null }
     }
     let base = findMergeBase()
     if (!base && isShallow()) {
@@ -244,7 +259,7 @@ function resolveBaseAndCommits() {
     }
     if (historyCut(base)) {
       deepenRef(prRef, () => !historyCut(findMergeBase()))
-      base = findMergeBase()
+      base = findMergeBase()! // found above, and a longer history still has it
     }
     return {base, commitMessages: git('log', '--format=%B', `${base}..HEAD`), eventName, event}
   }
@@ -290,10 +305,11 @@ async function main() {
   if (!resolved) return
   const {base, commitMessages, eventName, event} = resolved
   const changed = [...lines(git('diff', '--name-only', base)), ...lines(git('ls-files', '--others', '--exclude-standard'))]
-  const bindings = JSON.parse(readFileSync('guide/bindings.json', 'utf8'))
-  let before = {}
+  const bindings: Record<string, object> = JSON.parse(readFileSync('guide/bindings.json', 'utf8'))
+  // The stamps are compared as text only.
+  let before: Record<string, unknown> = {}
   try { before = JSON.parse(git('show', `${base}:guide/stamps.json`)) } catch {}
-  const now = existsSync('guide/stamps.json') ? JSON.parse(readFileSync('guide/stamps.json', 'utf8')) : {}
+  const now: Record<string, unknown> = existsSync('guide/stamps.json') ? JSON.parse(readFileSync('guide/stamps.json', 'utf8')) : {}
   const touched = new Set([...changed, ...Object.keys(now).filter(page => JSON.stringify(now[page]) !== JSON.stringify(before[page]))])
   const missing = uncovered(changed, bindings, touched)
   if (!missing.length) return console.log(`Docs coverage: every changed component has a reviewed page (${changed.length} files since ${base.slice(0, 12)}).`)

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // One-way 3-layer architectural import linter (#1508, #1509).
 //
 // Enforces the strict monorepo dependency DAG across all JS/TS modules in `engine/`, `kits/`, and `games/`:
@@ -21,10 +20,17 @@ import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
+type Node = import('typescript').Node
+
+/** What a module names in one place: the specifier, its line, and how it is named ('import', 'require', 'new-url'...). */
+export interface Specifier { specifier: string; line: number; kind: string }
+/** An import that crosses a boundary: the rule it breaks, the path it leads to, and what to do. */
+export interface Violation extends Specifier { file: string; rule: string; target: string; help: string }
+
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'])
 const SKIP_DIRS = new Set(['node_modules', 'target', '.git', '.check', 'dist', 'dist-sf'])
 
-function loadTypeScript() {
+function loadTypeScript(): typeof import('typescript') {
   const candidate = join(REPO_ROOT, 'engine', 'package.json')
   if (existsSync(candidate)) {
     try {
@@ -45,7 +51,7 @@ function toPosix(p: string) {
   return p.split(sep).join('/')
 }
 
-function walkSources(rootDir: string, relDir: string, out = []) {
+function walkSources(rootDir: string, relDir: string, out: string[] = []) {
   const absDir = join(rootDir, relDir)
   if (!existsSync(absDir)) return out
   for (const entry of readdirSync(absDir, { withFileTypes: true })) {
@@ -73,23 +79,23 @@ function scriptKindFor(filePath: string) {
  * @param {string} sourceText
  * @returns {Array<{ specifier: string, line: number, kind: string }>}
  */
-export function extractSpecifiers(relPath: string, sourceText: string): Array<{ specifier: string; line: number; kind: string }> {
+export function extractSpecifiers(relPath: string, sourceText: string): Specifier[] {
   const sf = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true, scriptKindFor(relPath))
-  const found = []
+  const found: Specifier[] = []
 
-  const record = (node, specifier, kind: string) => {
+  const record = (node: Node, specifier: string, kind: string) => {
     const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf))
     found.push({ specifier, line: pos.line + 1, kind })
   }
 
-  const isImportMetaProp = (expr, propName: string) =>
+  const isImportMetaProp = (expr: Node, propName: string) =>
     ts.isPropertyAccessExpression(expr) &&
     expr.name.text === propName &&
     ts.isMetaProperty(expr.expression) &&
     expr.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
     expr.expression.name.text === 'meta'
 
-  const visit = (node) => {
+  const visit = (node: Node): void => {
     if (ts.isImportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       record(node.moduleSpecifier, node.moduleSpecifier.text, 'import')
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -212,7 +218,7 @@ const RULES = [
  * @param {string} rootDir
  * @returns {{ scannedFiles: number, violations: Array<{ file: string, line: number, rule: string, kind: string, specifier: string, target: string, help: string }> }}
  */
-export function lintWorkspace(rootDir: string = REPO_ROOT): { scannedFiles: number; violations: Array<{ file: string; line: number; rule: string; kind: string; specifier: string; target: string; help: string }> } {
+export function lintWorkspace(rootDir: string = REPO_ROOT): { scannedFiles: number; violations: Violation[] } {
   const absRoot = resolve(rootDir)
   const files = [
     ...walkSources(absRoot, 'engine'),
@@ -220,7 +226,7 @@ export function lintWorkspace(rootDir: string = REPO_ROOT): { scannedFiles: numb
     ...walkSources(absRoot, 'games'),
   ].sort()
 
-  const violations = []
+  const violations: Violation[] = []
   for (const relFile of files) {
     const activeRules = RULES.filter((r) => r.matchesImporter(relFile))
     if (activeRules.length === 0) continue

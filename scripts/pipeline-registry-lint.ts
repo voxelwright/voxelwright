@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Static WebGPU pipeline registry & deterministic WGSL linter (#1610).
 //
 // Enforces three invariants across all non-test JS/TS modules in `engine/`, `kits/`, and `games/` in < 1 s:
@@ -19,6 +18,17 @@ import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const REGISTRY_REL = 'engine/page/pipeline-registry.ts'
+
+type Node = import('typescript').Node
+type Expression = import('typescript').Expression
+type Parameter = import('typescript').ParameterDeclaration
+/** The initializers of a file's consts, by name. */
+type Initializers = ReadonlyMap<string, Expression>
+/** For each file, the names it exports whose values change from run to run. */
+type NonDetExports = ReadonlyMap<string, ReadonlySet<string>>
+
+/** A place that breaks one of the three rules, what it does, and how to fix it. */
+export interface Violation { file: string; line: number; rule: string; detail: string; help: string }
 
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'])
 const SKIP_DIRS = new Set(['node_modules', 'target', '.git', '.check', 'dist', 'dist-sf'])
@@ -47,7 +57,7 @@ const WGSL_NUM_BEFORE_RE = /(?:(?:<=|>=|<|>|\+|-|\*|\/)\s*|\b(?:smoothstep|clamp
 const WGSL_NUM_AFTER_RE = /^(?:[uif]\b|\s*(?:<=|>=|<|>|\+|-|\*|\/))/
 const STATIC_STRUCT_PROPS = new Set(['length', 'LIT_LETTERS', 'EDITS', 'LEVELS', 'MAX_LIGHTS', 'MAX_LEVELS', 'SHADOW_CASCADES', 'SUN_SIDE', 'PANE_LIGHT', 'stride'])
 
-function loadTypeScript() {
+function loadTypeScript(): typeof import('typescript') {
   const candidate = join(REPO_ROOT, 'engine', 'package.json')
   if (existsSync(candidate)) {
     try {
@@ -76,7 +86,7 @@ function isTestPath(relPath: string) {
   )
 }
 
-function walkSources(rootDir: string, relDir: string, out = []) {
+function walkSources(rootDir: string, relDir: string, out: string[] = []) {
   const absDir = join(rootDir, relDir)
   if (!existsSync(absDir)) return out
   for (const entry of readdirSync(absDir, { withFileTypes: true })) {
@@ -102,7 +112,7 @@ function scriptKindFor(filePath: string) {
   return ts.ScriptKind.JS
 }
 
-function unwrapExpr(expr) {
+function unwrapExpr(expr: Expression): Expression {
   let cur = expr
   while (
     cur &&
@@ -117,7 +127,8 @@ function unwrapExpr(expr) {
   return cur
 }
 
-function resolveWarmPhaseValues(expr, constInits, depth = 0) {
+/** The strings a warmPhase can be, or null where the code does not say. */
+function resolveWarmPhaseValues(expr: Expression | undefined, constInits: Initializers, depth = 0): string[] | null {
   if (!expr || depth > 4) return null
   const node = unwrapExpr(expr)
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
@@ -135,7 +146,7 @@ function resolveWarmPhaseValues(expr, constInits, depth = 0) {
   return null
 }
 
-function extractWarmPhaseFromMetaArg(arg, constInits, depth = 0) {
+function extractWarmPhaseFromMetaArg(arg: Expression | undefined, constInits: Initializers, depth = 0): { found: boolean; values: string[] | null } {
   if (!arg || depth > 4) return { found: false, values: null }
   const node = unwrapExpr(arg)
   if (ts.isIdentifier(node) && constInits.has(node.text)) {
@@ -143,7 +154,7 @@ function extractWarmPhaseFromMetaArg(arg, constInits, depth = 0) {
   }
   if (!ts.isObjectLiteralExpression(node)) return { found: false, values: null }
 
-  let warmValues = null
+  let warmValues: string[] | null = null
   let found = false
   for (const prop of node.properties) {
     if (ts.isPropertyAssignment(prop)) {
@@ -166,12 +177,12 @@ function extractWarmPhaseFromMetaArg(arg, constInits, depth = 0) {
   return { found, values: warmValues }
 }
 
-function hasWgslCommentBefore(sourceText: string, nodeStart: number | undefined) {
+function hasWgslCommentBefore(sourceText: string, nodeStart: number) {
   const before = sourceText.slice(Math.max(0, nodeStart - 32), nodeStart)
   return /\/\*\s*wgsl\s*\*\/\s*$/i.test(before)
 }
 
-function isNumericParam(param) {
+function isNumericParam(param: Parameter): param is Parameter & { name: import('typescript').Identifier } {
   if (!ts.isIdentifier(param.name)) return false
   if (param.type) {
     if (param.type.kind === ts.SyntaxKind.NumberKeyword) return true
@@ -184,7 +195,7 @@ function isNumericParam(param) {
   return false
 }
 
-function isStaticNumericExpr(node, staticNums: Set<unknown>) {
+function isStaticNumericExpr(node: Expression, staticNums: ReadonlySet<string>): boolean {
   const u = unwrapExpr(node)
   if (!u) return false
   if (ts.isNumericLiteral(u)) return true
@@ -199,7 +210,7 @@ function isStaticNumericExpr(node, staticNums: Set<unknown>) {
   return false
 }
 
-function isRuntimeNumericInit(node, runtimeNames: Set<unknown>, staticNums: Set<unknown>) {
+function isRuntimeNumericInit(node: Expression, runtimeNames: ReadonlySet<string>, staticNums: ReadonlySet<string>): boolean {
   const u = unwrapExpr(node)
   if (!u) return false
   if (ts.isBinaryExpression(u)) {
@@ -274,8 +285,8 @@ function resolveImportTarget(fromRelFile: string, specifier: string) {
  * @param {string} sourceText
  * @param {{ externalNonDetExports?: Map<string, Set<string>> }} [opts]
  */
-export function lintSource(relFile: string, sourceText: string, opts: { externalNonDetExports?: Map<string, Set<string>> } = {}) {
-  const violations = []
+export function lintSource(relFile: string, sourceText: string, opts: { externalNonDetExports?: NonDetExports } = {}): Violation[] {
+  const violations: Violation[] = []
   if (!needsAstParse(sourceText)) return violations
 
   const sf = ts.createSourceFile(relFile, sourceText, ts.ScriptTarget.Latest, true, scriptKindFor(relFile))
@@ -283,15 +294,15 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
   const externalNonDetExports = opts.externalNonDetExports ?? null
 
   // Collect imported names from pipeline-registry.ts and const initializers for static analysis.
-  const registryImports = new Set()
-  const constInits = new Map()
-  const nonDetConsts = new Set()
-  const urlBoolConsts = new Set()
-  const staticNumericConsts = new Set()
-  const runtimeNumericConsts = new Set()
-  const allVarDecls = []
+  const registryImports = new Set<string>()
+  const constInits = new Map<string, Expression>()
+  const nonDetConsts = new Set<string>()
+  const urlBoolConsts = new Set<string>()
+  const staticNumericConsts = new Set<string>()
+  const runtimeNumericConsts = new Set<string>()
+  const allVarDecls: import('typescript').VariableDeclaration[] = []
 
-  const collectDecls = (node) => {
+  const collectDecls = (node: Node): void => {
     if (ts.isImportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       const spec = node.moduleSpecifier.text
       const bindings = node.importClause?.namedBindings
@@ -357,7 +368,7 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
     }
   }
 
-  const record = (node, rule: string, detail: string, help: string) => {
+  const record = (node: Node, rule: string, detail: string, help: string) => {
     const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf))
     violations.push({
       file: relFile,
@@ -368,7 +379,7 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
     })
   }
 
-  const visit = (node, numericParams = new Set()) => {
+  const visit = (node: Node, numericParams = new Set<string>()): void => {
     let nextNumericParams = numericParams
     if (ts.isFunctionLike(node)) {
       nextNumericParams = new Set(numericParams)
@@ -427,7 +438,7 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
               `${fnName}(...) metadata argument does not declare warmPhase`,
               `Declare warmPhase: 'boot' | 'first5m' | 'upgrade' | 'idle' | 'lazy' | 'studio' on the 3rd argument.`,
             )
-          } else if (!values || values.length === 0 || values.some((v: string) => !VALID_WARM_PHASES.has(v))) {
+          } else if (!values || values.length === 0 || values.some((v) => !VALID_WARM_PHASES.has(v))) {
             record(
               node.arguments[2],
               'require-warm-phase',
@@ -466,7 +477,7 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
           }
           // Static boolean ternary (`FLAG ? 'a' : 'b'` or `cond && FLAG ? 'a' : 'b'`) has at most 2 finite static strings.
           const unwrappedExpr = unwrapExpr(expr)
-          const isStaticCond = (c) => {
+          const isStaticCond = (c: Expression): boolean => {
             const u = unwrapExpr(c)
             if (ts.isIdentifier(u)) return urlBoolConsts.has(u.text) || !nonDetConsts.has(u.text)
             if (ts.isPrefixUnaryExpression(u)) return isStaticCond(u.operand)
@@ -503,7 +514,7 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
 
           // Check identifiers referencing non-deterministic consts, option-derived runtime numbers, or numeric function parameters.
           let flagged = false
-          const scanExpr = (sub, shadowed = new Set()) => {
+          const scanExpr = (sub: Node, shadowed = new Set<string>()): void => {
             if (flagged) return
             // Nested template expressions are checked with their own slot-attribute context by the outer visitor.
             if (sub !== expr && ts.isTemplateExpression(sub)) return
@@ -573,7 +584,7 @@ export function lintSource(relFile: string, sourceText: string, opts: { external
 /**
  * Lints all non-test JS/TS files under `engine/`, `kits/`, and `games/` inside `rootDir`.
  */
-export function lintWorkspace(rootDir = REPO_ROOT) {
+export function lintWorkspace(rootDir = REPO_ROOT): { scannedFiles: number; parsedFiles: number; violations: Violation[] } {
   const absRoot = resolve(rootDir)
   const files = [
     ...walkSources(absRoot, 'engine'),
@@ -581,8 +592,8 @@ export function lintWorkspace(rootDir = REPO_ROOT) {
     ...walkSources(absRoot, 'games'),
   ].sort()
 
-  const fileTexts = new Map()
-  const externalNonDetExports = new Map()
+  const fileTexts = new Map<string, string>()
+  const externalNonDetExports = new Map<string, Set<string>>()
   for (const relFile of files) {
     const sourceText = readFileSync(join(absRoot, relFile), 'utf8')
     const exported = collectExportedNonDetConsts(sourceText)
@@ -590,7 +601,7 @@ export function lintWorkspace(rootDir = REPO_ROOT) {
     if (needsAstParse(sourceText)) fileTexts.set(relFile, sourceText)
   }
 
-  const violations = []
+  const violations: Violation[] = []
   let parsedFiles = 0
   for (const [relFile, sourceText] of fileTexts) {
     parsedFiles++

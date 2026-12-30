@@ -1,9 +1,9 @@
-// @ts-nocheck
 // Sources and selectors are repository-relative. The gate reads the working tree.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync, type PathOrFileDescriptor } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import type { Passes } from '../engine/page/plugins.ts'
 import { ts, options } from './doc-options.ts'
 import { mentions, REPO } from './doc-mentions.ts'
 import { pageProblems, site } from './doc-site.ts'
@@ -11,19 +11,34 @@ import { format } from './json-merge.mjs'
 import { fileURLToPath } from 'node:url'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
-const ignores = JSON.parse(readFileSync('guide/mention-ignores.json', 'utf8'))
+
+/** What a page is held to in one source: 'file', 'options', 'checks', 'types', 'types:A,B', 'lines:<pattern>', or the paths of some JSON fields. */
+type Selector = string | (string[] & { startsWith?: undefined })
+/** A page's sources, each with its selector. */
+type Binding = Record<string, Selector>
+/** The commit a page was last read against, and a digest of what each selector gave then. `checkPage` refuses a malformed one. */
+interface Stamp { readonly verified?: string; readonly sources?: Record<string, string> }
+/** What `project` reads of scripts/checks.mjs `CHECKS`. */
+interface Check { name: string; skip?: string; local?: string; needsFile?: string }
+/** The objects of a JSON file along the path to a field. */
+interface Fields { [key: string]: Fields | undefined }
+type Node = import('typescript').Node
+type Statement = import('typescript').Statement
+type TypeStatement = import('typescript').InterfaceDeclaration | import('typescript').TypeAliasDeclaration
+
+const ignores: Record<string, Record<string, string>> = JSON.parse(readFileSync('guide/mention-ignores.json', 'utf8'))
 const usage = 'node scripts/docs.ts [mentions | verify PAGE | generate PAGE]'
 const [action, target] = process.argv.slice(2)
-const read = (path: PathOrFileDescriptor) => readFileSync(path, 'utf8')
+const read = (path: string) => readFileSync(path, 'utf8')
 const git = (...args: string[]) => execFileSync('git', args, {encoding: 'utf8'}).trimEnd()
 const bindingSource = read('guide/bindings.json')
-const bindings = JSON.parse(bindingSource)
+const bindings: Record<string, Binding> = JSON.parse(bindingSource)
 // JSON.parse silently discards earlier selectors for a repeated path. Check the original keys too.
 const bindingTree = ts.parseJsonText('guide/bindings.json', bindingSource)
-function checkBindingKeys(node) {
+function checkBindingKeys(node: Node): void {
   if (ts.isObjectLiteralExpression(node)) {
-    const keys = new Set()
-    for (const { name } of node.properties) {
+    const keys = new Set<string>()
+    for (const { name } of node.properties as Iterable<import('typescript').ObjectLiteralElementLike & { name: import('typescript').StringLiteral }>) { // JSON has no other keys
       if (keys.has(name.text)) {
         const line = bindingTree.getLineAndCharacterOfPosition(name.getStart(bindingTree)).line + 1
         throw new Error(`guide/bindings.json:${line} duplicate binding for ${name.text}`)
@@ -36,39 +51,40 @@ function checkBindingKeys(node) {
 checkBindingKeys(bindingTree)
 // One line per page. Git's line merge still conflicts on neighbouring lines, so scripts/json-merge.mjs merges this file key by key.
 const STAMPS = 'guide/stamps.json'
-const stamps = existsSync(STAMPS) ? JSON.parse(read(STAMPS)) : {}
+const stamps: Record<string, Stamp> = existsSync(STAMPS) ? JSON.parse(read(STAMPS)) : {}
 const saveStamps = () => writeFileSync(STAMPS, format(Object.keys(stamps).sort().map(page => [page, stamps[page]])))
 const front = (title: string, description: string) => ['---', `title: ${title}`, `description: ${description}`, '---', '']
 // A literal default prints as code. A computed one is explained in the option's purpose.
 const literal = (value: string) => /^['"]?[\w.-]*['"]?$/.test(value) ? `\`${value}\`` : 'computed'
-function cli(title: string, description: string, command: string, fields: string[], row) {
-  return (rows) => [
+function cli(title: string, description: string, command: string, fields: string[], row: (...values: string[]) => string[]) {
+  return (rows: string[][]) => [
     ...front(title, description), `Run \`${command}\` with the following options.`, '',
     `| Option | ${fields.join(' | ')} |`, `| --- | ${fields.map(() => '---').join(' | ')} |`,
     ...rows.map(([name, ...values]) => `| \`--${name}\` | ${row(...values).join(' | ')} |`),
   ]
 }
-const generators = {
+/** What prints each generated page from what its one source's selector gives. */
+const generators: Record<string, ((value: never) => string[]) | undefined> = {
   'guide/check-cli.md': cli('Check runner', 'Every option of the root check runner, generated from scripts/check.mjs.',
-    'npm run check --', ['Type', 'Default', 'Purpose'], (purpose, type, value: string) => [type, literal(value), purpose]),
-  'guide/checks.md': (rows) => [
+    'npm run check --', ['Type', 'Default', 'Purpose'], (purpose, type, value) => [type, literal(value), purpose]),
+  'guide/checks.md': (rows: string[][]) => [
     ...front('Repository checks', 'Every check the root runner knows, whether CI runs it, and what it needs.'),
     'Use a name with `npm run check -- --only NAME`. The default CI run excludes local and skipped checks. A file prerequisite must exist even for a named run.', '',
     '| Name | Default run | Required file |', '| --- | --- | --- |',
     ...rows.map(([name, mode, file]) => `| \`${name}\` | ${mode} | ${file ? '\`' + file + '\`' : ''} |`),
   ],
-  'guide/plugin-types.md': (declarations) => [
+  'guide/plugin-types.md': (declarations: string[]) => [
     ...front('Page plugin types', 'The TypeScript contract a page plugin implements, printed from engine/page/plugins.ts.'),
     `Local type declarations exported by the [page plugin registry](${REPO}/blob/main/engine/page/plugins.ts). See [Drawing from a page plugin](/render-passes) for a render pass example.`, '',
     '```ts', declarations.join('\n\n'), '```',
   ],
 }
 
-async function project(file: string, selector) {
+async function project(file: string, selector: Selector): Promise<unknown> {
   if (selector === 'file') return readFileSync(file)
   if (selector === 'options') return options(file, read(file))
   if (selector === 'checks') {
-    const { CHECKS } = await import(new URL('../' + file, import.meta.url))
+    const { CHECKS }: { CHECKS: readonly Check[] } = await import(new URL('../' + file, import.meta.url) as unknown as string /* import() makes text of a URL itself */)
     return CHECKS.map((c) => [c.name, c.skip ? 'skip' : c.local ? 'local' : 'ci', c.needsFile ?? ''])
       .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
   }
@@ -77,9 +93,9 @@ async function project(file: string, selector) {
     return declarations(file, source, selector === 'types' ? null : selector.slice(6).split(','))
   }
   if (Array.isArray(selector)) {
-    const json = JSON.parse(source)
+    const json: Fields | undefined = JSON.parse(source)
     return selector.map(path => {
-      const value = path.split('.').reduce((obj, key: string | number) => obj?.[key], json)
+      const value = path.split('.').reduce((obj, key) => obj?.[key], json)
       if (value === undefined) throw Error(`missing JSON field ${path}`)
       return value
     })
@@ -91,12 +107,13 @@ async function project(file: string, selector) {
   return lines
 }
 
-function declarations(file: string, source: string, names) {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+function declarations(file: string, source: string, names: string[] | null) {
+  // The parser keeps what it could not read here, which the public types leave out.
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true) as import('typescript').SourceFile & { parseDiagnostics: readonly unknown[] }
   if (tree.parseDiagnostics.length) throw Error('TypeScript parse failed')
   const printer = ts.createPrinter({removeComments: true})
-  const found = tree.statements.filter((s) => s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
-    && (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)))
+  const found = (tree.statements.filter((s: Statement & Pick<TypeStatement, 'modifiers'>) => s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+    && (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s))) as TypeStatement[])
     .filter((s) => !names || names.includes(s.name.text))
   if (names && found.length !== names.length) throw Error(`missing named type in ${file}: ${names.join(',')}`)
   return found.map((s) => printer.printNode(ts.EmitHint.Unspecified, s, tree))
@@ -124,7 +141,7 @@ function inventory() {
 
 // Keep the runnable specimen in reviewed code. Compare its body with the visible
 // fence before running it so a Markdown edit cannot introduce a CI command.
-function renderPassExample(passes: () => import('../engine/page/plugins.ts').Passes) {
+function renderPassExample(passes: () => Pick<Passes, 'add' | 'remove'> & { draw(): void }) {
   const draws = passes()
   const calls: string[] = []
   draws.add('trail', () => calls.push('old'))
@@ -142,10 +159,10 @@ async function example(page: string, content: string) {
   const specimen = renderPassExample.toString().split('\n').slice(1, -1).map(line => line.slice(2)).join('\n')
   assert.ok(code === specimen, 'copy the runnable example from renderPassExample in scripts/docs.ts')
   const { passes } = await import('../engine/page/plugins.ts')
-  renderPassExample(passes)
+  renderPassExample(passes as unknown as Parameters<typeof renderPassExample>[0] /* the example's passes read no encoder, so it hands `draw` none */)
 }
 
-function report(page: string, changed: string[], reasons: string[], sources: string[], base) {
+function report(page: string, changed: string[], reasons: string[], sources: string[], base: string | undefined) {
   // A stamp travels with its page's line in guide/stamps.json through merges and
   // squash merges. Look up the commit that last wrote that line only on failure.
   const shallow = git('rev-parse', '--is-shallow-repository') === 'true'
@@ -172,7 +189,7 @@ async function checkPage(page: string) {
   const sources = bindings[page]
   const content = existsSync(page) ? read(page) : ''
   const stamp = stamps[page]
-  let previous = {}
+  let previous: Record<string, string> = {}
   const reasons: string[] = []
   if (stamp) {
     const valid = stamp.sources && typeof stamp.sources === 'object' && !Array.isArray(stamp.sources)
@@ -180,14 +197,14 @@ async function checkPage(page: string) {
     if (valid) previous = stamp.sources
     else reasons.push('invalid verification stamp')
   }
-  const hashes: Record<string, string> = {}, values = [], invalid: string[] = []
+  const hashes: Record<string, string> = {}, values: unknown[] = [], invalid: string[] = []
   for (const [file, selector] of Object.entries(sources)) {
     try {
       const value = await project(file, selector)
       hashes[file] = createHash('sha256').update(JSON.stringify(selector)).update('\0')
         .update(Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex').slice(0, 32)
       values.push(value)
-    } catch (e) { invalid.push(file); reasons.push(`${file}: ${e.message}`) }
+    } catch (e) { invalid.push(file); reasons.push(`${file}: ${(e as Error).message}`) }
   }
   if (!Object.keys(sources).length) reasons.push('empty binding')
   const changed = [...new Set([...Object.keys(previous), ...Object.keys(sources)])]
@@ -196,16 +213,16 @@ async function checkPage(page: string) {
   let body = content
   if (generate && !reasons.length) {
     assert.equal(values.length, 1, 'a reference page has one source')
-    body = generate(values[0]).join('\n') + '\n'
+    body = generate(values[0] as never /* what the page's own selector gave */).join('\n') + '\n'
   } else if (!body.trim()) reasons.push('page missing or empty')
   else try {
     const printed = schemas(body)
     if (printed !== body && !action) reasons.push('a schema differs from its source declaration')
     body = printed
-  } catch (e) { reasons.push(`schema: ${e.message}`) }
+  } catch (e) { reasons.push(`schema: ${(e as Error).message}`) }
   if (/^guide\/[^/]+\.mdx?$/.test(page)) reasons.push(...pageProblems(page, body))
   reasons.push(...mentions(page, body, undefined, ignores[page]))
-  try { await example(page, body) } catch (e) { reasons.push(`example failed: ${e.message}`) }
+  try { await example(page, body) } catch (e) { reasons.push(`example failed: ${(e as Error).message}`) }
   const base = action && (!stamp?.verified || changed.length) ? git('rev-parse', 'HEAD') : stamp?.verified
   if (action && !reasons.length) {
     if (body !== content) writeFileSync(page, body)

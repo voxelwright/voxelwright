@@ -1,15 +1,22 @@
-// @ts-nocheck
 import { dirname, isAbsolute, join, normalize } from 'node:path'
-import { existsSync, readFileSync, statSync, type PathLike, type PathOrFileDescriptor } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { options } from './doc-options.ts'
+import { options, type SourceReader } from './doc-options.ts'
 
 export const REPO = 'https://github.com/voxelwright/voxelwright'
 const repoLink = new RegExp(`^${REPO.replaceAll('.', '\\.')}/(?:blob|tree)/main/?(.*)$`)
 
 // A relative module name in prose can be abbreviated to its last few components.
-let suffixes: Set<unknown>
-export const workingTree = {
+let suffixes: Set<string> | undefined
+
+/** The files that a page's mentions are looked up in. Paths are repository-relative. */
+export interface MentionedFiles extends SourceReader {
+  /** Whether some file's path ends in this name. */
+  named(name: string): boolean
+  exists(path: string): boolean
+}
+
+export const workingTree: MentionedFiles = {
   named(name: string) {
     if (!suffixes) {
       suffixes = new Set()
@@ -26,8 +33,8 @@ export const workingTree = {
     return suffixes.has(name)
   },
   exists: existsSync,
-  file: (path: PathLike) => statSync(path, {throwIfNoEntry: false})?.isFile(),
-  read: (path: PathOrFileDescriptor) => readFileSync(path, 'utf8'),
+  file: (path) => statSync(path, {throwIfNoEntry: false})?.isFile(),
+  read: (path) => readFileSync(path, 'utf8'),
 }
 
 const sourceFile = /\.(?:[cm]?js|jsx|tsx?|py|rs|sh|mdx?|toml|html|ya?ml|css|json|txt|lock|csv|svg|wasm)$/i
@@ -52,7 +59,8 @@ function ancestors(dir: string) {
   return dirs
 }
 
-export function mentions(page: string, content: string, fs = workingTree, ignores = {}) {
+/** What a page names that is not there, a line for each. `ignores` has the names to let through, each with its reason. */
+export function mentions(page: string, content: string, fs = workingTree, ignores: Readonly<Record<string, string>> = {}): string[] {
   const errors: string[] = []
   const site = /^guide\/[^/]+\.mdx?$/.test(page)
   const dirs = ancestors(dirname(page))
@@ -67,8 +75,8 @@ export function mentions(page: string, content: string, fs = workingTree, ignore
     if (packages.size === 1) dirs.unshift(...packages)
   }
   const inside = (path: string) => !isAbsolute(path) && normalize(path).replace(/\/$/, '') !== '..' && !normalize(path).startsWith('../')
-  const find = (name: string, bases, test = fs.exists) => bases.map((dir: string) => join(dir, name)).find((path: PathLike) => inside(path) && test(path))
-  let cwd, fence: string | null
+  const find = (name: string, bases: readonly string[], test: SourceReader['file'] = fs.exists) => bases.map((dir) => join(dir, name)).find((path) => inside(path) && test(path))
+  let cwd: string | null | undefined, fence: string | null | undefined
   const lines = content.split('\n')
   for (let index = 0; index < lines.length; index++) {
     const i = index
@@ -107,7 +115,7 @@ export function mentions(page: string, content: string, fs = workingTree, ignore
         const hint = after.match(/^\s*\(?in `([\w./-]+)\/?`/)?.[1] ?? before.match(/\b([\w-]+) $/)?.[1]
         if (hint && fs.file(join(hint, 'package.json'))) cwd = hint
       }
-      const prior = cwd
+      const prior: string | null | undefined = cwd
       if (sourceFile.test(span) && /^[\w-][\w.-]*$/.test(span) && !find(span, dirs) && !fs.named(span)) {
         fail(span, 'missing file ' + span)
       }
@@ -127,16 +135,16 @@ export function mentions(page: string, content: string, fs = workingTree, ignore
         }
         // npm accepts --prefix on either side of the run subcommand.
         const npm = part.match(/\bnpm\s+(?:--prefix\s+([.\w/-]+)\s+)?run\s+(?:--prefix\s+[.\w/-]+\s+)?(?:(?:-s|--silent)\s+)?([\w:-]+)/)
-        let script
+        let script: string | undefined
         if (npm) {
           const prefix = npm[1] ?? part.match(/--prefix\s+([.\w/-]+)/)?.[1]
           const pkg = find(join(prefix || '', 'package.json'), bases, fs.file)
-          const scripts = pkg && JSON.parse(fs.read(pkg)).scripts
+          const scripts: Record<string, unknown> | undefined = pkg && JSON.parse(fs.read(pkg)).scripts
           const value = scripts && Object.hasOwn(scripts, npm[2]) ? scripts[npm[2]] : null
           if (typeof value !== 'string') fail(npm[2], `missing npm script ${npm[2]} in ${pkg || prefix || bases[0]}`)
           const entry = typeof value === 'string' && value.match(interpreter)
           if (entry) {
-            script = join(dirname(pkg), entry[1])
+            script = join(dirname(pkg!), entry[1])
             if (!inside(script) || !fs.file(script)) fail(npm[2], 'missing npm command file ' + script)
           }
         }

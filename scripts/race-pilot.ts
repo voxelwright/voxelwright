@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The race pilot (#704): drives the player's car through a race with no human, for scripts/frame-pace.ts --race.
 //
 // The line is the racer's route through every gate (features/racing.ts `racingLine`: `gateNodes` and the router's
@@ -24,16 +23,78 @@
 //
 // `installRacePilot` is evaluated in the page (no imports, nothing of Node); `courseDistanceM` runs in Node on a report.
 
+import type { RacingFeature } from '../engine/page/features/racing.ts'
+import type { Gate } from '../engine/page/racing/courses.ts'
+import type { Street } from '../engine/page/street-api.ts'
+import type { ToolsSurface } from '../games/voxels-world/places/sf/main/tools-surface.ts'
+
+/** What the pilot uses of the page's `engine` (scripts/typescript/page-globals.ts `PageEngine`), in a race: the street and racing are up. */
+interface RaceEngine extends Pick<ToolsSurface, 'alive' | 'input' | 'kind' | 'top'> {
+  readonly street: Street
+  readonly features: { get(id: 'racing'): RacingFeature }
+}
+/** Something that happened to the car: where (metres), how far along the line, and how fast it went. */
+export interface PilotEvent {
+  kind: string
+  x: number
+  z: number
+  alongM: number
+  kmh: number
+  /** Of a strike: the speed it closed at, and the id of the thing it met (0 is the world). */
+  hitKmh?: number
+  with?: number
+}
+/** How the drive goes. Distances are metres, times seconds. */
+export interface PilotStatus {
+  error: string | null
+  /** Gates taken, of how many. */
+  taken: number
+  total: number
+  lineM: number
+  alongM: number
+  distM: number
+  maxKmh: number
+  avgKmh: number
+  recoveries: number
+  under1MpsS: number
+  offLineMaxM: number
+  /** When each gate was taken. */
+  gateAtS: number[]
+  brakingPct: number
+  boostingPct: number
+  shiftedPct: number
+  maxShiftM: number
+  events: PilotEvent[]
+}
+export interface RacePilot {
+  /** x, z cells, as `racingLine`. */
+  line: number[]
+  status(): PilotStatus
+  stop(): PilotStatus
+}
+declare global {
+  /** The running pilot, once `installRacePilot` has started one. */
+  var __racePilot: RacePilot | undefined
+}
+
+/** The side of the line to pass on, cells off it. */
+type PassSide = 30 | -30
+/** What the cars ahead ask for: to pass (as far as `end`, cells on), or to keep the line, and there perhaps to brake, follow or wait. */
+type Traffic =
+  | { side: PassSide; end: number; brake?: undefined; follow?: undefined; waiting?: undefined }
+  | { side: 0; end?: undefined; brake?: boolean; follow?: true; waiting?: boolean | null }
+
 /** Page side: starts the pilot on `engine.features.get('racing')`'s race. Returns an error string or null. */
-export function installRacePilot() {
-  const e = globalThis.engine, f = e.features.get('racing')
+export function installRacePilot(): string | null {
+  // It runs in a page that has a race. This file is checked with Node's globals, which have no `engine`.
+  const e = (globalThis as unknown as { engine: RaceEngine }).engine, f = e.features.get('racing')
   if (globalThis.__racePilot) globalThis.__racePilot.stop()
   const line = f.racingLine()
   if (!line || !f.race) return f.race ? 'no racing line: the junction graph is not loaded or a gate is off it' : 'no race'
   const n = line.length / 2
   const cum = new Float64Array(n)
   for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(line[2 * i] - line[2 * i - 2], line[2 * i + 1] - line[2 * i - 1])
-  const course = f.race.course, gates = []
+  const course = f.race.course, gates: Gate[] = []
   for (let lap = 0; lap < course.laps; lap++) gates.push(...course.checkpoints, course.finish)
   const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
   /** The point `s` cells along the line, and the line's heading there. */
@@ -126,12 +187,12 @@ export function installRacePilot() {
   const st = {
     running: true, error: null as string | null, idx: 0, s: 0, taken: 0, total: gates.length, standingsAt: 0,
     steerAccum: 0, steering: 0, gas: false, brake: false, boost: false,
-    under1MpsS: 0, waitS: 0, passSide: 0, straightBack: null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
-    lastTick: performance.now(), distM: 0, lastPos: null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [] as number[],
-    shiftedS: 0, maxShiftM: 0, events: [], wasWrecked: false, seenStruck: new WeakSet(),
+    under1MpsS: 0, waitS: 0, passSide: 0 as PassSide | 0, straightBack: null as { x: number; z: number; heading: number; deadline: number; swingMs: number } | null, stuckS: 0, backUntil: 0, backDir: 1, recoveries: 0, lastBackS: -1e9, groundKmh: 30, offLineMaxM: 0, brakingS: 0, boostingS: 0, drivenS: 0, lastErr: 0,
+    lastTick: performance.now(), distM: 0, lastPos: null as [x: number, z: number] | null, maxKmh: 0, kmhSum: 0, kmhN: 0, gateAtS: [] as number[],
+    shiftedS: 0, maxShiftM: 0, events: [] as PilotEvent[], wasWrecked: false, seenStruck: new WeakSet<object>(),
   }
   /** Notes what happened to the car where (`status().events`), the first 400. */
-  const note = (kind: string, cx: number, cz: number, kmh: number, more) => {
+  const note = (kind: string, cx: number, cz: number, kmh: number, more?: Pick<PilotEvent, 'hitKmh' | 'with'>) => {
     if (st.events.length < 400) st.events.push({ kind, x: Math.round(cx) / 10, z: Math.round(cz) / 10, alongM: Math.round(st.s / 10), kmh: Math.round(kmh), ...more })
   }
   const hold = (code: string, on: boolean) => e.input.hold(code, on)
@@ -143,13 +204,13 @@ export function installRacePilot() {
   const raceStart = performance.now()
 
   // Project nearby vehicle centres onto the local racing line, including bends. All distances here are cells.
-  const trafficAhead = (cx, cz, speed: number) => {
+  const trafficAhead = (cx: number, cz: number, speed: number): Traffic => {
     const reach = Math.max(150, 1.5 * speed)
     let left = true, right = true, lead: { ahead: number; clearance: number; speed: number } | null = null, alongside = false
     let first = st.idx
     while (first > 0 && cum[first] > st.s - 120) first--
     for (const other of e.street.snapshot(cx, cz, reach + 100)) {
-      let best = Infinity, ahead: number, side: number, angle: number
+      let best = Infinity, ahead: number | undefined, side!: number, angle!: number // the three are set together
       for (let i = first; i + 1 < n && cum[i] <= st.s + reach; i++) {
         const len = cum[i + 1] - cum[i]
         if (!len) continue
@@ -185,7 +246,7 @@ export function installRacePilot() {
     const waiting = lead && lead.speed < 5 && gap >= 0 && gap <= 20 && speed < 8
     if ((lead && (lead.speed < speed || waiting)) || (alongside && st.passSide)) {
       const end = lead ? lead.ahead + lead.clearance : 50
-      const sides = alongside && st.passSide ? [st.passSide] : st.passSide === 30 ? [30, -30] : [-30, 30]
+      const sides: readonly PassSide[] = alongside && st.passSide ? [st.passSide] : st.passSide === 30 ? [30, -30] : [-30, 30]
       for (const side of sides) {
         if ((side < 0 ? left : right) && paved(side, end)) return { side, end }
       }
@@ -229,7 +290,7 @@ export function installRacePilot() {
     // Gates taken, from the race's standings (a new list each time, so four times a second).
     if (now - st.standingsAt > 250) {
       st.standingsAt = now
-      const me = race.standings().find((r: { racerId: string }) => r.racerId === 'player')
+      const me = race.standings().find((r) => r.racerId === 'player')
       if (me && me.taken > st.taken) { for (let k = st.taken; k < me.taken; k++) st.gateAtS.push(Math.round((now - raceStart) / 100) / 10); st.taken = me.taken }
     }
     // Where on the line: the nearest segment a little behind to well ahead of the last (the line may pass near itself).
@@ -309,7 +370,7 @@ export function installRacePilot() {
     else if (st.steerAccum < -0.42) { st.steerAccum += 1; setSteer(-1) }
     else setSteer(0)
   }
-  const timer = setInterval(() => { try { tick() } catch (err) { st.error = String(err?.stack ?? err); st.running = false; clearInterval(timer); release() } }, 50)
+  const timer = setInterval(() => { try { tick() } catch (err) { st.error = String((err as Error | undefined)?.stack ?? err); st.running = false; clearInterval(timer); release() } }, 50)
   const status = () => ({
     error: st.error, taken: st.taken, total: st.total, lineM: Math.round(cum[n - 1] / 10), alongM: Math.round(st.s / 10),
     distM: Math.round(st.distM), maxKmh: Math.round(st.maxKmh), avgKmh: st.kmhN ? Math.round(st.kmhSum / st.kmhN) : 0,
@@ -329,7 +390,7 @@ export function installRacePilot() {
  * Metres along `line` (x, z cells, as `racingLine`) of the point on it nearest [x, z] metres, and how far off it that
  * point is. The course distance a hitch is placed at.
  */
-export function courseDistanceM(line, xM: number, zM: number) {
+export function courseDistanceM(line: ArrayLike<number>, xM: number, zM: number): { alongM: number; offM: number } {
   const x = xM * 10, z = zM * 10
   let best = Infinity, along = 0, acc = 0
   for (let i = 0; i + 3 < line.length; i += 2) {

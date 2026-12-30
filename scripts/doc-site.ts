@@ -1,4 +1,3 @@
-// @ts-nocheck
 // What Mintlify needs from guide/: every page parses as MDX, has a title and a
 // description, and appears exactly once in the navigation of guide/docs.json.
 // `mint validate` and `mint broken-links` (the docs-site check) confirm the build.
@@ -29,9 +28,9 @@ export function pageProblems(page: string, content: string) {
 }
 
 // Page paths in guide/docs.json, wherever the navigation nests them.
-export function navigation(config) {
+export function navigation(config: { navigation?: unknown }): string[] {
   const pages: string[] = []
-  const walk = (node) => {
+  const walk = (node: unknown): void => {
     if (Array.isArray(node)) node.forEach(walk)
     else if (node && typeof node === 'object') {
       for (const [key, value] of Object.entries(node)) {
