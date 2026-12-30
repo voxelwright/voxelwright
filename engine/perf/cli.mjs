@@ -6,6 +6,7 @@
 //   node engine/perf/cli.mjs <subcommand> [args...]
 
 import { spawn as nodeSpawn } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -107,13 +108,28 @@ export function formatHelp() {
   return lines.join('\n')
 }
 
+function isExistingDirectory(dir) {
+  if (typeof dir !== 'string' || !dir.trim()) return false
+  try {
+    return existsSync(dir) && statSync(dir).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /**
  * Resolves the child working directory so `npm --prefix engine run perf -- ...` preserves
  * the caller's original CWD (`INIT_CWD`) when resolving relative file arguments.
+ * Uses `env.INIT_CWD` whenever it is a non-empty existing directory (unless invoked from
+ * an unrelated npm lifecycle script such as `npm run check` that sets a different cwd).
  */
 export function resolveChildCwd(env = process.env, fallbackCwd = process.cwd()) {
-  if (env?.npm_lifecycle_event === 'perf' && env?.INIT_CWD) {
-    return env.INIT_CWD
+  if (env?.npm_lifecycle_event && env.npm_lifecycle_event !== 'perf') {
+    return fallbackCwd
+  }
+  const initCwd = typeof env?.INIT_CWD === 'string' ? env.INIT_CWD : ''
+  if (isExistingDirectory(initCwd)) {
+    return initCwd
   }
   return fallbackCwd
 }

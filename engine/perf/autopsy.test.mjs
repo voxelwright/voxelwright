@@ -594,8 +594,47 @@ test('--inclusive and --drill add to the report and change nothing else in it', 
   assert.match(none.warnings.join(), /--drill nosuch matches no function that ran.*pass --dist/); assert.match(sayAutopsy(none), /drill nosuch: no function matches/)
   assert.throws(() => autopsy({ ...made, options: { drill: '(' } }), /--drill \( is not a regular expression/)
   assert.deepEqual(parseArgs(['x', '--inclusive', '--drill=a=b']), { json: false, inclusive: true, drill: 'a=b', input: 'x' })
-  assert.throws(() => parseArgs(['x', '--drill', 'a', '--drill=b']), /--drill is given once.*\|/)
+  assert.deepEqual(parseArgs(['x', '--drill', 'a', '--drill=b']), { json: false, drill: '(?:a)|(?:b)', input: 'x' })
   assert.throws(() => parseArgs(['x', '--drill']), /--drill needs a value/)
+})
+
+test('repeatable --drill combines patterns safely, preserves precedence, and rejects invalid second regex (#2883)', () => {
+  // Single --drill passes pattern as-is; multiple --drill wrap each in (?:...) joined by |.
+  assert.equal(parseArgs(['x', '--drill', 'folk']).drill, 'folk')
+  assert.equal(parseArgs(['x', '--drill', 'a|b', '--drill', '^c']).drill, '(?:a|b)|(?:^c)')
+  assert.equal(parseArgs(['x', '--drill=folk', '--drill', 'prepare', '--drill=drive']).drill, '(?:folk)|(?:prepare)|(?:drive)')
+
+  // Precedence check: `--drill "a|b" --drill "^c"` matches a, b, and ^c, but NOT xc.
+  const p = stackProfile([[['top', 'a'], 5], [['top', 'b'], 4], [['top', 'c'], 3], [['top', 'xc'], 6]])
+  const combined = parseArgs(['x', '--drill', 'a|b', '--drill', '^c']).drill
+  const names = drilled(p, combined).map((t) => t.name)
+  assert.deepEqual(names, ['a', 'b', 'c'])
+  assert.equal(names.includes('xc'), false)
+
+  // Invalid regex in the second --drill is rejected naming the exact invalid pattern.
+  assert.throws(() => parseArgs(['x', '--drill', 'valid', '--drill', '(']), /--drill \( is not a regular expression/)
+  assert.throws(() => parseArgs(['x', '--drill', 'valid', '--drill=[unclosed']), /--drill \[unclosed is not a regular expression/)
+  assert.throws(() => parseArgs(['x', '--drill', 'valid', '--drill']), /--drill needs a value/)
+  assert.throws(() => parseArgs(['x', '--drill', 'valid', '--drill', '--json']), /--drill needs a value/)
+  assert.throws(() => parseArgs(['x', '--drill', 'valid', '--drill=']), /--drill needs a value/)
+
+  // End-to-end CLI check: multiple --drill flags match all patterns and bad second regex exits 1.
+  const trace = join(dir, 'repeat-drill.trace')
+  mkdirSync(trace)
+  const made = makeRun({ extra: (n) => (SPIKES.has(n) ? { on: [[['frame', 'compile'], 20]] } : {}) })
+  writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(made.profile))
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks: made.ticks, marks: made.marks }))
+
+  const ok = run('autopsy.mjs', trace, '--drill', 'march', '--drill', 'walkers', '--json')
+  assert.equal(ok.status, 0, ok.stderr)
+  const rep = assertReport(JSON.parse(ok.stdout))
+  assert.equal(rep.drill.pattern, '(?:march)|(?:walkers)')
+  assert.deepEqual(rep.drill.targets.map((t) => t.name).sort(), ['march', 'walkers'])
+
+  const badSecond = run('autopsy.mjs', trace, '--drill', 'march', '--drill', '[')
+  assert.equal(badSecond.status, 1)
+  assert.equal(badSecond.stdout, '')
+  assert.match(badSecond.stderr, /^autopsy: --drill \[ is not a regular expression/)
 })
 
 test('--dist gives snippets to the whole-run tables, finds functions by them, and warns only when none resolved', () => {

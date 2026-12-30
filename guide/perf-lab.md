@@ -20,7 +20,7 @@ npm --prefix engine run -s perf -- <subcommand> [args...]   # -s keeps --json ou
 node engine/perf/cli.mjs <subcommand> --help
 ```
 
-Relative paths are read from the folder you ran the command in. Each subcommand runs one script in `engine/perf/`, with the same flags, and `--help` prints them. The examples below call that script directly.
+Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or `--out`) are read from the folder you ran the command in (`INIT_CWD` is preserved under `npm --prefix engine run -s perf --`). Each subcommand runs one script in `engine/perf/`, with the same flags, and `--help` prints them. The examples below call that script directly.
 
 | Subcommand | Script | Answers | Needs |
 | --- | --- | --- | --- |
@@ -118,7 +118,7 @@ node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dis
 ```
 
 - `--inclusive` adds the `Top Inclusive` and `Top Self` tables (`profileSummary` in the JSON). Inclusive time is all the time a function was on the stack, counted once even when it calls itself; self time is when it was the innermost. Idle time is reported apart, and percentages are of active time.
-- `--drill <pattern>` adds the callers and direct children of each function it finds (`drill` in the JSON). The pattern is a regular expression, in any case, tried on the name, the file and line, and the `--dist` snippet. It shows the 5 largest matches, or as many as `--top` says. Join several patterns with `|`, and name one minified function in one file as `"^m .*c-recorder"`.
+- `--drill <pattern>` adds the callers and direct children of each function it finds (`drill` in the JSON). The pattern is a regular expression, in any case, tried on the name, the file and line, and the `--dist` snippet. It shows the 5 largest matches, or as many as `--top` says. Repeatable: multiple `--drill` flags combine with `|` (or join patterns in one flag with `|`), and name one minified function in one file as `"^m .*c-recorder"`.
 
 Both count the whole profile, less the recorder's clock marks. A sample lasts until the next one, so a stretch where the profiler was held goes to the function sampled before it.
 
@@ -147,11 +147,12 @@ A tape is the mover's calls into the core, recorded in the city and replayed in 
 
 ```sh
 node engine/perf/ab.mjs presets
+node engine/perf/ab.mjs presets --verbose clay-fire
 node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset clay-calm --out <dir>
 node engine/perf/ab.mjs judge <dir>/matched.json
 ```
 
-A preset fixes the drive or scene, the metric and what makes a run count. There are ten: eight frame-time runs of `play-gate.mjs`, and `phone-tower` and `phone-shops`, which judge peak memory with `demolition-memory.mjs` from built folders. Each capture is its own exclusive job in the GPU queue, so do not wrap `ab` in `engine/heavy.mjs`: the captures would wait for the job that waits for them. `--dry-run` prints the jobs without starting them.
+A preset fixes the drive or scene, the metric and what makes a run count. There are ten: eight frame-time runs of `play-gate.mjs`, and `phone-tower` and `phone-shops`, which judge peak memory with `demolition-memory.mjs` from built folders. `presets --verbose` (`-v`), optionally followed by one or more preset names, prints each preset's exact single-capture runner command (`engine/test/play-gate.mjs` or `engine/test/demolition-memory.mjs` with its flags) and validity rules. Each capture is its own exclusive job in the GPU queue, so do not wrap `ab` in `engine/heavy.mjs`: the captures would wait for the job that waits for them. `--dry-run` prints the jobs without starting them.
 
 Build the core with `node engine/core/build.mjs --release` before each folder. `run` exits 64 when a folder's core is not a release build. `--allow-dev-wasm` measures it anyway. A capture that `play-gate.mjs` voids is excluded with its reason.
 

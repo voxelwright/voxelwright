@@ -7,7 +7,7 @@
 //                               [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm] [--json]
 //   node engine/perf/ab.mjs judge <matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>]
 //                               [--out <dir>] [--json]
-//   node engine/perf/ab.mjs presets [--json]
+//   node engine/perf/ab.mjs presets [name...] [--verbose|-v] [--json]
 //
 // A dist is a built SF folder (node engine/sf/build.mjs --fast --out <dir>), judged as it was built. Its core must be a
 // release build (dist-guard.mjs): `run` refuses any other unless `--allow-dev-wasm` is given. Exit of run and judge:
@@ -23,12 +23,12 @@ import { METRICS, PRESETS, buildPairs, buildScoreboard, captureArgs, getMetric, 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const EXIT = { SHIP: 0, REJECT: 1, INCONCLUSIVE: 2 }
 const USAGE_EXIT = 64
-const FLAGS = { run: ['base', 'cand', 'preset', 'pairs', 'max-attempts', 'metric', 'original', 'out', 'dry-run', 'allow-dev-wasm', 'json'], judge: ['preset', 'metric', 'original', 'out', 'json'], presets: ['json'] }
-const SWITCHES = ['dry-run', 'allow-dev-wasm', 'json']
+const FLAGS = { run: ['base', 'cand', 'preset', 'pairs', 'max-attempts', 'metric', 'original', 'out', 'dry-run', 'allow-dev-wasm', 'json'], judge: ['preset', 'metric', 'original', 'out', 'json'], presets: ['json', 'verbose'] }
+const SWITCHES = ['dry-run', 'allow-dev-wasm', 'json', 'verbose']
 const USAGE = `usage:
   node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm] [--json]
   node engine/perf/ab.mjs judge <matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--json]
-  node engine/perf/ab.mjs presets [--json]
+  node engine/perf/ab.mjs presets [name...] [--verbose|-v] [--json]
 presets: ${Object.keys(PRESETS).join(', ')}
 metrics: ${Object.keys(METRICS).join(', ')}
 A --base or --cand is an http(s) URL or a built SF folder: node engine/sf/build.mjs --fast --out <dir>
@@ -44,6 +44,11 @@ export function parseArgs(argv) {
   const opts = {}, args = []
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '-h') { opts.help = true; continue }
+    if (rest[i] === '-v') {
+      if (!FLAGS[command].includes('verbose')) throw new UsageError(`${command} has no flag -v`)
+      opts.verbose = true
+      continue
+    }
     if (!rest[i].startsWith('--')) { args.push(rest[i]); continue }
     const [, name, given] = /^--([^=]*)(?:=([\s\S]*))?$/.exec(rest[i])
     if (name === 'help') { opts.help = true; continue }
@@ -183,13 +188,45 @@ function printResult(result, json) {
 
 const summaryOf = ({ judgement, board }, out) => ({ preset: board.json.preset, verdict: judgement.verdict, metric: judgement.metric, reasons: judgement.reasons, recommendedNextAction: judgement.recommendedNextAction, validPairs: judgement.validPairs, excludedPairs: board.json.excludedPairs, rows: board.json.rows, out: out ?? null })
 
+function formatPresetValidity(p) {
+  const v = p.validity, parts = [`minPairs ${p.minPairs}`]
+  if (v.profile) parts.push(`profile ${v.profile}`)
+  if (v.route) {
+    const bounds = []
+    if (v.minDistanceM !== null) bounds.push(`min ${v.minDistanceM} m`)
+    if (v.maxDistanceDriftM !== null) bounds.push(`drift <=${v.maxDistanceDriftM} m`)
+    if (v.maxBlockedS !== null) bounds.push(`blocked <=${v.maxBlockedS} s`)
+    parts.push(`route ${v.route}${bounds.length ? ` (${bounds.join(', ')})` : ''}`)
+  }
+  if (v.scene) parts.push(`scene ${v.scene}`)
+  if (v.rockets) parts.push(`${v.rockets} rockets`)
+  if (v.fixedScale) parts.push('fixed scale 1 (no shedding)')
+  if (v.exclusiveGpu) parts.push('exclusive GPU')
+  return parts.join(', ')
+}
+
+function formatPresetVerbose(p) {
+  const pad = ' '.repeat(17)
+  const [script, ...captureRest] = captureArgs(p, '<dist>', '<out.json>')
+  return [
+    `${p.name.padEnd(16)} ${p.description}`,
+    `${pad}metric:   ${p.metric}, target ${p.target.text}`,
+    `${pad}runner:   node engine/${script} ${captureRest.join(' ')}`,
+    `${pad}validity: ${formatPresetValidity(p)}`,
+  ].join('\n')
+}
+
 export function main(argv) {
   if (!argv.length || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') { console.log(USAGE); return 0 }
   const { command, opts, args } = parseArgs(argv)
   if (opts.help) { console.log(USAGE); return 0 }
   if (command === 'presets') {
-    if (opts.json) console.log(JSON.stringify(Object.values(PRESETS), null, 2))
-    else for (const p of Object.values(PRESETS)) console.log(`${p.name.padEnd(16)} ${p.description}\n${' '.repeat(17)}engine/${p.script} ${p.args.join(' ')}\n${' '.repeat(17)}${p.metric}, target ${p.target.text}`)
+    const selected = args.length
+      ? args.map((name) => { try { return getPreset(name) } catch (error) { throw new UsageError(error.message) } })
+      : Object.values(PRESETS)
+    if (opts.json) console.log(JSON.stringify(selected, null, 2))
+    else if (opts.verbose) for (const p of selected) console.log(formatPresetVerbose(p))
+    else for (const p of selected) console.log(`${p.name.padEnd(16)} ${p.description}\n${' '.repeat(17)}engine/${p.script} ${p.args.join(' ')}\n${' '.repeat(17)}${p.metric}, target ${p.target.text}`)
     return 0
   }
 

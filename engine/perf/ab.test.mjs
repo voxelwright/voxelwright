@@ -366,3 +366,41 @@ test('--flag=value and <command> --help work', () => {
     assert.match(help.stdout, /usage:/)
   }
 })
+
+test('presets --verbose / -v prints full runner flags and validity, plain presets stays concise, and run --pairs 1 still exits 64 (#2883)', () => {
+  const plain = ab('presets')
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.doesNotMatch(plain.stdout, /runner:/)
+  assert.doesNotMatch(plain.stdout, /validity:/)
+  assert.doesNotMatch(plain.stdout, /--built --dist <dist>/)
+
+  const verbose = ab('presets', '--verbose')
+  assert.equal(verbose.status, 0, verbose.stderr)
+  const shortVerbose = ab('presets', '-v')
+  assert.equal(shortVerbose.status, 0, shortVerbose.stderr)
+  assert.equal(shortVerbose.stdout, verbose.stdout)
+  assert.ok(verbose.stdout.trim().split('\n').length > plain.stdout.trim().split('\n').length)
+  assert.match(verbose.stdout, /runner:\s+node engine\/test\/play-gate\.mjs --profile desktop --prefs ultra --route clay --hour 13 --seconds 45 --seed 1 --demolition drive --built --dist <dist> --json <out\.json>/)
+  assert.match(verbose.stdout, /runner:\s+node engine\/test\/demolition-memory\.mjs --scene tower --dist <dist> --json <out\.json>/)
+  assert.match(verbose.stdout, /validity:\s+minPairs 3/)
+
+  // Optional preset name filter works with --verbose, -v, plain, and --json.
+  const oneVerbose = ab('presets', '--verbose', 'clay-fire')
+  assert.equal(oneVerbose.status, 0, oneVerbose.stderr)
+  assert.match(oneVerbose.stdout, /^clay-fire\s+Clay St drive with 50 rockets/m)
+  assert.match(oneVerbose.stdout, /engine\/test\/play-gate\.mjs .*--demolition drive --built --dist <dist> --json <out\.json>/)
+  assert.doesNotMatch(oneVerbose.stdout, /phone-tower/)
+
+  const oneJson = ab('presets', '--json', 'phone-shops')
+  assert.equal(oneJson.status, 0, oneJson.stderr)
+  assert.deepEqual(JSON.parse(oneJson.stdout).map((p) => p.name), ['phone-shops'])
+
+  // Bad preset name, --verbose value, -v on run/judge, and run --pairs 1 all exit 64.
+  assert.equal(ab('presets', 'nope').status, 64)
+  assert.equal(ab('presets', '--verbose=yes').status, 64)
+  assert.equal(ab('run', '-v').status, 64)
+  assert.equal(ab('judge', '-v').status, 64)
+  const pairsOne = ab('run', '--base', '/tmp/a', '--cand', '/tmp/b', '--preset', 'clay-fire', '--pairs', '1', '--dry-run')
+  assert.equal(pairsOne.status, 64)
+  assert.match(pairsOne.stderr, /--pairs 1 can never give a verdict: clay-fire needs --pairs 3 or more/)
+})
