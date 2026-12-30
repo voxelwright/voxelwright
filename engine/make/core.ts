@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The engine's core (page/core.wasm) for what the maker asks of it with no page: whether a thing would stand
 // (place.ts `stands`) and how a body drives (drivable.ts). It is handed in, so the same maker runs in Node and in a
 // page: compiled once, and a fresh instance taken for each question.
@@ -10,7 +9,7 @@ const made = new Map<string, Promise<WebAssembly.Module>>()
  * The core compiled, from a module, its bytes, or where it is (a path or a URL: read from disk in Node each time, fetched
  * in a page and compiled once for each address).
  */
-export function compiled(core = CORE) {
+export function compiled(core: WebAssembly.Module | ArrayBuffer | ArrayBufferView<ArrayBuffer> | URL | string = CORE): Promise<WebAssembly.Module> {
   if (core instanceof WebAssembly.Module) return Promise.resolve(core)
   if (core instanceof ArrayBuffer || ArrayBuffer.isView(core)) return WebAssembly.compile(core)
   const key = String(core)
@@ -21,5 +20,5 @@ export function compiled(core = CORE) {
     made.set(key, one)
     one.catch(() => made.delete(key))
   }
-  return made.get(key)
+  return made.get(key)!
 }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A thing drawn and carved (#245). A wish that nothing kept answers is drawn: an image model draws one sheet of the
 // thing from five sides (left, right, front, rear, top, no perspective), and the builder carves and paints cells from
 // those views (draw/sheet.py). What a picture cannot say (how big it is, what it is made of, whether it is driven
@@ -22,6 +21,37 @@ import { written } from './cells.ts'
 import { OWN_FRONT, bodyOf, driven } from './drivable.ts'
 import { MATERIALS, drivesOf, fieldKeys } from './form.ts'
 import { towards } from './place.ts'
+import type { Drives } from './drivable.ts'
+import type { Facing } from './fine.ts'
+import type { Keeping, Library } from './library.ts'
+import type { Answer } from './model.ts'
+
+/** A sheet the drawer drew. */
+export interface Sheet { png: Buffer; ms: number; model: string }
+export type Drawer = (words: string, signal: AbortSignal) => Promise<Sheet>
+/** What the model beside the picture said, checked: `size` in metres. */
+export type DrawnFacts = { draw: false } | { draw: true; name: string; size: number[]; material: keyof typeof MATERIALS; drives: Drives | null }
+/** What draw/build.py found, taken as it says it: `size` in cells, or `why` the sheet would not build. */
+export interface Built { why?: string; size: number[]; front_low?: boolean | null }
+export interface Builder { build(sheet: string, long: number, to: string): Promise<Built>; stop(): void }
+/** How far a drawing has come, for the one who waits. */
+export interface Stage { stage: string; name?: string; at?: number[]; facing?: Facing; size?: number[]; why?: string }
+export type Say = (words: string, stage?: Stage) => unknown
+/** What came of making the drawn thing (make.mjs `make`), as far as it is read here. */
+export interface MadeDrawn { state: string; why?: string; left?: unknown }
+/** What a drawn thing is made with: `world`, `where` and `journal` are handed on as they are. */
+export interface Drawing<World, Where, Journal> {
+  wish: string; world: World; where: Where; facing?: Facing | undefined; by?: string; journal?: Journal
+  draw: Drawer
+  know: (q: { system: string; prompt: string }) => Promise<{ text: string; ms: number }>
+  make: (o: { wish: string; world: World; where: Where; facing: Facing; by: string | undefined; journal: Journal | undefined; how: 'cells'; model: () => Promise<Answer>; tries: number; say: Say }) => Promise<MadeDrawn>
+  ground: (world: World, where: Where) => Promise<{ why?: string; eye?: number[]; spot: number[] }>
+  shelf?: Pick<Library, 'keep'> | null; sheets?: string; say?: Say
+}
+/** How long each part took, in ms from the start. */
+export interface Times { picture?: number; model?: number; build?: number; cells?: number; made?: number }
+/** What was sent, or nothing and why. */
+export interface Drawn { made: MadeDrawn | null; why?: string; text?: string; entry?: Keeping | null; times: Times }
 
 const here = dirname(fileURLToPath(import.meta.url)), DRAW = join(here, '..', 'draw')
 
@@ -40,7 +70,7 @@ export const SHEET = 'An orthographic turnaround sheet for a 3D modeller: five v
 export const ENDPOINT = 'fal-ai/nano-banana-2'
 
 /** The materials a drawn thing may be made of: one for all its cells (a second picture would say which part is which: not yet). */
-const STUFF = ['wood', 'steel', 'rock', 'concrete', 'brick', 'plaster', 'glass', 'leaves', 'sand', 'earth']
+const STUFF: (keyof typeof MATERIALS)[] = ['wood', 'steel', 'rock', 'concrete', 'brick', 'plaster', 'glass', 'leaves', 'sand', 'earth']
 
 /** What the model beside the picture is told. */
 export const FACTS = `You answer with one JSON object and nothing else: no words round it, no code fence.
@@ -74,9 +104,9 @@ export async function falKey() {
  * The drawer: fal's sync API, words only (.agents/skills/fal-model-api). Resolves to a function (words, signal) to
  * { png: Buffer, ms, model }, or null when there is no key. The key is read for each call and sent only to fal.
  */
-export async function falDrawer({ endpoint = ENDPOINT, key = falKey } = {}) {
+export async function falDrawer({ endpoint = ENDPOINT, key = falKey }: { endpoint?: string; key?: () => Promise<string | null> } = {}): Promise<Drawer | null> {
   if (!(await key())) return null
-  return async (words, signal) => {
+  return async (words: string, signal: AbortSignal) => {
     const k = await key()
     if (!k) throw new Error('no fal key')
     const began = Date.now()
@@ -87,7 +117,7 @@ export async function falDrawer({ endpoint = ENDPOINT, key = falKey } = {}) {
     })
     if (!r.ok) throw new Error(`the drawer answered ${r.status}`)
     // Its answer is data: read up to a size, and a picture is fetched only from fal's own store, with no redirect followed.
-    let url
+    let url: unknown
     try { url = JSON.parse((await capped(r, ANSWER_MOST)).toString('utf8'))?.images?.[0]?.url } catch { throw new Error('the drawer\'s answer could not be read') }      // nothing of the answer itself goes into what is said or logged
     if (typeof url !== 'string') throw new Error('the drawer drew nothing')
     let png: Buffer<ArrayBuffer>
@@ -110,16 +140,17 @@ async function capped(res: Response, most: number) {
   if (Number(res.headers.get('content-length')) > most) throw new Error('too big')
   const parts: Uint8Array<ArrayBuffer>[] = []
   let n = 0
-  for await (const part of res.body) { n += part.length; if (n > most) throw new Error('too big'); parts.push(part) }
+  for await (const part of res.body!) { n += part.length; if (n > most) throw new Error('too big'); parts.push(part) }
   return Buffer.concat(parts)
 }
 /** Whether an address is a file in fal's own store (https, fal.media or a host under it). */
 export const falsOwn = (url: string) => { try { const u = new URL(url); return u.protocol === 'https:' && (u.hostname === 'fal.media' || u.hostname.endsWith('.fal.media')) } catch { return false } }
 
 /** The model's facts, checked: { draw: false } or { draw: true, name, size: [w, h, l] in m, material, drives: {...} | null }. Throws with why. */
-export function factsOf(text) {
+export function factsOf(text: unknown): DrawnFacts {
   const t = String(text).trim().replace(/^```(json)?\s*|\s*```$/g, '')
-  let f
+  // What it is taken for: each is checked below before it is used.
+  let f: { draw?: unknown; size_m?: unknown; name?: unknown; material?: keyof typeof MATERIALS; drives?: { top_kmh?: unknown; zero_to_100_s: number } | false }
   try { f = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)) } catch { throw new Error('the facts are not JSON') }
   if (!f || typeof f !== 'object') throw new Error('the facts are not an object')
   if (f.draw !== true) return { draw: false }
@@ -127,9 +158,9 @@ export function factsOf(text) {
   if (!Array.isArray(size) || size.length !== 3 || !size.every((v) => typeof v === 'number' && v >= 0.03 && v <= LONGEST)) throw new Error(`size_m is three lengths in metres, none over ${LONGEST}`)
   const name = typeof f.name === 'string' && f.name.trim() ? f.name.trim().slice(0, 60) : null
   if (!name) throw new Error('name is a few words')
-  const material = STUFF.includes(f.material) ? f.material : 'plaster'
-  let drives = null
-  if (f.drives && typeof f.drives === 'object') { try { drives = drivesOf({ top_kmh: f.drives.top_kmh, zero_to_100_s: Math.min(60, f.drives.zero_to_100_s) }) } catch { drives = {} } }
+  const material = STUFF.includes(f.material!) ? f.material! : 'plaster'
+  let drives: Drives | null = null
+  if (f.drives && typeof f.drives === 'object') { try { drives = drivesOf({ top_kmh: f.drives.top_kmh, zero_to_100_s: Math.min(60, f.drives!.zero_to_100_s) }) } catch { drives = {} } }
   return { draw: true, name, size, material, drives }
 }
 
@@ -138,20 +169,20 @@ export function factsOf(text) {
  * long, out)` resolves to what it found ({ size, turned, views_agree, ... } or { why }). `stop()` ends it unused.
  * It is started with no key in its environment.
  */
-export function builder({ uv = 'uv' } = {}) {
+export function builder({ uv = 'uv' }: { uv?: string } = {}): Builder {
   const env = Object.fromEntries(['HOME', 'PATH', 'USER', 'LOGNAME', 'TMPDIR', 'LANG'].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]))
   const child = spawn(uv, ['run', '--quiet', '--project', DRAW, 'python', join(DRAW, 'build.py')], { cwd: DRAW, env, stdio: ['pipe', 'pipe', 'pipe'] })
   let out = '', err = ''
   child.stdout.on('data', (c) => { out += c })
   child.stderr.on('data', (c) => { err += c })
   child.stdin.on('error', () => {})
-  const ended = new Promise((resolve) => { child.on('error', (e) => { err += e.message; resolve(-1) }); child.on('close', resolve) })
+  const ended = new Promise<number | null>((resolve) => { child.on('error', (e) => { err += e.message; resolve(-1) }); child.on('close', resolve) })
   return {
     async build(sheet: string, long: number, to: string) {
       child.stdin.end(JSON.stringify({ sheet, long, out: to }) + '\n')
       const timer = setTimeout(() => child.kill('SIGTERM'), BUILD_MOST)
       const code = await ended.finally(() => clearTimeout(timer))
-      try { return JSON.parse(out.trim().split('\n').at(-1)) } catch { return { why: `the builder stopped (${code}): ${err.trim().split('\n').at(-1)?.slice(0, 160) ?? ''}` } }
+      try { return JSON.parse(out.trim().split('\n').at(-1)!) } catch { return { why: `the builder stopped (${code}): ${err.trim().split('\n').at(-1)?.slice(0, 160) ?? ''}` } }
     },
     stop() { child.stdin.end(); child.kill('SIGTERM') },
   }
@@ -181,7 +212,7 @@ function nearest() {
 }
 
 /** The builder's bytes (red, green, blue, filled: four to a cell, in a reply's order) as kinds of one material. */
-export function kindsOf(bytes: NonSharedBuffer, material: string | number) {
+export function kindsOf(bytes: NonSharedBuffer, material: keyof typeof MATERIALS) {
   const t = nearest(), m = MATERIALS[material], cells = new Uint16Array(bytes.length / 4)
   for (let i = 0, j = 0; i < cells.length; i++, j += 4) if (bytes[j + 3]) cells[i] = m | (t[((bytes[j] >> 3) * 32 + (bytes[j + 1] >> 3)) * 32 + (bytes[j + 2] >> 3)] << 8)
   return cells
@@ -193,14 +224,14 @@ export function kindsOf(bytes: NonSharedBuffer, material: string | number) {
  * ground longer and shorter, each within a factor of UNLIKE: which of those is its front is the drawing's to say (a
  * model may call a bench's long side its width or its length).
  */
-export function unlike([W, H, L], [wm, hm, lm]) {
+export function unlike([W, H, L]: number[], [wm, hm, lm]: number[]) {
   const built = [Math.max(W, L), H, Math.min(W, L)], said = [Math.max(wm, lm), hm, Math.min(wm, lm)]
   const s = Math.max(...built) / Math.max(...said)
   return Math.max(...built.map((v, a) => Math.abs(Math.log(v / s / said[a])))) > Math.log(UNLIKE)
 }
 
 /** A promise that gives up after `ms`, with why. */
-const within = (p, ms: number, why: string) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(why)), ms).unref())])
+const within = <T>(p: Promise<T>, ms: number, why: string) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error(why)), ms).unref())])
 
 /**
  * Draws a wish and makes it (make.mjs `make`, as a reply of cells). `draw` is the drawer ((words, signal) to { png,
@@ -210,8 +241,8 @@ const within = (p, ms: number, why: string) => Promise.race([p, new Promise((_, 
  * world said), or null with `why` when nothing was sent and the wish should go the way it went before.
  * `say(words, stage)` hears how it goes: { stage: 'place' }, { stage: 'drawing' }, { stage: 'shaped' }, then make's.
  */
-export async function drawn({ wish, world, where, facing, by, journal, draw, know, make, ground, shelf, sheets, say = () => {} }) {
-  const t0 = Date.now(), times: { picture?: number; model?: number; build?: number; cells?: number; made?: number } = {}, tell = (why: string) => ({ made: null, why, times })
+export async function drawn<World, Where, Journal>({ wish, world, where, facing, by, journal, draw, know, make, ground, shelf, sheets, say = () => {} }: Drawing<World, Where, Journal>): Promise<Drawn> {
+  const t0 = Date.now(), times: Times = {}, tell = (why: string) => ({ made: null, why, times })
   const dir = await mkdtemp(join(tmpdir(), 'drawn-'))
   const build = builder(), stop = new AbortController()
   try {
@@ -224,14 +255,14 @@ export async function drawn({ wish, world, where, facing, by, journal, draw, kno
     const picture = within(draw(wish, stop.signal), DRAW_MOST, 'the drawer took too long').then((p) => { times.picture = Date.now() - t0; return p })
     const facts = within(know({ system: FACTS, prompt: `The wish: ${wish}` }), FACTS_MOST, 'the model took too long').then((r) => { times.model = Date.now() - t0; return { ...factsOf(r.text), ms: r.ms } })
     picture.catch(() => {})
-    let f
-    try { f = await facts } catch (e) { stop.abort(); return tell(`the facts: ${e.message}`) }
+    let f: Awaited<typeof facts>
+    try { f = await facts } catch (e) { stop.abort(); return tell(`the facts: ${(e as Error).message}`) }
     if (!f.draw) { stop.abort(); return tell('the model says it is not a thing to draw') }
     // Its size is known before its picture: what covers the wait closes into a box of that size.
     const [wm, hm, lm] = f.size, cm = cmFor(Math.max(...f.size))
     say(`drawing ${f.name}`, { stage: 'shaped', name: f.name, size: [wm, hm, lm].map((v) => Math.max(1, Math.round(v * 10))), facing })
-    let p
-    try { p = await picture } catch (e) { return tell(`the drawer: ${e.message}`) }
+    let p: Sheet
+    try { p = await picture } catch (e) { return tell(`the drawer: ${(e as Error).message}`) }
     const sheet = join(dir, 'sheet.png')
     await writeFile(sheet, p.png)
     let kept: string | null = null
@@ -248,26 +279,26 @@ export async function drawn({ wish, world, where, facing, by, journal, draw, kno
     const thing = { name: f.name, size: b.size, cm, cells }
     // Driven: brought to life from its cells, nose first (z 0, as the builder turned it; not known when the view from
     // above was drawn turned round), its eye over what it is: a drawing has no inside to sit in.
-    let text: string
+    let text!: string
     if (f.drives) {
       try {
         const r = await driven({ name: f.name, size: b.size, cm, cells: bodyOf(thing), front: b.front_low === null ? undefined : OWN_FRONT['-z'], asked: f.drives, open: true })
         text = r.text
         // Nobody could tell its front (the view from above did not say, and a drawing has no lamps to go by): the person is told, as for a made thing brought to life.
         if (r.unsure) say(r.unsure, { stage: 'note', why: r.unsure })
-      } catch (e) { say(`it stands as it is: ${e.message}`, { stage: 'note', why: `it stands as it is: ${e.message}` }) }
+      } catch (e) { say(`it stands as it is: ${(e as Error).message}`, { stage: 'note', why: `it stands as it is: ${(e as Error).message}` }) }
     }
     text ??= written(thing)
     times.cells = Date.now() - t0
     const model = `drawn by ${p.model}, its facts by ${f.ms !== undefined ? 'the quick model' : 'a model'}`
-    const made = await make({ wish, world, where, facing, by, journal, how: 'cells', model: async () => ({ text, model, ms: Date.now() - t0, cost: 0 }), tries: 1, say: (words, stage: { stage: string }) => stage?.stage !== 'asking' && say(words, stage) })
+    const made = await make({ wish, world, where, facing, by, journal, how: 'cells', model: async () => ({ text, model, ms: Date.now() - t0, cost: 0 }), tries: 1, say: (words, stage) => stage?.stage !== 'asking' && say(words, stage) })
     times.made = Date.now() - t0
     // Sent, whatever the world said of it: it is not made again some other way. Nothing was sent: the wish goes on as before.
     if (made.state === 'refused') return tell(`not made: ${made.why}`)
-    let entry = null
+    let entry: Keeping | null = null
     if (shelf && ['there', 'held'].includes(made.state)) {
       entry = { name: f.name, model, fields: fieldKeys(), form: 'cells', grade: 'best', made: text, stands: made.state === 'there' && !made.left }
-      await shelf.keep(wish, '', text, entry).catch((e) => say(`not kept: ${e.message}`))
+      await shelf.keep(wish, '', text, entry).catch((e: Error) => say(`not kept: ${e.message}`))
     }
     if (kept) await writeFile(join(kept, 'found.json'), JSON.stringify({ wish, facts: f, built: b, times, drawer: p.model, state: made.state, why: made.why }, null, 1))
     return { made, text, entry, times }
