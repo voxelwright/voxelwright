@@ -1,16 +1,23 @@
-// @ts-nocheck
 // The search palette: notes by any word in them (notes.json), the finishes, and the blog's pages.
 import { setFinish } from "../rack.ts";
+import type { FinishKey, HardwarePreset } from "../rack.ts";
 import { HARDWARE_PRESETS } from "../vendor/village/kit/src/hardware.js";
 import { search } from "./search.ts";
+import type { Note } from "./search.ts";
 
-const el = (tag: string, props = {}, ...children: (string | HTMLElement | undefined)[]) => {
+/** What a new element is given: its own properties, and in `attrs` what is only an attribute. */
+type Props<K extends keyof HTMLElementTagNameMap> = Partial<HTMLElementTagNameMap[K]> & { attrs?: Record<string, string> };
+/** One of the bench's quick builds (generator/rack.ts): it names its finish in `data-preset` and has no value. */
+type QuickBuild = HTMLButtonElement & { value: ""; dataset: { preset: HardwarePreset } };
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Props<K> = {}, ...children: (string | HTMLElement)[]): HTMLElementTagNameMap[K] => {
   const node = Object.assign(document.createElement(tag), props);
   for (const [k, v] of Object.entries(props.attrs ?? {})) node.setAttribute(k, v);
   node.append(...children);
   return node;
 };
-let dialog: HTMLElement, input: HTMLElement, list: HTMLElement, notes = [], failed = false, chosen = 0;
+// the window and its parts are made by the first `open`
+let dialog: HTMLDialogElement, input: HTMLInputElement, list: HTMLElement, notes: Note[] = [], failed = false, chosen = 0;
 
 function build() {
   input = el("input", { type: "text", className: "vx-craft-well", placeholder: "Search notes…", autocomplete: "off", spellcheck: false, enterKeyHint: "go",
@@ -40,7 +47,7 @@ function build() {
   document.body.append(dialog);
 }
 
-const options = () => [...list.querySelectorAll('[role="option"]')];
+const options = () => [...list.querySelectorAll<HTMLElement>('[role="option"]')];
 function select(index: number) {
   chosen = index;
   options().forEach((option, i) => option.setAttribute("aria-selected", String(i === index)));
@@ -51,7 +58,7 @@ function select(index: number) {
   (index ? option : list.firstElementChild)?.scrollIntoView({ block: "nearest" });
 }
 
-function group(name: string, id: string, rows) {
+function group(name: string, id: string, rows: HTMLElement[]): HTMLElement[] {
   if (!rows.length) return [];
   return [el("div", { className: "find-group", attrs: { role: "group", "aria-labelledby": id } },
     el("p", { className: "vx-craft-label", id, textContent: name }), el("div", { className: "vx-craft-well" }, ...rows))];
@@ -66,9 +73,9 @@ const go = (url: string) => () => { dialog.close(); location.href = url; };
 function render() {
   const query = input.value.trim(), low = query.toLowerCase();
   const found = search(notes, query).slice(0, 8);
-  const finishes = [...document.querySelectorAll(".rack-finishes [data-finish], .fit-build")].map((b) => ({ id: b.value || b.dataset.preset, name: b.textContent }))
+  const finishes = [...document.querySelectorAll<FinishKey | QuickBuild>(".rack-finishes [data-finish], .fit-build")].map((b) => ({ id: b.value || b.dataset.preset, name: b.textContent }))
     .filter(({ name }) => !low || `hardware finish switch to ${name}`.toLowerCase().includes(low));
-  const pages = [...document.querySelectorAll(".rack-rail a, .site-foot a:not([data-export])")]
+  const pages = [...document.querySelectorAll<HTMLAnchorElement>(".rack-rail a, .site-foot a:not([data-export])")]
     .filter((a) => low && (a.firstElementChild ?? a).textContent.toLowerCase().includes(low));
   list.replaceChildren(
     ...group("Articles", "find-notes", found.map((note) => option(go(note.url),
@@ -96,7 +103,7 @@ export async function open() {
     try {
       const response = await fetch(new URL("../notes.json", import.meta.url));
       if (!response.ok) throw new Error(String(response.status));
-      notes = await response.json();
+      notes = await response.json(); // the build writes it from the same fields
       failed = false;
     } catch { failed = true; }
     render();
