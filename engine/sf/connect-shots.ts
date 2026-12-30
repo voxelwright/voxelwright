@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Pictures of every state of connecting a visitor's own AI (#526, page/connect.ts), for the UI Craft loop: on a desk
 // and on a phone held upright, by day and by night, and the panel with a phone's keyboard up (a short page: headless
 // Chrome has no keyboard). The providers are answered by test/providers.mjs: no provider is asked and no model run.
@@ -7,10 +6,17 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { chromium, devices } from 'playwright'
+import { chromium, devices, type BrowserContextOptions } from 'playwright'
 import { arg, CHROME, here, turn } from '../test/kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { KEYS, PROVIDERS, providers } from '../test/providers.mjs'
+import type { Done } from '../page/ask.ts'
+import type { LOCAL } from '../page/local.ts'
+
+declare global {
+  /** How the last wish ended (`wish` below). */
+  var __done: Promise<Done>
+}
 
 const dist = join(here, arg('dist', 'dist-sf')), out = arg('out', join(homedir(), '.village', 'engine', 'sf', 'connect', 'shots')), only = arg('only', '')
 mkdirSync(out, { recursive: true })
@@ -19,12 +25,12 @@ const back = await turn()
 const NOWHERE = `--host-resolver-rules=${['api.anthropic.com', 'api.openai.com', 'generativelanguage.googleapis.com', 'openrouter.ai'].map((h) => `MAP ${h} 127.0.0.1:9`).join(', ')}`
 const browser = await chromium.launch({ ...CHROME, args: [...CHROME.args, NOWHERE] })
 const PHONE = { ...devices['iPhone 15 Pro'], viewport: { width: 390, height: 844 } }
-const SETS = [
+const SETS = ([
   ['desk-day', { viewport: { width: 1280, height: 720 } }, 12],
   ['desk-night', { viewport: { width: 1280, height: 720 } }, 21],
   ['phone-day', PHONE, 12],
   ['phone-night', PHONE, 21],
-].filter(([name]) => !only || only.split(',').includes(name))
+] as [name: string, device: BrowserContextOptions, hour: number][]).filter(([name]) => !only || only.split(',').includes(name))
 
 for (const [name, device, hour] of SETS) {
   const { state, answer } = providers()
@@ -34,10 +40,11 @@ for (const [name, device, hour] of SETS) {
   page.on('pageerror', (e) => console.log(`  page error: ${e.message}`))
   await page.goto(`${site.url}/sf/index.html`)
   await page.waitForFunction(() => globalThis.engine?.explore && globalThis.engine.seen?.whole > 0, null, { timeout: 300_000 })
-  await page.evaluate(() => globalThis.engine.explore.go())
-  await page.waitForFunction(() => globalThis.engine.first.engaged && globalThis.engine.explore.state === 'in', null, { timeout: 60_000 })
+  await page.evaluate(() => globalThis.engine.explore!.go()) // both are there: waited for above
+  await page.waitForFunction(() => globalThis.engine.first!.engaged && globalThis.engine.explore!.state === 'in', null, { timeout: 60_000 })
+  // (`local` is the city's own record, page/local.ts, and it has kept things.)
   const stand = () => page.evaluate((hour) => {
-    const e = globalThis.engine, k = e.local.kept[0].at, x = k[0] + 80, z = k[2] + 2
+    const e = globalThis.engine, k = (e.local as NonNullable<typeof LOCAL>).kept![0].at, x = k[0] + 80, z = k[2] + 2
     let y = 1500
     for (; y > 0 && !e.kind(x, y, z); y--);
     e.me.walk(false)
@@ -45,7 +52,7 @@ for (const [name, device, hour] of SETS) {
     Object.assign(e.pose, { x: x / 10, y: (y + 18) / 10, z: z / 10, yaw: -Math.PI / 2, pitch: -0.3 })
   }, hour)
   await stand(); await page.waitForTimeout(3000); await stand()
-  await page.waitForFunction(() => { const e = globalThis.engine; return e.world.stats.wanted === 0 && e.world.stats.stale === 0 }, null, { timeout: 120_000 }).catch(() => {})
+  await page.waitForFunction(() => { const e = globalThis.engine; return e.world!.stats.wanted === 0 && e.world!.stats.stale === 0 }, null, { timeout: 120_000 }).catch(() => {})
   await page.waitForTimeout(2500)
   const shot = async (state: string) => { await page.waitForTimeout(700); await page.screenshot({ path: join(out, `${name}-${state}.png`) }); console.log(`  ${name}-${state}.png`) }
   const wish = async (words: string) => {
@@ -53,13 +60,13 @@ for (const [name, device, hour] of SETS) {
     await page.evaluate(() => globalThis.engine.hud.line.show())
     await page.fill('#line', '')
     await page.type('#line', words, { delay: 10 })
-    await page.evaluate(() => document.querySelector('#ask-send').click())
+    await page.evaluate(() => document.querySelector<HTMLElement>('#ask-send')!.click())
   }
   const ended = () => page.evaluate(() => globalThis.__done)
-  const panel = () => page.waitForFunction(() => document.querySelector('#connect')?.open, null, { timeout: 15_000 })
+  const panel = () => page.waitForFunction(() => document.querySelector<HTMLDialogElement>('#connect')?.open, null, { timeout: 15_000 })
 
   await wish('a purple submarine')
-  await page.waitForFunction(() => !document.querySelector('#choice')?.hidden, null, { timeout: 60_000 })
+  await page.waitForFunction(() => !document.querySelector<HTMLElement>('#choice')?.hidden, null, { timeout: 60_000 })
   await shot('1-offered')
   await page.click('#choice button >> nth=0')
   await panel()
@@ -68,7 +75,7 @@ for (const [name, device, hour] of SETS) {
   await page.fill('#connect-key', KEYS.anthropic); await page.press('#connect-key', 'Enter')
   await page.click('#connect .reveal')
   await shot('3-key')
-  await page.waitForFunction(() => document.querySelector('#connect select')?.options.length, null, { timeout: 15_000 })
+  await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('#connect select')?.options.length, null, { timeout: 15_000 })
   await page.click('#connect .reveal')
   await shot('4-models')
   state.mode = 'slow'; state.slow = 9000
@@ -80,9 +87,9 @@ for (const [name, device, hour] of SETS) {
   await page.waitForFunction(() => /tokens/.test(document.querySelector('#ai-line')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
   await page.waitForTimeout(1200)
   await shot(`6-made-${done.state}`)
-  await page.evaluate(() => globalThis.engine.unmake())
+  await page.evaluate(() => globalThis.engine.unmake!())
   // The panel as it is with something connected: from the realm's settings.
-  await page.evaluate(() => globalThis.engine.realmControls.fold(false))
+  await page.evaluate(() => globalThis.engine.realmControls!.fold(false))
   await page.waitForTimeout(500)
   await shot('7-settings')
   await page.click('#realm button.ai')
@@ -119,17 +126,17 @@ if (!only || only.split(',').includes('phone-keyboard')) {
   const page = await context.newPage()
   await page.goto(`${site.url}/sf/index.html`)
   await page.waitForFunction(() => globalThis.engine?.explore && globalThis.engine.seen?.whole > 0, null, { timeout: 300_000 })
-  await page.evaluate(() => globalThis.engine.explore.go())
-  await page.waitForFunction(() => globalThis.engine.first.engaged && globalThis.engine.explore.state === 'in', null, { timeout: 60_000 })
+  await page.evaluate(() => globalThis.engine.explore!.go()) // both are there: waited for above
+  await page.waitForFunction(() => globalThis.engine.first!.engaged && globalThis.engine.explore!.state === 'in', null, { timeout: 60_000 })
   await page.waitForTimeout(2000)
   // (The settings are taller than this page: their key is pressed where it is.)
-  await page.evaluate(() => { globalThis.engine.realmControls.fold(false); document.querySelector('#realm button.ai').click() })
-  await page.waitForFunction(() => document.querySelector('#connect')?.open)
+  await page.evaluate(() => { globalThis.engine.realmControls!.fold(false); document.querySelector<HTMLElement>('#realm button.ai')!.click() })
+  await page.waitForFunction(() => document.querySelector<HTMLDialogElement>('#connect')?.open)
   await page.fill('#connect-key', KEYS.anthropic); await page.press('#connect-key', 'Enter')
-  await page.waitForFunction(() => document.querySelector('#connect select')?.options.length, null, { timeout: 15_000 })
+  await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('#connect select')?.options.length, null, { timeout: 15_000 })
   await page.focus('#connect-key')
   await page.waitForTimeout(900)
-  const seen = await page.evaluate(() => { const r = (s: string) => document.querySelector(s).getBoundingClientRect(); return { field: r('#connect-key').bottom, go: r('#connect .go').bottom, height: innerHeight } })
+  const seen = await page.evaluate(() => { const r = (s: string) => document.querySelector(s)!.getBoundingClientRect(); return { field: r('#connect-key').bottom, go: r('#connect .go').bottom, height: innerHeight } })
   console.log(`  phone-keyboard: the field ends at ${seen.field.toFixed(0)} px and the main key at ${seen.go.toFixed(0)} px of ${seen.height}`)
   await page.screenshot({ path: join(out, 'phone-keyboard.png') })
   await context.close()

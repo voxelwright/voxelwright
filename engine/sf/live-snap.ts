@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Fast warm-tab San Francisco capture daemon & CLI (#2580):
 // Eliminates both `sf/build.ts` (~23 s) AND cold Chromium + shader compilation (~30 s) on every visual iteration.
 //
@@ -47,6 +46,105 @@ import { launchChrome, shotBuffer, turn } from '../test/kit.mjs'
 import { mirrorPage } from '../test/lib/mirror.ts'
 import { overlay } from '../test/sf-overlay.mjs'
 import { bakeHouseFar } from './far/houses.ts'
+import type { FiniteOnly, TurnOptions } from './shapes.ts'
+import type { ReleaseLevel } from './street-core.ts'
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { Browser, Page } from 'playwright'
+
+/** The page's `engine.reloadRules`, which the city's tools-api.ts makes: engine code may not import it from a game. */
+type ReloadRules = (source: string, options: { wait?: boolean; timeoutMs?: number }) => Promise<{ ok: boolean; houses: number; bytes: number; ms: number; settled: boolean }>
+
+declare global {
+  // The state of the wait for one shot, on the page's clock (`captureShots`).
+  /** When the camera was last moved. */
+  var __vwSnapJumped: number
+  /** Whether the world has asked for anything since. */
+  var __vwSnapAsked: boolean
+  /** Since when everything has been there, or 0. */
+  var __vwSnapReadySince: number
+}
+
+/** A shot as a file, a client or the command line says it: the schema above, and the other spellings that are taken. `resolveShotPose` refuses one with no position. */
+export interface Shot {
+  name?: string
+  at?: number[]
+  x?: number
+  y?: number
+  z?: number
+  x_m?: number
+  y_m?: number
+  z_m?: number
+  lookAt?: number[]
+  lookDeg?: number[]
+  yawDeg?: number
+  pitchDeg?: number
+  yaw_deg?: number
+  pitch_deg?: number
+  /** Radians, as is `pitch`. */
+  yaw?: number
+  pitch?: number
+  fov?: number
+  fov_deg?: number
+  hour?: number
+  rain?: number
+  fog?: number
+  settleFrames?: number
+  timeoutMs?: number
+  out?: string | null
+  width?: number
+  height?: number
+  /** Stand the eye 1.65 m over the ground, whatever `y` says. */
+  groundEye?: boolean
+}
+/** A shot's camera, in metres and radians. Null is what the shot leaves to the page or the run. */
+interface ShotPose {
+  x: number
+  y: number
+  z: number
+  yaw: number
+  pitch: number
+  fov: number | null
+  hour: number | null
+  rain: number | null
+  fog: number | null
+  settleFrames: number
+  timeoutMs: number
+}
+/** What drew the skyline: tiles still drawn as coarse cells, tiles covered, faces held, and whether every band was there. */
+interface Skyline { cells: number; covered: number; held: number; whole: boolean }
+interface ShotResult { name: string; out: string; bytes: number; ms: number; settled: boolean; far: Skyline | null }
+interface CaptureOptions { outDir: string | null; defaultHour?: number; defaultRain?: number; defaultFog?: number; /** An expression the page answers after each shot. */ evaluate?: string | null }
+interface BootOptions { quality?: string; hour?: number; rain?: number; at?: string | null; look?: string | null; packs?: number | null }
+
+/** What the daemon is asked, in one body for all its addresses. */
+interface DaemonRequest {
+  url?: string
+  wait?: boolean
+  timeoutMs?: number
+  shots?: Shot[]
+  shot?: Shot
+  reloadPage?: boolean
+  /** Rules at another address than the overlay's own, if a string. */
+  reloadRules?: boolean | string
+  outDir?: string | null
+  hour?: number
+  rain?: number
+  fog?: number
+  code?: string
+}
+/** What it answers: each address fills its own. */
+interface DaemonAnswer {
+  ok?: boolean
+  error?: string
+  ms?: number
+  value?: unknown
+  totalMs?: number
+  reload?: { kind: string; ms: number } | null
+  shots?: ShotResult[]
+}
+/** The far model to serve in place of the release's: a folder of it, or one just baked. */
+type FarOverlay = string | Awaited<ReturnType<typeof bakeHouseFar>> | null
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_DIR = resolve(HERE, '..')
@@ -54,10 +152,11 @@ const ENGINE_DIR = resolve(HERE, '..')
 const argv = process.argv.slice(2)
 const cmd = argv[0] && !argv[0].startsWith('--') ? argv[0] : 'help'
 const has = (flag: string) => argv.includes(flag)
-const arg = (name: string, fallback = null) => {
+const arg = <Fallback extends string | null = null>(name: string, fallback = null as Fallback): string | Fallback => {
   const i = argv.indexOf(`--${name}`)
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback
 }
+/** Null for no path at all, or an empty one. */
 const expandHome = (p: string | null) => (p ? resolve(p.replace(/^~(?=\/|$)/, homedir())) : null)
 
 const STILL_PARAMS = {
@@ -65,7 +164,7 @@ const STILL_PARAMS = {
   fire: '0', sound: '0', music: '0', rest: '0', scale: '1', fly: '1',
 }
 
-function buildBootUrl(baseUrl: string | URL | null, { quality = 'high', hour = 11, rain = 0, at = null, look = null, packs = null }: { quality?: string | null; hour?: number; rain?: number; at?: string | null; look?: string | null; packs?: number | null }) {
+function buildBootUrl(baseUrl: string | URL, { quality = 'high', hour = 11, rain = 0, at = null, look = null, packs = null }: BootOptions) {
   const u = new URL(baseUrl)
   for (const [k, v] of Object.entries(STILL_PARAMS)) {
     if (!u.searchParams.has(k)) u.searchParams.set(k, v)
@@ -82,9 +181,9 @@ function buildBootUrl(baseUrl: string | URL | null, { quality = 'high', hour = 1
   return u.toString()
 }
 
-function resolveShotPose(shot) {
-  const at = shot.at ?? [shot.x ?? shot.x_m, shot.y ?? shot.y_m, shot.z ?? shot.z_m]
-  if (!Array.isArray(at) || at.length !== 3 || !at.every(Number.isFinite)) {
+function resolveShotPose(shot: Shot): ShotPose {
+  const at: (number | undefined)[] = shot.at ?? [shot.x ?? shot.x_m, shot.y ?? shot.y_m, shot.z ?? shot.z_m]
+  if (!Array.isArray(at) || at.length !== 3 || !at.every(Number.isFinite as FiniteOnly)) {
     throw new Error(`shot ${shot.name ?? '?'}: missing valid [x, y, z] "at" position in metres`)
   }
   let yaw = 0, pitch = 0
@@ -116,7 +215,7 @@ function resolveShotPose(shot) {
   }
 }
 
-async function waitPageBoot(page, timeoutMs = 180_000) {
+async function waitPageBoot(page: Page, timeoutMs = 180_000) {
   await page.waitForFunction(
     () => document.documentElement.dataset.failed === '1'
       || Boolean(globalThis.engine?.pose && globalThis.engine?.world?.stats && globalThis.engine?.seen?.first > 0),
@@ -131,7 +230,7 @@ async function waitPageBoot(page, timeoutMs = 180_000) {
     const paused = await page.evaluate(() => {
       const sky = document.querySelector('#realm-sky, #realm .sky')
       const open = Boolean(sky && !sky.hasAttribute('hidden') && getComputedStyle(sky).display !== 'none')
-      if (open) document.querySelector('#realm .fold')?.click()
+      if (open) document.querySelector<HTMLElement>('#realm .fold')?.click()
       return open || Boolean(globalThis.engine?.menuPaused)
     })
     if (!paused) break
@@ -141,16 +240,16 @@ async function waitPageBoot(page, timeoutMs = 180_000) {
 }
 
 /** What drew a shot's skyline, for its line in the log. */
-const farLine = ({ far }) => (far ? `  (far: ${far.cells} tiles still cells, ${far.covered} covered, ${(far.held / 1e6).toFixed(1)}M faces${far.whole ? '' : ', not whole'})` : '')
+const farLine = ({ far }: ShotResult) => (far ? `  (far: ${far.cells} tiles still cells, ${far.covered} covered, ${(far.held / 1e6).toFixed(1)}M faces${far.whole ? '' : ', not whole'})` : '')
 
-async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain = 0, defaultFog = 0, evaluate = null }: { outDir: string | null; defaultHour?: number; defaultRain?: number; defaultFog?: number; evaluate?: string | null }) {
+async function captureShots(page: Page, shots: readonly Shot[], { outDir, defaultHour = 11, defaultRain = 0, defaultFog = 0, evaluate = null }: CaptureOptions): Promise<ShotResult[]> {
   if (outDir) mkdirSync(outDir, { recursive: true })
-  const results = []
+  const results: ShotResult[] = []
   for (let i = 0; i < shots.length; i++) {
     const shot = shots[i]
     const name = shot.name ?? `shot_${String(i + 1).padStart(2, '0')}`
     const target = resolveShotPose(shot)
-    const outFile = shot.out ? expandHome(shot.out) : join(outDir ?? '/tmp/vw-live-snaps', `${name}.png`)
+    const outFile = shot.out ? expandHome(shot.out)! : join(outDir ?? '/tmp/vw-live-snaps', `${name}.png`)
     mkdirSync(dirname(outFile), { recursive: true })
     const t0 = Date.now()
     if (shot.width && shot.height) {
@@ -190,7 +289,7 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
       if (!quiet) globalThis.__vwSnapAsked = true
       if (!globalThis.__vwSnapAsked && performance.now() - globalThis.__vwSnapJumped < 3000) return false
       const farReady = !e.far || (e.far.whole && e.far.stats.coming === 0)
-      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 && farReady
+      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march!.sun.undrawn === 0 && e.march!.sun.spoiled === 0 && farReady // (what draws a world is a march)
       const now = performance.now()
       if (!ok) { globalThis.__vwSnapReadySince = 0; return false }
       globalThis.__vwSnapReadySince ||= now
@@ -223,7 +322,7 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     // (Which skyline this is: how many tiles past the reach the march still drew as coarse cells, and how full the far model is.)
     const far = await page.evaluate(() => { const f = globalThis.engine?.far; return f ? { cells: f.stats.cells, covered: f.stats.covered, held: Math.round(f.stats.held), whole: f.whole } : null })
     if (evaluate) {
-      const said = await page.evaluate(async (src) => { try { return await new Function('engine', `return (${src})`)(globalThis.engine) } catch (e) { return `failed: ${e?.message ?? e}` } }, evaluate)
+      const said = await page.evaluate(async (src) => { try { return await new Function('engine', `return (${src})`)(globalThis.engine) } catch (e) { return `failed: ${(e as Error | null)?.message ?? e}` } }, evaluate)
       console.log(`  ${name} says ${JSON.stringify(said)}`)
     }
     results.push({ name, out: outFile, bytes: buf.length, ms, settled, far })
@@ -231,9 +330,10 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
   return results
 }
 
-function readJsonBody(req: import('node:http').IncomingMessage) {
-  return new Promise((res, rej) => {
-    const chunks = []
+/** Taken for a request as this file's own client writes it: only a person's hand-made one can be another, and it is their own daemon. */
+function readJsonBody(req: IncomingMessage) {
+  return new Promise<DaemonRequest>((res, rej) => {
+    const chunks: Buffer[] = []
     req.on('data', (c) => chunks.push(c))
     req.on('end', () => {
       const raw = Buffer.concat(chunks).toString('utf8').trim()
@@ -257,15 +357,15 @@ async function runDaemon() {
   const look = arg('look', null)
 
   const bootUrl = buildBootUrl(baseUrl, { quality, hour: defaultHour, rain: defaultRain, at, look })
-  const back = await turn({ maxMs: 7_200_000 })
-  const browser = await launchChrome()
+  const back = await turn({ maxMs: 7_200_000 } as TurnOptions)
+  const browser = await launchChrome() as Browser
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
   await context.addInitScript((setup) => {
     localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup, autoDetect: false }))
   }, quality)
   await mirrorPage(context)
   const page = await context.newPage()
-  const errors = []
+  const errors: string[] = []
   page.on('pageerror', (e) => {
     errors.push(e.message)
     console.error('live-snap pageerror:', e.message.slice(0, 300))
@@ -283,7 +383,7 @@ async function runDaemon() {
     return run
   }
 
-  const sendJson = (res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, status: number, obj) => {
+  const sendJson = (res: ServerResponse, status: number, obj: object) => {
     const body = Buffer.from(JSON.stringify(obj))
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length })
     res.end(body)
@@ -310,7 +410,7 @@ async function runDaemon() {
         const wait = body.wait !== false
         const timeoutMs = Number(body.timeoutMs ?? 12_000)
         const result = await page.evaluate(
-          ({ url, wait, timeoutMs }) => globalThis.engine.reloadRules(url, { wait, timeoutMs }),
+          ({ url, wait, timeoutMs }) => (globalThis.engine.reloadRules as ReloadRules)(url, { wait, timeoutMs }),
           { url: rulesUrl, wait, timeoutMs },
         )
         sendJson(res, 200, result)
@@ -333,7 +433,7 @@ async function runDaemon() {
         const body = await readJsonBody(req)
         const shots = Array.isArray(body.shots) ? body.shots : (body.shot ? [body.shot] : [])
         if (!shots.length) return sendJson(res, 400, { ok: false, error: 'missing shots array' })
-        let reload = null
+        let reload: { kind: string; ms: number } | null = null
         if (body.reloadPage) {
           const t0 = Date.now()
           await page.reload()
@@ -343,7 +443,7 @@ async function runDaemon() {
           const rulesUrl = typeof body.reloadRules === 'string' ? body.reloadRules : `/__vw-live/rules.bin?t=${Date.now()}`
           reload = {
             kind: 'rules',
-            ...(await page.evaluate((url) => globalThis.engine.reloadRules(url, { wait: true }), rulesUrl)),
+            ...(await page.evaluate((url) => (globalThis.engine.reloadRules as ReloadRules)(url, { wait: true }), rulesUrl)),
           }
         }
         const t0 = Date.now()
@@ -386,15 +486,16 @@ async function runDaemon() {
   process.on('SIGTERM', () => void shutdown())
 
   server.listen(port, '127.0.0.1', () => {
-    const addr = server.address()
+    const addr = server.address() as AddressInfo // it listens on a port
     console.log(`live-snap daemon: control API at http://127.0.0.1:${addr.port}`)
   })
 }
 
-function loadShotsFromArgs() {
+function loadShotsFromArgs(): Shot[] {
   const shotsFile = expandHome(arg('shots', null))
   if (shotsFile) {
-    const parsed = JSON.parse(readFileSync(shotsFile, 'utf8'))
+    // The person's own file, taken for the schema above.
+    const parsed: Shot[] | { shots?: Shot[] } = JSON.parse(readFileSync(shotsFile, 'utf8'))
     return Array.isArray(parsed) ? parsed : (parsed.shots ?? [])
   }
   const atStr = arg('at', null)
@@ -415,14 +516,15 @@ function loadShotsFromArgs() {
   }]
 }
 
-async function postJson(url: string, payload) {
+/** Asks the daemon (`runDaemon`), which answers as `DaemonAnswer` says. */
+async function postJson(url: string, payload: DaemonRequest) {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
   const text = await res.text()
-  const json = text ? JSON.parse(text) : {}
+  const json: DaemonAnswer = text ? JSON.parse(text) : {}
   if (!res.ok || json.ok === false) throw new Error(json.error ?? `HTTP ${res.status}: ${text}`)
   return json
 }
@@ -470,31 +572,32 @@ async function runClientOrStandalone() {
       ...(arg('rain', null) !== null ? { rain: Number(arg('rain')) } : {}),
       ...(arg('fog', null) !== null ? { fog: Number(arg('fog')) } : {}),
     })
+    // (`postJson` has thrown where the daemon refused, and what it did not refuse has its shots and their time.)
     if (res.reload) console.log(`live-snap: reloaded (${res.reload.kind}) in ${res.reload.ms} ms`)
-    for (const s of res.shots) {
+    for (const s of res.shots!) {
       console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}  -> ${s.out}${farLine(s)}`)
     }
-    console.log(`live-snap: ${res.shots.length} shot(s) in ${(res.totalMs / 1000).toFixed(2)} s`)
+    console.log(`live-snap: ${res.shots!.length} shot(s) in ${(res.totalMs! / 1000).toFixed(2)} s`)
     return
   }
 
-function makeCoarseOverlayHandler(distDir: string | null, coarsePath: string, farOverlay) {
+function makeCoarseOverlayHandler(distDir: string, coarsePath: string, farOverlay: FarOverlay) {
   const coarseJsonPath = join(coarsePath, 'coarse.json')
   if (!existsSync(coarseJsonPath)) {
     throw new Error(`live-snap: --coarse directory missing coarse.json: ${coarsePath}`)
   }
-  const coarseListing = JSON.parse(readFileSync(coarseJsonPath, 'utf8'))
-  const byLevel = new Map((coarseListing.levels ?? []).map((l) => [l.level, l]))
+  const coarseListing: { levels?: ReleaseLevel[] } = JSON.parse(readFileSync(coarseJsonPath, 'utf8'))
+  const byLevel = new Map((coarseListing.levels ?? []).map((l) => [l.level, l] as const))
   const pointerPath = join(distDir, 'sf', 'current.json')
   if (!existsSync(pointerPath)) {
     throw new Error(`live-snap: --coarse requires ${pointerPath}`)
   }
-  const pointer = JSON.parse(readFileSync(pointerPath, 'utf8'))
+  const pointer: { manifest?: string; release?: string } | null = JSON.parse(readFileSync(pointerPath, 'utf8'))
   if (!pointer?.manifest) throw new Error(`live-snap: invalid pointer in ${pointerPath}`)
   const manifestRel = `sf/${pointer.manifest}`
   const releasePrefix = `${dirname(manifestRel)}/`
   const manifestPath = join(distDir, manifestRel)
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const manifest: { levels?: ReleaseLevel[]; far?: unknown } = JSON.parse(readFileSync(manifestPath, 'utf8'))
 
   let farListing = manifest.far
   if (typeof farOverlay === 'string') {
@@ -502,13 +605,14 @@ function makeCoarseOverlayHandler(distDir: string | null, coarsePath: string, fa
   } else if (farOverlay && typeof farOverlay === 'object' && farOverlay.listing) {
     farListing = farOverlay.listing
   }
-  const mergedLevels = (manifest.levels ?? []).map((l: { level: unknown }) => byLevel.get(l.level) ?? l)
+  const mergedLevels = (manifest.levels ?? []).map((l) => byLevel.get(l.level) ?? l)
   const mergedManifest = { ...manifest, ...(farListing ? { far: farListing } : {}), levels: mergedLevels }
   const manifestBody = Buffer.from(JSON.stringify(mergedManifest))
   const newRelease = createHash('sha256').update(manifestBody).digest('hex')
   const pointerBody = Buffer.from(JSON.stringify({ ...pointer, release: newRelease }))
 
-  return (req, res) => {
+  /** Answers what it says it has (true), and leaves the rest to the overlay. */
+  return (req: IncomingMessage, res: ServerResponse) => {
     const parsed = new URL(req.url ?? '/', 'http://x')
     const rel = decodeURIComponent(parsed.pathname).replace(/^\/+/, '')
     if (rel === 'sf/current.json') {
@@ -538,20 +642,22 @@ function makeCoarseOverlayHandler(distDir: string | null, coarsePath: string, fa
       const origWriteHead = res.writeHead.bind(res)
       const origEnd = res.end.bind(res)
       let savedStatus = 200
-      let savedHeaders = {}
-      res.writeHead = (status: number, headers) => {
+      let savedHeaders: OutgoingHttpHeaders = {}
+      // Node lets both be called in more ways than these. The overlay calls them in these: a status with a record of
+      // headers, then a whole body.
+      ;(res.writeHead as (status: number, headers?: OutgoingHttpHeaders) => ServerResponse) = (status, headers) => {
         savedStatus = status
         savedHeaders = headers && typeof headers === 'object' ? { ...headers } : {}
         return res
       }
-      res.end = (chunk, encoding, cb) => {
+      ;(res.end as (chunk: string | Uint8Array, encoding: BufferEncoding, cb?: () => void) => ServerResponse) = (chunk, encoding, cb) => {
         if (savedStatus === 200 && chunk) {
           const html = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
           const updated = html.replace(
             /(<script\s+type="application\/json"\s+id="realm">)([\s\S]*?)(<\/script>)/,
-            (_, open, jsonText, close) => {
+            (_, open: string, jsonText: string, close: string) => {
               try {
-                const realm = JSON.parse(jsonText)
+                const realm: { pinned?: { release?: string } } = JSON.parse(jsonText)
                 if (realm.pinned?.release) realm.pinned.release = newRelease
                 return `${open}${JSON.stringify(realm).replace(/</g, '\\u003c')}${close}`
               } catch {
@@ -574,7 +680,7 @@ function makeCoarseOverlayHandler(distDir: string | null, coarsePath: string, fa
 }
 
   // Standalone one-shot mode using `sf-overlay.mjs` directly (skips `sf/build.ts` completely!)
-  const distDir = expandHome(arg('dist', process.env.ENGINE_SF_DIST ?? join(ENGINE_DIR, 'dist-sf')))
+  const distDir = expandHome(arg('dist', process.env.ENGINE_SF_DIST ?? join(ENGINE_DIR, 'dist-sf')))! // (an empty ENGINE_SF_DIST is no folder, and fails below)
   const housesPath = expandHome(arg('houses', null))
   const farPath = expandHome(arg('far', null))
   const coarsePath = expandHome(arg('coarse', null))
@@ -588,7 +694,7 @@ function makeCoarseOverlayHandler(distDir: string | null, coarsePath: string, fa
   if (farPath && !existsSync(join(farPath, 'far.json'))) {
     throw new Error(`live-snap: --far directory missing far.json: ${farPath}`)
   }
-  const farOverlay = farPath
+  const farOverlay: FarOverlay = farPath
     ? farPath
     : housesPath
       ? await bakeHouseFar({ houses: housesPath, release: distDir, wasmPath: join(ENGINE_DIR, 'page', 'core.wasm') })
@@ -604,10 +710,10 @@ function makeCoarseOverlayHandler(distDir: string | null, coarsePath: string, fa
     look: `${(firstPose.yaw * 180) / Math.PI},${(firstPose.pitch * 180) / Math.PI}`,
     packs: farOverlay ? 0 : null,
   })
-  let back = () => {}, browser
+  let back = () => {}, browser: Browser | undefined
   try {
-    back = await turn({ maxMs: Math.max(600_000, shots.length * 60_000) })
-    browser = await launchChrome()
+    back = await turn({ maxMs: Math.max(600_000, shots.length * 60_000) } as TurnOptions)
+    browser = await launchChrome() as Browser
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
     await context.addInitScript((setup) => {
       localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup, autoDetect: false }))

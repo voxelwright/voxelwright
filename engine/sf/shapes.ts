@@ -11,6 +11,12 @@ export type Floats = Float32Array<ArrayBuffer>
 /** A byte a pixel (or a cell): 1 where it holds, 0 elsewhere. */
 export type Mask = Bytes
 
+/** `Number.isFinite` as a filter: it takes anything, and does not say itself that what it lets through is a number. */
+export type FiniteOnly = (value: number | undefined) => value is number
+
+/** What `turn` and `quiet` of test/kit.mjs take, for a tool that says how long it holds the GPU. That file is JavaScript, and what is read off it leaves `maxMs` out. */
+export interface TurnOptions { mine?: boolean; /** Milliseconds. */ maxMs?: number }
+
 // ── Pictures ──
 
 /** Eight bits a sample, RGBA, rows from the top. */
