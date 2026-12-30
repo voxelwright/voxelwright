@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A kept car's outside look, cleaned (#39): the bench's cars of 2.5 cm (the Marconi 3, the Richter K3, the blue saloon) came
 // out with their thin roofs and pillars open to rays, cells floating loose beside them, and single cells standing proud
 // of a hood or a roof like the nubs of a 3D print. `cleanShell` takes those off before sf/cars.ts makes the look
@@ -22,6 +21,7 @@
 // `kinds[x + w * (z + d * y)]` (x along, z across, y up), as the looks are.
 
 import { mostAround, outsideAir, sealLeaks } from '../page/voxel-shell.ts'
+import type { LookPart } from '../make/alive.ts'
 import type { Vec3 } from '../rules/records.ts'
 import { standingOut } from './standing-out.ts'
 export { standingOut }
@@ -53,8 +53,8 @@ export const hueApart = (a: number, b: number) => { const d = Math.abs(a - b) % 
  * hue 0 in steel was repainted, so a silver or white saloon kept streaks of red (#450).
  */
 export function paintOf(kinds: Uint16Array<ArrayBuffer>) {
-  const n = new Map()
-  const hueCount = new Map()
+  const n = new Map<number, number>()
+  const hueCount = new Map<number, number>()
   let steelTotal = 0
   for (const k of kinds) {
     if (!k || material(k) !== STEEL) continue
@@ -97,7 +97,7 @@ export function paintOf(kinds: Uint16Array<ArrayBuffer>) {
  * Cleans a look's kinds, in a copy: `{ kinds, specks, holes, leaks, pimples }`. `paint(k)` says which kinds are its
  * paint (sf/cars.ts `paintOf`); without it, steel is.
  */
-export function cleanShell(kinds: Iterable<number>, size, paint = (k: number) => material(k) === 12) {
+export function cleanShell(kinds: Iterable<number>, size: Vec3, paint = (k: number) => material(k) === 12) {
   const [w, h, d] = size, out = Uint16Array.from(kinds)
   const at = (x: number, y: number, z: number) => (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d ? 0 : out[x + w * (z + d * y)])
   const faces = (x: number, y: number, z: number) => { let n = 0; for (const [a, b, c] of FACES) if (at(x + a, y + b, z + c)) n++; return n }
@@ -118,7 +118,7 @@ export function cleanShell(kinds: Iterable<number>, size, paint = (k: number) =>
       continue
     }
     if (f !== 1 || r > 2) continue
-    const [a, b, c] = FACES.find(([a, b, c]) => at(x + a, y + b, z + c))
+    const [a, b, c] = FACES.find(([a, b, c]) => at(x + a, y + b, z + c))! // `faces` counted one
     if (at(x + 2 * a, y + 2 * b, z + 2 * c) && faces(x + a, y + b, z + c) <= 2) continue // the tip of a straight stalk
     gone.push(x + w * (z + d * y))
   }
@@ -162,7 +162,7 @@ export function cleanShell(kinds: Iterable<number>, size, paint = (k: number) =>
  * of 3x3x3 grey-level median smoothing to eliminate salt-and-pepper white speckles on dark dashboards, pillars and
  * steering wheels while keeping large light regions (headliners, pillar trim) intact.
  */
-export function cleanInterior(kinds: Uint16Array<ArrayBuffer>, size: import('../rules/records.ts').Vec3) {
+export function cleanInterior(kinds: Uint16Array<ArrayBuffer>, size: Vec3) {
   const [w, h, d] = size, out = Uint16Array.from(kinds)
   const PLASTER = 9
   const colourOf = (k: number) => (k >> 8) & 255
@@ -254,7 +254,7 @@ export function cleanInterior(kinds: Uint16Array<ArrayBuffer>, size: import('../
  * recessed instrument binnacle with crisp dial markings, compact center console, and a 3-spoke steering wheel in front
  * of the driver seat so seat-view framing is clear and readable.
  */
-export function polishHatch(kinds: Uint16Array<ArrayBuffer>, size: import('../rules/records.ts').Vec3) {
+export function polishHatch(kinds: Uint16Array<ArrayBuffer>, size: Vec3) {
   const [w, h, d] = size, out = Uint16Array.from(kinds)
   if (w < 168 || h < 56 || d < 76) return { kinds: out, changed: 0 }
   const PLASTER = 9, GLASS = 11, STEEL = 12
@@ -384,7 +384,7 @@ export function polishHatch(kinds: Uint16Array<ArrayBuffer>, size: import('../ru
  *      single cells standing proud are taken off, one-cell dents filled, and edge leaks sealed.
  * `paint(k)` says which kinds are the body's paint (sf/cars.ts `paintOf`); without it, steel is.
  */
-export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size: import('../rules/records.ts').Vec3, paint = (k: number) => material(k) === 12) {
+export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size: Vec3, paint = (k: number) => material(k) === 12) {
   const [w, h, d] = size
   const out = Uint16Array.from(kinds)
   if ((id !== 'saloon' && id !== 'suv') || w < 140 || h < 50 || d < 70) {
@@ -521,7 +521,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
       const i = idxOf(x, y, z), k = src[i]
       // A dark cell of trim with nothing but paint round it on the skin is a speck too (black dirt on a white car).
       if (skin[i] && k && !paint(k) && material(k) !== LAMP && material(k) !== 11 && lightOf(k) >= 9) {
-        const tally = new Map()
+        const tally = new Map<number, number>()
         let alone = true
         for (let b = -1; b <= 1 && alone; b++) for (let c = -1; c <= 1 && alone; c++) for (let a = -1; a <= 1; a++) {
           if (!a && !b && !c) continue
@@ -535,7 +535,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
         continue
       }
       if (!skin[i] || !paint(k)) continue
-      const tally = new Map()
+      const tally = new Map<number, number>()
       let akin = false, painted = 0
       for (let b = -1; b <= 1 && !akin; b++) for (let c = -1; c <= 1 && !akin; c++) for (let a = -1; a <= 1; a++) {
         if (!a && !b && !c) continue
@@ -562,7 +562,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
     for (let y = Math.floor(h * 0.15); y < Math.floor(h * 0.7); y++) for (let z = 1; z < d - 1; z++) for (let x = Math.floor(w * 0.1); x < Math.floor(w * 0.9); x++) {
       const i0 = idxOf(x, y, z)
       if (seen[i0] || !dark(out[i0]) || !skinAt(x, y, z)) continue
-      const blot = [i0], round = new Map()
+      const blot = [i0], round = new Map<number, number>()
       seen[i0] = 1
       let nearGlass = false
       for (let n = 0; n < blot.length && blot.length <= 4; n++) {
@@ -600,7 +600,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
   // light (the boot's T badge, a glint), as chrome is; on the grey car, paint tinted a hue is the sky: drawn grey.
   let evened = 0
   {
-    const n = new Map()
+    const n = new Map<number, number>()
     for (const k of out) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1)
     const own = [...n].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0, oc = colourOf(own)
     const grey = oc >= 1 && oc <= 15, ownHue = oc >= 16 ? Math.floor((oc - 16) / 10) : -1, ownTone = oc >= 16 ? (oc - 16) % 10 : -1
@@ -653,7 +653,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
         if (!k || !paint(k)) continue
         if (grey) {
           const step = c - 1
-          if (seam[i] && !broad[i] && c >= 1 && c <= 15 && step <= ownStep) { set(i, material(k) | ((ownStep - 1) << 8)); continue }
+          if (seam![i] && !broad[i] && c >= 1 && c <= 15 && step <= ownStep) { set(i, material(k) | ((ownStep - 1) << 8)); continue }
           if (c < 1 || c > 15 || step < ownStep - 3 || step > ownStep) continue
           set(i, material(k) | ((step === ownStep && !broad[i] ? ownStep - 1 : ownStep - 2) << 8))
         } else {
@@ -684,7 +684,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
       const i = idxOf(x, y, z), k = src[i]
       if (!k || !skinAt(x, y, z) || (material(k) !== LAMP && !paint(k)) || (material(k) === LAMP && amber(colourOf(k)))) continue
       let lamps = 0
-      const others = new Map()
+      const others = new Map<number, number>()
       for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) {
         if (!a && !b && !c) continue
         const q = src[idxOf(x + a, y + b, z + c)]
@@ -725,7 +725,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
     const i = idxOf(x, y, z), k = out[i]
     if (!k || material(k) !== LAMP) continue
     let lamps = 0
-    const round = new Map()
+    const round = new Map<number, number>()
     for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) {
       if (!a && !b && !c) continue
       const q = out[idxOf(x + a, y + b, z + c)]
@@ -773,7 +773,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
   // bumper, the front) is drawn as chrome, which no repaint takes, so a white or navy Richter K3 keeps it. Other pale steel is
   // the sky's light on its panels (glints on the bonnet, bands across the doors and tailgate), and goes into the paint:
   // on a white or beige Richter K3 it read as dirt.
-  const n4 = new Map()
+  const n4 = new Map<number, number>()
   for (const k of out) if (k && paint(k)) n4.set(k, (n4.get(k) ?? 0) + 1)
   const own4 = [...n4].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] ?? 0, greyCar = colourOf(own4) >= 1 && colourOf(own4) <= 15
   const CHROME = STEEL_ | ((16 + 14 * 10 + 0) << 8)
@@ -856,7 +856,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
         const i = idxOf(x, y, z), k = src[i]
         if (!k || !skinAt(x, y, z) || (!dark(k) && !paint(k))) continue
         let darks = 0
-        const tally = new Map()
+        const tally = new Map<number, number>()
         for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) {
           if (!a && !b && !c) continue
           const q = src[idxOf(x + a, y + b, z + c)]
@@ -930,7 +930,7 @@ export function polishShelfCar(id: string, kinds: Uint16Array<ArrayBuffer>, size
 }
 
 /** The outside air of a look, filled from round it, in a grid a cell wider each way: [air, W, D, H]. */
-function airRound(kinds: Uint16Array<ArrayBuffer>, [w, h, d]) {
+function airRound(kinds: Uint16Array<ArrayBuffer>, [w, h, d]: Vec3): [air: Uint8Array<ArrayBuffer>, W: number, D: number, H: number] {
   const W = w + 2, D = d + 2, H = h + 2, sy = W * D, air = new Uint8Array(W * D * H), queue = new Int32Array(W * D * H)
   const solid = (x: number, y: number, z: number) => x > 0 && y > 0 && z > 0 && x <= w && y <= h && z <= d && kinds[x - 1 + w * (z - 1 + d * (y - 1))] !== 0
   let head = 0, tail = 0
@@ -952,7 +952,7 @@ function airRound(kinds: Uint16Array<ArrayBuffer>, [w, h, d]) {
  * slats and patches. Kept: every cell within `deep` cells of the outside air; but nothing that is not glass straight
  * behind a pane of the skin. What is kept and does not touch the outside air is made the skin's dark lining.
  */
-export function hollowShell(kinds: Uint16Array<ArrayBuffer>, size: import('../rules/records.ts').Vec3, deep = 2) {
+export function hollowShell(kinds: Uint16Array<ArrayBuffer>, size: Vec3, deep = 2) {
   const [w, h, d] = size, [air, W, D, H] = airRound(kinds, size), out = Uint16Array.from(kinds), GLASS = 11, LAMP = 15, LINING = 14 | (14 << 8)
   const depth = new Uint8Array(w * h * d)
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
@@ -994,13 +994,13 @@ export function hollowShell(kinds: Uint16Array<ArrayBuffer>, size: import('../ru
  * card through the shoulder under its window, a parcel shelf through the rear pane), and is cut. Air below does not
  * count: the floor stays.
  */
-export function clipInteriorToShell(interior: import('../make/alive.ts').LookPart, shell: import('../make/alive.ts').LookPart, deep = 2) {
+export function clipInteriorToShell(interior: LookPart, shell: LookPart, deep = 2) {
   const [w1, h1, d1] = interior.size, [w0, h0, d0] = shell.size
   const out = Uint16Array.from(interior.kinds), [air, W, D, H] = airRound(shell.kinds, shell.size)
   // Which of the shell's cells are within `deep` of that air, beside or above.
   const near = new Uint8Array(w0 * h0 * d0)
   for (let y = 0; y < h0; y++) for (let z = 0; z < d0; z++) for (let x = 0; x < w0; x++) {
-    let found = 0
+    let found: number | boolean = 0
     for (let b = 0; b <= deep && !found; b++) for (let c = -deep; c <= deep && !found; c++) for (let a = -deep; a <= deep && !found; a++) {
       const px = x + 1 + a, py = y + 1 + b, pz = z + 1 + c
       found = px < 0 || pz < 0 || px >= W || py >= H || pz >= D || air[px + W * (pz + D * py)]
@@ -1028,7 +1028,7 @@ export function clipInteriorToShell(interior: import('../make/alive.ts').LookPar
  * for its 4.69 m and came 1.50 m; the SUV is 1.68 m tall and 1.89 m wide (without its mirrors) for its 4.71 m and came
  * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
  */
-export const SHELF_SCALE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
+export const SHELF_SCALE: Record<'saloon' | 'suv', [tall: number, wide: number]> = { saloon: [0.96, 1], suv: [0.945, 0.98] }
 
 /**
  * A look's cells brought to another height and width, its length kept: about `ground` (the row its wheels stand on,
@@ -1119,7 +1119,7 @@ export function wingMirrors(kinds: Uint16Array<ArrayBuffer>, [w, h, d]: Vec3, pa
  * the square it is, a raw cell on a smooth panel. Every part of the air that is shut in so, but the largest (the
  * cabin), is filled with what stands beside it, and leaks across edges are sealed. Gives { kinds, filled, leaks }.
  */
-export function fillPockets(kinds: Uint16Array<ArrayBuffer>, [w, h, d]) {
+export function fillPockets(kinds: Uint16Array<ArrayBuffer>, [w, h, d]: Vec3) {
   const W = w + 2, H = h + 2, D = d + 2, N = W * H * D, sy = W * D, wall = new Uint8Array(N), out = Uint16Array.from(kinds)
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (kinds[x + w * (z + d * y)]) wall[x + 1 + W * (z + 1 + D * (y + 1))] = 1
   const holes: number[] = []
@@ -1159,7 +1159,7 @@ export function fillPockets(kinds: Uint16Array<ArrayBuffer>, [w, h, d]) {
  * look) only its tyres stand: a cell there further along the car from every wheel's middle (`feet`, in the look's
  * cells) than a tyre of `radius` reaches at that height is taken away. Gives { kinds, cleared }.
  */
-export function groundClear(kinds: Uint16Array<ArrayBuffer>, [w, h, d], feet: number[], radius = 14, rows = 4) {
+export function groundClear(kinds: Uint16Array<ArrayBuffer>, [w, h, d]: Vec3, feet: number[], radius = 14, rows = 4) {
   const out = Uint16Array.from(kinds)
   let cleared = 0
   for (let y = 0; y < Math.min(rows, h); y++) {

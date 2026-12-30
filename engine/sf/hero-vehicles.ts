@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The hero vehicles (#584): the one table of what each curve-sliced car is, read by everything that bakes, serves,
 // drives or checks one. Model new cars directly in Blender (engine/factory/sculpt/). Existing records refer to a cut spec (sf/cars/<id>-cuts.mjs), its
 // reviewed masks (sf/masks/<id>/), its source GLB and its reference pack. Every other table a hero used to need a
@@ -12,6 +11,11 @@ import { join } from 'node:path'
 import { specFaults, wheelLook } from '../page/wheel-spec.ts'
 import { cabinKind as k, grey, hue } from './cabin-kinds.ts'
 import { CITY_SHOTS, PODIUM_SHOTS, TRACKB_SHOTS } from './workbench-shots.ts'
+import type { WheelLook } from '../page/living/types.ts'
+import type { HeroLamps, HeroPose, HeroSeals, HeroVehicle, ShotCrop, WorkbenchShot } from './shapes.ts'
+
+// The `as readonly WorkbenchShot[]` below: workbench-shots.ts freezes its shots through `map(Object.freeze)`, which
+// gives `unknown`. They can go when that file says what its lists are.
 
 const BENCH = join(homedir(), '.village', 'engine', 'asset-bench')
 
@@ -21,7 +25,7 @@ const BENCH = join(homedir(), '.village', 'engine', 'asset-bench')
  * foot, in fine cells of the rest grid, `dz` the distance out from the centreline (mirrored to both sides). They
  * stand at least 2.8 fine cells inside the door skin.
  */
-const RICHTER_SEALS = Object.freeze({
+const RICHTER_SEALS = Object.freeze<HeroSeals>({
   top: [[130.0, 45.2, 24.5], [125.0, 45.2, 29.2], [115.0, 44.8, 31.6], [98.0, 44.4, 32.0], [80.0, 44.2, 32.0]],
   foot: [[129.0, 33.0, 24.5], [124.0, 33.0, 29.0], [114.5, 33.0, 31.4], [98.0, 33.0, 31.8], [80.0, 33.0, 31.8]],
 })
@@ -59,7 +63,7 @@ const RICHTER_CROPS = {
 }
 
 /** The Caliber Interceptor in its Bay Highway Patrol livery (variant `patrol`, light bar and strobes on). */
-const PATROL_LIVERY_SHOTS = [
+const PATROL_LIVERY_SHOTS: WorkbenchShot[] = [
   { name: 'patrol-livery-3q', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'three-quarter', variant: 'patrol' },
   { name: 'patrol-livery-front', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'front', variant: 'patrol' },
   { name: 'patrol-livery-rear', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'rear', variant: 'patrol' },
@@ -70,8 +74,8 @@ const PATROL_LIVERY_SHOTS = [
   { name: 'patrol-night-front-blue', env: 'city', scenario: 'night-front', preset: 'night-front', variant: 'patrol', strobe: 'blue' },
 ]
 /** A car in civilian gloss black on the podium, where dented-looking reflections show first (#584 B2). */
-const blackShots = () => ['3q', 'front', 'rear', 'side'].map((view) => ({
-  ...PODIUM_SHOTS.find((s) => s.name === `podium-white-${view}`), name: `podium-black-${view}`, variant: 'black',
+const blackShots = (): WorkbenchShot[] => ['3q', 'front', 'rear', 'side'].map((view) => ({
+  ...(PODIUM_SHOTS as readonly WorkbenchShot[]).find((s) => s.name === `podium-white-${view}`)!, name: `podium-black-${view}`, variant: 'black',
 }))
 const PATROL_BLACK_SHOTS = blackShots()
 /**
@@ -91,7 +95,7 @@ const PATROL_WHITE_CROPS = {
     { roi: 'taillight-l', x: 295, y: 275, w: 200, h: 80, scale: 4 },
   ],
 }
-const livery = (crops: { roi: string; x: number; y: number; w: number; h: number; scale: number; }[]) => crops.map((c) => ({ ...c, roi: `livery-${c.roi}` }))
+const livery = (crops: ShotCrop[]) => crops.map((c) => ({ ...c, roi: `livery-${c.roi}` }))
 const PATROL_CROPS = {
   ...PATROL_WHITE_CROPS,
   'podium-headlight': [{ roi: 'headlight-l-3q', x: 470, y: 295, w: 175, h: 70, scale: 4 }],
@@ -180,9 +184,9 @@ const POLYGON_CROPS = {
 }
 
 /** A car's civilian frames: the podium shots (less the badge close-ups on a car with no badges) and the noon city shot, in `paint`. */
-const civilian = (paint: string, { badges = true }: { badges?: boolean } = {}) => [
-  ...PODIUM_SHOTS.filter((s) => badges || !s.name.startsWith('podium-badge')),
-  CITY_SHOTS.find((s) => s.name === 'city-day-3q'),
+const civilian = (paint: string, { badges = true }: { badges?: boolean } = {}): WorkbenchShot[] => [
+  ...(PODIUM_SHOTS as readonly WorkbenchShot[]).filter((s) => badges || !s.name.startsWith('podium-badge')),
+  (CITY_SHOTS as readonly WorkbenchShot[]).find((s) => s.name === 'city-day-3q')!,
 ].map((s) => ({ ...s, variant: paint }))
 
 /**
@@ -213,7 +217,7 @@ const civilian = (paint: string, { badges = true }: { badges?: boolean } = {}) =
  * lamp's guides (`pincer`: two raised blades and their outer return; `rings`: two rounded loops side by side; `bar`:
  * one guide along the lens's middle).
  */
-export const HERO_LAMP_STYLES = Object.freeze({
+export const HERO_LAMP_STYLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   head: Object.freeze(['blade', 'ring', 'strip']),
   aux: Object.freeze(['white', 'amber']),
   tail: Object.freeze(['pincer', 'rings', 'bar']),
@@ -229,15 +233,15 @@ export const HERO_LAMP_STYLES = Object.freeze({
 export const HERO_PART_LAYERS = Object.freeze(['paint', 'glass', 'trim', 'chrome', 'lamp', 'badge'])
 
 /** A car with no `lamps`: plain shapes that suit most lenses, white running lights, no brow. */
-export const DEFAULT_HERO_LAMPS = Object.freeze({ head: 'strip', brow: false, aux: 'white', tail: 'bar' })
+export const DEFAULT_HERO_LAMPS: Readonly<HeroLamps> = Object.freeze({ head: 'strip', brow: false, aux: 'white', tail: 'bar' })
 
 /** Hero `id`'s lamp signature (`record.heroLamps`): its entry's `lamps` over `DEFAULT_HERO_LAMPS`, or null for no hero. */
-export function heroLamps(id: PropertyKey) {
+export function heroLamps(id: string): HeroLamps | null {
   const h = heroVehicle(id)
   return h ? { ...DEFAULT_HERO_LAMPS, ...h.lamps } : null
 }
 
-const HEROES = {
+const HEROES: Record<string, HeroVehicle> = {
   suv: {
     id: 'suv',
     name: 'Richter K3',
@@ -285,10 +289,10 @@ const HEROES = {
     refs: join(BENCH, 'richter-refs'),
     workbench: {
       suites: {
-        'richter-podium': PODIUM_SHOTS,
-        'richter-city': CITY_SHOTS,
-        'richter-trackb': TRACKB_SHOTS,
-        'richter-all': [...PODIUM_SHOTS, ...CITY_SHOTS, ...TRACKB_SHOTS],
+        'richter-podium': PODIUM_SHOTS as readonly WorkbenchShot[],
+        'richter-city': CITY_SHOTS as readonly WorkbenchShot[],
+        'richter-trackb': TRACKB_SHOTS as readonly WorkbenchShot[],
+        'richter-all': [...(PODIUM_SHOTS as readonly WorkbenchShot[]), ...(CITY_SHOTS as readonly WorkbenchShot[]), ...(TRACKB_SHOTS as readonly WorkbenchShot[])],
       },
       crops: RICHTER_CROPS,
     },
@@ -360,7 +364,7 @@ const HEROES = {
       suites: {
         'patrol-livery': PATROL_LIVERY_SHOTS,
         // The livery, then the pearl-white civilian paint (no livery, no kit) on the podium and the noon street, and from its driver's seat.
-        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false }), { ...CITY_SHOTS.find((s) => s.name === 'driver-seat'), variant: 'white' }, ...PATROL_BLACK_SHOTS],
+        'patrol-all': [...PATROL_LIVERY_SHOTS, ...civilian('white', { badges: false }), { ...(CITY_SHOTS as readonly WorkbenchShot[]).find((s) => s.name === 'driver-seat')!, variant: 'white' }, ...PATROL_BLACK_SHOTS],
       },
       crops: PATROL_CROPS,
     },
@@ -699,7 +703,7 @@ export const REQUIRED = Object.freeze([
   'handling.steer', 'handling.tough', 'colours', 'glbs', 'glb', 'refs', 'workbench', 'workbench.suites', 'workbench.crops',
 ])
 
-const deepFreeze = (v) => {
+const deepFreeze = <T>(v: T): T => {
   if (v && typeof v === 'object' && !Object.isFrozen(v)) {
     Object.freeze(v)
     for (const x of Object.values(v)) deepFreeze(x)
@@ -711,25 +715,26 @@ const deepFreeze = (v) => {
  * Checks and freezes a table of heroes: throws `Hero vehicle "<id>" is missing required field "<field>"` for the
  * first required field a car lacks, and on an id that is not its key, a cut spec that is not a function, seals that
  * are not five `[x, y, dz]` columns each, a crop for a shot none of its suites has, or a suite name two cars share.
+ * The type is what a right table is; the checks are for an entry that is not, so they ask for more than it says.
  */
-export function defineHeroVehicles(table: ArrayLike<unknown> | { [s: string]: unknown }) {
+export function defineHeroVehicles(table: Record<string, HeroVehicle>): Readonly<Record<string, HeroVehicle>> {
   const suites = new Map<string, string>()
   for (const [key, hero] of Object.entries(table)) {
     for (const field of REQUIRED) {
-      const value = field.split('.').reduce((o, f) => (o && typeof o === 'object' && Object.hasOwn(o, f) ? o[f] : undefined), hero)
+      const value = field.split('.').reduce<unknown>((o, f) => (o && typeof o === 'object' && Object.hasOwn(o, f) ? (o as Record<string, unknown>)[f] : undefined), hero)
       if (value === undefined || value === null) throw new Error(`Hero vehicle "${key}" is missing required field "${field}"`)
     }
     const fail = (why: string) => new Error(`Hero vehicle "${key}": ${why}`)
     if (hero.id !== key) throw fail(`its id is "${hero.id}"`)
     // Hand-numbered seals (`top`/`foot`: five [x, y, dz]) or `columns` (five [x, yTop, yFoot]) measured off the bake's
     // exterior (`deriveHeroSeals`), never both.
-    const five = (cols) => Array.isArray(cols) && cols.length === 5 && cols.every((c) => Array.isArray(c) && c.length === 3 && c.every(Number.isFinite))
+    const five = (cols: unknown) => Array.isArray(cols) && cols.length === 5 && cols.every((c: unknown) => Array.isArray(c) && c.length === 3 && c.every(Number.isFinite))
     const { seals } = hero.cabin
     if (seals.columns !== undefined) {
       if (seals.top !== undefined || seals.foot !== undefined) throw fail('"cabin.seals" has both measured columns and hand numbers')
       if (!five(seals.columns)) throw fail('"cabin.seals.columns" is not five [x, yTop, yFoot] columns')
     } else {
-      for (const end of ['top', 'foot']) if (!five(seals[end])) throw fail(`"cabin.seals.${end}" is not five [x, y, dz] columns`)
+      for (const end of ['top', 'foot'] as const) if (!five(seals[end])) throw fail(`"cabin.seals.${end}" is not five [x, y, dz] columns`)
     }
     const shots = new Set()
     for (const [suite, list] of Object.entries(hero.workbench.suites)) {
@@ -744,7 +749,7 @@ export function defineHeroVehicles(table: ArrayLike<unknown> | { [s: string]: un
       const lamps = hero.lamps
       if (!lamps || typeof lamps !== 'object') throw fail('"lamps" is not an object')
       for (const [field, value] of Object.entries(lamps)) {
-        if (field === 'brow' ? typeof value !== 'boolean' : !HERO_LAMP_STYLES[field]?.includes(value)) throw fail(`"lamps.${field}" is not one of its styles`)
+        if (field === 'brow' ? typeof value !== 'boolean' : !HERO_LAMP_STYLES[field]?.includes(value as string)) throw fail(`"lamps.${field}" is not one of its styles`)
       }
     }
     if (hero.parts !== undefined) {
@@ -769,20 +774,35 @@ export function defineHeroVehicles(table: ArrayLike<unknown> | { [s: string]: un
 export const HERO_VEHICLES = defineHeroVehicles(HEROES)
 
 /** Drawn wheel presets derived from `HERO_VEHICLES` (formerly in retired `sf/bake-mesh.mjs`). */
-export const WHEEL_PRESETS = Object.freeze({
-  saloon: Object.freeze({ spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 }),
+export const WHEEL_PRESETS = Object.freeze<Record<string, WheelLook>>({
+  saloon: Object.freeze<WheelLook>({ spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 }),
   ...Object.fromEntries(Object.values(HERO_VEHICLES).map((h) => [h.id, wheelLook(h.wheels)])),
 })
 
 /** The hero entry for `id`, or null for a car that is not a hero. */
-export const heroVehicle = (id: PropertyKey) => (Object.hasOwn(HERO_VEHICLES, id) ? HERO_VEHICLES[id] : null)
+export const heroVehicle = (id: string): HeroVehicle | null => (Object.hasOwn(HERO_VEHICLES, id) ? HERO_VEHICLES[id] : null)
+
+/** What a hero or a style asks of the bake. */
+export interface HeroBakeOptions extends HeroPose {
+  hero: true
+  name: string
+  /** Whose cabin and drawn wheels: a key of cabin.ts `CABINS`. */
+  cabin: string
+  panoramicRoof: boolean
+  colours: string[]
+  tail?: string
+  powertrain?: string
+  /** Whose handling: a key of fleet.ts `HANDLING`. */
+  handling?: string
+  badges?: false
+}
 
 /**
  * `bakeGlbToCar` options for hero `id` (its pose, cabin, paints, name, tail, powertrain, handling and badges), or
  * null for a car that is not a hero. Its cabin and drawn wheels are looked up by the `cabin` key (its id). Callers
  * spread their own overrides after it.
  */
-export function heroBakeOptions(id: PropertyKey) {
+export function heroBakeOptions(id: string): HeroBakeOptions | null {
   const h = heroVehicle(id)
   if (!h) return null
   return {
@@ -800,7 +820,7 @@ export function heroBakeOptions(id: PropertyKey) {
 }
 
 /** Bake presets for cars baked in a style that is no hero's (serve.mjs's workbench bake). */
-const STYLE_PRESETS = Object.freeze({
+const STYLE_PRESETS: Readonly<Record<string, Readonly<Partial<Omit<HeroBakeOptions, 'colours'>> & { colours: readonly string[] }>>> = Object.freeze({
   saloon: Object.freeze({ long: 184, fitTall: 0.307, fitWide: 0.3945, cabin: 'saloon', bilateralIters: 3, panoramicRoof: true, colours: Object.freeze(['white', 'black', 'red', 'navy', 'silver']) }),
 })
 
@@ -809,7 +829,7 @@ const STYLE_PRESETS = Object.freeze({
  * cabin, paints, tail and handling of the hero or preset named `style`, without becoming that hero (no `hero` flag, no
  * name); else none. A custom asset baked in the `suv` style takes the Richter K3's proportions and paints this way.
  */
-export function bakeDefaults(id: PropertyKey, style: PropertyKey) {
+export function bakeDefaults(id: string, style: string): Partial<HeroBakeOptions> {
   const own = heroBakeOptions(id)
   if (own) return own
   const shaped = heroBakeOptions(style)

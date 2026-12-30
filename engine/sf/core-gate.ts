@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Coarse-core output gate (#1213, Option A-Lean #1141).
 //
 // Reads the built output itself (hero `<id>.json` + `.hms` sidecar, or HSK1 `car-core.json` +
@@ -22,6 +21,80 @@ import { decodeCoarseRuns } from './coarse-core.ts'
 import { decodeHms } from './gates/hms-read.ts'
 import { decodeHuskPack, huskFrame, huskWheels, readGlbParts } from './husk-read.ts'
 import { PACK_VERTEX_FLOATS } from './oracle-diff.ts'
+import type { HuskHeader } from '../page/husk-view.ts'
+import type { Motor } from '../page/living.ts'
+import type { Bytes, CarManifest, CoarseRuns, Floats, HeroWheelProfile, HmsMesh, Kinds } from './shapes.ts'
+
+/** How a fine look lies in the coarse cells: `per` fine cells to one, from `low`. */
+interface RestBox { size?: number[]; per: number; low: number[] }
+interface GateLook extends RestBox { size: number[] }
+/** The gate needs the lowest point of each wheel. The four are front left and right, then rear left and right. */
+type RecordWheel = Required<HeroWheelProfile>
+/** What the gate reads of a car's record. Only `size` and `body` are needed, and `evaluateCoarseCoreGate` fails a record without them. */
+export interface GateRecord {
+  name?: string
+  size: number[]
+  body: CoarseRuns
+  looks?: (GateLook | null)[]
+  fine?: (Pick<GateLook, 'per'> | null)[]
+  detail?: { png?: string } | null
+  mechanical?: unknown
+  variants?: ({ looks?: unknown } | null)[]
+  motor?: Pick<Motor, 'feet'>
+  heroWheels?: HeroWheelProfile[]
+  /** Four of the same, or in another car's record something else. */
+  wheelProfile?: unknown
+  heroMesh?: { url?: string }
+  heroRestBox?: RestBox
+}
+/** A wheel in coarse cells of the body. */
+export interface CoarseWheel { name: string; x: number; y: number; z: number; radius: number; width: number; minY: number }
+export type CoreGateLimits = Readonly<Record<keyof typeof CORE_GATE_LIMITS, number>>
+
+export interface GateRow { pass: boolean; why: string; /** False for a row that is only reported. */ blocking?: boolean }
+export interface SkinRow extends GateRow { fineLookCount: number; lookCount: number; hasDetailAtlas: boolean; hasMechanicalBitset: boolean }
+export interface ComponentRow extends GateRow {
+  solidCells?: number
+  components?: number
+  largestComponent?: number
+  extraComponents?: number[]
+  /** `gateHeroCar` reads and writes this where a car has no mesh. `countSixConnected` never sets it: it says `solidCells`. */
+  filled?: number
+}
+export interface WheelReading { name: string; centre: number[]; radius: number; coreIntrusionShare: number; meshIntrudeShare: number; archClearance: number | null }
+export interface WheelsRow extends GateRow { groundSpread?: number; wheels?: WheelReading[] }
+export interface AgreementRow extends GateRow {
+  meshSamples?: number
+  coreSurfaceCells?: number
+  maxBoundsDiff?: number
+  meshToCoreP95?: number
+  meshToCoreMax?: number
+  coreToMeshP95?: number
+  coreToMeshMax?: number
+  /** Lowest and highest corner. */
+  meshBounds?: number[][]
+  coreBounds?: number[][]
+}
+export interface CoreGateResult {
+  pass: boolean
+  limits: CoreGateLimits
+  rows: { no_fine_skin: SkinRow; single_component: ComponentRow; wheels_in_arches: WheelsRow; mesh_agreement: AgreementRow }
+  why: string
+}
+/** A baked car: in memory, or on disk by `bakeDir` and `id`. */
+export interface HeroGateOptions { bakeDir?: string | null; id?: string; record?: GateRecord | null; hmsBytes?: Bytes | ArrayBuffer | null; limits?: CoreGateLimits }
+/** An assembled car, each part in memory or by its path: the record, and a pack or a GLB with its manifest. */
+export interface AssembledGateOptions {
+  recordPath?: string | null
+  record?: GateRecord | null
+  glbPath?: string | null
+  glbBytes?: Uint8Array | null
+  manifestPath?: string | null
+  manifest?: CarManifest | null
+  packPath?: string | null
+  packBytes?: Bytes | null
+  limits?: CoreGateLimits
+}
 
 /**
  * Stated tolerances for the 10 cm coarse-core gate (units: 10 cm coarse cells unless noted).
@@ -49,11 +122,11 @@ export const CORE_GATE_LIMITS = Object.freeze({
 })
 
 /** Checks that a mesh car record ships ZERO 2.5 cm fine voxel skin, fine detail atlas, or 2.5 cm mechanical bitset. */
-export function checkNoFineSkin(record) {
+export function checkNoFineSkin(record: Partial<GateRecord>): SkinRow {
   const faults: string[] = []
   const fineLooks = (record.looks ?? []).filter((l) => l && Number(l.per) > 1)
   if (fineLooks.length > 0) {
-    faults.push(`record carries ${fineLooks.length} fine look(s) (per=${fineLooks.map((l) => l.per).join(',')})`)
+    faults.push(`record carries ${fineLooks.length} fine look(s) (per=${fineLooks.map((l) => l!.per).join(',')})`)
   }
   const anyLooks = (record.looks ?? []).length
   if (anyLooks > 0) {
@@ -61,7 +134,7 @@ export function checkNoFineSkin(record) {
   }
   const fineArr = (record.fine ?? []).filter((l) => l && Number(l.per) > 1)
   if (fineArr.length > 0) {
-    faults.push(`record carries ${fineArr.length} fine[] entry(ies) (per=${fineArr.map((l) => l.per).join(',')})`)
+    faults.push(`record carries ${fineArr.length} fine[] entry(ies) (per=${fineArr.map((l) => l!.per).join(',')})`)
   }
   if (record.detail?.png) {
     faults.push(`record ships legacy voxel detail atlas (${record.detail.png.length} b64 chars)`)
@@ -83,7 +156,7 @@ export function checkNoFineSkin(record) {
 }
 
 /** Counts 6-connected solid components of a 10 cm coarse voxel grid `[cw, ch, cd]`. */
-export function countSixConnected(kinds: Uint16Array<ArrayBuffer>, [cw, ch, cd]) {
+export function countSixConnected(kinds: Kinds, [cw, ch, cd]: number[]): ComponentRow {
   const n = cw * ch * cd
   const seen = new Uint8Array(n)
   const queue = new Int32Array(n)
@@ -131,7 +204,7 @@ export function countSixConnected(kinds: Uint16Array<ArrayBuffer>, [cw, ch, cd])
  * Extracts coarse-frame exterior surface positions (`Float32Array` of `[x, y, z]` in 10 cm coarse cells)
  * and triangle indices from an HMS1 exterior mesh (skipping double-sided liners/rims and interior bay/cockpit parts).
  */
-export function exteriorPointsFromHms(hms, restBox: { per: number; low: number[] }) {
+export function exteriorPointsFromHms(hms: HmsMesh, restBox?: RestBox | null) {
   const per = restBox?.per ?? 4
   const low = restBox?.low ?? [0, 0, 0]
   const inv = 1 / per
@@ -156,7 +229,7 @@ export function exteriorPointsFromHms(hms, restBox: { per: number; low: number[]
 // centroids alone leave the core with no nearby surface at the panel edges.
 // Sample the same triangle in 25 mm pack coordinates until each piece fits
 // within one 100 mm cell. Bisect the longest edge to handle thin slivers.
-function samplePanel(pts, a, b, c, cw: number, cd: number) {
+function samplePanel(pts: number[], a: ArrayLike<number>, b: ArrayLike<number>, c: ArrayLike<number>, cw: number, cd: number) {
   if (pts.length >= 3 * 1_000_000) throw new Error('exterior surface exceeds the core gate sample budget')
   const ab = edgeLength2(a, b), bc = edgeLength2(b, c), ca = edgeLength2(c, a)
   const longest = Math.max(ab, bc, ca)
@@ -172,7 +245,7 @@ function samplePanel(pts, a, b, c, cw: number, cd: number) {
   pts.push((a[0] + b[0] + c[0]) / 12 + cw / 2, (a[1] + b[1] + c[1]) / 12, (a[2] + b[2] + c[2]) / 12 + cd / 2)
 }
 
-function edgeLength2(a: number[], b: number[]) {
+function edgeLength2(a: ArrayLike<number>, b: ArrayLike<number>) {
   return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
 }
 
@@ -180,13 +253,13 @@ function edgeLength2(a: number[], b: number[]) {
  * Extracts coarse-frame exterior surface samples from an assembled `car.glb` + `car.json`
  * (`outside` + optional `pane_*` nodes, mapped via `huskModelMatrix`: `packPos / 4 + [cw/2, 0, cd/2]`).
  */
-export function exteriorPointsFromAssembled(glbBytes: NonSharedBuffer & string, manifest, coarseSize) {
+export function exteriorPointsFromAssembled(glbBytes: Uint8Array, manifest: CarManifest, coarseSize: number[]) {
   const parts = readGlbParts(glbBytes)
-  const outside = parts.find((p: { name: string }) => p.name === 'outside')
+  const outside = parts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('assembled GLB has no outside node')
   const frame = huskFrame(outside, manifest)
   const [cw, , cd] = coarseSize
-  const pts = []
+  const pts: number[] = []
   for (const p of parts) {
     if (p.name !== 'outside' && !/^pane_[a-z0-9_]+$/.test(p.name)) continue
     const tris = p.indices.length / 3
@@ -202,12 +275,12 @@ export function exteriorPointsFromAssembled(glbBytes: NonSharedBuffer & string, 
 }
 
 /** Extracts coarse-frame exterior surface samples from an HSK1 pack's top level (`outside` + `pane_*`). */
-export function exteriorPointsFromHuskPack(packBytes: Uint8Array<ArrayBuffer>, coarseSize) {
+export function exteriorPointsFromHuskPack(packBytes: Bytes, coarseSize: number[]) {
   const { levels } = decodeHuskPack(packBytes)
   const top = levels[0]
   if (!top) throw new Error('HSK1 pack has no LOD levels')
   const [cw, , cd] = coarseSize
-  const pts = []
+  const pts: number[] = []
   for (const p of top.parts) {
     if (p.name !== 'outside' && !/^pane_[a-z0-9_]+$/.test(p.name)) continue
     const v = p.vertex, idx = p.index, tris = idx.length / 3
@@ -225,9 +298,10 @@ export function exteriorPointsFromHuskPack(packBytes: Uint8Array<ArrayBuffer>, c
  * Extracts normalized 4-wheel definitions in 10 cm coarse body coordinates:
  * `[{ name, x, y, z, radius, width, minY }]` (front L/R, rear L/R).
  */
-export function wheelsInCoarseCoords(record, { manifest = null, huskHeader = null } = {}) {
+export function wheelsInCoarseCoords(record: GateRecord, { manifest = null, huskHeader = null }: { manifest?: CarManifest | null; huskHeader?: Pick<HuskHeader, 'wheels'> | null } = {}): CoarseWheel[] | null {
   const feet = record.motor?.feet
-  const profile = record.heroWheels ?? record.wheelProfile
+  // Four of anything are taken for wheels: only the bake writes a list there.
+  const profile = (record.heroWheels ?? record.wheelProfile) as RecordWheel[] | undefined
   if (Array.isArray(profile) && profile.length === 4 && Array.isArray(feet) && feet.length === 4) {
     const names = ['front_left', 'front_right', 'rear_left', 'rear_right']
     return profile.map((w, i) => ({
@@ -257,6 +331,8 @@ export function wheelsInCoarseCoords(record, { manifest = null, huskHeader = nul
     const [cw, , cd] = record.size
     const entries = Object.entries(manifest.wheels?.wheels ?? {})
     if (entries.length === 4) {
+      // @ts-expect-error `huskFrame` takes the car's outside first and the manifest second, so this throws whenever it is
+      // reached. Kept as it was: the types change nothing that runs (#2877).
       const { sx } = huskFrame(manifest)
       const groundMm = Math.min(...entries.map(([, w]) => w.default_centre_y_mm - w.radius_mm.default))
       return entries.map(([name, w]) => {
@@ -278,7 +354,7 @@ export function wheelsInCoarseCoords(record, { manifest = null, huskHeader = nul
 }
 
 /** Checks wheel placement against ground plane, coarse core clearance, and exterior mesh arch lips. */
-export function checkWheelsInArches(wheels, kinds: Uint16Array<ArrayBuffer>, [cw, ch, cd], meshPts, limits = CORE_GATE_LIMITS) {
+export function checkWheelsInArches(wheels: CoarseWheel[] | null | undefined, kinds: Kinds, [cw, ch, cd]: number[], meshPts: Floats, limits: CoreGateLimits = CORE_GATE_LIMITS): WheelsRow {
   if (!Array.isArray(wheels) || wheels.length !== 4) {
     return { pass: false, wheels: [], why: `expected 4 wheels, got ${wheels?.length ?? 0}` }
   }
@@ -302,7 +378,7 @@ export function checkWheelsInArches(wheels, kinds: Uint16Array<ArrayBuffer>, [cw
     if (rSpread > limits.axleRadiusSpreadMax) faults.push(`rear L/R radius spread ${rSpread.toFixed(3)} > ${limits.axleRadiusSpreadMax}`)
   }
 
-  const perWheel = []
+  const perWheel: WheelReading[] = []
   const midZ = cd * 0.5
   const nMesh = meshPts.length / 3
 
@@ -392,7 +468,7 @@ const pct = (sorted: Float32Array<ArrayBuffer>, p: number) => sorted.length ? so
  * 10 cm coarse core `kinds` (`[cw, ch, cd]`). Uses exact local-ring search over coarse cells and a
  * spatial hash over mesh points (runs in < 10 ms per car in JS).
  */
-export function checkMeshAgreement(meshPts, kinds: Uint16Array<ArrayBuffer>, [cw, ch, cd], limits = CORE_GATE_LIMITS) {
+export function checkMeshAgreement(meshPts: Floats, kinds: Kinds, [cw, ch, cd]: number[], limits: CoreGateLimits = CORE_GATE_LIMITS): AgreementRow {
   const nMesh = meshPts.length / 3
   if (nMesh === 0) return { pass: false, why: 'mesh has zero exterior triangles' }
 
@@ -450,7 +526,7 @@ export function checkMeshAgreement(meshPts, kinds: Uint16Array<ArrayBuffer>, [cw
 
   // 2. Mesh bounds & spatial hash (1 coarse cell buckets) for Core -> Mesh queries.
   const meshLo = [Infinity, Infinity, Infinity], meshHi = [-Infinity, -Infinity, -Infinity]
-  const buckets = new Map()
+  const buckets = new Map<string, number[]>()
   const bKey = (x: number, y: number, z: number) => `${x},${y},${z}`
   for (let i = 0; i < nMesh; i++) {
     const px = meshPts[i * 3], py = meshPts[i * 3 + 1], pz = meshPts[i * 3 + 2]
@@ -574,7 +650,7 @@ export function checkMeshAgreement(meshPts, kinds: Uint16Array<ArrayBuffer>, [cw
 }
 
 /** Runs all four coarse-core gate checks on a decoded car record + exterior mesh points + wheel definitions. */
-export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_GATE_LIMITS }) {
+export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_GATE_LIMITS }: { record: GateRecord; meshPts: Floats; wheels: CoarseWheel[] | null; limits?: CoreGateLimits }): CoreGateResult {
   const no_fine_skin = checkNoFineSkin(record)
   if (!Array.isArray(record?.size) || record.size.length !== 3 || !record?.body?.runs) {
     return {
@@ -596,8 +672,8 @@ export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_
   const mesh_agreement = checkMeshAgreement(meshPts, kinds, record.size, limits)
   const rows = { no_fine_skin, single_component, wheels_in_arches, mesh_agreement }
   // A report-only row (`blocking: false`) prints its verdict but never fails the car.
-  const failing = Object.entries(rows).filter(([, r]) => !r.pass && r.blocking !== false).map(([k, r]) => `${k}: ${r.why}`)
-  const warnings = Object.entries(rows).filter(([, r]) => !r.pass && r.blocking === false).map(([k, r]) => `${k} (report-only): ${r.why}`)
+  const failing = Object.entries<GateRow>(rows).filter(([, r]) => !r.pass && r.blocking !== false).map(([k, r]) => `${k}: ${r.why}`)
+  const warnings = Object.entries<GateRow>(rows).filter(([, r]) => !r.pass && r.blocking === false).map(([k, r]) => `${k} (report-only): ${r.why}`)
   const why = failing.length ? failing.join(' | ') : warnings.length ? 'all blocking coarse-core gate rows pass' : 'all coarse-core gate rows pass'
   return {
     pass: failing.length === 0,
@@ -608,7 +684,7 @@ export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_
 }
 
 /** Gates a baked hero car (`{ bakeDir, id }` on disk, or `{ record, hmsBytes }` in memory). Never throws on missing/corrupt heroMesh sidecars — returns structured FAIL so gate runners block instead of reporting `unmeasured`. */
-export function gateHeroCar(bakeDirOrOpts: string, idArg: string, limitsArg = CORE_GATE_LIMITS) {
+export function gateHeroCar(bakeDirOrOpts: string | HeroGateOptions, idArg?: string, limitsArg: CoreGateLimits = CORE_GATE_LIMITS): CoreGateResult {
   const isObj = bakeDirOrOpts && typeof bakeDirOrOpts === 'object'
   const limits = isObj ? (bakeDirOrOpts.limits ?? CORE_GATE_LIMITS) : limitsArg
   let record = isObj ? (bakeDirOrOpts.record ?? null) : null
@@ -617,23 +693,24 @@ export function gateHeroCar(bakeDirOrOpts: string, idArg: string, limitsArg = CO
   const id = isObj ? bakeDirOrOpts.id : idArg
 
   if (!record) {
-    const recPath = join(bakeDir, `${id}.json`)
+    // Without a record in memory there is a folder.
+    const recPath = join(bakeDir!, `${id}.json`)
     if (!existsSync(recPath)) throw new Error(`missing car record ${recPath}`)
-    record = JSON.parse(readFileSync(recPath, 'utf8'))
+    record = JSON.parse(readFileSync(recPath, 'utf8')) as GateRecord
   }
 
-  let hms = null
+  let hms: HmsMesh | null = null
   let sidecarWhy: string | null = null
   if (hmsBytes) {
     try {
       hms = decodeHms(hmsBytes instanceof Uint8Array ? hmsBytes : new Uint8Array(hmsBytes))
     } catch (e) {
-      sidecarWhy = `HMS1 decode failed: ${e?.message ?? e}`
+      sidecarWhy = `HMS1 decode failed: ${(e as Error)?.message ?? e}`
     }
   } else if (!record.heroMesh?.url) {
     sidecarWhy = `record ${id ?? record.name ?? ''} has no heroMesh sidecar`
   } else {
-    const hmsPath = join(bakeDir, record.heroMesh.url)
+    const hmsPath = join(bakeDir!, record.heroMesh.url)
     if (!existsSync(hmsPath)) {
       sidecarWhy = `missing HMS1 sidecar ${hmsPath}`
     } else {
@@ -641,36 +718,37 @@ export function gateHeroCar(bakeDirOrOpts: string, idArg: string, limitsArg = CO
         hmsBytes = new Uint8Array(readFileSync(hmsPath))
         hms = decodeHms(hmsBytes)
       } catch (e) {
-        sidecarWhy = `HMS1 decode failed (${hmsPath}): ${e?.message ?? e}`
+        sidecarWhy = `HMS1 decode failed (${hmsPath}): ${(e as Error)?.message ?? e}`
       }
     }
   }
 
   if (!hms) {
     const noFine = checkNoFineSkin(record)
-    let single = { pass: false, components: 0, filled: 0, why: 'missing or unreadable body' }
+    let single: ComponentRow = { pass: false, components: 0, filled: 0, why: 'missing or unreadable body' }
     if (record.body && Array.isArray(record.size) && record.size.length === 3) {
       try {
         const expectedLen = record.size[0] * record.size[1] * record.size[2]
         const kinds = decodeCoarseRuns(record.body, expectedLen)
         const cc = countSixConnected(kinds, record.size)
         single = {
-          pass: cc.filled > 0 && cc.components === 1,
+          pass: cc.filled! > 0 && cc.components === 1,
           components: cc.components,
           filled: cc.filled,
           why: cc.filled === 0 ? 'coarse core has 0 filled cells' : cc.components === 1 ? `1 6-connected component (${cc.filled} cells)` : `${cc.components} 6-connected components (expected 1)`,
         }
       } catch (e) {
-        single = { pass: false, components: 0, filled: 0, why: `body decode failed: ${e?.message ?? e}` }
+        single = { pass: false, components: 0, filled: 0, why: `body decode failed: ${(e as Error)?.message ?? e}` }
       }
     }
+    // Every way here without a mesh has said why.
     const rows = {
       no_fine_skin: noFine,
       single_component: single,
-      wheels_in_arches: { pass: false, wheels: [], why: sidecarWhy },
-      mesh_agreement: { pass: false, why: sidecarWhy },
+      wheels_in_arches: { pass: false, wheels: [], why: sidecarWhy! },
+      mesh_agreement: { pass: false, why: sidecarWhy! },
     }
-    const failing = Object.entries(rows).filter(([, r]) => !r.pass).map(([k, r]) => `${k}: ${r.why}`)
+    const failing = Object.entries<GateRow>(rows).filter(([, r]) => !r.pass).map(([k, r]) => `${k}: ${r.why}`)
     return { pass: false, limits, rows, why: failing.join(' | ') }
   }
 
@@ -693,18 +771,19 @@ export function gateAssembledCar({
   packPath = null,
   packBytes: packBytesIn = null,
   limits = CORE_GATE_LIMITS,
-}) {
-  const record = recordIn ?? JSON.parse(readFileSync(recordPath, 'utf8'))
-  let meshPts: Float32Array<ArrayBuffer> | null = null
+}: AssembledGateOptions): CoreGateResult {
+  // Whatever is not in memory comes with its path. Factory assembly wrote the files.
+  const record: GateRecord = recordIn ?? JSON.parse(readFileSync(recordPath!, 'utf8'))
+  let meshPts: Floats | null = null
   let manifest = manifestIn ?? null
-  let huskHeader = null
+  let huskHeader: Pick<HuskHeader, 'wheels'> | null = null
   if (packBytesIn || packPath) {
-    const packBytes = packBytesIn ?? new Uint8Array(readFileSync(packPath))
+    const packBytes = packBytesIn ?? new Uint8Array(readFileSync(packPath!))
     huskHeader = decodeHuskPack(packBytes).header
     meshPts = exteriorPointsFromHuskPack(packBytes, record.size)
   } else if ((glbBytesIn || glbPath) && (manifest || manifestPath)) {
-    const glbBytes = glbBytesIn ?? readFileSync(glbPath)
-    manifest = manifest ?? JSON.parse(readFileSync(manifestPath, 'utf8'))
+    const glbBytes = glbBytesIn ?? readFileSync(glbPath!)
+    manifest = manifest ?? JSON.parse(readFileSync(manifestPath!, 'utf8')) as CarManifest
     meshPts = exteriorPointsFromAssembled(glbBytes, manifest, record.size)
   } else {
     throw new Error('gateAssembledCar requires --pack <car.bin> or (--glb <car.glb> and --manifest <car.json>)')
@@ -727,7 +806,7 @@ async function main(argv: string[]) {
   const result = bakeDir && id
     ? gateHeroCar(resolve(bakeDir), id)
     : gateAssembledCar({
-        recordPath: resolve(recordPath),
+        recordPath: resolve(recordPath!), // the usage asks for it, and `resolve` throws without
         glbPath: glbPath ? resolve(glbPath) : null,
         manifestPath: manifestPath ? resolve(manifestPath) : null,
         packPath: packPath ? resolve(packPath) : null,
@@ -741,7 +820,7 @@ async function main(argv: string[]) {
   } else {
     const tag = result.pass ? 'PASS' : 'FAIL'
     console.log(`${tag} coarse-core gate: ${result.why}`)
-    for (const [k, r] of Object.entries(result.rows)) {
+    for (const [k, r] of Object.entries<GateRow>(result.rows)) {
       console.log(`  ${r.pass ? 'ok  ' : r.blocking === false ? 'warn' : 'FAIL'} ${k}: ${r.why}`)
     }
   }

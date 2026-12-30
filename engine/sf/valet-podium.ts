@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The Valet's portraits of its mesh and sculpted cars (#938, #1260, #2161), photographed on the workbench podium: the
 // three-quarter shot, once per Valet colour in the tint the car spawns with (hero-vehicle.ts `heroPaintFinish`: a Valet
 // car's paint is a plain palette colour, carColors in summon.ts), cropped and written where the Valet page loads them
@@ -22,6 +21,21 @@ import { palette } from '../page/palette.ts'
 import { carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { resolveSculptedPackage, sculptedAssets } from './factory-car.ts'
+import type { ShippedRecord } from './factory-car.ts'
+import type { Vec3 } from './shapes.ts'
+
+export interface MissingPortraitsOptions {
+  models: readonly string[]
+  /** Those of `models` that need a role fixture too. */
+  mesh?: readonly string[]
+  colors?: readonly string[]
+  outDir?: string
+  rolesOutDir?: string
+}
+export interface PortraitTargetOptions { assets?: string; sculptedDirs?: string[]; explicitSculpted?: string | null; explicitCore?: string | null }
+/** The files of the car to photograph. */
+export interface PortraitTarget { kind: 'sculpted'; basePath: string; hiPath: string; understructurePath?: string; corePath: string | null }
+interface PhotographOptions { target: PortraitTarget; outDir: string; rolesOutDir: string; tmp: string; encoder: string }
 
 export const DEFAULT_ASSETS_DIR = join(tmpdir(), 'vw-workbench')
 export const PORTRAIT = Object.freeze([600, 273])
@@ -33,7 +47,7 @@ const podiumView = ['--env', 'podium', '--scenario', 'pristine', '--preset', 'th
 
 /** The linear tint a Valet car in `colour` (a carColors name) spawns with: the palette's colour of its paint. */
 export function valetTint(colour: string) {
-  const rgb = palette(), i = carColors[colour]
+  const rgb = palette(), i = carColors[colour as keyof typeof carColors]
   return [rgb[i * 4], rgb[i * 4 + 1], rgb[i * 4 + 2]]
 }
 
@@ -44,7 +58,7 @@ const roleColoured = (r: number, g: number, b: number) => Math.max(r, g, b) - Ma
  * The crop of a `width` x `height` frame the portrait is cut from: the car's box in the role frame, with room around
  * it, at the portrait's shape, inside the frame.
  */
-export function portraitCrop(role: { width: number; height: number; data: Uint8Array<ArrayBuffer> }) {
+export function portraitCrop(role: { width: number; height: number; data: Uint8Array }) {
   let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1
   for (let y = 0; y < role.height; y++) for (let x = 0; x < role.width; x++) {
     const i = (y * role.width + x) * 4
@@ -93,10 +107,10 @@ export function findMissingValetPortraits({
   colors = Object.keys(carColors),
   outDir = valetDir,
   rolesOutDir = rolesDir,
-}) {
+}: MissingPortraitsOptions) {
   const meshSet = new Set(mesh)
-  const missingMeshIds = new Set()
-  const missingCellIds = new Set()
+  const missingMeshIds = new Set<string>()
+  const missingCellIds = new Set<string>()
   const missingFiles: string[] = []
   for (const id of models) {
     let missingAny = false
@@ -121,7 +135,7 @@ function findSideCore(packPath: string, id: string) {
   for (const cand of [join(dir, `${id}.json`), join(dir, 'car-core.json')]) {
     if (!existsSync(cand)) continue
     try {
-      const parsed = JSON.parse(readFileSync(cand, 'utf8'))
+      const parsed: { size?: unknown; motor?: unknown } | null = JSON.parse(readFileSync(cand, 'utf8'))
       if (Array.isArray(parsed?.size) && parsed?.motor) return cand
     } catch { /* ignore non-core json */ }
   }
@@ -131,8 +145,8 @@ function findSideCore(packPath: string, id: string) {
 /** Resolves the 5-tier sculpted VLOD1 package to photograph for `id`. */
 export function resolvePortraitTarget(
   id: string,
-  { assets = DEFAULT_ASSETS_DIR, sculptedDirs = [], explicitSculpted = null, explicitCore = null } = {},
-) {
+  { assets = DEFAULT_ASSETS_DIR, sculptedDirs = [], explicitSculpted = null, explicitCore = null }: PortraitTargetOptions = {},
+): PortraitTarget {
   if (explicitSculpted) {
     const abs = resolve(explicitSculpted)
     if (!existsSync(abs)) throw new Error(`no sculpted package at ${abs}`)
@@ -173,9 +187,10 @@ export function resolvePortraitTarget(
   }
   const releaseRecord = join(resolve(assets), `${id}.json`)
   if (existsSync(releaseRecord)) {
-    const parsed = JSON.parse(readFileSync(releaseRecord, 'utf8'))
+    const parsed: ShippedRecord | null = JSON.parse(readFileSync(releaseRecord, 'utf8'))
     if (parsed?.sculpted) {
-      const sc = sculptedAssets(resolve(assets), id, parsed)
+      // Null only for a record without `sculpted`.
+      const sc = sculptedAssets(resolve(assets), id, parsed)!
       if (!existsSync(sc.base.file)) throw new Error(`Missing release sculpted base pack for ${id}: ${sc.base.url}`)
       if (!existsSync(sc.hi.file)) throw new Error(`Missing release sculpted hi GLB for ${id}: ${sc.hi.url}`)
       if (sc.understructure && !existsSync(sc.understructure.file)) {
@@ -238,7 +253,7 @@ function daemonRunning() {
 
 function pidAlive(pid: number) {
   if (!Number.isInteger(pid) || pid <= 0) return false
-  try { process.kill(pid, 0); return true } catch (e) { return e?.code === 'EPERM' }
+  try { process.kill(pid, 0); return true } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'EPERM' }
 }
 
 /** Serializes podium workbench captures across concurrent processes using atomic lock-dir + rename stale reclamation. */
@@ -259,7 +274,7 @@ async function withPodiumLock(scratch: string, fn: () => void, { timeoutMs = 180
       }
       acquired = true
     } catch (e) {
-      if (e?.code !== 'EEXIST') throw e
+      if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') throw e
       const ownerRaw = (() => { try { return readFileSync(ownerFile, 'utf8').trim() } catch { return null } })()
       const ownerPid = ownerRaw ? Number(ownerRaw) : 0
       const lockAgeMs = (() => { try { return Date.now() - statSync(lockDir).mtimeMs } catch { return 0 } })()
@@ -287,7 +302,7 @@ async function withPodiumLock(scratch: string, fn: () => void, { timeoutMs = 180
 // A soft overhead key clears the scooter's rear wheel and lets the Marconi's
 // headlamp and rolled arches read without a white light bar across them.
 function lightStudio(id: string) {
-  const light = (patch) => wb('light', JSON.stringify(patch))
+  const light = (patch: Record<string, unknown>) => wb('light', JSON.stringify(patch))
   const saloon = id === 'saloon'
   light({ clearLights: true, floorGloss: 0, darkBackdrop: 1, envDim: saloon ? 0.55 : 0.9,
     sunElevationDeg: saloon ? -18 : -22, overcast: 0, fog: 0, rain: 0 })
@@ -324,13 +339,13 @@ function lightCollectors() {
 }
 
 // Frame the full 6.30 m pole height, above the drivable body's centre.
-function trolleyView([x, y, z]) {
+function trolleyView([x, y, z]: Vec3) {
   const eye = lookAtCamera([x + 10, y + 5, z - 6], [110, 7, 117], 38)
   return ['--env', 'podium', '--scenario', 'pristine', '--at', [eye.x, eye.y, eye.z].join(','),
     '--look', [eye.yaw, eye.pitch].map(rad => rad * 180 / Math.PI).join(','), '--fov', String(eye.fov)]
 }
 
-function photograph(id: string, { target, outDir, rolesOutDir, tmp, encoder }) {
+function photograph(id: string, { target, outDir, rolesOutDir, tmp, encoder }: PhotographOptions) {
   const loaded = wb(
     'load',
     target.basePath,
@@ -350,7 +365,8 @@ function photograph(id: string, { target, outDir, rolesOutDir, tmp, encoder }) {
   if (scooter || saloon) lightStudio(id)
   const overhead = id === 'trolley' || id === 'streetcar'
   if (overhead) lightCollectors()
-  const view = id === 'trolley' ? trolleyView(JSON.parse(loaded).asset.origin) : podiumView
+  // `load` prints what workbench.ts says of the car.
+  const view = id === 'trolley' ? trolleyView((JSON.parse(loaded) as { asset: { origin: Vec3 } }).asset.origin) : podiumView
   const rolePng = join(tmp, `${id}-role.png`)
   wb('shot', rolePng, ...view, '--debug', 'role')
   const crop = portraitCrop(readPng(readFileSync(rolePng)))

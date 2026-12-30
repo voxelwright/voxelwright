@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Reference identity (#584): do a car's real photographs show the car it is built from?
 //
 //   node engine/sf/ref-identity.ts <id> [--python <bin>] [--model <hf id>] [--json out.json] [--metadata-only]
@@ -24,6 +23,30 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+/** The car a hero's photographs must show. `key` is its entry in `CANDIDATES`. */
+export interface RealCar { key: string; car: string; make: string }
+/** A photograph in `credits.json`, which the fetching of a car's photographs wrote. */
+export interface PhotoCredit { file: string; title?: string }
+/** An image with one probability for each of `CANDIDATES`. */
+export interface ImageReading { file: string; probs: number[] }
+/** An image and what it reads as. */
+interface TopReading { file: string; top: string }
+type TitleReading = PhotoCredit & ReturnType<typeof titleVerdict>
+export interface CarReading {
+  id: string
+  car: string
+  titles: TitleReading[]
+  metadataFaults: string[]
+  photos: number
+  renders: number
+  faults: string[]
+  /** From here on only where the images were read too. */
+  rendersTop?: string
+  photoReadings?: TopReading[]
+  renderReadings?: TopReading[]
+  imageFaults?: string[]
+}
 
 const BENCH = join(homedir(), '.village', 'engine', 'asset-bench')
 export const SIGLIP_MODEL = 'google/siglip-base-patch16-224'
@@ -73,7 +96,7 @@ export const CANDIDATES = Object.freeze([
  * What each hero's photographs must show: `key` is its `CANDIDATES` entry, `car` the make and model in words. The
  * single owner of this fact (the registry's `wheels.oem.car`, where it exists, is checked against it).
  */
-export const REAL_CARS = Object.freeze({
+export const REAL_CARS = Object.freeze<Record<string, RealCar>>({
   suv: { key: 'x3', car: 'BMW X3', make: 'BMW' },
   patrol: { key: 'camaro', car: 'Chevrolet Camaro', make: 'Chevrolet' },
   steiner: { key: '911', car: 'Porsche 911', make: 'Porsche' },
@@ -85,7 +108,7 @@ export const REAL_CARS = Object.freeze({
 })
 
 /** Where each car's renders (its split source's own views) are, beside its refs. */
-const VIEWS_OF = { suv: 'richter-k3-v2' }
+const VIEWS_OF: Record<string, string> = { suv: 'richter-k3-v2' }
 
 const MIN_NAMED_SHARE = 0.5
 const MAX_WRONG_SHARE = 1 / 3
@@ -93,13 +116,13 @@ const MAX_WRONG_SHARE = 1 / 3
 const wordRe = (w: string) => new RegExp(`(^|[^a-z0-9])${w.toLowerCase().replace(/[-.+]/g, '\\$&').replace(/ /g, '[ -]?')}($|[^a-z0-9])`)
 
 /** The candidates a title names (by their model words). */
-export function namedCars(title) {
+export function namedCars(title: string | null | undefined) {
   const t = String(title ?? '').toLowerCase()
   return CANDIDATES.filter((c) => c.names.some((n) => wordRe(n).test(t))).map((c) => c.key)
 }
 
 /** One photo title against the car it must show: `ok`, `unnamed` (names no car at all) or `wrong` (names other cars). */
-export function titleVerdict(title, key: string) {
+export function titleVerdict(title: string | null | undefined, key: string) {
   const named = namedCars(title)
   if (named.includes(key)) return { status: 'ok', named }
   if (named.length === 0) return { status: 'unnamed', named }
@@ -111,20 +134,20 @@ export function titleVerdict(title, key: string) {
  * name it. `oemCar`, when the registry has one, must name the declared car's model too (the wheel-fit pass picked a
  * different car's tyres from the photos; an `oem.car` naming another model than the one built is the same mistake).
  */
-export function metadataFaults(id: string, credits, oemCar) {
+export function metadataFaults(id: string, credits: readonly PhotoCredit[], oemCar?: string | null) {
   const real = REAL_CARS[id]
   if (!real) return [`no real car is declared for "${id}" in REAL_CARS`]
   const faults: string[] = []
   const verdicts = credits.map((c) => ({ file: c.file, title: c.title, ...titleVerdict(c.title, real.key) }))
   for (const v of verdicts) if (v.status === 'wrong') faults.push(`${v.file} is titled "${v.title}": it names ${v.named.join(', ')}, not the ${real.car}`)
-  const named = verdicts.filter((v: { status: string }) => v.status === 'ok').length
+  const named = verdicts.filter((v) => v.status === 'ok').length
   if (verdicts.length && named / verdicts.length < MIN_NAMED_SHARE) faults.push(`only ${named} of ${verdicts.length} photo titles name the ${real.car} (at least ${MIN_NAMED_SHARE * 100}% must)`)
   if (oemCar && !namedCars(oemCar).includes(real.key)) faults.push(`the registry's wheels.oem.car "${oemCar}" does not name the ${real.car}`)
   return faults
 }
 
 /** The renders' consensus: the candidate with the highest mean probability over `probs` (one row per image). */
-export function consensus(probs) {
+export function consensus(probs: readonly number[][]) {
   const mean = CANDIDATES.map((_, j) => probs.reduce((s, r) => s + r[j], 0) / probs.length)
   const top = mean.indexOf(Math.max(...mean))
   return { key: CANDIDATES[top].key, mean }
@@ -135,14 +158,14 @@ export function consensus(probs) {
  * renders' consensus; the car fails when more than a third of its photos are, or when the renders' consensus is not the
  * declared car (the renders themselves would be of another car).
  */
-export function imageVerdict(id: string, photos, renders) {
+export function imageVerdict(id: string, photos: readonly ImageReading[], renders: readonly ImageReading[]) {
   const real = REAL_CARS[id]
   const faults: string[] = []
   const ref = consensus(renders.map((r) => r.probs))
   if (ref.key !== real.key) faults.push(`the renders read as ${ref.key}, not the declared ${real.car}`)
   const top = (p: number[]) => CANDIDATES[p.indexOf(Math.max(...p))].key
   const rows = photos.map((p) => ({ file: p.file, top: top(p.probs), ofRef: p.probs[CANDIDATES.findIndex((c) => c.key === ref.key)] }))
-  const wrong = rows.filter((r: { top: string }) => r.top !== ref.key)
+  const wrong = rows.filter((r) => r.top !== ref.key)
   if (photos.length && wrong.length / photos.length > MAX_WRONG_SHARE) {
     faults.push(`${wrong.length} of ${photos.length} photos read as another car than the renders' ${ref.key}: ${wrong.map((r) => `${r.file} -> ${r.top}`).join(', ')}`)
   }
@@ -150,19 +173,20 @@ export function imageVerdict(id: string, photos, renders) {
 }
 
 const IMG = /\.(png|jpe?g|webp)$/i
-const list = (dir: string, keep = () => true) => (existsSync(dir) ? readdirSync(dir).filter((f) => IMG.test(f) && keep(f)).sort().map((f) => join(dir, f)) : [])
+const list = (dir: string, keep: (file: string) => boolean = () => true) => (existsSync(dir) ? readdirSync(dir).filter((f) => IMG.test(f) && keep(f)).sort().map((f) => join(dir, f)) : [])
 
 /** A car's credited photos, its generated refs and its source's views. */
 export function collectRefs(id: string, refsDir: string, photosDir: string | undefined) {
   const found = photosDir ? join(photosDir, 'credits.json') : ['photos', 'web'].map((d) => join(refsDir, d, 'credits.json')).find(existsSync)
-  const credits = found ? JSON.parse(readFileSync(found, 'utf8')).filter((c: { file: string }) => existsSync(join(dirname(found), c.file))) : []
-  const photos = credits.map((c: { file: string }) => ({ ...c, path: join(dirname(found), c.file) }))
+  const credits = found ? (JSON.parse(readFileSync(found, 'utf8')) as PhotoCredit[]).filter((c) => existsSync(join(dirname(found), c.file))) : []
+  // There are credits only where their file was found.
+  const photos = credits.map((c) => ({ ...c, path: join(dirname(found!), c.file) }))
   const viewsDir = join(BENCH, `${VIEWS_OF[id] ?? `${id}-v1`}`, 'views')
   // The same render often sits in `generated/` and in the views: read each once.
   const seen = new Set<string>()
   const renders = [
     ...list(join(refsDir, 'generated')),
-    ...list(photosDir ?? join(refsDir, 'photos'), (f: string) => f.startsWith('gen-')),
+    ...list(photosDir ?? join(refsDir, 'photos'), (f) => f.startsWith('gen-')),
     ...list(viewsDir),
   ].filter((f) => { const h = createHash('sha1').update(readFileSync(f)).digest('hex'); return !seen.has(h) && seen.add(h) })
   return { credits: photos, photos, renders }
@@ -172,20 +196,21 @@ const PYTHONS = [
   process.env.VW_REF_IDENTITY_PYTHON,
   join(BENCH, '..', 'bay', 'evidence-venv', 'bin', 'python'),
   join(homedir(), '.cache', 'vw-fix', 'ref-identity', 'venv', 'bin', 'python'),
-].filter(Boolean)
+].filter(Boolean) as string[]
 
 /** SigLIP over `paths`: one probability row per image, in `CANDIDATES` order. */
-export function siglip(paths, { python, model = SIGLIP_MODEL }: { python?: string; model?: string } = {}) {
+export function siglip(paths: readonly string[], { python, model = SIGLIP_MODEL }: { python?: string; model?: string } = {}): number[][] {
   const bin = python ?? PYTHONS.find(existsSync)
   if (!bin) throw new Error(`no python with torch and transformers: set VW_REF_IDENTITY_PYTHON or build the facade-evidence venv (.agents/skills/facade-evidence); looked in ${PYTHONS.join(', ')}`)
   const labels = CANDIDATES.map((c) => `a photo of a ${c.text}`)
   const r = spawnSync(bin, ['-I', join(dirname(fileURLToPath(import.meta.url)), 'ref_identity.py')], { input: JSON.stringify({ model, labels, images: paths }), encoding: 'utf8', maxBuffer: 1 << 26 })
   if (r.status !== 0) throw new Error(`ref_identity.py failed: ${(r.stderr ?? '').split('\n').slice(-6).join('\n')}`)
-  return JSON.parse(r.stdout).probs
+  // ref_identity.py prints one row for each image, in this order.
+  return (JSON.parse(r.stdout) as { probs: number[][] }).probs
 }
 
 /** One car's full reading: metadata and image. */
-export async function readCar(id: string, { python, model, metadataOnly = false, photosDir }: { python?: string; model?: string; photosDir?: string; metadataOnly?: boolean } = {}) {
+export async function readCar(id: string, { python, model, metadataOnly = false, photosDir }: { python?: string; model?: string; photosDir?: string; metadataOnly?: boolean } = {}): Promise<CarReading> {
   const { heroVehicle } = await import('./hero-vehicles.ts')
   const hero = heroVehicle(id)
   if (!hero) throw new Error(`no hero "${id}"`)
@@ -195,14 +220,14 @@ export async function readCar(id: string, { python, model, metadataOnly = false,
   const out = { id, car: REAL_CARS[id].car, titles, metadataFaults: meta, photos: refs.photos.length, renders: refs.renders.length }
   if (metadataOnly) return { ...out, faults: meta }
   const probs = siglip([...refs.photos.map((p) => p.path), ...refs.renders], { python, model })
-  const toRows = (items: string[], offset: number) => items.map((it: string, i: number) => ({ file: basename(typeof it === 'string' ? it : it.path), probs: probs[offset + i] }))
+  const toRows = (items: readonly (string | { path: string })[], offset: number) => items.map((it, i) => ({ file: basename(typeof it === 'string' ? it : it.path), probs: probs[offset + i] }))
   const photoRows = toRows(refs.photos, 0), renderRows = toRows(refs.renders, refs.photos.length)
   const image = imageVerdict(id, photoRows, renderRows)
-  const topK = (p) => CANDIDATES.map((c, j) => [c.key, p[j]]).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ')
+  const topK = (p: number[]) => CANDIDATES.map((c, j): [string, number] => [c.key, p[j]]).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ')
   return { ...out, rendersTop: image.rendersTop, photoReadings: photoRows.map((p) => ({ file: p.file, top: topK(p.probs) })), renderReadings: renderRows.map((p) => ({ file: p.file, top: topK(p.probs) })), imageFaults: image.faults, faults: [...meta, ...image.faults] }
 }
 
-function print(r) {
+function print(r: CarReading) {
   console.log(`${r.id} (${r.car}): ${r.faults.length ? 'FAIL' : 'pass'}  [${r.photos} photos, ${r.renders} renders${r.rendersTop ? `, renders read as ${r.rendersTop}` : ''}]`)
   for (const t of r.titles) console.log(`  title ${t.status.padEnd(7)} ${t.file}: ${t.title}`)
   for (const p of r.photoReadings ?? []) console.log(`  photo  ${p.file}: ${p.top}`)
@@ -214,13 +239,13 @@ async function main(argv: string[]) {
   const flag = (n: string) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : null }
   const ids = argv.includes('--all') ? Object.keys(REAL_CARS) : argv.filter((a) => !a.startsWith('--') && REAL_CARS[a])
   if (!ids.length) throw new Error(`usage: ref-identity.ts <${Object.keys(REAL_CARS).join('|')}>|--all [--python bin] [--model id] [--json out] [--metadata-only] [--photos-dir dir]`)
-  const results = []
+  const results: CarReading[] = []
   for (const id of ids) {
     const r = await readCar(id, { python: flag('python') ?? undefined, model: flag('model') ?? undefined, photosDir: flag('photos-dir') ?? undefined, metadataOnly: argv.includes('--metadata-only') })
     print(r)
     results.push(r)
   }
-  if (flag('json')) writeFileSync(flag('json'), `${JSON.stringify(results, null, 2)}\n`)
+  if (flag('json')) writeFileSync(flag('json')!, `${JSON.stringify(results, null, 2)}\n`)
   return results.some((r) => r.faults.length) ? 1 : 0
 }
 

@@ -1,6 +1,7 @@
 // Shapes that the car tools of this folder hand to each other. Types only: nothing here runs, so import it with
 // `import type`. What only one module makes and reads is described there, not here.
-import type { Fine, Motor } from '../page/living/types.ts'
+import type { HeroLamps } from '../page/hero-livery.ts'
+import type { Fine, MassSpec, Motor } from '../page/living/types.ts'
 import type { FootProfile } from '../page/wheel-carve.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
 import type { FairFilter } from './fair-native.ts'
@@ -269,10 +270,22 @@ export interface BakedCarRecord {
 export type Share = [number, number]
 /** A named box of a car's shell, for a gate. */
 export interface HeroPart { name: string; layer: string; minArea: number; side?: 'left' | 'right'; zone?: { x?: Share; y?: Share; z?: Share } }
-export interface HeroLamps { head: string; brow: boolean; aux: string; tail: string }
+export type { HeroLamps }
 /** The rubber round the cabin's glass: five columns, by hand (`top` and `foot`) or measured (`columns`). */
 export interface HeroSeals { top?: Vec3[]; foot?: Vec3[]; columns?: Vec3[]; inset?: number }
 export interface HeroPose { long: number; pad: number; fitTall: number; fitWide: number; flipFront: boolean; symmetrize: boolean; bilateralIters: number; creaseCos: number }
+/** What a car's cabin is laid in: a kind (cabin-kinds.ts) for each surface, and which screen, wheel and headrests. */
+export interface CabinLook {
+  seat: number; bolster: number; seam: number; base: number
+  dashTop: number; dashFace: number; strip: number; slot: number; lower: number
+  card: number; cap: number; insert: number; armrest: number; floor: number
+  rim: number; spoke: number; hub: number; accent: number
+  screen: 'marconi' | 'richter'
+  spokes: 'two' | 'three'
+  headrest: 'one-piece' | 'apart'
+}
+/** How a vehicle drives: what replaces these numbers of its motor. Speeds are cells a second. */
+export interface Handling { power: number; top: number; grip: number; steer: number; tough: number; sport?: number; heavy?: number; /** Kilograms, or the whole ballast. */ mass?: number | MassSpec; /** Height of the middle of mass over the road, cells. */ low?: number }
 /** The real car's published sizes, millimetres. */
 export interface RealCarDims { length: number; width: number; height: number; wheelbase: number; trackFront: number; trackRear: number; overhangFront?: number; overhangRear?: number; clearance?: number; source: string }
 /** The gap over each tyre in a square-on photograph of the real car, as a share of the tyre's radius. */
@@ -284,15 +297,16 @@ export type Axis = 'x' | 'y' | 'z'
 /** A part to thicken about its own middle plane (source-fair.ts `thickenBoxes`). */
 export interface ThickenSpec { box: [number, number, number, number, number, number]; mirror?: boolean; axis?: Axis; factor: number; fade?: { axis: Axis; full: number; none: number } }
 /** One picture the workbench takes. */
-export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string }
+export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string; strobe?: string }
+/** A box of a shot to look at closely, in pixels of a 1280 x 720 picture. */
+export interface ShotCrop { roi: string; x: number; y: number; w: number; h: number; scale?: number }
 
 export interface HeroVehicle {
   id: string
   name: string
   pose: HeroPose
   cabin: {
-    /** A kind for each surface, and the names of its screen, wheel and headrests. */
-    look: Record<string, number | string>
+    look: CabinLook
     panes: number
     dPillarBaffles: boolean
     windscreenApron?: boolean
@@ -302,7 +316,7 @@ export interface HeroVehicle {
   /** What differs from `DEFAULT_HERO_LAMPS`. */
   lamps?: Partial<HeroLamps>
   parts?: HeroPart[]
-  handling: { power: number; top: number; grip: number; steer: number; tough: number; sport?: number; heavy?: number; mass?: number }
+  handling: Handling
   bakeHandlingTraits?: boolean
   panoramicRoof?: boolean
   tail?: string
@@ -321,6 +335,6 @@ export interface HeroVehicle {
   workbench: {
     suites: Record<string, readonly WorkbenchShot[]>
     /** By the shot's name. */
-    crops: Record<string, unknown>
+    crops: Record<string, readonly ShotCrop[]>
   }
 }

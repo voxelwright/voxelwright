@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Pure, zero-dependency bake-time seam guard for vehicle exterior shells (#262, #630).
 //
 // Catches two concrete visual regressions before a baked vehicle reaches WebGPU:
@@ -9,7 +8,41 @@
 //      outside declared dark trim zones, or under transparent (`alpha < alphaMin`) detail-atlas
 //      texels (where repainted light cars show raw dark charcoal 2.5 cm blocks).
 
-import type { WithImplicitCoercion } from 'node:buffer'
+import type { CoarseRuns, IsPaint } from './shapes.ts'
+
+/** The five views of a detail atlas. */
+type AtlasView = 'right' | 'left' | 'top' | 'front' | 'rear'
+/** Where each view starts in the atlas, in texels. */
+export type AtlasSlots = Readonly<Record<AtlasView, readonly number[]>>
+/** A box of cells, both ends included. */
+export interface ZoneBox { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }
+export type ZoneTest = (x: number, y: number, z: number) => boolean
+/** What says which cells are the car's paint: `isPaint`, else the palette's roles, else `paintKind`, else steel. */
+interface PaintSource { palette?: number[]; roles?: string[]; paintKind?: number; isPaint?: IsPaint }
+export interface TrimCheckOptions extends PaintSource {
+  /** A kind for each cell of `size`: along, up, across. */
+  kinds: ArrayLike<number>
+  size: number[]
+  /** Lining at or below this height is expected. */
+  underbodyY?: number
+  allowedTrimZones?: ZoneBox[] | ZoneTest | null
+  allowedLiningZones?: ZoneBox[] | ZoneTest | null
+  detailRgba?: ArrayLike<number> | null
+  detailSize?: number[] | null
+  detailSlots?: AtlasSlots
+  texPerCell?: number
+  atlasAlphaMin?: number
+  checkTrimPaintSeam?: boolean
+  maxExteriorPaintAdjLining?: number
+  maxTrimOnPaintedSeam?: number
+  maxTrimOutsideZone?: number
+  maxTrimUnderTransparentAtlas?: number
+  /** At most this many violations are listed. All are counted. */
+  maxSamples?: number
+}
+export interface TrimViolation { x: number; y: number; z: number; kind: number; reason: string; atlasAlpha?: number }
+/** What the audit reads of a baked car's record: its outside look. */
+export interface SeamRecord { looks?: (CoarseRuns & { size: number[] })[] }
 
 export const MAT_PLASTER = 9
 export const MAT_GLASS = 11
@@ -20,7 +53,7 @@ export const MAT_LAMP = 15
 export const TRIM_KIND = MAT_PLASTER | (14 << 8)
 export const LINING_KIND = MAT_ROOFING | (14 << 8)
 
-export const DEFAULT_DETAIL_SLOTS = Object.freeze({
+export const DEFAULT_DETAIL_SLOTS: AtlasSlots = Object.freeze({
   right: [0, 0],
   left: [0, 328],
   top: [0, 656],
@@ -38,7 +71,7 @@ const DIRS6 = [
 ]
 
 /** Decodes LEB128 base64 RLE `runs` + `palette` (matching `sf/cars.ts` / `sf/bake-mesh.mjs`) into `Uint16Array`. */
-export function decodeRuns(runs: WithImplicitCoercion<string>, palette, count: number) {
+export function decodeRuns(runs: string, palette: ArrayLike<number>, count: number) {
   const bytes = Buffer.from(runs, 'base64')
   const cells = new Uint16Array(count)
   let i = 0
@@ -68,7 +101,7 @@ export function decodeRuns(runs: WithImplicitCoercion<string>, palette, count: n
  * 6-connected exterior air flood from a 1-cell padded border around `[w, h, d]`.
  * Returns a `Uint8Array` of length `w * h * d` where `1` means exterior air reachable from outside.
  */
-export function findOutsideAir(kinds, [w, h, d]) {
+export function findOutsideAir(kinds: ArrayLike<number>, [w, h, d]: number[]) {
   const W = w + 2
   const D = d + 2
   const H = h + 2
@@ -119,7 +152,7 @@ export function findOutsideAir(kinds, [w, h, d]) {
   return out
 }
 
-function makeZoneMatcher(zones) {
+function makeZoneMatcher(zones: ZoneBox[] | ZoneTest | null): ZoneTest | null {
   if (!zones) return null
   if (typeof zones === 'function') return zones
   if (Array.isArray(zones)) {
@@ -133,10 +166,10 @@ function makeZoneMatcher(zones) {
   return null
 }
 
-function buildPaintPredicate({ palette, roles, paintKind, isPaint }) {
+function buildPaintPredicate({ palette, roles, paintKind, isPaint }: PaintSource): IsPaint {
   if (typeof isPaint === 'function') return isPaint
   if (Array.isArray(palette) && Array.isArray(roles)) {
-    const paintKinds = new Set()
+    const paintKinds = new Set<number>()
     for (let i = 0; i < palette.length; i++) {
       if (roles[i] === 'paint' && palette[i]) paintKinds.add(palette[i])
     }
@@ -151,9 +184,9 @@ function buildPaintPredicate({ palette, roles, paintKind, isPaint }) {
  * Samples the max detail-atlas alpha across the 4x4 texel footprint of cell `(x, y, z)` in its
  * primary outward-facing view slot (`right`, `left`, `top`, `front`, `rear`).
  */
-function sampleAtlasAlpha(detailRgba, detailWidth: number, detailHeight: number, slots: Readonly<{ right: number[]; left: number[]; top: number[]; front: number[]; rear: number[]; }>, texPerCell: number, x: number, y: number, z: number, exposedMask: number) {
+function sampleAtlasAlpha(detailRgba: ArrayLike<number>, detailWidth: number, detailHeight: number, slots: AtlasSlots, texPerCell: number, x: number, y: number, z: number, exposedMask: number) {
   // Choose primary exposed view: +Z right, -Z left, +Y top, +X front, -X rear.
-  let view: string | null = null
+  let view: AtlasView | null = null
   let u = 0
   let v = 0
   if (exposedMask & 16) { view = 'right'; u = x; v = y }
@@ -206,7 +239,7 @@ export function checkTrimAndLiningSeams({
   maxTrimOutsideZone = 0,
   maxTrimUnderTransparentAtlas = 0,
   maxSamples = 32,
-}) {
+}: TrimCheckOptions) {
   if (!kinds || !Array.isArray(size) || size.length !== 3) {
     throw new Error('checkTrimAndLiningSeams requires { kinds, size: [w, h, d] }')
   }
@@ -276,8 +309,8 @@ export function checkTrimAndLiningSeams({
     return false
   }
 
-  const violations = []
-  const pushViolation = (x: number, y: number, z: number, kind, reason: string, extra = undefined) => {
+  const violations: TrimViolation[] = []
+  const pushViolation = (x: number, y: number, z: number, kind: number, reason: string, extra: { atlasAlpha: number } | undefined = undefined) => {
     if (violations.length < maxSamples) {
       violations.push(extra ? { x, y, z, kind, reason, ...extra } : { x, y, z, kind, reason })
     }
@@ -319,7 +352,8 @@ export function checkTrimAndLiningSeams({
             pushViolation(x, y, z, k, 'trim-on-painted-seam')
           }
           if (hasAtlas) {
-            const maxAlpha = sampleAtlasAlpha(detailRgba, detailSize[0], detailSize[1], detailSlots, texPerCell, x, y, z, mask)
+            // `hasAtlas` says that both are there.
+            const maxAlpha = sampleAtlasAlpha(detailRgba!, detailSize![0], detailSize![1], detailSlots, texPerCell, x, y, z, mask)
             if (maxAlpha !== null && maxAlpha < atlasAlphaMin) {
               counts.trimUnderTransparentAtlas++
               pushViolation(x, y, z, k, 'trim-under-transparent-atlas', { atlasAlpha: maxAlpha })
@@ -344,7 +378,7 @@ export function checkTrimAndLiningSeams({
 }
 
 /** Runs `checkTrimAndLiningSeams` directly on a baked vehicle JSON record (`record.looks[0]`). */
-export function auditBakedCarSeams(record, opts = {}) {
+export function auditBakedCarSeams(record: SeamRecord | null | undefined, opts: Partial<TrimCheckOptions> = {}) {
   const look = record?.looks?.[0]
   if (!look || !Array.isArray(look.size) || !Array.isArray(look.palette) || typeof look.runs !== 'string') {
     throw new Error('auditBakedCarSeams requires a baked vehicle record with looks[0] { size, palette, runs }')
@@ -361,10 +395,11 @@ export function auditBakedCarSeams(record, opts = {}) {
 }
 
 /** Throws an Error with exact counts and sample coordinates when seam leakage exceeds bounds. */
-export function assertCleanTrimSeams(input, opts = {}) {
-  const report = input && typeof input === 'object' && Array.isArray(input.looks)
-    ? auditBakedCarSeams(input, opts)
-    : checkTrimAndLiningSeams({ ...input, ...opts })
+export function assertCleanTrimSeams(input: SeamRecord | TrimCheckOptions, opts: Partial<TrimCheckOptions> = {}) {
+  // Only a car's record has looks. Anything else is the check's own options, which it looks through itself.
+  const report = input && typeof input === 'object' && Array.isArray((input as SeamRecord).looks)
+    ? auditBakedCarSeams(input as SeamRecord, opts)
+    : checkTrimAndLiningSeams({ ...(input as TrimCheckOptions), ...opts })
   if (!report.ok) {
     const sample = report.violations
       .slice(0, 6)

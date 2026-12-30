@@ -2,6 +2,7 @@
 // a car whose registry `lamps` draw no amber (no brow, white side lenses). Every hero used to draw the Richter's amber
 // brow and amber side lenses, which the steiner's round lamps and intake blades and the patrol's bumper hooks showed.
 import { heroLamps } from './hero-vehicles.ts'
+import type { Picture } from './shapes.ts'
 
 /** The crops `amberGate` reads: the car's headlamp close-ups. */
 export const LAMP_GATE_CROPS = Object.freeze(['headlight-l', 'headlight-l-3q'])
@@ -12,7 +13,7 @@ export const MAX_AMBER_SHARE = 0.002
  * The share of an RGBA image's pixels that read as lit amber: bright (red channel 150 or more), saturated (0.55 or
  * more) and hued 15-50 degrees, between red and yellow. Tail red (under 15 degrees) and white light are not amber.
  */
-export function amberShare({ width, height, data }: { width: number; height: number; data: Uint8Array<ArrayBuffer> }) {
+export function amberShare({ width, height, data }: Picture) {
   let amber = 0
   for (let i = 0; i < width * height; i++) {
     const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2]
@@ -29,7 +30,7 @@ export function amberShare({ width, height, data }: { width: number; height: num
  * It never throws: an amber crop must not stop a workbench run before its scorecard is written. The scorecard's
  * `lamp-amber` gate (sf/gates/lamp-amber.ts) fails on `amberShare(...) > MAX_AMBER_SHARE`, and `amberOver` is the same test.
  */
-export function amberGate(id: PropertyKey, roi: string, image: { width: number; height: number; data: Uint8Array<ArrayBuffer> }) {
+export function amberGate(id: string, roi: string, image: Picture) {
   const lamps = heroLamps(id)
   if (!lamps || lamps.brow || lamps.aux !== 'white' || !LAMP_GATE_CROPS.includes(roi)) return null
   return amberShare(image)

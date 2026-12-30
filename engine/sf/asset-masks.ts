@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Generalized 5-view semantic part masks for baked mesh assets (#630).
 //
 // Stores human- & model-editable PNG masks (`front.png`, `rear.png`, `left.png`, `right.png`, `top.png`),
@@ -13,6 +12,66 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng, writePng } from './detail.ts'
+import type { Bytes, Mask } from './shapes.ts'
+
+export interface MaskClass { id: number; name: string; aliases: string[]; /** Its colour in the PNGs. */ rgba: number[]; bakeClass: number }
+export interface ViewSize { W: number; H: number }
+/** A view's mask: a `MASK_ID` a pixel, rows from the bottom. */
+export interface DecodedMask extends ViewSize { mask: Mask }
+/** A view's PNG, rows from the bottom. */
+interface MaskPicture extends ViewSize { data: Bytes }
+/** For a car whose real lamps differ side to side: the least ratio a view may have, and why (lamp-mirror.ts). */
+export type LampAllowances = Record<string, { min: number; why?: string }>
+/** `mask.json`, which stands beside the PNGs. `writeSemanticMasks` writes it and `patchSemanticMask` starts one. */
+export interface MaskManifest {
+  version: number
+  mode: string
+  assetId?: string
+  assetType?: string
+  yAxis?: string
+  views: Record<string, ViewSize>
+  classes?: Record<string, Pick<MaskClass, 'id' | 'rgba' | 'aliases'>>
+  lampMirror?: LampAllowances
+}
+/** A view as the bake classified it: a bake class a pixel in `cls`, or a `MASK_ID` in `maskCls` where a reviewed mask said. */
+export interface ClassifiedView extends ViewSize {
+  cls: ArrayLike<number>
+  /** The material picture, RGBA: the third channel is metal. */
+  mr?: ArrayLike<number> | null
+  badgeSpot?: { cx: number; cy: number; sizePx: number; sizePy: number } | null
+  /** `[x0, x1, y0, y1]`. */
+  plateRect?: number[] | null
+  maskCls?: ArrayLike<number> | null
+}
+/** What `patchSemanticMask` painted. */
+export interface PatchedMask { ok: true; dir: string; view: string; class: string; classId: number; patchedPixels: number; width: number; height: number }
+/**
+ * What to paint on a view: one of the four shapes, in pixels from the bottom left, and the class. The workbench passes
+ * on what a request holds (serve/workbench.ts), so what is `unknown` is taken for what its comment says where it is read.
+ */
+export interface MaskPatch {
+  view?: string
+  /** A class's name, alias or id: `resolveMaskClass` checks it. */
+  cls?: unknown
+  class?: unknown
+  /** `rect`, `circle`, `polygon` or `flood`. Left out, it is the shape that is given. */
+  op?: string
+  /** `[x0, y0, x1, y1]`. */
+  rect?: unknown
+  /** `[x, y, radius]`. */
+  circle?: unknown
+  /** `[x, y]` for each corner. */
+  polygon?: unknown
+  /** `[x, y]`, where a flood starts. */
+  seed?: unknown
+  /** A number. */
+  radius?: unknown
+  mode?: string
+  assetId?: string
+  assetType?: string
+  /** A `ViewSize` by view, for a view without a PNG yet. */
+  viewDims?: unknown
+}
 
 export const MASK_VIEWS = ['front', 'rear', 'left', 'right', 'top']
 
@@ -43,7 +102,7 @@ export const MASK_ID = {
   PLATE: 9,
 }
 
-export const MASK_CLASSES = [
+export const MASK_CLASSES: MaskClass[] = [
   { id: 0, name: 'NONE', aliases: ['EMPTY', 'VOID'], rgba: [0, 0, 0, 0], bakeClass: BAKE_NONE },
   { id: 1, name: 'PAINT', aliases: ['ALBEDO'], rgba: [230, 57, 70, 255], bakeClass: BAKE_PAINT },
   { id: 2, name: 'TRIM', aliases: ['MATTE'], rgba: [58, 134, 255, 255], bakeClass: BAKE_TRIM },
@@ -57,18 +116,18 @@ export const MASK_CLASSES = [
 ]
 
 const BY_ID = new Map(MASK_CLASSES.map((c) => [c.id, c]))
-const BY_NAME = new Map<string, { id: number; name: string; aliases: string[]; rgba: number[]; bakeClass: number }>()
+const BY_NAME = new Map<string, MaskClass>()
 for (const c of MASK_CLASSES) {
   BY_NAME.set(c.name, c)
   for (const alias of c.aliases) BY_NAME.set(alias, c)
 }
 
-export function resolveMaskClass(cls: string | number) {
-  if (typeof cls === 'number' && BY_ID.has(cls)) return BY_ID.get(cls)
+export function resolveMaskClass(cls: unknown): MaskClass {
+  if (typeof cls === 'number' && BY_ID.has(cls)) return BY_ID.get(cls)!
   if (typeof cls === 'string') {
     const key = cls.trim().toUpperCase()
-    if (/^\d+$/.test(key) && BY_ID.has(Number(key))) return BY_ID.get(Number(key))
-    if (BY_NAME.has(key)) return BY_NAME.get(key)
+    if (/^\d+$/.test(key) && BY_ID.has(Number(key))) return BY_ID.get(Number(key))!
+    if (BY_NAME.has(key)) return BY_NAME.get(key)!
   }
   const valid = MASK_CLASSES.map((c) => c.aliases.length ? `${c.name}(${c.aliases.join('/')})` : c.name).join(', ')
   throw new Error(`Unknown semantic mask class "${String(cls)}". Expected one of: ${valid}`)
@@ -91,7 +150,7 @@ export function bakeClassToMaskId(bakeCls: number, isChrome = false) {
   return MASK_ID.NONE
 }
 
-function writeAtomic(filePath: string, data: Buffer<ArrayBuffer> | string) {
+function writeAtomic(filePath: string, data: Uint8Array | string) {
   mkdirSync(dirname(filePath), { recursive: true })
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`
   writeFileSync(tmp, data)
@@ -113,7 +172,7 @@ function snapPixelToMaskId(r: number, g: number, b: number, a: number, tol = 90)
   return bestDist <= tol ? bestId : MASK_ID.NONE
 }
 
-function renderContactSheet(dir: string, viewMap) {
+function renderContactSheet(dir: string, viewMap: Record<string, MaskPicture>) {
   const present = MASK_VIEWS.filter((v) => viewMap[v])
   if (!present.length) return
   const pad = 12
@@ -122,7 +181,7 @@ function renderContactSheet(dir: string, viewMap) {
   const midRow = ['left', 'right'].filter((v) => viewMap[v])
   const botRow = ['top'].filter((v) => viewMap[v])
   const rows = [topRow, midRow, botRow].filter((r) => r.length > 0)
-  const rowW = (r) => r.reduce((s, v: string | number, idx) => s + viewMap[v].W + (idx ? pad : 0), 0)
+  const rowW = (r: string[]) => r.reduce((s, v, idx) => s + viewMap[v].W + (idx ? pad : 0), 0)
   const sheetW = Math.max(460, ...rows.map(rowW)) + pad * 2
   const rowH = (r: string[]) => Math.max(...r.map((v) => viewMap[v].H))
   const sheetH = legendH + pad + rows.reduce((s, r) => s + rowH(r) + pad, 0)
@@ -172,11 +231,11 @@ function renderContactSheet(dir: string, viewMap) {
 /**
  * Exports 5-view semantic mask PNGs (`front/rear/left/right/top.png`), `mask.json`, and visual `sheet.png`.
  */
-export function writeSemanticMasks(dir: string, classified, meta = {}) {
+export function writeSemanticMasks(dir: string, classified: Record<string, ClassifiedView | null | undefined>, meta: { mode?: string; assetId?: string; id?: string; assetType?: string } = {}) {
   const outDir = resolve(dir)
   mkdirSync(outDir, { recursive: true })
-  const viewDims = {}
-  const viewPngBuffers = {}
+  const viewDims: Record<string, ViewSize> = {}
+  const viewPngBuffers: Record<string, MaskPicture> = {}
   for (const name of MASK_VIEWS) {
     const v = classified[name]
     if (!v) continue
@@ -191,7 +250,7 @@ export function writeSemanticMasks(dir: string, classified, meta = {}) {
       rgba[o] = c.rgba[0]; rgba[o + 1] = c.rgba[1]; rgba[o + 2] = c.rgba[2]; rgba[o + 3] = c.rgba[3]
     }
     if (!v.maskCls && badgeSpot) {
-      const [br, bg, bb, ba] = BY_ID.get(MASK_ID.BADGE).rgba
+      const [br, bg, bb, ba] = BY_ID.get(MASK_ID.BADGE)!.rgba
       const rx = Math.max(2, Math.round(badgeSpot.sizePx * 0.48))
       const ry = Math.max(2, Math.round(badgeSpot.sizePy * 0.48))
       for (let y = Math.max(0, Math.floor(badgeSpot.cy - ry)); y <= Math.min(H - 1, Math.ceil(badgeSpot.cy + ry)); y++) {
@@ -207,7 +266,7 @@ export function writeSemanticMasks(dir: string, classified, meta = {}) {
       }
     }
     if (!v.maskCls && plateRect) {
-      const [pr, pg, pb, pa] = BY_ID.get(MASK_ID.PLATE).rgba
+      const [pr, pg, pb, pa] = BY_ID.get(MASK_ID.PLATE)!.rgba
       const [px0, px1, py0, py1] = plateRect
       for (let y = Math.max(0, py0); y <= Math.min(H - 1, py1); y++) {
         for (let x = Math.max(0, px0); x <= Math.min(W - 1, px1); x++) {
@@ -221,7 +280,7 @@ export function writeSemanticMasks(dir: string, classified, meta = {}) {
     writeAtomic(join(outDir, `${name}.png`), writePng(W, H, rgba))
     viewPngBuffers[name] = { W, H, data: rgba }
   }
-  const manifest = {
+  const manifest: MaskManifest = {
     version: 1,
     mode: meta.mode === 'override' ? 'override' : 'full',
     assetId: meta.assetId ?? meta.id ?? 'asset',
@@ -236,7 +295,7 @@ export function writeSemanticMasks(dir: string, classified, meta = {}) {
 }
 
 /** Read the canonical mask palette from one bottom-up PNG. */
-export function decodeSemanticMask(bytes: NonSharedBuffer) {
+export function decodeSemanticMask(bytes: Uint8Array): DecodedMask {
   const { width: W, height: H, data } = readPng(bytes)
   const mask = new Uint8Array(W * H)
   for (let t = 0; t < mask.length; t++) {
@@ -250,16 +309,16 @@ export function decodeSemanticMask(bytes: NonSharedBuffer) {
  * Loads semantic masks from `dir`. Transparent pixels (`alpha < 128`) become `0` (`NONE` in `full` mode,
  * or "fall through to automatic classifier" in `override` mode).
  */
-export function readSemanticMasks(dir: string, viewDims = null) {
+export function readSemanticMasks(dir: string, viewDims: Record<string, ViewSize> | null = null) {
   const maskDir = resolve(dir)
   if (!existsSync(maskDir)) return null
   const jsonPath = join(maskDir, 'mask.json')
-  let meta = { version: 1, mode: 'override', views: {} }
+  let meta: MaskManifest = { version: 1, mode: 'override', views: {} }
   if (existsSync(jsonPath)) {
     meta = JSON.parse(readFileSync(jsonPath, 'utf8'))
   }
   const mode = meta.mode === 'full' ? 'full' : 'override'
-  const views: Record<string, { W: number; H: number; mask: Uint8Array<ArrayBuffer> }> = {}
+  const views: Record<string, DecodedMask> = {}
   let foundAny = false
   for (const name of MASK_VIEWS) {
     const pngPath = join(maskDir, `${name}.png`)
@@ -278,7 +337,7 @@ export function readSemanticMasks(dir: string, viewDims = null) {
   return { mode, meta, views }
 }
 
-function pointInPolygon(x: number, y: number, poly) {
+function pointInPolygon(x: number, y: number, poly: number[][]) {
   let inside = false
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const xi = poly[i][0], yi = poly[i][1]
@@ -293,7 +352,7 @@ function pointInPolygon(x: number, y: number, poly) {
  * Surgically paints a semantic class onto `<dir>/<view>.png` using `rect`, `circle`, `polygon`, or `flood`.
  * Automatically initializes an `override` mask directory when `dir/mask.json` does not yet exist.
  */
-export function patchSemanticMask(dir: string, opts) {
+export function patchSemanticMask(dir: string, opts: MaskPatch): PatchedMask {
   const maskDir = resolve(dir)
   const view = String(opts.view ?? '')
   if (!MASK_VIEWS.includes(view)) {
@@ -307,7 +366,7 @@ export function patchSemanticMask(dir: string, opts) {
 
   mkdirSync(maskDir, { recursive: true })
   const jsonPath = join(maskDir, 'mask.json')
-  let meta = existsSync(jsonPath)
+  let meta: MaskManifest = existsSync(jsonPath)
     ? JSON.parse(readFileSync(jsonPath, 'utf8'))
     : {
         version: 1,
@@ -320,8 +379,8 @@ export function patchSemanticMask(dir: string, opts) {
       }
 
   const pngPath = join(maskDir, `${view}.png`)
-  let W = opts.viewDims?.[view]?.W ?? meta.views?.[view]?.W ?? 0
-  let H = opts.viewDims?.[view]?.H ?? meta.views?.[view]?.H ?? 0
+  let W = (opts.viewDims as MaskManifest['views'] | undefined)?.[view]?.W ?? meta.views?.[view]?.W ?? 0
+  let H = (opts.viewDims as MaskManifest['views'] | undefined)?.[view]?.H ?? meta.views?.[view]?.H ?? 0
   let rgba: Uint8Array<ArrayBuffer>
   if (existsSync(pngPath)) {
     const png = readPng(readFileSync(pngPath))
@@ -345,7 +404,7 @@ export function patchSemanticMask(dir: string, opts) {
   }
 
   if (op === 'rect') {
-    const [rx0, ry0, rx1, ry1] = opts.rect
+    const [rx0, ry0, rx1, ry1] = opts.rect as number[] // `op: 'rect'` without one throws here
     const x0 = Math.max(0, Math.min(W - 1, Math.floor(Math.min(rx0, rx1))))
     const x1 = Math.max(0, Math.min(W - 1, Math.ceil(Math.max(rx0, rx1))))
     const y0 = Math.max(0, Math.min(H - 1, Math.floor(Math.min(ry0, ry1))))
@@ -354,9 +413,9 @@ export function patchSemanticMask(dir: string, opts) {
       for (let x = x0; x <= x1; x++) paint(y * W + x)
     }
   } else if (op === 'circle') {
-    const cx = Number(opts.circle?.[0] ?? opts.seed?.[0])
-    const cy = Number(opts.circle?.[1] ?? opts.seed?.[1])
-    const r = Math.max(0.5, Number(opts.circle?.[2] ?? opts.radius ?? 4))
+    const cx = Number((opts.circle as number[] | undefined)?.[0] ?? (opts.seed as number[] | undefined)?.[0])
+    const cy = Number((opts.circle as number[] | undefined)?.[1] ?? (opts.seed as number[] | undefined)?.[1])
+    const r = Math.max(0.5, Number((opts.circle as number[] | undefined)?.[2] ?? opts.radius ?? 4))
     const r2 = r * r
     for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(H - 1, Math.ceil(cy + r)); y++) {
       for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(W - 1, Math.ceil(cx + r)); x++) {
@@ -364,7 +423,7 @@ export function patchSemanticMask(dir: string, opts) {
       }
     }
   } else if (op === 'polygon') {
-    const poly = opts.polygon ?? []
+    const poly = (opts.polygon as number[][] | undefined) ?? []
     if (poly.length < 3) throw new Error('polygon patch requires at least 3 [x, y] vertices')
     const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1])
     const x0 = Math.max(0, Math.floor(Math.min(...xs))), x1 = Math.min(W - 1, Math.ceil(Math.max(...xs)))
@@ -375,8 +434,8 @@ export function patchSemanticMask(dir: string, opts) {
       }
     }
   } else if (op === 'flood') {
-    const sx = Math.max(0, Math.min(W - 1, Math.round(opts.seed?.[0] ?? 0)))
-    const sy = Math.max(0, Math.min(H - 1, Math.round(opts.seed?.[1] ?? 0)))
+    const sx = Math.max(0, Math.min(W - 1, Math.round((opts.seed as number[] | undefined)?.[0] ?? 0)))
+    const sy = Math.max(0, Math.min(H - 1, Math.round((opts.seed as number[] | undefined)?.[1] ?? 0)))
     const maxR = opts.radius ? Math.max(1, Number(opts.radius)) : Infinity
     const maxR2 = maxR * maxR
     const startIdx = sy * W + sx
@@ -403,7 +462,7 @@ export function patchSemanticMask(dir: string, opts) {
 
   writeAtomic(pngPath, writePng(W, H, rgba))
   writeAtomic(jsonPath, JSON.stringify(meta, null, 2))
-  const sheetViews = {}
+  const sheetViews: Record<string, MaskPicture> = {}
   for (const name of MASK_VIEWS) {
     const p = join(maskDir, `${name}.png`)
     if (!existsSync(p)) continue
@@ -424,9 +483,9 @@ if (isMain) {
   if (cmd === 'inspect' && dir) {
     const loaded = readSemanticMasks(dir)
     if (!loaded) { console.error(`No semantic masks found in ${resolve(dir)}`); process.exit(1) }
-    const summary = {}
+    const summary: Record<string, ViewSize & { counts: Record<string, number> }> = {}
     for (const [name, v] of Object.entries(loaded.views)) {
-      const counts = {}
+      const counts: Record<string, number> = {}
       for (let i = 0; i < v.mask.length; i++) {
         const cn = maskClassName(v.mask[i])
         counts[cn] = (counts[cn] || 0) + 1
