@@ -66,7 +66,7 @@ function touched(e) {
 function contactTarget() {
   return contact && performance.now() - contact.at < 1500 ? contact.el : document.activeElement;
 }
-function massOf(el: HTMLElement, opts: { target: Element } | undefined) {
+function massOf(el: Element, opts: CueOptions | undefined) {
   if (opts && typeof opts.mass === 'number') return opts.mass;
   if (!el || el === document.body || !el.isConnected) return MASS;
   return (el.offsetWidth * el.offsetHeight) / 16 || MASS;
@@ -228,7 +228,7 @@ export function volume(scale: number) {
 }
 
 /** Turn sound on or off. Call it from a click or key handler: browsers need the gesture. */
-export function sound(enable: boolean) {
+export function sound(enable?: boolean) {
   if (enable === undefined) return on;
   on = !!enable;
   if (on && !listening) {
@@ -266,11 +266,19 @@ export async function auditionSwitchSound(profile: string) {
   return true;
 }
 
+/** Whose press it is, where that is not the control the hand is on, and how heavy its cap is. */
+export interface CueOptions {
+  target?: Element | null;
+  /** In square voxels. */
+  mass?: number;
+  switchSound?: string;
+}
+
 /**
  * Play a cue: press, release, slide, tick, build, break, poke, done, failed. Silent unless on.
  * A press or release is voiced for the touched cap. Override it with { target, mass } (square voxels).
  */
-export function cue(name: string, opts: { target: Element } | undefined) {
+export function cue(name: string, opts?: CueOptions) {
   const fn = CUES[name];
   if (!on || !ctx || !fn || document.hidden) return;
   const target = name === 'press' || name === 'release' ? opts?.target ?? contactTarget() : null;
