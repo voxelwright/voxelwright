@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Unified Game Session Hub for live user browser tabs AND headless Playwright+WebGPU Chrome sessions (#98).
 // Both live tabs and headless sessions connect to the exact same WebSocket control channel (`/studio/ws/game`)
 // and obey `SessionControl` leases, so AI agents use the exact same Game-Use tools in interactive and headless runs.
@@ -11,8 +10,11 @@ import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { diffBufferCaptures, type BufferDelta, type Limits, type Signal } from './buffer-qa.ts'
+import type { Browser, BrowserContext, CDPSession, LaunchOptions, Page } from 'playwright'
+import { diffBufferCaptures, type BufferCapture, type BufferDelta, type Limits, type Signal } from './buffer-qa.ts'
 import { GameControlInterruptedError, SessionControl } from './session-control.ts'
+import type { AdvertisedGameTool } from '../page/studio/ext.ts'
+import type { GameBookmark, StudioControlState } from '../page/studio/types.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_ROOT = resolve(HERE, '..')
@@ -44,7 +46,7 @@ const fmtDurationMs = (ms: number) => {
 }
 
 /** Awaits `promise` for up to `ms`, invoking `onTimeout` if it does not settle in time without throwing. */
-export async function withTimeout(promise, ms: number, onTimeout?: () => void) {
+export async function withTimeout(promise: unknown, ms: number, onTimeout?: () => void) {
   if (!promise) return
   let timer: NodeJS.Timeout | null = null
   let settled = false
@@ -55,7 +57,7 @@ export async function withTimeout(promise, ms: number, onTimeout?: () => void) {
   try {
     await Promise.race([
       work,
-      new Promise((resolve) => {
+      new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           if (!settled) {
             try { onTimeout?.() } catch { /* ignore */ }
@@ -69,12 +71,27 @@ export async function withTimeout(promise, ms: number, onTimeout?: () => void) {
   }
 }
 
+export interface SafeArea {
+  top: number
+  bottom: number
+  left: number
+  right: number
+}
+
+export interface DevicePreset {
+  viewport: number[]
+  dpr: number
+  mobile: boolean
+  touch: boolean
+  safeArea: SafeArea
+}
+
 /**
  * Screen presets for `game_session_spawn({ device })`. The phone sizes and safe areas are the ones
  * test/sf-hud.mjs measures the HUD against (an iPhone's notch and home bar), applied with CDP
  * `Emulation.setSafeAreaInsetsOverride` so CSS `env(safe-area-inset-*)` reads them.
  */
-export const DEVICE_PRESETS = {
+export const DEVICE_PRESETS: Record<string, DevicePreset> = {
   desktop: { viewport: [1280, 720], dpr: 1, mobile: false, touch: false, safeArea: { top: 0, bottom: 0, left: 0, right: 0 } },
   'iphone-portrait': { viewport: [390, 844], dpr: 3, mobile: true, touch: true, safeArea: { top: 59, bottom: 34, left: 0, right: 0 } },
   'iphone-landscape': { viewport: [844, 390], dpr: 3, mobile: true, touch: true, safeArea: { top: 0, bottom: 21, left: 59, right: 59 } },
@@ -89,7 +106,7 @@ export const STUDIO_MODULE_PREFIX = '/__vw-studio/'
 
 /** An `extra` handler for player/serve.mjs `plain()`: Studio's modules from `engineDir`, nothing else of it. */
 export function studioModuleHandler(engineDir = ENGINE_ROOT) {
-  return (req, res: { writeHead: (arg0: number, arg1: { "Content-Type": string; "Cache-Control"?: string }) => void; end: (arg0: string) => void }) => {
+  return (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)
     if (!path.startsWith(STUDIO_MODULE_PREFIX)) return false
     const rel = normalize(path.slice(STUDIO_MODULE_PREFIX.length))
@@ -119,7 +136,7 @@ async function mainCheckoutRoot() {
 }
 
 /** The SF release build a session serves: `distDir`, else `<engine>/dist-sf`, else `ENGINE_SF_DIST`, else the main checkout's. */
-export async function resolveSfDist(distDir: string, engineDir = ENGINE_ROOT) {
+export async function resolveSfDist(distDir: string | null | undefined, engineDir = ENGINE_ROOT) {
   const candidates = distDir ? [resolve(distDir)] : [join(engineDir, 'dist-sf')]
   if (!distDir) {
     if (process.env.ENGINE_SF_DIST) candidates.push(resolve(process.env.ENGINE_SF_DIST))
@@ -139,16 +156,16 @@ const ownedChildren = new Set<import('node:child_process').ChildProcessByStdio<n
 process.once('exit', () => { for (const child of ownedChildren) { try { child.kill('SIGTERM') } catch { /* gone */ } } })
 
 const RECENT_DIAGNOSTICS = 30
-const pushRecent = (list, entry) => { list.push(entry); if (list.length > RECENT_DIAGNOSTICS) list.shift() }
+const pushRecent = <T>(list: T[], entry: T) => { list.push(entry); if (list.length > RECENT_DIAGNOSTICS) list.shift() }
 
 /**
  * Captures the page as a person sees it: the HTML HUD over the WebGPU frame. Headless Chrome can leave the swap chain
  * out of a screenshot, so (as test/kit.mjs `realmShot` does) an ordinary image of the canvas is laid over it in the
  * same stacking order for the shot. CSS-pixel scale keeps a 3x phone shot at its CSS size.
  */
-export async function compositeShot(page, { scale = 'css' } = {}) {
+export async function compositeShot(page: Page, { scale = 'css' }: { scale?: 'css' | 'device' } = {}) {
   const frame = await page.evaluateHandle(async () => {
-    const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+    const canvas = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
     if (!canvas) return null
     await new Promise((done) => requestAnimationFrame(done))
     const picture = new Image()
@@ -170,7 +187,20 @@ export async function compositeShot(page, { scale = 'css' } = {}) {
   }
 }
 
-let cachedHeadlessRuntime = null
+export type ReleaseTurn = () => void
+/** A GPU turn from engine/test/kit.mjs `turn()`. */
+export type AcquireTurn = (options: { mine: boolean; waitMs?: number; signal?: AbortSignal }) => Promise<ReleaseTurn>
+
+/** What a headless session is started with: Playwright and the parts of engine/test/kit.mjs. */
+export interface HeadlessRuntime {
+  chromium: { launch(options?: LaunchOptions): Promise<Browser> }
+  CHROME: LaunchOptions
+  acquireGpuTurn: AcquireTurn
+  // A method, so that kit.mjs may name its options more narrowly.
+  launchChrome?(options?: LaunchOptions): Promise<Browser>
+}
+
+let cachedHeadlessRuntime: HeadlessRuntime | null = null
 
 /**
  * Lazy-loads Playwright and the GPU-turn arbiter from `engine/test/kit.mjs`.
@@ -178,7 +208,7 @@ let cachedHeadlessRuntime = null
  * import fails with ERR_MODULE_NOT_FOUND we fall back to the main checkout's
  * `engine/node_modules` and `engine/test/kit.mjs` via `git rev-parse --git-common-dir`.
  */
-async function loadHeadlessRuntime() {
+async function loadHeadlessRuntime(): Promise<HeadlessRuntime> {
   if (cachedHeadlessRuntime) return cachedHeadlessRuntime
   try {
     const [{ chromium }, kit] = await Promise.all([
@@ -193,7 +223,7 @@ async function loadHeadlessRuntime() {
     }
     return cachedHeadlessRuntime
   } catch (localErr) {
-    if (localErr?.code !== 'ERR_MODULE_NOT_FOUND') throw localErr
+    if ((localErr as NodeJS.ErrnoException)?.code !== 'ERR_MODULE_NOT_FOUND') throw localErr
     let commonGitDir = ''
     try {
       commonGitDir = (await execAsync('git', ['rev-parse', '--git-common-dir'], { cwd: REPO_ROOT })).trim()
@@ -225,9 +255,18 @@ const execAsync = (cmd: string, args: string[], opts: { cwd?: string } = {}) =>
     })
   })
 
+/** A `serve.mjs` this hub started. */
+export interface EngineServer {
+  url: string
+  process: import('node:child_process').ChildProcess
+  close(): Promise<void>
+}
+
+export type WorktreeServer = EngineServer & { worktreePath: string; engineDir: string; startedAt: number }
+
 /** Finds a free ephemeral port for a worktree preview server by starting `serve.mjs --port 0`. */
 function startEngineServer({ engineDir = ENGINE_ROOT, port = 0, extraArgs = [] }: { engineDir?: string; port?: number; extraArgs?: string[] } = {}) {
-  return new Promise((resolveStart, rejectStart) => {
+  return new Promise<EngineServer>((resolveStart, rejectStart) => {
     const child = spawn(process.execPath, ['serve.mjs', '--port', String(port), ...extraArgs], {
       cwd: engineDir,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -289,7 +328,7 @@ function isCoreWasmStale(engineDir: string) {
 }
 
 /** Computes compact QA metrics over a captured buffer frame (bounded ~300-byte stdio payload). */
-function summarizeBufferCapture(capture) {
+function summarizeBufferCapture(capture: BufferCapture | null | undefined) {
   const width = Number(capture?.width) || 0
   const height = Number(capture?.height) || 0
   const samples = capture?.samples
@@ -335,7 +374,7 @@ function summarizeBufferCapture(capture) {
 }
 
 /** Reads and validates a JSON buffer capture written to disk by `bufferCapture()`. */
-function loadBufferCaptureFile(filePath: string, label: string) {
+function loadBufferCaptureFile(filePath: string, label: string): BufferCapture {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     throw new TypeError(`bufferDiff ${label} must be a non-empty file path`)
   }
@@ -358,22 +397,244 @@ function loadBufferCaptureFile(filePath: string, label: string) {
   return capture
 }
 
+export type SessionKind = 'live' | 'headless'
+
+/** What is known of a session's page. A live tab says it when it registers; a spawned one is told it. */
+export interface SessionMeta {
+  url?: string
+  title?: string
+  realm?: string
+  viewport?: number[] | null
+  branch?: string
+  worktreePath?: string | null
+  servedFrom?: string
+  servedCommit?: string | null
+  overlay?: boolean
+  device?: string
+  dpr?: number
+  safeArea?: SafeArea
+  distDir?: string | null
+}
+
+export interface PageError {
+  at: string
+  message: string
+}
+
+export interface ConsoleError {
+  at: string
+  text: string
+  url: string | undefined
+}
+
+export interface HttpFailure {
+  at: string
+  status: number
+  method: string
+  url: string
+  failure?: string
+}
+
+interface ErrorLists {
+  consoleErrors: ConsoleError[]
+  pageErrors: PageError[]
+  httpErrors: HttpFailure[]
+}
+
+type ErrorCounts = Record<keyof ErrorLists, number>
+
+/** What a headless page reported: how many of each, and the last of them. */
+export type DiagnosticsReport = ErrorCounts & { recent: ErrorLists }
+
+/** A site this process serves a static SF build from. */
+interface OwnedSite {
+  url: string
+  commit?: string
+  stop?: () => void
+}
+
+/** The note on the first answer of a session that was paused while idle. */
+export interface SessionResumed {
+  wasPaused: boolean
+  pausedMs: number
+  turnWaitMs: number
+  message: string
+}
+
+/** The browser of a headless session, and the GPU turn it holds. */
+export interface Headless {
+  browser: Browser | null
+  context: BrowserContext | null
+  page: Page | null
+  cdp: CDPSession | null
+  acquireTurn: AcquireTurn
+  releaseTurn: ReleaseTurn | null
+  turnState: 'active' | 'pausing' | 'paused' | 'resuming' | 'closed'
+  turnTransition: Promise<SessionResumed | void> | null
+  pausedAt: number | null
+  wasPausedBeforeIdle: boolean
+  spawning: boolean
+  ownedServer: EngineServer | null
+  ownedSite: OwnedSite | null
+  touch: boolean
+  safeArea: SafeArea
+  abortResume?: AbortController | null
+}
+
+/** A game tool's arguments, as the caller sent them. These are the ones the hub reads; the page checks its own. */
+export interface GameParams {
+  expression?: unknown
+  awaitPromise?: unknown
+  action?: unknown
+  includeImage?: unknown
+  save?: unknown
+  canvasOnly?: unknown
+  noPageErrors?: unknown
+  noConsoleErrors?: unknown
+  noHttpErrors?: unknown
+  selector?: unknown
+  px?: unknown
+  toPx?: unknown
+  at?: unknown
+  to?: unknown
+  durationMs?: unknown
+  steps?: unknown
+  [field: string]: unknown
+}
+
+/** What a game command is answered with. These are the fields the hub reads; the rest goes to the caller as it came. */
+export interface CommandResult {
+  available?: unknown
+  capture?: BufferCapture
+  failures?: unknown
+  recoreMs?: number
+  coreReverted?: unknown
+  sessionResumed?: SessionResumed
+  [field: string]: unknown
+}
+
+/** What a game page sends (engine/page/studio/agent-bridge.ts). */
+interface PageMessage {
+  type?: unknown
+  url?: unknown
+  title?: unknown
+  realm?: unknown
+  viewport?: unknown
+  branch?: unknown
+  tools?: unknown
+  viewerId?: string
+  event?: unknown
+  detail?: unknown
+  id?: unknown
+  ok?: unknown
+  result?: unknown
+  error?: unknown
+}
+
+interface PendingCommand {
+  resolve: (result: CommandResult) => void
+  reject: (err: Error) => void
+  timer: NodeJS.Timeout
+}
+
+export interface SessionRecord {
+  sessionId: string
+  kind: SessionKind
+  ws: import('./ws-server.ts').StudioWebSocket | null
+  control: SessionControl
+  meta: SessionMeta
+  extensionTools: AdvertisedGameTool[]
+  pending: Map<string, PendingCommand>
+  connectedAt: string
+  lastSeenAt: number
+  /** Set for headless sessions only, as are `inFlight`, `recording` and `diagnostics`. */
+  lastUsedAt?: number
+  inFlight?: number
+  recording?: boolean
+  headless: Headless | null
+  diagnostics?: ErrorLists & { counts: ErrorCounts }
+  readyResolvers: ((record: SessionRecord) => void)[]
+}
+
+type HeadlessRecord = SessionRecord & { headless: Headless; diagnostics: ErrorLists & { counts: ErrorCounts } }
+
+export interface SessionSummary {
+  sessionId: string
+  kind: SessionKind
+  connectedAt: string
+  lastSeenAt: number
+  url: string | null
+  title: string | null
+  realm: string | null
+  viewport: number[] | null
+  worktreePath: string | null
+  servedFrom: string | null
+  servedCommit: string | null
+  overlay: boolean
+  branch: string | null
+  device: string | null
+  distDir: string | null
+  turnPaused?: boolean
+  control: StudioControlState
+  extensionTools: AdvertisedGameTool[]
+}
+
+/** A Studio extension's tool, with the sessions that offer it. */
+export type ListedTool = AdvertisedGameTool & { sessionId: string; sessionIds: string[] }
+
+export interface HubEvent {
+  type: string
+  [field: string]: unknown
+}
+
+export interface HubOptions {
+  capturesDir?: string
+  defaultGameUrl?: string
+  bridgeUrl?: string | null
+  secret?: string | null
+  turnIdleMs?: number
+  idleMs?: number
+  resumeWaitMs?: number
+  loadRuntime?: () => Promise<HeadlessRuntime>
+  now?: () => number
+}
+
+/** What a session is spawned with. `at`, `look`, `viewport` and the rest of the view are checked where they are used. */
+export interface SpawnOptions {
+  agentId?: string
+  url?: string
+  worktreePath?: string
+  path?: string
+  realm?: string
+  distDir?: string
+  overlay?: boolean
+  device?: string
+  at?: unknown
+  look?: unknown
+  hour?: unknown
+  weather?: unknown
+  flags?: unknown
+  viewport?: unknown
+  waitSettled?: boolean
+  timeoutMs?: number
+}
+
 export class GameSessionHub {
-  #sessions = new Map() // sessionId -> SessionRecord
+  #sessions = new Map<string, SessionRecord>()
   #closedIdleReasons = new Map<string, { closedAt: number; idleMs: number; reason: string }>() // sessionId -> { closedAt, idleMs, reason }
-  #worktreeServers = new Map() // worktreePath -> { url, close, startedAt, engineDir }
-  #listeners = new Set()
+  #worktreeServers = new Map<string, WorktreeServer>() // by worktree path
+  #listeners = new Set<(event: HubEvent) => void>()
   #capturesDir: string
   #defaultGameUrl: string
-  #bridgeUrl
-  #secret
-  #issueWasmToken = null
+  #bridgeUrl: string | null
+  #secret: string | null
+  #issueWasmToken: ((worktreePath: string) => string) | null = null
   #nextReqId = 1
   #turnIdleMs: number
   #idleMs: number
   #resumeWaitMs: number
   #idleTimer: NodeJS.Timeout | null = null
-  #loadRuntime
+  #loadRuntime: () => Promise<HeadlessRuntime>
   #now: () => number
 
   /**
@@ -395,7 +656,7 @@ export class GameSessionHub {
     resumeWaitMs = DEFAULT_RESUME_WAIT_MS,
     loadRuntime = loadHeadlessRuntime,
     now = () => Date.now(),
-  } = {}) {
+  }: HubOptions = {}) {
     this.#capturesDir = capturesDir
     this.#defaultGameUrl = defaultGameUrl
     this.#bridgeUrl = bridgeUrl
@@ -408,7 +669,7 @@ export class GameSessionHub {
   }
 
   /** Capture the renderer's QA buffers, persisting the full JSON to disk and returning a bounded summary. */
-  async bufferCapture(sessionId) {
+  async bufferCapture(sessionId?: string) {
     const res = await this.invoke({ sessionId, op: 'bufferCapture', access: 'observe' })
     if (!res || !res.available || !res.capture) return res
     await mkdir(this.#capturesDir, { recursive: true })
@@ -451,7 +712,7 @@ export class GameSessionHub {
     return diffBufferCaptures(baseCap, candCap, options)
   }
 
-  #isHeadlessDead(record) {
+  #isHeadlessDead(record: SessionRecord) {
     if (!record || record.kind !== 'headless' || !record.headless) return false
     const { browser, page } = record.headless
     if (browser && typeof browser.isConnected === 'function' && !browser.isConnected()) return true
@@ -475,18 +736,18 @@ export class GameSessionHub {
     this.#closedIdleReasons.set(sessionId, { closedAt: this.#now(), idleMs, reason })
     while (this.#closedIdleReasons.size > 64) {
       const oldest = this.#closedIdleReasons.keys().next().value
-      this.#closedIdleReasons.delete(oldest)
+      this.#closedIdleReasons.delete(oldest!)
     }
   }
 
-  async #closeIdleSession(record: { sessionId: string }, reason: string, idleMs: number) {
+  async #closeIdleSession(record: SessionRecord, reason: string, idleMs: number) {
     this.#recordClosedIdle(record.sessionId, idleMs, reason)
     await this.closeSession(record.sessionId, { agentId: '*' }).catch(() => {})
     this.#emit({ type: 'session.idleClosed', sessionId: record.sessionId, idleMs, reason })
   }
 
   /** Unpauses the page. True only if it answered, in time, that it is drawing again (`engine.resting === false`). */
-  async #unpauseHeadlessPage(record) {
+  async #unpauseHeadlessPage(record: SessionRecord) {
     const page = record.headless?.page
     if (!page || typeof page.evaluate !== 'function') return false
     let timer: NodeJS.Timeout | null = null
@@ -499,7 +760,7 @@ export class GameSessionHub {
           else e.resting = false
           if (typeof requestAnimationFrame !== 'function') return e.resting === false
           if (typeof e.frames !== 'number') {
-            await new Promise((r) => { const t = setTimeout(r, 100); requestAnimationFrame(() => { clearTimeout(t); r() }) })
+            await new Promise<void>((r) => { const t = setTimeout(r, 100); requestAnimationFrame(() => { clearTimeout(t); r() }) })
             return e.resting === false
           }
           const before = e.frames
@@ -530,9 +791,9 @@ export class GameSessionHub {
    * Pauses an idle headless game page so it stops submitting GPU work, drains in-flight GPU work, and releases its
    * GPU turn. Falls back to closing the session if the page cannot be paused safely.
    */
-  async #pauseHeadlessForIdle(record) {
+  async #pauseHeadlessForIdle(record: SessionRecord) {
     const h = record.headless
-    if (!h || h.turnState !== 'active' || record.inFlight > 0 || record.recording || h.spawning) return
+    if (!h || h.turnState !== 'active' || record.inFlight! > 0 || record.recording || h.spawning) return
     h.turnState = 'pausing'
     const p = (async () => {
       const page = h.page
@@ -560,10 +821,10 @@ export class GameSessionHub {
                 Promise.resolve(done).then(() => null, (err) => `submitted GPU work failed to drain: ${err?.message ?? err}`),
                 new Promise((r) => { timer = setTimeout(() => r('submitted GPU work did not drain within 4 s'), 4000) }),
               ])
-              clearTimeout(timer)
+              clearTimeout(timer!)
               if (undrained) return { ok: false, wasPaused, reason: undrained }
             }
-            await new Promise((r) => {
+            await new Promise<void>((r) => {
               if (typeof requestAnimationFrame !== 'function') { r(); return }
               const t = setTimeout(r, 100)
               requestAnimationFrame(() => { clearTimeout(t); r() })
@@ -571,7 +832,7 @@ export class GameSessionHub {
             const pausedNow = Boolean(e.resting)
             return { ok: pausedNow, wasPaused, reason: pausedNow ? null : 'engine.resting remained false after pause' }
           }),
-          new Promise((resolve) => {
+          new Promise<{ ok: boolean; wasPaused?: boolean; reason: string }>((resolve) => {
             timer = setTimeout(() => resolve({ ok: false, reason: 'timed out pausing idle page' }), 8000)
           }),
         ]).finally(() => { if (timer) clearTimeout(timer) })
@@ -584,10 +845,11 @@ export class GameSessionHub {
         await this.#closeIdleSession(record, `could not pause page safely (${pauseResult?.reason || 'unknown error'})`, this.#turnIdleMs)
         return
       }
-      if (record.inFlight > 0) {
+      if (record.inFlight! > 0) {
         if (!pauseResult.wasPaused) {
           const resumed = await this.#unpauseHeadlessPage(record)
-          if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record) return
+          // closeSession may have run during the await, which the compiler's narrowing of `turnState` does not see.
+          if ((h.turnState as Headless['turnState']) === 'closed' || this.#sessions.get(record.sessionId) !== record) return
           if (!resumed) {
             await this.#closeIdleSession(record, UNCONFIRMED_UNPAUSE, this.#turnIdleMs)
             return
@@ -614,7 +876,7 @@ export class GameSessionHub {
    * Ensures a headless session currently holds a GPU turn and is resumed before a tool call uses the page.
    * Returns `{ wasPaused: true, pausedMs, turnWaitMs, message }` when it had to wait and resume, or `null` if already active.
    */
-  async #ensureHeadlessTurn(record) {
+  async #ensureHeadlessTurn(record: SessionRecord): Promise<SessionResumed | null> {
     const h = record.headless
     if (!h) return null
     for (;;) {
@@ -626,7 +888,8 @@ export class GameSessionHub {
           throw new Error(`Game session "${record.sessionId}" was ${reason}, and is closed. Call game_session_spawn to start a new session.`)
         }
         const res = await transition
-        if (h.turnState === 'active') return res ?? null
+        // The transition changed it during the await, which the compiler's narrowing does not see.
+        if ((h.turnState as Headless['turnState']) === 'active') return res ?? null
         continue
       }
       if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record) {
@@ -647,7 +910,7 @@ export class GameSessionHub {
       const p = (async () => {
         const waitStart = this.#now()
         const gone = () => h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record
-        let rawRelease
+        let rawRelease: ReleaseTurn
         try {
           rawRelease = await this.#waitForResumeTurn(h, abort)
         } catch (err) {
@@ -709,10 +972,10 @@ export class GameSessionHub {
    * both and leaves the line itself; the deadline and a late grant's release are kept here too, for an older kit
    * loaded from the main checkout (loadHeadlessRuntime), which knows neither.
    */
-  async #waitForResumeTurn(h, abort: AbortController) {
+  async #waitForResumeTurn(h: Headless, abort: AbortController) {
     const { signal } = abort
     let timer: NodeJS.Timeout | null = null
-    const stopped = new Promise((_, reject) => {
+    const stopped = new Promise<never>((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
       timer = setTimeout(() => abort.abort(new Error(`waited ${fmtDurationMs(this.#resumeWaitMs)} for a GPU turn and gave up`)), this.#resumeWaitMs + RESUME_GRACE_MS)
     })
@@ -723,7 +986,7 @@ export class GameSessionHub {
       grant.then((release) => release?.(), () => {})
       throw err
     } finally {
-      clearTimeout(timer)
+      clearTimeout(timer!)
     }
   }
 
@@ -748,7 +1011,7 @@ export class GameSessionHub {
         continue
       }
       // Only the pause waits while the session is in use: a call, its launch, its resume or a recording.
-      if (s.inFlight > 0 || s.recording || s.headless?.spawning || s.headless?.turnState === 'resuming') continue
+      if (s.inFlight! > 0 || s.recording || s.headless?.spawning || s.headless?.turnState === 'resuming') continue
       if (this.#turnIdleMs > 0 && s.headless?.turnState === 'active' && s.lastUsedAt && now - s.lastUsedAt >= this.#turnIdleMs) {
         tasks.push(this.#pauseHeadlessForIdle(s).catch(() => {}))
       }
@@ -766,18 +1029,18 @@ export class GameSessionHub {
     this.#idleTimer.unref?.()
   }
 
-  setBridgeInfo({ bridgeUrl, secret, issueWasmToken }) {
+  setBridgeInfo({ bridgeUrl, secret, issueWasmToken }: { bridgeUrl: string; secret: string; issueWasmToken?: (worktreePath: string) => string }) {
     this.#bridgeUrl = bridgeUrl
     this.#secret = secret
     if (typeof issueWasmToken === 'function') this.#issueWasmToken = issueWasmToken
   }
 
-  onEvent(fn) {
+  onEvent(fn: (event: HubEvent) => void) {
     this.#listeners.add(fn)
     return () => this.#listeners.delete(fn)
   }
 
-  #emit(event) {
+  #emit(event: HubEvent) {
     for (const fn of this.#listeners) {
       try { fn(event) } catch { /* isolate */ }
     }
@@ -788,14 +1051,14 @@ export class GameSessionHub {
     return [...this.#sessions.values()].map((s) => this.#summarize(s))
   }
 
-  getSession(sessionId) {
+  getSession(sessionId?: string | null) {
     if (sessionId) return this.#sessions.get(sessionId) ?? null
     // Prefer an agent-owned headless session if requested implicitly? Otherwise latest live tab, else latest session.
     const all = [...this.#sessions.values()]
     return all.findLast((s) => s.kind === 'live') ?? all[all.length - 1] ?? null
   }
 
-  #summarize(s) {
+  #summarize(s: SessionRecord): SessionSummary {
     return {
       sessionId: s.sessionId,
       kind: s.kind,
@@ -820,7 +1083,7 @@ export class GameSessionHub {
 
   /** Aggregates all dynamic StudioExtension tools advertised by connected game sessions. */
   listExtensionTools() {
-    const byName = new Map()
+    const byName = new Map<string, ListedTool>()
     for (const s of this.#sessions.values()) {
       for (const t of s.extensionTools) {
         const prev = byName.get(t.name)
@@ -837,18 +1100,18 @@ export class GameSessionHub {
   }
 
   /** Finds a dynamic StudioExtension tool definition, preferring `sessionId` when specified (#391). */
-  findExtensionTool(name, sessionId) {
+  findExtensionTool(name: string, sessionId?: string | null) {
     if (sessionId) {
       const rec = this.#sessions.get(sessionId)
       const hit = rec?.extensionTools?.find((t) => t.name === name)
-      if (hit) return { ...hit, sessionId: rec.sessionId }
+      if (hit) return { ...hit, sessionId: rec!.sessionId }
     }
     const all = this.listExtensionTools()
     return all.find((t) => t.name === name) ?? null
   }
 
   /** Registers an incoming WebSocket from a live browser tab or a spawned headless Chrome page. */
-  attachSocket(ws: import('./ws-server.ts').StudioWebSocket, { sessionId: requestedId, kind = 'live', agentId = null } = {}) {
+  attachSocket(ws: import('./ws-server.ts').StudioWebSocket, { sessionId: requestedId, kind = 'live', agentId = null }: { sessionId?: string; kind?: SessionKind; agentId?: string | null } = {}) {
     const existing = requestedId ? this.#sessions.get(requestedId) : null
     const sessionId = existing ? existing.sessionId : (requestedId || `game_${randomUUID().slice(0, 8)}`)
     let record = existing
@@ -883,9 +1146,9 @@ export class GameSessionHub {
 
     ws.sendJson({ type: 'hello', sessionId, control: control.status() })
 
-    ws.on('message', (raw: string) => {
+    ws.on('message', (raw) => {
       record.lastSeenAt = Date.now()
-      let msg
+      let msg: PageMessage | null
       try { msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')) } catch { return }
       if (!msg || typeof msg !== 'object') return
 
@@ -938,7 +1201,8 @@ export class GameSessionHub {
         if (!req) return
         record.pending.delete(String(msg.id))
         clearTimeout(req.timer)
-        if (msg.ok) req.resolve(msg.result)
+        // The page's answer is taken for an object here.
+        if (msg.ok) req.resolve(msg.result as CommandResult)
         else req.reject(new Error(String(msg.error ?? 'Game command failed')))
       }
     })
@@ -964,17 +1228,17 @@ export class GameSessionHub {
   }
 
   /** Sends one low-level RPC to a connected game session socket. */
-  #sendCommand(record, op, params: { includeImage?: boolean; save?: boolean } = {}, timeoutMs = 20_000) {
+  #sendCommand(record: SessionRecord, op: string, params: GameParams = {}, timeoutMs = 20_000): Promise<CommandResult> {
     if (!record.ws || !record.ws.open) {
       return Promise.reject(new Error(`Game session ${record.sessionId} is not connected.`))
     }
     const id = String(this.#nextReqId++)
-    return new Promise((resolveCmd, rejectCmd) => {
+    return new Promise<CommandResult>((resolveCmd, rejectCmd) => {
       const timer = setTimeout(() => {
         if (record.pending.delete(id)) rejectCmd(new Error(`Game command "${op}" timed out after ${timeoutMs} ms`))
       }, timeoutMs)
       record.pending.set(id, { resolve: resolveCmd, reject: rejectCmd, timer })
-      record.ws.sendJson({ type: 'command', id, op, params })
+      record.ws!.sendJson({ type: 'command', id, op, params })
     })
   }
 
@@ -983,7 +1247,14 @@ export class GameSessionHub {
    * - `access: 'observe'` runs non-blocking even while the human drives.
    * - `access: 'act'` enforces exclusive ownership / no human in control, bumping cleanly on takeover.
    */
-  async invoke({ sessionId, op, params = {}, access = 'observe', agentId = 'mcp', timeoutMs = 25_000 }) {
+  async invoke({ sessionId, op, params = {}, access = 'observe', agentId = 'mcp', timeoutMs = 25_000 }: {
+    sessionId?: string
+    op: string
+    params?: GameParams
+    access?: 'observe' | 'act'
+    agentId?: string
+    timeoutMs?: number
+  }): Promise<CommandResult> {
     const record = this.getSession(sessionId)
     if (!record) {
       const closed = sessionId ? this.#closedIdleReasons.get(sessionId) : null
@@ -1015,7 +1286,7 @@ export class GameSessionHub {
       if (isHeadless) {
         resumed = await this.#ensureHeadlessTurn(record)
       }
-      const exec = async () => {
+      const exec = async (): Promise<CommandResult> => {
         if (op === 'eval' && record.headless?.page) {
           const expr = String(params.expression ?? '')
           const awaitPromise = params.awaitPromise !== false
@@ -1068,7 +1339,7 @@ export class GameSessionHub {
           }
         }
         if (record.diagnostics && (op === 'status' || op === 'snapshot' || op === 'assert') && result && typeof result === 'object') {
-          const diagnostics = this.diagnosticsOf(record)
+          const diagnostics = this.diagnosticsOf(record)!
           if (op === 'assert') {
             const extra: string[] = []
             if (params.noPageErrors && diagnostics.pageErrors > 0) extra.push(`Expected 0 uncaught page errors, found ${diagnostics.pageErrors}: ${diagnostics.recent.pageErrors.map((e) => e.message).join(' | ').slice(0, 400)}`)
@@ -1103,7 +1374,7 @@ export class GameSessionHub {
   }
 
   /** Where a tap or drag lands, in CSS px: `selector`'s centre, `at`/`to` as [u, v] fractions, or `px`/`toPx`. */
-  async #touchPoint(page, params, which: string) {
+  async #touchPoint(page: Page, params: GameParams, which: string) {
     const size = page.viewportSize() ?? { width: 1280, height: 720 }
     const px = which === 'to' ? params.toPx : params.px
     const uv = which === 'to' ? params.to : params.at
@@ -1119,11 +1390,12 @@ export class GameSessionHub {
   }
 
   /** `tap` / `touchDrag` on a headless page: CDP touch events on a touch device, the mouse on a desktop. */
-  async #headlessTouch(record, params) {
-    const { page, cdp, touch } = record.headless
+  async #headlessTouch(record: SessionRecord, params: GameParams) {
+    // Only called for a session whose page is open.
+    const { page, cdp, touch } = record.headless as Headless & { page: Page; cdp: CDPSession }
     const action = params.action
     const from = await this.#touchPoint(page, params, 'from')
-    const round = (p) => p.map((n: number) => Math.round(n * 10) / 10)
+    const round = (p: number[]) => p.map((n: number) => Math.round(n * 10) / 10)
     if (action === 'tap') {
       if (touch) await page.touchscreen.tap(from[0], from[1])
       else await page.mouse.click(from[0], from[1])
@@ -1157,7 +1429,7 @@ export class GameSessionHub {
   }
 
   /** Saves a base64 PNG/WebP/WebM capture to disk and returns its absolute path. */
-  async saveCapture(prefix, base64Data, ext = '.png') {
+  async saveCapture(prefix: string, base64Data: unknown, ext = '.png') {
     await mkdir(this.#capturesDir, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const file = join(this.#capturesDir, `${prefix}-${stamp}-${randomUUID().slice(0, 6)}${ext}`)
@@ -1194,7 +1466,7 @@ export class GameSessionHub {
     viewport,
     waitSettled = true,
     timeoutMs,
-  } = {}) {
+  }: SpawnOptions = {}) {
     if (!this.#bridgeUrl || !this.#secret) {
       throw new Error('Studio Bridge URL/secret not initialized before spawnHeadless.')
     }
@@ -1211,9 +1483,9 @@ export class GameSessionHub {
       turnReleased = true
       releaseTurn()
     }
-    let ownedServer = null
-    let ownedSite = null
-    let browser = null
+    let ownedServer: EngineServer | null = null
+    let ownedSite: OwnedSite | null = null
+    let browser: Browser | null = null
 
     try {
       const { chromium, CHROME, acquireGpuTurn, launchChrome } = await this.#loadRuntime()
@@ -1221,7 +1493,7 @@ export class GameSessionHub {
       let baseUrl = url
       let dist: string | null = null
       let servedFrom = ''
-      let servedCommit = null
+      let servedCommit: string | null | undefined = null
       let usedOverlay = false
       if (staticSf) {
         dist = await resolveSfDist(distDir, engineDir)
@@ -1232,13 +1504,13 @@ export class GameSessionHub {
         if (usedOverlay) {
           const { overlay: startSfOverlay } = await import(pathToFileURL(join(ENGINE_ROOT, 'test', 'sf-overlay.mjs')).href)
           ownedSite = await startSfOverlay(dist, engineDir, { extraHandler: studioModuleHandler(engineDir) })
-          baseUrl = ownedSite.url
-          servedCommit = ownedSite.commit
+          baseUrl = ownedSite!.url
+          servedCommit = ownedSite!.commit
           servedFrom = `${engineDir} (overlay over ${dist})`
         } else {
           const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
           ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
-          baseUrl = ownedSite.url
+          baseUrl = ownedSite!.url
           servedFrom = dist
         }
       } else if (baseUrl) {
@@ -1292,8 +1564,8 @@ export class GameSessionHub {
       if (!staticSf) target.hash = bridgeHash.toString()
 
       const control = new SessionControl({ agentId, humanControlled: false })
-      const diagnostics = { consoleErrors: [], pageErrors: [], httpErrors: [], counts: { consoleErrors: 0, pageErrors: 0, httpErrors: 0 } }
-      const record = {
+      const diagnostics: HeadlessRecord['diagnostics'] = { consoleErrors: [], pageErrors: [], httpErrors: [], counts: { consoleErrors: 0, pageErrors: 0, httpErrors: 0 } }
+      const record: HeadlessRecord = {
         sessionId,
         kind: 'headless',
         ws: null,
@@ -1334,21 +1606,21 @@ export class GameSessionHub {
           safeArea: preset.safeArea,
         },
         diagnostics,
-        readyResolvers: [] as (() => void)[],
+        readyResolvers: [],
       }
       this.#sessions.set(sessionId, record)
       record.lastUsedAt = this.#now()
       this.#watchIdle()
 
       let regTimer: NodeJS.Timeout | null = null
-      let failRegistered = () => {}
-      const registered = new Promise((res, rej) => {
+      let failRegistered: (reason: string) => void = () => {}
+      const registered = new Promise<SessionRecord>((res, rej) => {
         regTimer = setTimeout(() => rej(new Error(`Headless game did not connect to Studio Bridge within ${budgetMs} ms`)), budgetMs)
         failRegistered = (reason) => {
           if (regTimer) { clearTimeout(regTimer); regTimer = null }
           rej(new Error(`Headless game ended before connecting to Studio Bridge (${reason})`))
         }
-        record.readyResolvers.push(() => { clearTimeout(regTimer); regTimer = null; res(record) })
+        record.readyResolvers.push(() => { clearTimeout(regTimer!); regTimer = null; res(record) })
       })
       registered.catch(() => {})
 
@@ -1457,7 +1729,8 @@ export class GameSessionHub {
       this.#sessions.delete(sessionId)
       try {
         if (record) await withTimeout(record.control.close(), 2000)
-        if (browser) await withTimeout(browser.close(), 5000, () => { try { browser.process()?.kill('SIGKILL') } catch {} })
+        // Playwright's Browser has no `process()`, so this throws, is caught, and nothing is killed.
+        if (browser) await withTimeout(browser.close(), 5000, () => { try { (browser as Browser & { process(): import('node:child_process').ChildProcess | null }).process()?.kill('SIGKILL') } catch {} })
         if (ownedServer) await withTimeout(ownedServer.close(), 3000)
       } finally {
         try { ownedSite?.stop?.() } catch { /* ignore */ }
@@ -1469,7 +1742,7 @@ export class GameSessionHub {
   }
 
   /** Recent console errors, uncaught page errors and failed (>= 400 or unreachable) requests of a headless session. */
-  diagnosticsOf(recordOrId, recent = 5) {
+  diagnosticsOf(recordOrId: SessionRecord | string | undefined, recent = 5): DiagnosticsReport | null {
     const record = typeof recordOrId === 'string' ? this.#sessions.get(recordOrId) : recordOrId
     const d = record?.diagnostics
     if (!d) return null
@@ -1484,7 +1757,7 @@ export class GameSessionHub {
   }
 
   /** Closes an agent-owned headless session and releases its browser, server, and GPU turn. */
-  async closeSession(sessionId: string, { agentId } = {}) {
+  async closeSession(sessionId: string, { agentId }: { agentId?: string } = {}): Promise<{ closed: boolean; reason?: string; sessionId?: string; diagnostics?: DiagnosticsReport | null }> {
     const record = this.#sessions.get(sessionId)
     if (!record) return { closed: false, reason: 'not_found' }
     if (record.kind !== 'headless') {
@@ -1502,7 +1775,8 @@ export class GameSessionHub {
       await withTimeout(record.headless?.cdp?.detach(), 2000)
       if (record.headless?.browser) {
         await withTimeout(record.headless.browser.close(), 5000, () => {
-          try { record.headless.browser.process()?.kill('SIGKILL') } catch { /* ignore */ }
+          // As in spawnHeadless: Playwright has no `process()`, and this kills nothing.
+          try { (record.headless!.browser as Browser & { process(): import('node:child_process').ChildProcess | null }).process()?.kill('SIGKILL') } catch { /* ignore */ }
         })
       }
       if (record.headless?.ownedServer) await withTimeout(record.headless.ownedServer.close(), 3000)
@@ -1536,7 +1810,7 @@ export class GameSessionHub {
     if (cur.path) items.push(cur)
     return items.map((w) => ({
       ...w,
-      previewUrl: this.#worktreeServers.get(w.path)?.url ?? null,
+      previewUrl: this.#worktreeServers.get(w.path!)?.url ?? null,
     }))
   }
 
@@ -1569,7 +1843,7 @@ export class GameSessionHub {
    * - `bodies*` / `page/` / shaders / other worktree plugins -> rebuilds `core.wasm` when any `engine/core/` file
    *   changed and starts/reuses a worktree preview server!
    */
-  async verifyWorktree({ worktreePath, sessionId, bookmark = null, forceServer = false }) {
+  async verifyWorktree({ worktreePath, sessionId, bookmark = null, forceServer = false }: { worktreePath: string; sessionId?: string; bookmark?: GameBookmark | null; forceServer?: boolean }) {
     const abs = resolve(worktreePath)
     const engineDir = join(abs, 'engine')
     if (!existsSync(engineDir)) throw new Error(`Invalid worktree path: ${abs}`)
@@ -1590,9 +1864,9 @@ export class GameSessionHub {
       await execAsync('node', ['core/build.mjs'], { cwd: engineDir })
       const tok = this.#issueWasmToken ? this.#issueWasmToken(abs) : null
       const wasmUrl = `${this.#bridgeUrl}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(abs)}${tok ? `&token=${encodeURIComponent(tok)}` : ''}&t=${Date.now()}`
-      let recoreMs = null
+      let recoreMs: number | null = null
       let coreReverted = false
-      let sessionResumed = null
+      let sessionResumed: SessionResumed | null = null
       if (sessionId && this.#sessions.has(sessionId)) {
         const res = await this.invoke({ sessionId, op: 'debug', params: { recoreUrl: wasmUrl }, access: 'act' })
         recoreMs = res?.recoreMs ?? null

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Bay packs, release tiles, characters, weapons, and static asset routes extracted from engine/serve.mjs (#1500).
 import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -6,22 +5,41 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { foreign } from '../guard.mjs'
 import { MIME_TYPES, isInsideDir } from '../http-util.mjs'
-import { pilotDirectory } from './studio.ts'
+import { pilotDirectory, type Send } from './studio.ts'
+
+/** What these routes serve of the release the worlds stand on (ground.mjs). */
+export interface ServedGround {
+  object(path: string): Promise<Uint8Array | null>
+  heroes?: Uint8Array | null
+  marks?: Uint8Array | null
+  squares?: Uint8Array | null
+  kerbs?: Uint8Array | null
+  bridges?: Uint8Array | null
+  landmarks?: Uint8Array | null
+  tunnels?: Uint8Array | null
+  pageRules?: Uint8Array | null
+  map?: Uint8Array | null
+  places?: (() => Promise<Uint8Array>) | false | null
+}
+
+/** What these routes take from serve.mjs. */
+export interface BayAssetsContext {
+  root: string
+  /** Null: the generated town. */
+  ground: ServedGround | null
+  /** Makes one tile of the Earth, asked as `<frame> <level> <x> <z>`. */
+  earth: (ask: string) => Promise<void>
+  send: Send
+  streamFile: (res: import('node:http').ServerResponse, fullPath: string, contentType: string, opts?: { empty204?: boolean; onMissing?: (err: unknown) => void }) => Promise<void>
+}
 
 /**
  * Create handlers for `/characters/*`, `/weapons/*`, `/release/*`, and `/bay/*` routes.
- * @param {{
- *   root: string,
- *   ground: any,
- *   earth: (ask: string) => Promise<void>,
- *   send: (res: any, code: number, body: any, type?: string) => void,
- *   streamFile: (res: any, fullPath: string, contentType: string, opts?: any) => Promise<void>,
- * }} opts
  */
-export function createBayAssetsHandler({ root, ground, earth, send, streamFile }) {
+export function createBayAssetsHandler({ root, ground, earth, send, streamFile }: BayAssetsContext) {
   let earthRequests = 0, earthSince = Date.now()
   /** The road's marks (/bay/marks.bin), surveyed kerbs (/bay/kerbs.bin), elevated bridges (/bay/bridges.bin), streamed landmarks (/bay/landmarks.bin), tunnels (/bay/tunnels.bin), rules (/bay/rules.bin), neighborhood places (/bay/places.json) and 3D map binary (/bay/map.bin), once made. */
-  let roadMarks: Promise<{ '/bay/marks.bin': Buffer<ArrayBuffer>; '/bay/marks-squares.bin': Buffer<ArrayBuffer>; }> | null = null, roadKerbs: Promise<Buffer<ArrayBuffer>> | null = null, roadBridges: Promise<Buffer<ArrayBuffer>> | null = null, placeLandmarks = null, placeLandmarksBr: Promise<Uint8Array<ArrayBuffer>> | null = null, placeTunnels = null, placeRules: Promise<Uint8Array<ArrayBuffer>> | null = null, navMap: Promise<Buffer<ArrayBuffer>> | null = null, bayPlaces = null
+  let roadMarks: Promise<{ '/bay/marks.bin': Buffer<ArrayBuffer>; '/bay/marks-squares.bin': Buffer<ArrayBuffer>; }> | null = null, roadKerbs: Promise<Buffer<ArrayBuffer>> | null = null, roadBridges: Promise<Buffer<ArrayBuffer>> | null = null, placeLandmarks: Promise<Uint8Array> | null = null, placeLandmarksBr: Promise<Uint8Array<ArrayBuffer>> | null = null, placeTunnels: Promise<Uint8Array> | null = null, placeRules: Promise<Uint8Array<ArrayBuffer>> | null = null, navMap: Promise<Buffer<ArrayBuffer>> | null = null, bayPlaces: Promise<{ bytes: Uint8Array }> | null = null
 
   async function handleCharacterOrWeaponRoute(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, url: URL) {
     if (req.method === 'GET' && url.pathname.startsWith('/characters/')) {
@@ -73,7 +91,7 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
   /**
    * Handle GET `/bay/*` and `/release/*`. Returns `true` if handled (synchronously or via `done`).
    */
-  function handleBayAndReleaseRoute(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, url: URL, done) {
+  function handleBayAndReleaseRoute(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, url: URL, done: (work: Promise<unknown>) => void) {
     // A tile of anywhere on Earth (#373, bay/earth.py): made the first time it is asked for, from open map data, by a
     // process of the bake's Python that this server keeps; kept on disk after. An empty tile (all sea) answers 204.
     const earthly = /^\/bay\/earth\/([0-9]{1,2}[ns][0-9]{1,5})\/([0-2])\/(-?[0-9]{1,7})_(-?[0-9]{1,7})\.bay$/.exec(url.pathname)
@@ -82,13 +100,13 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
       if (Date.now() - earthSince >= 60_000) { earthSince = Date.now(); earthRequests = 0 }
       if (++earthRequests > 240) { send(res, 429, 'too many Earth tiles requested this minute'); return true }
       const [, frame, level, tx, tz] = earthly, path = join(homedir(), '.village', 'engine', 'bay', 'earth', 'tiles', frame, level, `${tx}_${tz}.bay`)
-      const none = (e) => send(res, 503, `no tile: ${String(e?.message ?? e).slice(0, 200)}`)
+      const none = (e: unknown) => send(res, 503, `no tile: ${String((e as Error)?.message ?? e).slice(0, 200)}`)
       const answer = () => streamFile(res, path, 'application/octet-stream', { empty204: true, onMissing: none })
       done((async () => {
         try {
           await stat(path)
         } catch (e) {
-          if (e?.code !== 'ENOENT') return none(e)
+          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') return none(e)
           try { await earth(`${frame} ${level} ${tx} ${tz}`) } catch (err) { return none(err) }
         }
         await answer()
@@ -117,12 +135,12 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
     // Neighborhood storefronts & plazas (/bay/places.json), lazily compiled from sf/places-raw.json.br + brands.json + plazas.json.
     // A city with rebuilt buildings is bound to its own.
     if (url.pathname === '/bay/places.json' && ground?.places) {
-      done(ground.places().then((bytes) => send(res, 200, bytes, MIME_TYPES['.json']), (e) => { console.error(`no neighborhood places: ${e.message}`); send(res, 404, 'no neighborhood places') }))
+      done(ground.places().then((bytes) => send(res, 200, bytes, MIME_TYPES['.json']), (e: Error) => { console.error(`no neighborhood places: ${e.message}`); send(res, 404, 'no neighborhood places') }))
       return true
     }
     if (url.pathname === '/bay/places.json') {
       bayPlaces ??= import('../sf/places.mjs').then((m) => m.buildPlaces())
-      bayPlaces.then((made) => send(res, 200, made.bytes, MIME_TYPES['.json']), (e) => { bayPlaces = null; console.error(`no neighborhood places: ${e.message}`); send(res, 404, 'no neighborhood places') })
+      bayPlaces.then((made) => send(res, 200, made.bytes, MIME_TYPES['.json']), (e: Error) => { bayPlaces = null; console.error(`no neighborhood places: ${e.message}`); send(res, 404, 'no neighborhood places') })
       return true
     }
     // The 3D minimap & GPS navigation binary (/bay/map.bin), lazily compiled once from the staged SF release + street graphs.
@@ -135,8 +153,8 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
         done(readFile(packed).then(bytes => send(res, 200, bytes, MIME_TYPES['.bin'])))
         return true
       }
-      navMap ??= Promise.all([import('../sf/map.mjs'), import('../sf/places.mjs').then((p) => p.buildPlaces().mapPlaces).catch(() => [])]).then(([m, extraPlaces]) => m.buildMap({ releaseDir: relDir, graphDir: graphs, extraPlaces }).bytes)
-      navMap.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { navMap = null; console.error(`no 3D map binary: ${e.message}`); send(res, 404, 'no 3D map') })
+      navMap ??= Promise.all([import('../sf/map.mjs'), import('../sf/places.mjs').then((p) => p.buildPlaces().mapPlaces).catch(() => [])]).then(([m, extraPlaces]) => m.buildMap({ releaseDir: relDir, graphDir: graphs, extraPlaces: extraPlaces as never[] }).bytes) // map.mjs's `[]` default reads as never[]
+      navMap.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e: Error) => { navMap = null; console.error(`no 3D map binary: ${e.message}`); send(res, 404, 'no 3D map') })
       return true
     }
     // The road's marks for the whole city (#450, sf/marks.mjs over the city run's street graphs), as sf/build.mjs writes
@@ -144,18 +162,18 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
     if (url.pathname === '/bay/marks.bin' || url.pathname === '/bay/marks-squares.bin') {
       const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
       roadMarks ??= import('../sf/marks.mjs').then((m) => { const made = m.marksIn(graphs); return { '/bay/marks.bin': m.marksBytes(made), '/bay/marks-squares.bin': m.squaresBytes(made) } })
-      roadMarks.then((files) => send(res, 200, files[url.pathname], 'application/octet-stream'), (e) => { roadMarks = null; console.error(`no road marks from ${graphs}: ${e.message}`); send(res, 404, 'no road marks') })
+      roadMarks.then((files) => send(res, 200, files[url.pathname as keyof typeof files], 'application/octet-stream'), (e: Error) => { roadMarks = null; console.error(`no road marks from ${graphs}: ${e.message}`); send(res, 404, 'no road marks') })
       return true
     }
     if (url.pathname === '/bay/kerbs.bin') {
       const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
       roadKerbs ??= import('../sf/kerbs.mjs').then((m) => m.kerbsBytesIn(graphs))
-      roadKerbs.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { roadKerbs = null; console.error(`no surveyed kerbs from ${graphs}: ${e.message}`); send(res, 404, 'no surveyed kerbs') })
+      roadKerbs.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e: Error) => { roadKerbs = null; console.error(`no surveyed kerbs from ${graphs}: ${e.message}`); send(res, 404, 'no surveyed kerbs') })
       return true
     }
     if (url.pathname === '/bay/bridges.bin') {
       roadBridges ??= import('../sf/bridges.mjs').then((m) => m.bridgesBin())
-      roadBridges.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { roadBridges = null; console.error(`no surveyed bridges: ${e.message}`); send(res, 404, 'no surveyed bridges') })
+      roadBridges.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e: Error) => { roadBridges = null; console.error(`no surveyed bridges: ${e.message}`); send(res, 404, 'no surveyed bridges') })
       return true
     }
     if (url.pathname === '/bay/landmarks.bin') {
@@ -164,22 +182,22 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
         placeLandmarksBr ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBrotliBin())
         placeLandmarksBr.then(
           (bytes) => send(res, 200, bytes, 'application/octet-stream', { 'Content-Encoding': 'br', Vary: 'Accept-Encoding' }),
-          (e) => { placeLandmarksBr = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') },
+          (e: Error) => { placeLandmarksBr = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') },
         )
         return true
       }
       placeLandmarks ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBin())
-      placeLandmarks.then((bytes) => send(res, 200, bytes, 'application/octet-stream', { Vary: 'Accept-Encoding' }), (e) => { placeLandmarks = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') })
+      placeLandmarks.then((bytes) => send(res, 200, bytes, 'application/octet-stream', { Vary: 'Accept-Encoding' }), (e: Error) => { placeLandmarks = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') })
       return true
     }
     if (url.pathname === '/bay/tunnels.bin') {
       placeTunnels ??= import('../sf/tunnels.mjs').then((m) => m.tunnelsBin())
-      placeTunnels.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { placeTunnels = null; console.error(`no streamed tunnels: ${e.message}`); send(res, 404, 'no streamed tunnels') })
+      placeTunnels.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e: Error) => { placeTunnels = null; console.error(`no streamed tunnels: ${e.message}`); send(res, 404, 'no streamed tunnels') })
       return true
     }
     if (url.pathname === '/bay/rules.bin') {
       placeRules ??= import('../sf/place-rules.mjs').then((m) => m.placeRulesBin())
-      placeRules.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { placeRules = null; console.error(`no streamed place rules: ${e.message}`); send(res, 404, 'no streamed place rules') })
+      placeRules.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e: Error) => { placeRules = null; console.error(`no streamed place rules: ${e.message}`); send(res, 404, 'no streamed place rules') })
       return true
     }
     // The Bay's packs and their names (#373): baked outside the repo by bay/bake.py, read by page/bay.ts.

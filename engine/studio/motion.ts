@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Offline operations run in a single short-lived process. No Wasm, pack
 // parsing or animation modules load in the bridge or the game.
 import { execFile } from 'node:child_process'
@@ -6,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const id = { type: 'string', pattern: '^[0-9a-f]{32}$' }
-const schema = (properties, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false })
+const schema = (properties: Record<string, object>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false })
 export const motionTools = [
   {
     name: 'motion_replay',
@@ -35,7 +34,7 @@ export const motionTools = [
 ]
 
 let busy = false
-export async function callMotion(name: string, args) {
+export async function callMotion(name: string, args: unknown): Promise<unknown> {
   if (busy) throw new Error('Motion Lab is busy. Retry after the active run.')
   busy = true
   try {

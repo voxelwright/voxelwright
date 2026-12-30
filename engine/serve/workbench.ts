@@ -1,24 +1,27 @@
-// @ts-nocheck
 // Asset Workbench HTTP router extracted from engine/serve.mjs (#1500).
 import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { extname, join, relative, resolve, sep } from 'node:path'
 import { foreign, tailnet } from '../guard.mjs'
 import { MIME_TYPES, isInsideDir } from '../http-util.mjs'
+import type { Send } from './studio.ts'
+
+/** What the `/workbench/*` router takes from serve.mjs. */
+export interface WorkbenchContext {
+  root: string
+  workbenchDir: string
+  studioOn: boolean
+  workbenchOn: boolean
+  send: Send
+  /** A JSON object body, or null when the request is already answered. */
+  readJsonBody: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<Record<string, unknown> | null>
+  isLoopbackReq: (req: import('node:http').IncomingMessage) => boolean
+}
 
 /**
  * Create the `/workbench/*` dev router (asset serving, bake, mask patching, oracle pack/capture, characters).
- * @param {{
- *   root: string,
- *   workbenchDir: string,
- *   studioOn: boolean,
- *   workbenchOn: boolean,
- *   send: (res: any, code: number, body: any, type?: string) => void,
- *   readJsonBody: (req: any, res: any) => Promise<any>,
- *   isLoopbackReq: (req: any) => boolean,
- * }} opts
  */
-export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbenchOn, send, readJsonBody, isLoopbackReq }) {
+export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbenchOn, send, readJsonBody, isLoopbackReq }: WorkbenchContext) {
   const RETIRED_GEN2_MSG = 'Gen 2 HMS1 workbench baking/oracle packing is retired (#1601); use the Blender sculpt workflow (engine/factory/sculpt/) and HSK1 packs.'
 
   async function handleWorkbenchCharactersRoute(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, url: URL) {
@@ -55,6 +58,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             const n = Number(raw)
             return Number.isFinite(n) ? n : fallback
           }
+          // character-pack.mjs is JavaScript, so every name it takes without a default reads as required.
           resObj = await importCharacterGlb({
             glbBytes,
             name: url.searchParams.get('name') ?? undefined,
@@ -62,7 +66,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             heightM: finiteParam(url.searchParams.get('heightM'), 1.76),
             maxTexSize: finiteParam(url.searchParams.get('tex'), 1024),
             faceOffsetDeg: finiteParam(url.searchParams.get('face'), 0),
-          })
+          } as Parameters<typeof importCharacterGlb>[0])
         } else {
           const body = await readJsonBody(req, res)
           if (!body) return true
@@ -87,7 +91,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             }
             glbPath = exports[0].path
           }
-          const finiteBody = (raw: string | null | undefined, fallback: number) => {
+          const finiteBody = (raw: unknown, fallback: number) => {
             if (raw === null || raw === undefined || raw === '') return fallback
             const n = Number(raw)
             return Number.isFinite(n) ? n : fallback
@@ -100,7 +104,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             maxTexSize: finiteBody(body.tex, 1024),
             faceOffsetDeg: finiteBody(body.face, 0),
             keepRootMotion: body.keepRootMotion === true,
-          })
+          } as Parameters<typeof importCharacterGlb>[0])
         }
         const { outPath: _p, ...character } = resObj
         send(res, 200, JSON.stringify({ ok: true, character }), MIME_TYPES['.json'])
@@ -209,9 +213,9 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
           radius: body.radius,
           ...(body.viewDims ? { viewDims: body.viewDims } : {}),
         })
-        send(res, 200, JSON.stringify({ ok: true, ...patchRes }), MIME_TYPES['.json'])
+        send(res, 200, JSON.stringify({ ok: true, ...patchRes as object }), MIME_TYPES['.json'])
       } catch (e) {
-        const status = typeof e?.status === 'number' ? e.status : 400
+        const status = typeof (e as { status?: number })?.status === 'number' ? (e as { status: number }).status : 400
         send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), MIME_TYPES['.json'])
       }
       return true
