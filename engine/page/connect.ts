@@ -367,7 +367,7 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
     visualViewport?.addEventListener('resize', fit); fit()
     field.addEventListener('focus', () => setTimeout(() => field!.scrollIntoView({ block: 'nearest' }), 300))
     // The kit's voxels, as the realm's controls have them (realm-ui.ts): the same module, already fetched.
-    if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: Kit) => { kit = k; k.adopt(d) }).catch(() => {})
+    if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(new URL('../kit/src/index.ts', import.meta.url).href).then((k: Kit) => { kit = k; k.adopt(d) }).catch(() => {})
   }
 
   /** A key's words, changed in its own span: the kit draws the key in a canvas inside it, which the key's text would take away. */

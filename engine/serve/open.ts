@@ -1,5 +1,5 @@
 // What of the checkout a page may ask the server for (serve.mjs): the folders of pages and the kit they import
-// (../kit/src/index.js), the blocks renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), and the
+// (../kit/src/index.ts), the blocks renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), and the
 // modules in rules/, never the server or its tests. What crosses the wire has one module for the page and the world's
 // process, and it stands in rules/: named one by one here, the second of them (rules/shots.ts) was forgotten and no
 // checkout's city started (#2447). test/sf-overlay-modules.mjs holds every module the city imports against this.

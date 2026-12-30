@@ -7,19 +7,19 @@
 //   PORT=5989 node tools/feel.mjs
 import { chromium } from 'playwright';
 import { readFile } from 'node:fs/promises';
-import { springCurve, PRESS, RELEASE, SLIDE, PANEL } from '../src/core/motion.js';
-import { voice } from '../src/core/sound.js';
+import { springCurve, PRESS, RELEASE, SLIDE, PANEL } from '../src/core/motion.ts';
+import { voice } from '../src/core/sound.ts';
 
 const port = process.env.PORT || 5989;
 const base = `http://127.0.0.1:${port}/kit/showcase/parts/button-group.html`;
 let bad = 0;
 const say = (ok, what, detail = '') => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `  (${detail})` : ''}`); };
 
-// ----- one owner for the springs: the stylesheet carries motion.js's, sampled
+// ----- one owner for the springs: the stylesheet carries motion.ts's, sampled
 const css = await readFile(new URL('../voxelmorphism.css', import.meta.url), 'utf8');
 for (const [name, spring] of [['press', PRESS], ['release', RELEASE], ['slide', SLIDE], ['panel', PANEL]]) {
   const { time, easing } = springCurve(spring);
-  say(css.includes(`--vx-${name}-time: ${time}ms;`) && css.includes(`--vx-${name}-ease: ${easing};`), `the stylesheet's ${name} curve is motion.js's ${name.toUpperCase()} spring`, `${time} ms`);
+  say(css.includes(`--vx-${name}-time: ${time}ms;`) && css.includes(`--vx-${name}-ease: ${easing};`), `the stylesheet's ${name} curve is motion.ts's ${name.toUpperCase()} spring`, `${time} ms`);
 }
 const peak = Math.max(...springCurve(RELEASE).easing.slice(7, -1).split(', ').map(Number));
 say(peak > 1.1 && peak < 1.2, 'a plain release carries past rest like a voxel key (14% in the spec)', `peak ${peak}`);

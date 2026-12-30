@@ -30,7 +30,7 @@ const read = (p, id) => p.evaluate(async (id) => {
   const el = document.getElementById(id), l = window.vx?.live?.(el);
   let made = null;
   if (l) {
-    const { MATERIALS } = await import('/kit/src/index.js');
+    const { MATERIALS } = await import('/kit/src/index.ts');
     const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
     const of = (q) => (q ? [...new Set(q.mats)].map(name).sort().join('+') : 'none');
     const keys = [...el.querySelectorAll('footer .vx-button')].map((k) => { const kl = window.vx.live(k); return { word: k.textContent.trim(), light: of(kl?.model.byName.light), cap: of(kl?.model.byName.cap) }; });

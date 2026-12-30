@@ -22,7 +22,7 @@ const engine = process.argv.includes('--engine');
 const world = process.env.ENGINE_DIST ? resolve(process.env.ENGINE_DIST) : null;
 // module scripts run in document order, so this one runs before the page's own.
 // It also tells this server what ended up drawing the page, so a phone's answer can be read here.
-const HAND = `<script type="module">import { use, ready } from '/kit/src/index.js'; import { renderer } from '/kit/src/engine.js'; use(renderer()); addEventListener('load', () => ready().then((st) => fetch('/__seen?by=' + (st ? (st.renderer.ownsCanvas ? 'engine' : 'webgl2') : 'plain') + '&page=' + encodeURIComponent(location.pathname), { method: 'POST' }).catch(() => {})));</script>\n`;
+const HAND = `<script type="module">import { use, ready } from '/kit/src/index.ts'; import { renderer } from '/kit/src/engine.ts'; use(renderer()); addEventListener('load', () => ready().then((st) => fetch('/__seen?by=' + (st ? (st.renderer.ownsCanvas ? 'engine' : 'webgl2') : 'plain') + '&page=' + encodeURIComponent(location.pathname), { method: 'POST' }).catch(() => {})));</script>\n`;
 const seen = join(kit, 'milestones', 'seen.log');
 // The engine servers' types (http-util.mjs), and the few the showcase's own files add.
 const extra = { '.md': 'text/markdown; charset=utf-8', '.xml': 'application/xml', '.mp4': 'video/mp4' };

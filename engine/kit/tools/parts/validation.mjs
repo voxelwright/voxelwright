@@ -48,7 +48,7 @@ for (const mode of ['live', 'plain']) {
   say(await p.evaluate(() => document.getElementById('said').textContent) === '', 'and nothing was sent');
   if (mode === 'live') {
     const red = await p.evaluate(async () => {
-      const { MATERIALS } = await import('/kit/src/index.js');
+      const { MATERIALS } = await import('/kit/src/index.ts');
       const { walls, tell } = window.vx.live(document.getElementById('mail').closest('.vx-well')).model.byName;
       const stop = MATERIALS['light-stop'].id;
       return !walls.mats.includes(stop) && tell?.mats.includes(stop) && tell.rest[2] < 0;
@@ -66,7 +66,7 @@ for (const mode of ['live', 'plain']) {
   say(m.invalid === null && !m.tied && !m.shown && m.words === '', 'a whole address clears the mark, the message and the tie at once');
   if (mode === 'live') {
     await p.waitForTimeout(200);
-    const lit = await p.evaluate(async () => { const { MATERIALS } = await import('/kit/src/index.js'); const w = window.vx.live(document.getElementById('mail').closest('.vx-well')); return w.model.byName.frame.mats.includes(MATERIALS.light.id) && !w.model.byName.walls.mats.includes(MATERIALS.light.id); });
+    const lit = await p.evaluate(async () => { const { MATERIALS } = await import('/kit/src/index.ts'); const w = window.vx.live(document.getElementById('mail').closest('.vx-well')); return w.model.byName.frame.mats.includes(MATERIALS.light.id) && !w.model.byName.walls.mats.includes(MATERIALS.light.id); });
     say(lit, 'the focus window stays lit after the fault clears');
   }
 

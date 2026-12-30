@@ -34,8 +34,8 @@ Every part answers the same physics, so the kit reads as one set of objects.
 
 - **The voxel is the unit.** `--vx` is one voxel, 4 CSS pixels by default. Sizes are whole voxels. Set `--vx` on any element to scale what is inside it.
 - **A fixed projection, not a camera.** Axes are x right, y down, z toward the viewer, with z = 0 the page. A voxel of height is drawn half a voxel right and down, so you see each solid's top and left side. The face that carries a label lands exactly on the element's box, so text stays sharp and the hit box never moves.
-- **One light, real shadows.** Light comes from the top left and a little toward the viewer (`LIGHTS` in `engine/kit/src/core/materials.js`). Shadows are cast from a depth map, never painted.
-- **Height says what you can do.** Proud means press me. A well means type here. Level means it holds content. Each look sets the heights (`BASE` in `engine/kit/src/core/look.js`, `defineLook('lit', …)` in `engine/kit/src/looks/lit.js`):
+- **One light, real shadows.** Light comes from the top left and a little toward the viewer (`LIGHTS` in `engine/kit/src/core/materials.ts`). Shadows are cast from a depth map, never painted.
+- **Height says what you can do.** Proud means press me. A well means type here. Level means it holds content. Each look sets the heights (`BASE` in `engine/kit/src/core/look.ts`, `defineLook('lit', …)` in `engine/kit/src/looks/lit.ts`):
 
 | Depth | Default look | Lit look |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Every part answers the same physics, so the kit reads as one set of objects.
 | A groove (`groove`) | 1 below | 1 below |
 
 - **Materials have jobs.** A material is what a cube is made of and says what it is for: `enamel` for the one main action, `signal` and `light` for what is on, `chalk` for surfaces that carry content, `slate` for trays and tracks, `steel` for hardware and anything switched off, `brick` and `light-stop` for destructive or failed, `leaf` and `light-go` for done. Each has a day and a night colour (`MATERIALS`, `defineMaterial`). Dark mode is night, not an inversion: lights glow and throw halos.
-- **Motion is springs.** Anything a hand touches moves on a spring and can be interrupted: `PRESS`, `RELEASE`, `SLIDE`, `CALM` and critically damped `PANEL` (for large enclosures) in `engine/kit/src/core/motion.js`, plus `rubberBand` and `projectMomentum` for 2-phase direct manipulation. The stylesheet carries the same springs as CSS `linear()` curves (`--vx-panel-*`, `--vx-sheet-ease`), so a plain key moves like a voxel one. High-frequency overlays take `data-vx-instant` to skip enter/exit assembly.
+- **Motion is springs.** Anything a hand touches moves on a spring and can be interrupted: `PRESS`, `RELEASE`, `SLIDE`, `CALM` and critically damped `PANEL` (for large enclosures) in `engine/kit/src/core/motion.ts`, plus `rubberBand` and `projectMomentum` for 2-phase direct manipulation. The stylesheet carries the same springs as CSS `linear()` curves (`--vx-panel-*`, `--vx-sheet-ease`), so a plain key moves like a voxel one. High-frequency overlays take `data-vx-instant` to skip enter/exit assembly.
 - **Slim HUD & hardware v2 finishes.** `applySlimFinish('alloy' | 'walnut' | 'smoke' | 'opal')` and `[data-vx-finish]` in `engine/kit/css/hardware-v2.css` share dark anodized alloy, oiled walnut, smoked polycarbonate, and frosted opal finishes across the 3D `slim` look and its zero-shift CSS fallback (`.vx-deck`, `.vx-led-meter`, `.vx-oled`, `.vx-swatch`, `.vx-hold`, `.vx-hit-44`, `.vx-fade-y`), honouring `prefers-reduced-transparency` and `prefers-contrast`.
 - **Studio hardware builds.** Mark a hardware root with `data-vx-surface="hardware"` and call `applyHardwareBuild(root)` to fit the saved `vw.hwBuild`. `HARDWARE_PRESETS` supplies seven choices, with Obsidian & Walnut as the default. The enclosure, cap material, lighting mode, color, brightness, metal finish, mat, mat matching and switch sound can each be edited. Forest Weave can follow the Jade enclosure or be saved as an independent mat choice. A nested BayOS or World Map surface can set `data-vx-surface="software"` to keep its own styling. Studio's `/studio/ui-kit` page previews the control markup live. The hosted Car Podium (`engine/page/podium-ui.ts`, #1359) is the first page to wear the build: it marks each of its fixed surfaces as a hardware root, applies the saved build to each, offers the seven presets as keys, and re-applies when another tab writes `vw.hwBuild`.
 - **One light.** Every hardware part takes its shadow and glow from `css/hardware-light.css`, the CSS twin of the WebGPU pass's light. The part states its height, its press and how hard its lamp is driven. The blog, Studio and the game therefore shade a key the same way. Each part has its own sheet, `css/hardware-<part>.css`, and `node services/deploy/parts-bench.ts --out <dir>` draws them all in every finish, CSS beside WebGPU. The table of sheets is in [SPEC.md](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/SPEC.md).
@@ -74,7 +74,7 @@ Tokens are CSS custom properties on `:root` in `engine/kit/css/_kit.css`, redefi
 
 ## The parts
 
-`components` in `engine/kit/src/index.js` lists every registered part. Most draw voxels; the ones marked *behaviour* add keyboard and open-close wiring to plain markup and draw nothing themselves.
+`components` in `engine/kit/src/index.ts` lists every registered part. Most draw voxels; the ones marked *behaviour* add keyboard and open-close wiring to plain markup and draw nothing themselves.
 
 | Group | Parts |
 | --- | --- |
@@ -94,7 +94,7 @@ Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge,
 <link rel="stylesheet" href="kit/voxelmorphism.css">
 <button class="vx-button">Plant a seed</button>
 <script type="module">
-  import { adopt, ready } from './kit/src/index.js';
+  import { adopt, ready } from './kit/src/index.ts';
   adopt();                      // every part under document; remembered until a renderer arrives
   const stage = await ready();  // the stage, or null if the page stays plain
 </script>
@@ -105,9 +105,9 @@ Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge,
 - By default the kit asks for the engine's WebGPU renderer on first `adopt()`. A GPU device takes a moment, so every page starts plain and nothing moves when the voxels arrive. Without WebGPU, the kit's own WebGL2 renderer draws instead. `data-vx-plain` on the root asks for no GPU at all.
 - `use(renderer)` hands the kit another renderer before the first `adopt()`; `use(null)` keeps the page plain.
 - Give the page `overflow-x: clip`. A part's canvas is larger than its box on each side (its `pad`, up to 16 voxels), to hold its shadow and pieces in flight.
-- A part's canvas is at most 8192 px on a side, and on a screen past two device pixels a CSS pixel it holds at most as many pixels as the window has at two. A larger part (a panel that fills a phone's screen at 3x) is drawn at a lower density, never under two (`core/stage.js` `layout`). A part inside a CSS `zoom` (the game's HUD scale) takes that zoom into its density too, so it stays sharp drawn larger, and every part is laid out again when the page fires `vx-zoom` on `window`. Each pixel is drawn through four samples of colour and depth, so a 1280 by 2304 px panel cost 100 MB of GPU memory while it was open.
+- A part's canvas is at most 8192 px on a side, and on a screen past two device pixels a CSS pixel it holds at most as many pixels as the window has at two. A larger part (a panel that fills a phone's screen at 3x) is drawn at a lower density, never under two (`core/stage.ts` `layout`). A part inside a CSS `zoom` (the game's HUD scale) takes that zoom into its density too, so it stays sharp drawn larger, and every part is laid out again when the page fires `vx-zoom` on `window`. Each pixel is drawn through four samples of colour and depth, so a 1280 by 2304 px panel cost 100 MB of GPU memory while it was open.
 - Values set from code (`input.checked = true`) are drawn at once with no sound. For any other change a part is drawn from (its text, its children), call `refresh(el)`.
-- At rest nothing runs: no frame loop, no timers. A part is drawn again only when its state changes, and parts off screen wait until they come near. Theme and look `MutationObserver` checks (`core/stage.js`) are scoped to live widgets inside mutated subtrees and deferred (`needsRetint`) for hidden/off-screen parts until they become visible.
+- At rest nothing runs: no frame loop, no timers. A part is drawn again only when its state changes, and parts off screen wait until they come near. Theme and look `MutationObserver` checks (`core/stage.ts`) are scoped to live widgets inside mutated subtrees and deferred (`needsRetint`) for hidden/off-screen parts until they become visible.
 
 | Export | What it does |
 | --- | --- |
@@ -123,7 +123,7 @@ Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge,
 | `auditionSwitchSound(id)`, `mountStereoVu(host)`, `bindHardwareRange(input)` | Audition the selected mechanical switch, mount a stereo dBFS meter, or bind a native range to a hardware control |
 | `Model`, `Part`, `Spring`, `assemble`, `crumble`, `PRESS`, `RELEASE`, `SLIDE`, `CALM`, `PANEL`, `MOMENTUM_DECAY`, `projectMomentum`, `rubberBand` | What parts are built and moved with (plus 2-phase direct-manipulation helpers) |
 | `MATERIALS`, `defineMaterial`, `LIGHTS`, `LOOKS`, `defineLook` | Materials, the light and looks |
-| `ring`, `cap`, `bezel`, `hole`, `halo`, `byTheme`, `warmth`, `lightName`, `kindOf` | Helpers for building lit parts (`engine/kit/src/core/light.js`) |
+| `ring`, `cap`, `bezel`, `hole`, `halo`, `byTheme`, `warmth`, `lightName`, `kindOf` | Helpers for building lit parts (`engine/kit/src/core/light.ts`) |
 | `FONTS`, `registerFont`, `makeFont`, `layoutText`, `measureText` | The voxel glyph sets |
 | `plant`, `pot`, `STAGES`, `stageOf` | The plant generator |
 
@@ -202,7 +202,7 @@ Every part must meet these, plain and live:
 
 ## Building a part
 
-A part is a definition object passed to `define`, or added to `components`. `engine/kit/src/components/kbd.js` is a short complete example; the checkbox (`checkbox.js`, `css/checkbox.css`) is the one to hold a new part beside.
+A part is a definition object passed to `define`, or added to `components`. `engine/kit/src/components/kbd.ts` is a short complete example; the checkbox (`checkbox.ts`, `css/checkbox.css`) is the one to hold a new part beside.
 
 ```js
 export const thing = {

@@ -20,7 +20,7 @@ await p.evaluate(() => document.fonts.ready);
 await p.waitForTimeout(900);
 
 const read = (id) => p.evaluate(async (id) => {
-  const { MATERIALS } = await import('/kit/src/index.js');
+  const { MATERIALS } = await import('/kit/src/index.ts');
   const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
   const el = document.getElementById(id), l = window.vx.live(el), { panel, groove } = l.model.byName;
   const made = (q) => (q ? [...new Set(q.mats)].map(name).sort().join('+') : 'none');

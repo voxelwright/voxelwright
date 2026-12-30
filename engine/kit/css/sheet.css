@@ -5,7 +5,7 @@
    focus goes back to what opened it. data-vx-side says which edge: "end" (the default), "start",
    "top" or "bottom". It slides only where motion is allowed, and the slide is CSS, so it is the
    same with no script.
-   Markup: see src/components/sheet.js.
+   Markup: see src/components/sheet.ts.
    The drawer (css/drawer.css) is the same thing and shares these rules: what is written here
    for both is written with :where(), so that a rule of the drawer's own always wins. */
 

@@ -152,7 +152,7 @@ export function firstView(on: boolean, opts?: { onRadio?: () => void; deferKit?:
   document.head.append(style)
   document.body.append(root)
 
-  const kitAt = new URL('../kit/src/index.js', import.meta.url).href
+  const kitAt = new URL('../kit/src/index.ts', import.meta.url).href
   type Kit = { adopt(root?: Element): void; live(el: Element): { play(effect: 'assemble' | 'crumble'): Promise<unknown> } | null }
   let kit: Kit | null = null
   const loadKit = () => {

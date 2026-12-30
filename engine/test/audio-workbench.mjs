@@ -262,7 +262,7 @@ try {
     const tsHeaders = { Host: 'macbook.tail000000.ts.net:10150', Origin: 'https://macbook.tail000000.ts.net:10150' }
     const kitAssets = [
       ['/kit/voxelmorphism.css', 'text/css'],
-      ['/kit/src/index.js', 'text/javascript'],
+      ['/kit/src/index.ts', 'text/javascript'],
       ['/blocks/renderer.ts', 'text/javascript'],
       ['/probe/gpu.ts', 'text/javascript'],
       ['/kit/fonts/vox-text/vox-text-700-normal.woff2', 'font/woff2'],
@@ -558,8 +558,8 @@ try {
     //    async renderer adoption finishes before switchTab() re-runs updateTopBar()).
     const probeScript = join(work, 'dom-canvas-lifecycle.mjs')
     const probeAppCopy = join(work, 'app-probe.mjs')
-    const kitIndexUrl = pathToFileURL(join(engineRoot, 'kit', 'src', 'index.js')).href
-    writeFileSync(probeAppCopy, js.replace("'/kit/src/index.js'", JSON.stringify(kitIndexUrl)))
+    const kitIndexUrl = pathToFileURL(join(engineRoot, 'kit', 'src', 'index.ts')).href
+    writeFileSync(probeAppCopy, js.replace("'/kit/src/index.ts'", JSON.stringify(kitIndexUrl)))
     writeFileSync(
       probeScript,
       `
@@ -923,7 +923,7 @@ console.log(JSON.stringify({ cueOpensByKey, stationOpensByKey, cv0, cv1, tipCanv
       const partsAfter = async () => {
         await page.waitForTimeout(150)
         return page.evaluate(async () => {
-          const { getStage } = await import('/kit/src/index.js')
+          const { getStage } = await import('/kit/src/index.ts')
           return { canvases: document.querySelectorAll('canvas').length, lives: getStage()?.lives.size ?? 0 }
         })
       }

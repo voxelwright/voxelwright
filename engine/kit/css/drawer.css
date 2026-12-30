@@ -3,7 +3,7 @@
 /* The sheet (css/sheet.css holds what the two share), made for where the window is: up from the
    bottom on a phone, in from the end on a wide screen. data-vx-side fixes one edge. Its handle
    shows where it comes from the bottom or the top; a hand drags it shut by that.
-   Markup: see src/components/drawer.js. */
+   Markup: see src/components/drawer.ts. */
 
 @media (max-width: 639.98px) {
   dialog.vx-drawer:not([data-vx-side]) {
@@ -17,7 +17,7 @@
 }
 
 /* The handle: a real key at its inner edge, the width of a thumb. The pull drawn on it is voxels
-   (drawer.js); its target is eleven voxels high, more than it shows. */
+   (drawer.ts); its target is eleven voxels high, more than it shows. */
 dialog.vx-drawer > .vx-drawer-handle {
   display: none;
   position: relative;

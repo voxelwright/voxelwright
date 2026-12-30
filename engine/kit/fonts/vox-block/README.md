@@ -1,6 +1,6 @@
 # Vox Block
 
-The kit's own lettering face: the Vox Block glyph set (`../../src/core/fonts/block.js`) laid flat
+The kit's own lettering face: the Vox Block glyph set (`../../src/core/fonts/block.ts`) laid flat
 as a web font. Capitals 11 cells tall with a two-cell stroke, for signs and voxel headings. Ten
 cells to the em, so one cell is 2 px at 20 px and one voxel at 40 px. The stylesheet carries this
 face inlined as a data URI, so a heading has the same box with and without voxels.

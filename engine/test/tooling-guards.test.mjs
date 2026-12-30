@@ -13,7 +13,7 @@ import { openTo } from '../serve/open.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
-import { EVERY, covering } from './changed.mjs'
+import { EVERY, RULES, covering } from './changed.mjs'
 import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
 import { PLAY_GATE_FLAGS, PLAY_GATE_USAGE, faultRecord, validatePlayGateArgs } from './play-gate.mjs'
 
@@ -202,6 +202,21 @@ test('--changed follows a helper of the checks that was renamed to .ts (#2877)',
   assert.deepEqual(JSON.parse(r.stdout), [['zz-lent', 'zz-borrows'], ['zz-reads']])
 })
 
+test('a rule of --changed, and a shell script, names files that are there (#2877)', () => {
+  // A renamed file leaves its rule matching nothing, and its checks are skipped without a word. A name in a group,
+  // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n')
+  const there = (name) => files.some((file) => file.endsWith(name)), gone = []
+  for (const [rule, what] of RULES) {
+    if (!files.some((file) => rule.test(file))) gone.push(`${what}: ${rule} matches no file`)
+    for (const [, group, one, ext] of rule.source.replaceAll('\\', '').matchAll(/(?:\((?:\?:)?([\w|-]+)\)|([\w-]+))\.(m?js|ts)\b/g))
+      for (const name of (group ?? one).split('|')) if (!there(`${name}.${ext}`)) gone.push(`${what}: ${name}.${ext}`)
+  }
+  for (const file of files.filter((name) => name.endsWith('.sh') && existsSync(join(ROOT, name))))
+    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`)) gone.push(`${file}: ${name}`)
+  assert.deepEqual(gone, [])
+})
+
 test('a plugin may be world.ts, and one with both is refused by name (#2877)', async (t) => {
   const dir = scratch(t)
   put(dir, 'count/world.ts', 'export default () => ({ does: { count: (rule: string): void => {} } })\n')
@@ -220,9 +235,8 @@ test('a plugin may be world.ts, and one with both is refused by name (#2877)', a
 test('the kit sends a module renamed to .ts as .js, and writes the plain file its package names (#2877)', async (t) => {
   const dir = scratch(t)
   for (const path of ['engine/kit/browser.mjs', 'engine/kit/package.json', 'engine/kit/src', 'engine/blocks', 'engine/probe', 'engine/page']) copy(path, dir)
-  const kit = join(dir, 'engine/kit'), theme = join(kit, 'src/core/hardware-theme.js'), engine = join(kit, 'src/engine.js')
+  const kit = join(dir, 'engine/kit'), theme = join(kit, 'src/core/hardware-theme.js')
   renameSync(theme, theme.replace(/js$/, 'ts'))
-  renameSync(engine, engine.replace(/js$/, 'ts'))
   put(kit, 'src/typed.ts', 'export const typed: number = 1\n')
   put(kit, 'src/asks.js', "export { typed } from './typed.ts'\nimport './typed.ts'\n")
   const { copyModules, plainExports } = await import(pathToFileURL(join(kit, 'browser.mjs')).href)
@@ -235,6 +249,21 @@ test('the kit sends a module renamed to .ts as .js, and writes the plain file it
   assert.deepEqual(readdirSync(out, { recursive: true }).filter((f) => f.endsWith('.ts')), [], 'no TypeScript reaches a browser')
   assert.equal(readFileSync(join(out, 'kit/src/asks.js'), 'utf8'), "export { typed } from './typed.js'\nimport './typed.js'\n")
   assert.doesNotMatch(readFileSync(join(out, 'kit/src/engine.js'), 'utf8'), /\.ts['"]/)
+})
+
+test('a bundler keeps the looks and fonts the kit imports only for what they register (#2877)', async (t) => {
+  // package.json `sideEffects` names them by extension: with the wrong one esbuild leaves them out and only warns.
+  const { build } = await import('esbuild'), dir = scratch(t)
+  for (const path of ['engine/kit/browser.mjs', 'engine/kit/package.json', 'engine/kit/src', 'engine/blocks', 'engine/probe', 'engine/page']) copy(path, dir)
+  const kit = join(dir, 'engine/kit')
+  const { copyModules } = await import(pathToFileURL(join(kit, 'browser.mjs')).href)
+  copyModules(join(kit, 'browser'))
+  for (const entry of ['src/index.ts', 'browser/kit/src/index.js']) {
+    const { warnings, metafile } = await build({ entryPoints: [join(kit, entry)], absWorkingDir: kit, bundle: true, format: 'esm', write: false, metafile: true, logLevel: 'silent' })
+    assert.deepEqual(warnings.map((w) => w.text), [], entry)
+    const kept = Object.values(metafile.outputs).flatMap(({ inputs }) => Object.keys(inputs)).join('\n')
+    for (const name of ['fonts/sign', 'fonts/sentence', 'fonts/block', 'looks/slim', 'looks/lit']) assert.match(kept, new RegExp(`${name}\\.[jt]s$`, 'm'), `${entry} keeps ${name}`)
+  }
 })
 
 test('the static player strips a module of the kit renamed to .ts (#2877)', (t) => {

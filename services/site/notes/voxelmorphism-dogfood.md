@@ -9,7 +9,7 @@ kit (Village branch `feature/site-dogfood`), not worked around here.
 1. **An instrument could only be fitted from script.** `fitInstrument()` wrote its colours as
    inline styles on `<html>`, so a page without script, and every page before its script ran, had
    the lit look's blue palette and then flashed to walnut. Fittings are now data
-   (`src/looks/fittings.js`) and CSS (`css/fittings.css`, generated); `<html data-shell="walnut">`
+   (`src/looks/fittings.ts`) and CSS (`css/fittings.css`, generated); `<html data-shell="walnut">`
    is enough, and the first `adopt()` reads it.
 2. **An instrument had no night.** Every material's night colour was its day colour, and the inline
    styles beat the lit look's dark tokens, so a fitted page ignored the system's dark setting. Each

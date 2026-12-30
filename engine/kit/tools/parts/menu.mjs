@@ -19,7 +19,7 @@ await p.waitForTimeout(900);
 
 // what a menu's model holds: its parts and what they are made of, where the mark is, what is being built
 const read = (id) => p.evaluate(async (id) => {
-  const { MATERIALS } = await import('/kit/src/index.js');
+  const { MATERIALS } = await import('/kit/src/index.ts');
   const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
   const el = document.getElementById(id), l = window.vx.live(el), { panel, pick } = l.model.byName;
   const made = (q) => [...new Set(q.mats)].map(name).sort().join('+');

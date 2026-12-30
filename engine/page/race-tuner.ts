@@ -421,7 +421,7 @@ export function mountRaceTuner(options: RaceTunerMountOptions): RaceTunerMount {
   const kit = options.kit === undefined ? 'auto' : options.kit
   if (kit === 'auto') {
     if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('kit') !== 'plain') {
-      void import(/* @vite-ignore */ new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(panel)).catch(() => {})
+      void import(/* @vite-ignore */ new URL('../kit/src/index.ts', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(panel)).catch(() => {})
     }
   } else if (kit) kit.adopt(panel)
 

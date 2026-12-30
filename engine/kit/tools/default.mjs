@@ -1,6 +1,6 @@
 // Which renderer draws a page that hands the kit none?   [PORT=5989] node tools/default.mjs [page]
 //   with WebGPU      the Village engine's (it owns each part's canvas)
-//   without WebGPU   the kit's own WebGL2 stand-in, until core/gl.js goes; then the plain page
+//   without WebGPU   the kit's own WebGL2 stand-in, until core/gl.ts goes; then the plain page
 //   plain by choice  nothing, and no GPU device is asked for
 //   use(null)        nothing: an explicit "none" still wins over the default
 import { chromium, webkit } from 'playwright';
@@ -19,7 +19,7 @@ const COUNT = () => {
   if (gpu) { const real = gpu.requestAdapter.bind(gpu); gpu.requestAdapter = (...a) => { window.__asked++; return real(...a); }; }
 };
 const read = (p) => p.evaluate(async () => {
-  const kit = await import('/kit/src/index.js');
+  const kit = await import('/kit/src/index.ts');
   const st = await kit.ready();
   return { by: st ? (st.renderer.ownsCanvas ? 'engine' : 'webgl2') : 'plain', live: document.querySelectorAll('[data-vx-live]').length, canvases: document.querySelectorAll('.vx-canvas').length, asked: window.__asked, gpu: !!navigator.gpu };
 });

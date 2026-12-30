@@ -23,7 +23,7 @@ const open = async (q) => {
 await open();
 
 const read = (id = 'site') => p.evaluate(async (id) => {
-  const { MATERIALS } = await import('/kit/src/index.js');
+  const { MATERIALS } = await import('/kit/src/index.ts');
   const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
   const el = document.getElementById(id), btns = [...el.querySelectorAll(':scope > ul > li > button')];
   const outB = btns.find((b) => document.getElementById(b.getAttribute('popovertarget')).matches(':popover-open'));

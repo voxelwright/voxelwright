@@ -325,12 +325,12 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'mip-pictures-worker': 'page/mip-pictures-worker.ts',
     'stored-bytes-worker': 'page/stored-bytes-worker.ts',
     'music-worker': 'page/sound/music/worker.ts',
-    kit: 'kit/src/index.js',
-    'fonts-index': 'kit/src/core/fonts/index.js',
-    'fonts-zakon': 'kit/src/core/fonts/zakon.js',
-    'fonts-zakon-text': 'kit/src/core/fonts/zakon-text.js',
-    'fonts-block': 'kit/src/core/fonts/block.js',
-    'fonts-sign': 'kit/src/core/fonts/sign.js',
+    kit: 'kit/src/index.ts',
+    'fonts-index': 'kit/src/core/fonts/index.ts',
+    'fonts-zakon': 'kit/src/core/fonts/zakon.ts',
+    'fonts-zakon-text': 'kit/src/core/fonts/zakon-text.ts',
+    'fonts-block': 'kit/src/core/fonts/block.ts',
+    'fonts-sign': 'kit/src/core/fonts/sign.ts',
     ...extra,
   }
   // An entry renamed to TypeScript (#2877) is bundled from its new name.

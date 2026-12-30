@@ -28,7 +28,7 @@ const CHORD = mac ? 'Meta+k' : 'Control+k';
 
 // a palette as a person finds it
 const read = (id) => p.evaluate(async (id) => {
-  const { MATERIALS } = await import('/kit/src/index.js');
+  const { MATERIALS } = await import('/kit/src/index.ts');
   const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
   const list = document.getElementById(id), dialog = list.closest('dialog'), input = document.querySelector(`[aria-controls="${id}"]`);
   const opts = [...list.querySelectorAll('[role="option"]')], seen = opts.filter((o) => o.getClientRects().length > 0);
@@ -126,7 +126,7 @@ await p.keyboard.press('Escape');
 await p.waitForTimeout(300);
 
 const partial = await p.evaluate(async () => {
-  const { adopt, release } = await import('/kit/src/index.js');
+  const { adopt, release } = await import('/kit/src/index.ts');
   const el = document.createElement('dialog');
   el.className = 'vx-dialog vx-command-dialog';
   el.dataset.vxCommandDeck = '';

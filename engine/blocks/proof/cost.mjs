@@ -15,7 +15,7 @@ const dist = (...names) => names.map((n) => join(here, 'dist', n))
 console.log(`the kit's renderer on the engine (renderer, stage, pass, gpu): ${weigh(dist('blocks/renderer.js', 'blocks/stage.js', 'blocks/pass.js', 'probe/gpu.js'))}`)
 console.log(`  of which the block pass: ${weigh(dist('blocks/pass.js'))}`)
 console.log(`standing parts in the world, more (world.js): ${weigh(dist('blocks/world.js'))}`)
-console.log(`the kit's WebGL2 renderer it replaces (gl.js): ${weigh([join(here, 'kit', 'src', 'core', 'gl.js')])}`)
+console.log(`the kit's WebGL2 renderer it replaces (gl.ts): ${weigh([join(here, 'kit', 'src', 'core', 'gl.ts')])}`)
 
 // Its timings are quoted: no other thread's check may draw beside it (test/kit.mjs).
 const back = await quiet()
@@ -27,7 +27,7 @@ for (const name of only) {
     const browser = await browsers[name](), page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 })).newPage()
     await page.goto(`http://127.0.0.1:${port}/kit/showcase/seam.html?gl`)
     const t = await page.evaluate(async () => {
-      const { pageStage } = await import('/blocks/stage.ts'), { LIGHTS } = await import('/kit/src/core/materials.js'), a = performance.now()
+      const { pageStage } = await import('/blocks/stage.ts'), { LIGHTS } = await import('/kit/src/core/materials.ts'), a = performance.now()
       const stage = await pageStage(), b = performance.now()
       if (!stage) return null
       // one part: a cube, into a canvas in the page
@@ -49,7 +49,7 @@ for (const name of only) {
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     await page.goto(`http://127.0.0.1:${port}/kit/showcase/`)
-    const said = await page.evaluate(async () => { const kit = await import('/kit/src/index.js'); const stage = await kit.ready(); await new Promise((r) => setTimeout(r, 400)); return { stage: !!stage, plain: kit.plain(), live: document.querySelectorAll('[data-vx-live]').length, canvases: document.querySelectorAll('canvas.vx-canvas').length, button: getComputedStyle(document.querySelector('.vx-button')).backgroundColor } })
+    const said = await page.evaluate(async () => { const kit = await import('/kit/src/index.ts'); const stage = await kit.ready(); await new Promise((r) => setTimeout(r, 400)); return { stage: !!stage, plain: kit.plain(), live: document.querySelectorAll('[data-vx-live]').length, canvases: document.querySelectorAll('canvas.vx-canvas').length, button: getComputedStyle(document.querySelector('.vx-button')).backgroundColor } })
     await page.screenshot({ path: join(homedir(), '.village', 'engine', 'blocks', 'showcase', `${name}-${what.replace(/\W+/g, '-')}.png`) })
     console.log(`${name}, ${what}: ${said.plain && !said.stage && said.live === 0 ? 'the page is plain CSS' : 'NOT PLAIN'} (${JSON.stringify(said)})${errors.length ? ` errors: ${errors.join(' | ')}` : ''}`)
     await context.close()

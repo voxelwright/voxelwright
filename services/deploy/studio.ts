@@ -31,7 +31,7 @@ import type { MapCamera, MapGpu, projectMapPoint } from '../../engine/page/map-g
 import type { PlaceRecord, parseSave } from '../../engine/page/save.ts'
 import type { latLon, place } from '../../engine/runtime/utm.ts'
 import type { HwBuild } from '../../engine/page/hw-ui/theme.ts'
-import type { HardwareRange } from './finish-controls.ts'
+import type { HardwareRange } from '../../engine/kit/src/core/hardware-controls.ts'
 import type { MountOptions, StudioWindow } from './studio-navigation.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -326,7 +326,7 @@ export const hubStyle = `
 @media (prefers-reduced-motion: reduce) { .vws-beacon::before { animation: none; } }
 `
 
-/** The kit's WebGPU renderer (engine/kit/src/engine.js), as far as the Hub uses it. */
+/** The kit's WebGPU renderer (engine/kit/src/engine.ts), as far as the Hub uses it. */
 export interface HubRenderer { stage: { device: GPUDevice }; /** Called once a lost device has been replaced. */ onrestore?: (() => void) | null }
 /** What the Hub's dial and lamps take from the kit's hardware-theme.js, with its `bindHardwareRange`. */
 export interface HubHardware {
@@ -336,7 +336,7 @@ export interface HubHardware {
   loadHardwareBuild(): HwBuild
   saveHardwareBuild(build: HwBuild): HwBuild
 }
-/** The parts of the interface kit (engine/kit/src/index.js) the Hub calls. */
+/** The parts of the interface kit (engine/kit/src/index.ts) the Hub calls. */
 export interface HubKit {
   adopt(root: HTMLElement): unknown
   release(root: HTMLElement): void
@@ -720,9 +720,9 @@ async function writeHub(studio: string, kitCss: string, build: typeof Bundle) {
     copyFileSync(join(repo, `engine/kit/src/core/audio/${stroke}.wav`), join(hub, `audio/${stroke}.wav`))
   }
   await build({ stdin: { resolveDir: here, sourcefile: 'studio-hub-entry.mjs', contents: `
-    import { adopt, release, use, LOOKS, theme, cue, sound, bindHardwareRange } from '../../engine/kit/src/index.js'
+    import { adopt, release, use, LOOKS, theme, cue, sound, bindHardwareRange } from '../../engine/kit/src/index.ts'
     import * as hardware from '../../engine/kit/src/core/hardware-theme.js'
-    import { renderer } from '../../engine/kit/src/engine.js'
+    import { renderer } from '../../engine/kit/src/engine.ts'
     import { lightInstrument } from './ui-kit-gpu.ts'
     import { latLon, place } from '../../engine/runtime/utm.ts'
     import { MapGpu, projectMapPoint } from '../../engine/page/map-gpu.ts'

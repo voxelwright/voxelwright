@@ -12,7 +12,7 @@ import { sitePath } from "../lib/paths.ts";
 
 // The module is named at run time, so its type is said here. import() takes the URL object, which Node reads as its
 // string; the types only know the string. One of the two layouts of the kit is there.
-const { digitsMarkup }: { digitsMarkup: (time: string) => string } = await import(pathToFileURL(["src", "browser/kit/src"].map((dir) => path.join(KIT_ROOT, dir, "core/seven-segment.js")).find((file) => fs.existsSync(file))!) as unknown as string);
+const { digitsMarkup }: { digitsMarkup: (time: string) => string } = await import(pathToFileURL(["src/core/seven-segment.ts", "browser/kit/src/core/seven-segment.js"].map((file) => path.join(KIT_ROOT, file)).find((file) => fs.existsSync(file))!) as unknown as string);
 
 const icon = (body: string) => `<svg class="vx-craft-legend home-icon" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
 const ICONS = {

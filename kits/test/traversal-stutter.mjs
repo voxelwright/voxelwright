@@ -4,7 +4,7 @@
 // 3. Board frustum culling, moving-camera sharpening debounce, and neon PoT height hysteresis (boards.ts).
 // 4. Hero-mesh vertexOcclusion, markBaselineSupported, and surfaceMaskLevels byte-exact parity + slice pacing + async pipeline prewarm.
 // 5. Cable-car phase coordination early-out exactness + retained cableBases warmup (street.ts).
-// 6. Per-frame HUD DOM query throttling (play-hud.ts, drive-touch.ts) and subtree-scoped kit retint (kit/src/core/stage.js).
+// 6. Per-frame HUD DOM query throttling (play-hud.ts, drive-touch.ts) and subtree-scoped kit retint (kit/src/core/stage.ts).
 // 7. Warm release Wasm bay_load timing bound on real SF L0 tile when staged release is present.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -251,9 +251,9 @@ test('HUD DOM queries, people sign writes, and Voxelmorphism kit retint stay thr
   assert.match(read('page/play-hud/kit.ts'), /lastKitScan/, 'play-hud.ts must throttle o.ui.kit adoption scan')
   assert.match(read('page/play-hud/cues.ts'), /const anyCue = cueChute \|\| cueFly \|\| cueLand/)
   assert.match(read('page/drive-touch.ts'), /lastDomPoll/, 'drive-touch.ts must throttle DOM polling in read()')
-  const stageSrc = read('kit/src/core/stage.js')
-  assert.match(stageSrc, /needsRetint/, 'kit stage.js must defer retint for hidden live widgets')
-  assert.match(stageSrc, /c\.contains\(l\.el\)/, 'kit stage.js must scope class mutations to affected subtrees')
+  const stageSrc = read('kit/src/core/stage.ts')
+  assert.match(stageSrc, /needsRetint/, 'kit stage.ts must defer retint for hidden live widgets')
+  assert.match(stageSrc, /c\.contains\(l\.el\)/, 'kit stage.ts must scope class mutations to affected subtrees')
 })
 
 test('warm release Wasm bay_load stays fast on raw BAY1 and sub-2ms on cooked BAYC with exact parity when staged', async (t) => {

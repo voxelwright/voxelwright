@@ -148,6 +148,8 @@ function main(): number {
     for (const place of typed.needsName) console.log(`  ${place.file}:${place.line} ${place.text}`)
     if (typed.unknownNames.length) console.log(`\n${typed.unknownNames.length} JSDoc types that name nothing TypeScript can find, so nothing was written:`)
     for (const place of typed.unknownNames) console.log(`  ${place.file}:${place.line} ${place.text}`)
+    if (typed.unfixed.length) console.log(`\n${typed.unfixed.length} places where TypeScript's own fix fails, so nothing was written:`)
+    for (const place of typed.unfixed) console.log(`  ${place.file}:${place.line} ${place.text}`)
     if (values.unchecked) {
       for (const file of typed.left.keys()) uncheck(root, file)
       console.log(`\n${typed.left.size} converted files still have errors and are not checked (// @ts-nocheck):`)

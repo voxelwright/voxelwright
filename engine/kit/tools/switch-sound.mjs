@@ -39,7 +39,7 @@ try {
   await sound.check();
   await page.waitForFunction(() => window.decoded === 2);
   await page.evaluate(async () => {
-    const { fitInstrument } = await import('/kit/src/index.js');
+    const { fitInstrument } = await import('/kit/src/index.ts');
     fitInstrument({ shell: 'alloy' });
   });
   await page.waitForFunction(() => window.filters?.some(f => f.type === 'highshelf' && f.gain.value > 1.9));

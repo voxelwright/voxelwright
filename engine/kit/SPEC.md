@@ -39,7 +39,7 @@ The following dimensions apply to this look.
 
 ## Slim HUD look
 
-Set `--vx-look: slim` on a region (`src/looks/slim.js`, inheriting from `lit`) for a compact,
+Set `--vx-look: slim` on a region (`src/looks/slim.ts`, inheriting from `lit`) for a compact,
 low-profile hardware tier suited to live gameplay HUDs over a 3D scene:
 
 - Keys rise 3 courses (1.5-course travel) with no outer collar, using `--vx: 2px` so cabinet
@@ -153,7 +153,7 @@ Each part has a sheet of its own in `css/`, and `HARDWARE_CSS_FILES` in `tools/c
 | `hardware-lamp.css` | Domes, states, meters and the LED |
 | `hardware-dial.css`, `hardware-slide.css` | The knob, and the toggle, fader and roller. `.vx-craft-scale` engraves `--vx-craft-ticks` steps either side of a fader's slot |
 | `hardware-octagon.css` | The phone's thumb key |
-| `hardware-module.css`, `hardware-window.css`, `hardware-display.css`, `hardware-swatch.css` | Screwed plates and wells, the glass window (`--vx-craft-cheek` sizes its walnut), readouts and their seven-segment figures `.vx-craft-digits` (`src/core/seven-segment.js`), swatches |
+| `hardware-module.css`, `hardware-window.css`, `hardware-display.css`, `hardware-swatch.css` | Screwed plates and wells, the glass window (`--vx-craft-cheek` sizes its walnut), readouts and their seven-segment figures `.vx-craft-digits` (`src/core/seven-segment.ts`), swatches |
 | `hardware-page.css` | `.vx-rack`: a whole page as the instrument. Pages only, so it is not in the game's CSS |
 
 The light is the CSS twin of the WebGPU pass's. A part states `--vx-depth` (how high it stands or
@@ -283,8 +283,8 @@ the emitter, frost spreads its light, and an opaque cap can pass it through a tr
 Apply the same reasoning to validation lights. Check where the bright core sits and how its
 light falls across the field housing when the material changes.
 
-The base palette (`src/core/materials.js`) gives each material a day and night color, grain and
-emission. The lit look replaces several of these colours (`src/looks/lit.js`).
+The base palette (`src/core/materials.ts`) gives each material a day and night color, grain and
+emission. The lit look replaces several of these colours (`src/looks/lit.ts`).
 
 | Material | Day | Night | Job |
 |---|---|---|---|
@@ -342,7 +342,7 @@ emission. The lit look replaces several of these colours (`src/looks/lit.js`).
 | Dialog | 6 | In front of everything, over a scrim of ink at 50% |
 | Well (field) | floor 2 below the page | Takes input |
 
-These are the default look's heights (`BASE` in `src/core/look.js`). The lit look stands a key 6
+These are the default look's heights (`BASE` in `src/core/look.ts`). The lit look stands a key 6
 high with 4 of travel, a card 5, a menu 6, a dialog 7, and cuts a well 4 deep.
 
 - A button is a keycap: a body, and a top one voxel smaller all round. The step is what makes it
@@ -361,7 +361,7 @@ high with 4 of travel, a card 5, a menu 6, a dialog 7, and cuts a well 4 deep.
 - Switches and tabs slide on a spring with a little carry (`k = 420, c = 30`, about 220 ms).
 - Hover lift is half a voxel and only for a mouse. Touch never hovers.
 - **The plain version moves by the same springs.** The stylesheet carries PRESS and RELEASE as
-  `linear()` curves sampled from `src/core/motion.js` (`--vx-press-*`, `--vx-release-*`,
+  `linear()` curves sampled from `src/core/motion.ts` (`--vx-press-*`, `--vx-release-*`,
   `--vx-slide-*`, `springCurve`), so a plain key goes down in about 170 ms at contact and comes back in about
   270 ms with the same 14% carry past rest. Its side is a registered length (`--_lift`), so the
   body follows the face. A mouse resting on a plain key raises it half a voxel: the body grows up
@@ -426,7 +426,7 @@ Decide by how often it happens (from the site-craft rules):
   lands on press and the lighter return lands on release. The enclosure voices both through a
   high shelf. Walnut softens the treble and alloy lifts it. Other cues use Web Audio synthesis.
 - **No two strokes sound alike.** Each press and release gets its own voice (`voice()` in
-  `src/core/sound.js`): up to 2.5% of pitch and 12% of level at random, never within a hair of
+  `src/core/sound.ts`): up to 2.5% of pitch and 12% of level at random, never within a hair of
   the stroke before. The cap the hand touched sets the register: a 44 px key is the recording
   as made, a small cap rings up to 7% higher and a wide one up to 10% lower and a little louder.
   A dial's detent is always a small, light stop. `cue('press', { mass })` names the mass (square
@@ -501,13 +501,13 @@ Decide by how often it happens (from the site-craft rules):
 - If the renderer loses its device and can get no other, it says so (`onfail`) and every part
   goes back to plain CSS at once, with its behaviour. Nothing is ever left live without a face.
 - **A plain key looks like its voxel one.** The Ridgeline print is drawn plain from the same
-  horizon the voxels sample (`ridgeline` in `src/looks/fittings.js`), as a low range along the
+  horizon the voxels sample (`ridgeline` in `src/looks/fittings.ts`), as a low range along the
   foot inside the cap's lip, clear of the legend. A link made a key keeps the key's legend colour
   whatever the page says about links.
 - **A plain slide switch in the lit look is the voxel one.** A steel-edged slate bezel round a dark slot whose far
   walls catch the light, and a seven-voxel ivory paddle with a raised crest and a grip line. It
   travels seven voxels on the SLIDE spring (`--vx-slide-*`), and when it is on the trench behind
-  it is full of light. An instrument's hardware colours (`hardware` in `src/looks/fittings.js`)
+  it is full of light. An instrument's hardware colours (`hardware` in `src/looks/fittings.ts`)
   are the voxels' and the plain version's alike (`--vx-hw-*`).
 - **Behaviour without voxels.** Tabs, a dialog's `data-vx-close` buttons and a menu need script
   to behave. `adopt()` wires that behaviour when the page is plain too (it draws nothing), so a
@@ -519,12 +519,12 @@ Decide by how often it happens (from the site-craft rules):
 
 - Each part has its own small canvas, which sits behind the part's content. So parts layer
   correctly inside dialogs and popovers and scroll with the page for free.
-- **The Voxelwright engine's renderer draws them** (WebGPU, `src/engine.js`), straight into each
+- **The Voxelwright engine's renderer draws them** (WebGPU, `src/engine.ts`), straight into each
   part's canvas. It is the default: a page calls `adopt()` and nothing else. A WebGPU device
   takes a moment to arrive, so every page starts plain and becomes voxels when it does, and
-  nothing moves when that happens. `src/engine.js` re-exports the renderer from
+  nothing moves when that happens. `src/engine.ts` re-exports the renderer from
   `../blocks/renderer.ts` in the same Voxelwright checkout.
-- **Where there is no WebGPU** the kit's own WebGL2 renderer (`src/core/gl.js`) still stands in,
+- **Where there is no WebGPU** the kit's own WebGL2 renderer (`src/core/gl.ts`) still stands in,
   drawing into one hidden canvas and copying. It draws the same picture. It goes when the plain
   version looks right; a browser without WebGPU then gets the plain page.
 - A page that is plain by choice (`data-vx-plain` on the root) asks for no GPU device.
@@ -637,7 +637,7 @@ text face on top of them.
 
 ## 16. The kit
 
-Every registered part is in `components` in `src/index.js`, grouped in the guide
+Every registered part is in `components` in `src/index.ts`, grouped in the guide
 ([The kit](../../guide/kit.md#the-parts)); which tool each uses is in [BUILDING.md](BUILDING.md).
 A part's file in `src/components/` opens with a comment describing it, usually with its markup.
-Live part previews are in Studio at `/studio/ui-kit`. Button icons are in `src/core/icons.js`.
+Live part previews are in Studio at `/studio/ui-kit`. Button icons are in `src/core/icons.ts`.

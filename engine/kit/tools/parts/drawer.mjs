@@ -32,7 +32,7 @@ const read = (p, sel) => p.evaluate(async (sel) => {
   const l = window.vx?.live?.(el);
   let made = null;
   if (l) {
-    const { MATERIALS } = await import('/kit/src/index.js');
+    const { MATERIALS } = await import('/kit/src/index.ts');
     const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
     const of = (q) => (q ? [...new Set(q.mats)].map(name).sort().join('+') : 'none');
     const { pull, 'pull-held': held } = l.model.byName;

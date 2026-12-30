@@ -1997,7 +1997,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   renderScene(); renderVariants(); renderCameras(); renderLights(); renderStageAndSun(); renderKnobs()
   if (!plainOnly) {
-    const at = new URL('../kit/src/index.js', import.meta.url).href
+    const at = new URL('../kit/src/index.ts', import.meta.url).href
     void import(at).then((k: Kit) => {
       kit = k
       k.applySlimFinish?.(activeFinish, document.documentElement)

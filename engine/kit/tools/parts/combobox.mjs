@@ -24,7 +24,7 @@ await open('&closed');
 
 // a combobox as a person finds it, and what its float's model holds
 const read = (id) => p.evaluate(async (id) => {
-  const { MATERIALS } = await import('/kit/src/index.js');
+  const { MATERIALS } = await import('/kit/src/index.ts');
   const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
   const box = document.getElementById(id), input = box.querySelector('[role="combobox"]'), float = box.querySelector('.vx-combobox-float');
   const list = document.getElementById(input.getAttribute('aria-controls')), opts = [...list.querySelectorAll('[role="option"]')];

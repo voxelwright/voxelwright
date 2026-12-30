@@ -160,7 +160,7 @@ const REQUIRED_LANDING_FILES = [
   'engine/page/sound/dsp.ts',
   'engine/page/sound/ai/manifest.json',
   'engine/kit/tools/css.mjs',
-  'engine/kit/src/index.js',
+  'engine/kit/src/index.ts',
   'engine/core/Cargo.toml',
   'engine/core/Cargo.lock',
   'engine/core/src/lib.rs',

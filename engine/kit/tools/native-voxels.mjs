@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 // around the range input). A compound control may contain other model hosts.
 export function inspectNativeVoxels(hosts, { plain = false, families = [] } = {}) {
   return hosts.evaluateAll(async (elements, { plain, families }) => {
-    const { getStage, live, Model, Part } = await import('/kit/src/index.js');
+    const { getStage, live, Model, Part } = await import('/kit/src/index.ts');
     const owners = new Map();
     for (const instance of getStage()?.lives.values() ?? []) owners.set(instance.canvas, instance);
     async function clippedAway(el, canvas) {
