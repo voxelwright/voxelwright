@@ -7,7 +7,7 @@
 //
 //   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--no-draw] [--ci] [--jobs 2] [--timeout 600]
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inspectCore } from '../perf/dist-guard.mjs'
@@ -32,7 +32,8 @@ const CORE_INPUTS = [
 function anyNewer(path, cutoffMs) {
   if (!existsSync(path)) return false
   const st = statSync(path)
-  if (!st.isDirectory()) return st.mtimeMs > cutoffMs
+  if (st.mtimeMs > cutoffMs) return true
+  if (!st.isDirectory()) return false
   for (const entry of readdirSync(path, { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name === 'target') continue
     if (anyNewer(join(path, entry.name), cutoffMs)) return true
@@ -41,8 +42,9 @@ function anyNewer(path, cutoffMs) {
 }
 
 /**
- * True only when `page/core.wasm` (alongside brotli and engine-sound) is an up-to-date release build,
- * so `all.mjs` does not silently downgrade a fresh `--release` core to `fast-wasm` (and wipe `core.symbols.json`).
+ * True only when `page/core.wasm` (alongside brotli and engine-sound) is an up-to-date full release build
+ * (exporting `abi_layout_json_ptr`, not a slim `--browser` core), so `all.mjs` does not silently downgrade
+ * a fresh `--release` core to `fast-wasm` (and wipe `core.symbols.json`).
  */
 export function canReuseReleaseCore(engineDir) {
   const coreWasm = join(engineDir, 'page', 'core.wasm')
@@ -50,9 +52,15 @@ export function canReuseReleaseCore(engineDir) {
   const soundWasm = join(engineDir, 'page', 'engine-sound.wasm')
   if (!existsSync(coreWasm) || !existsSync(brotliWasm) || !existsSync(soundWasm)) return false
   if (!inspectCore(coreWasm).release) return false
-  const coreMtime = statSync(coreWasm).mtimeMs
+  try {
+    const mod = new WebAssembly.Module(readFileSync(coreWasm))
+    if (!WebAssembly.Module.exports(mod).some((e) => e.name === 'abi_layout_json_ptr')) return false
+  } catch {
+    return false
+  }
+  const cutoff = Math.min(statSync(coreWasm).mtimeMs, statSync(brotliWasm).mtimeMs, statSync(soundWasm).mtimeMs)
   for (const rel of CORE_INPUTS) {
-    if (anyNewer(join(engineDir, rel), coreMtime)) return false
+    if (anyNewer(join(engineDir, rel), cutoff)) return false
   }
   return true
 }

@@ -1285,23 +1285,53 @@ test('idle turn review 6: a resume waits a bounded time for a turn, and closing 
   }
 })
 
-test('changed.mjs selects targeted all.mjs checks for froxel-fog, road-runoff, and volumetric-clouds (#2883)', () => {
+test('changed.mjs selects targeted all.mjs, sf-suite, and standalone checks for froxel-fog, road-runoff, and volumetric-clouds (#2883)', () => {
   const allChecks = new Set([...readFileSync(join(here, 'test', 'all.mjs'), 'utf8').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
+  const sfChecks = new Set([...readFileSync(join(here, 'test', 'sf-suite.mjs'), 'utf8').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
   const cases = [
-    ['engine/page/froxel-fog.ts', ['types', 'froxel-seam', 'fog-water-rooms', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check']],
-    ['engine/page/road-runoff.ts', ['types', 'road-runoff', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check']],
-    ['engine/page/volumetric-clouds.ts', ['types', 'volumetric-clouds-look', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check']],
+    {
+      file: 'engine/page/froxel-fog.ts',
+      requiredAll: ['types', 'froxel-seam', 'fog-water-rooms', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check'],
+      expectedSf: ['sf', 'sf-look'],
+      expectedStandalone: ['froxel-fog'],
+    },
+    {
+      file: 'engine/page/road-runoff.ts',
+      requiredAll: ['types', 'road-runoff', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check'],
+      expectedSf: [],
+      expectedStandalone: [],
+    },
+    {
+      file: 'engine/page/volumetric-clouds.ts',
+      requiredAll: ['types', 'volumetric-clouds-look', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check'],
+      expectedSf: ['sf', 'sf-look'],
+      expectedStandalone: ['volumetric-clouds'],
+    },
   ]
-  for (const [file, required] of cases) {
+  for (const { file, requiredAll, expectedSf, expectedStandalone } of cases) {
     const { names } = covering([file])
     assert.ok(!names.has(EVERY), `${file} must not fall through to EVERY`)
     assert.ok(names.size > 0 && names.size < 30, `${file} should select a narrow check set (got ${names.size})`)
-    for (const check of required) assert.ok(names.has(check), `${file} should include ${check}`)
-    const unregistered = [...names].filter((name) => !allChecks.has(name))
-    assert.deepEqual(unregistered, [], `${file} selected checks not registered in all.mjs: ${unregistered.join(', ')}`)
+    for (const check of [...requiredAll, ...expectedSf, ...expectedStandalone]) assert.ok(names.has(check), `${file} should include ${check}`)
+
+    // Every selected name must be registered in all.mjs, sf-suite.mjs, or an intentional standalone script in OUTSIDE_RUNNERS.
+    const unknown = [...names].filter((name) => !allChecks.has(name) && !sfChecks.has(name) && !OUTSIDE_RUNNERS[`${name}.mjs`])
+    assert.deepEqual(unknown, [], `${file} selected unknown checks: ${unknown.join(', ')}`)
+
+    const expectedAll = [...names].filter((name) => allChecks.has(name)).sort()
     const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
     assert.equal(r.status, 0, r.stdout + r.stderr)
     const listed = r.stdout.trim().split('\n').at(-1).split(', ').sort()
-    assert.deepEqual(listed, [...names].sort(), `${file} CLI --changed --list matches covering()`)
+    assert.deepEqual(listed, expectedAll, `${file} all.mjs --changed --list matches registered all.mjs subset`)
+    for (const standalone of expectedStandalone) {
+      assert.match(r.stdout, new RegExp(`node engine/test/${standalone}\\.mjs`), `${file} hints standalone ${standalone}`)
+    }
+    if (expectedSf.length) {
+      assert.match(r.stdout, /npm --prefix engine run sf -- --changed/, `${file} hints SF suite`)
+      const sfRun = runNode('test/sf-suite.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+      assert.equal(sfRun.status, 0, sfRun.stdout + sfRun.stderr)
+      const sfListed = sfRun.stdout.trim().split('\n').at(-1).split(', ').sort()
+      assert.deepEqual(sfListed, [...expectedSf].sort(), `${file} sf-suite.mjs --changed --list includes live city smoke checks`)
+    }
   }
 })

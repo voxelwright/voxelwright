@@ -96,7 +96,18 @@ export function runAutopsy({ input, symbols = null, wasm = null, dist = null, pr
   const report = autopsy({ ...data, symbols: named.table, dist, options })
   report.files = dist ? { ...files, dist } : files
   report.symbols = named.proof ? { file: symbols, ...named.proof } : null
-  if (dist && (!existsSync(dist) || !statSync(dist).isDirectory())) report.warnings.push(`--dist ${dist} is not a directory: minified JS snippets were not resolved`)
+  if (dist) {
+    if (!existsSync(dist) || !statSync(dist).isDirectory()) {
+      report.warnings.push(`--dist ${dist} is not a directory: minified JS snippets were not resolved`)
+    } else {
+      const jsKeys = new Set([...report.byOwner, ...report.bySelf].filter((r) => r.kind === 'js' && r.fileLine).map((r) => `${r.name}\u0000${r.fileLine}`))
+      const hasJsCulprit = report.diagnosis.culprits.some((c) => jsKeys.has(`${c.name}\u0000${c.fileLine}`) || (c.hotspot && jsKeys.has(`${c.hotspot.name}\u0000${c.hotspot.fileLine}`)))
+      const hasSnippet = report.diagnosis.culprits.some((c) => Boolean(c.snippet || c.hotspot?.snippet))
+      if (hasJsCulprit && !hasSnippet) {
+        report.warnings.push(`--dist ${dist} resolved 0 JS culprit snippets (pass the dist root containing assets/, not a subdirectory like assets/)`)
+      }
+    }
+  }
   if (!symbols && run.profile.nodes.some((n) => WASM_FRAME.test(n.callFrame.functionName))) report.warnings.push('wasm functions are shown by number: pass --symbols <symbols.json|unstripped.wasm>')
   else if (named.proof && !named.proof.bodies) report.warnings.push('the names fit where the profile puts each function, but the function bodies were not compared: pass --wasm <stripped.wasm>, or extract the names with --verify')
   return assertReport(report)
@@ -129,10 +140,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const { help, json, ...options } = parseArgs(process.argv.slice(2))
     const report = help ? null : runAutopsy(options)
     if (help) console.log(USAGE)
-    else if (json) console.log(JSON.stringify(report, null, 2))
     else {
-      console.log(sayAutopsy(report))
-      if (report.symbols) console.log(`\nnames: ${report.symbols.profiled} profiled wasm functions fit${report.symbols.bodies ? `, ${report.symbols.bodies} bodies match the shipped module` : ''}`)
+      for (const w of report.warnings) if (w.startsWith('--dist ')) console.error(`autopsy: warning: ${w}`)
+      if (json) console.log(JSON.stringify(report, null, 2))
+      else {
+        console.log(sayAutopsy(report))
+        if (report.symbols) console.log(`\nnames: ${report.symbols.profiled} profiled wasm functions fit${report.symbols.bodies ? `, ${report.symbols.bodies} bodies match the shipped module` : ''}`)
+      }
     }
   } catch (e) { console.error(`autopsy: ${e.message}`); process.exitCode = 1 }
 }

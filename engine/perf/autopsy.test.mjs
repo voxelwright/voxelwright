@@ -475,5 +475,14 @@ test('autopsy --dist attributes minified JS culprits and renders snippets in say
   assert.ok(parsed.diagnosis.culprits[0].snippet.includes('▸Wr'))
   const cliText = run('autopsy.mjs', trace, '--dist', distDir)
   assert.equal(cliText.status, 0, cliText.stderr)
+  assert.equal(cliText.stderr, '')
   assert.match(cliText.stdout, /function ▸Wr\(\)/)
+
+  // Passing the wrong subdirectory (e.g. dist/assets instead of dist) warns on stderr and in report.warnings.
+  const wrongSubdir = join(distDir, 'assets')
+  const missedJson = run('autopsy.mjs', trace, '--dist', wrongSubdir, '--json')
+  assert.equal(missedJson.status, 0)
+  assert.match(missedJson.stderr, /autopsy: warning: --dist .* resolved 0 JS culprit snippets/)
+  const missedReport = assertReport(JSON.parse(missedJson.stdout))
+  assert.ok(missedReport.warnings.some((w) => /resolved 0 JS culprit snippets/.test(w)), missedReport.warnings.join('; '))
 })

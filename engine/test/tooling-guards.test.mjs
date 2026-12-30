@@ -279,13 +279,46 @@ test('the bundler refuses a Node import in a renamed module as in an .mjs one (#
   assert.equal(nodeImports.size, 1)
 })
 
-test('canReuseReleaseCore keeps a fresh release core.wasm and refuses stale, non-release, or missing builds (#2883)', (t) => {
+/** Minimal valid Wasm module exporting `abi_layout_json_ptr() -> i32`, distinguishing a full core from a slim `--browser` core. */
+const FULL_CORE = (() => {
+  const exportName = Buffer.from('abi_layout_json_ptr')
+  const exportBody = [1, exportName.length, ...exportName, 0x00, 0x00]
+  return Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, // type 0: () -> i32
+    0x03, 0x02, 0x01, 0x00, // func 0: type 0
+    0x07, exportBody.length, ...exportBody, // export "abi_layout_json_ptr" -> func 0
+    0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x00, 0x0b, // code: i32.const 0; end
+  ])
+})()
+
+test('canReuseReleaseCore keeps a fresh full release core.wasm and refuses slim, stale, deleted-input, non-release, or missing builds (#2883)', (t) => {
   const dir = scratch(t)
   const engineDir = join(dir, 'engine')
   const write = (rel, body) => put(engineDir, rel, body)
   const setMtime = (rel, ms) => utimesSync(join(engineDir, rel), new Date(ms), new Date(ms))
+  const setTreeMtime = (ms) => {
+    for (const rel of [
+      'core/src/lib.rs',
+      'core/src/bodies/mod.rs',
+      'core/src/bodies',
+      'core/src',
+      'core/Cargo.toml',
+      'core/Cargo.lock',
+      'core/.cargo/config.toml',
+      'core/brotli/src/lib.rs',
+      'core/brotli/src',
+      'core/engine-sound/src/lib.rs',
+      'core/engine-sound/src',
+      'core/build.mjs',
+      'page/core-meta.ts',
+    ]) {
+      if (existsSync(join(engineDir, rel))) setMtime(rel, ms)
+    }
+  }
 
   // Seed core inputs with an older timestamp.
+  const olderMs = Date.now() - 180_000
   const oldMs = Date.now() - 120_000
   const freshMs = Date.now() - 60_000
   const newerMs = Date.now() - 10_000
@@ -301,15 +334,15 @@ test('canReuseReleaseCore keeps a fresh release core.wasm and refuses stale, non
     'page/core-meta.ts',
   ]) {
     write(rel, '// input\n')
-    setMtime(rel, oldMs)
   }
+  setTreeMtime(oldMs)
   // Files under target/ must be ignored even when newer than core.wasm.
   write('core/target/debug/stamp', 'ignored')
   setMtime('core/target/debug/stamp', newerMs)
 
   // Missing core/helper wasms -> false.
   assert.equal(canReuseReleaseCore(engineDir), false)
-  write('page/core.wasm', stampCore(EMPTY, { ...LEGACY, profile: 'release' }))
+  write('page/core.wasm', stampCore(FULL_CORE, { ...LEGACY, profile: 'release' }))
   setMtime('page/core.wasm', freshMs)
   assert.equal(canReuseReleaseCore(engineDir), false, 'missing brotli.wasm and engine-sound.wasm')
 
@@ -318,25 +351,38 @@ test('canReuseReleaseCore keeps a fresh release core.wasm and refuses stale, non
   setMtime('page/brotli.wasm', freshMs)
   setMtime('page/engine-sound.wasm', freshMs)
 
-  // Fresh release core + helpers -> true.
+  // Fresh full release core + helpers -> true.
   assert.equal(canReuseReleaseCore(engineDir), true)
 
-  // Non-release profiles and unstamped core -> false.
+  // Slim `--browser` release core lacking `abi_layout_json_ptr` -> false.
+  write('page/core.wasm', stampCore(EMPTY, { ...LEGACY, profile: 'release' }))
+  setMtime('page/core.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'slim release core without abi_layout_json_ptr must not be reused')
+
+  // Non-release profiles and unstamped core -> false (even with full exports).
   for (const stamp of [{ ...LEGACY, profile: 'fast-wasm' }, { ...LEGACY, profile: 'dev-wasm' }, null]) {
-    write('page/core.wasm', stamp ? stampCore(EMPTY, stamp) : EMPTY)
+    write('page/core.wasm', stamp ? stampCore(FULL_CORE, stamp) : FULL_CORE)
     setMtime('page/core.wasm', freshMs)
     assert.equal(canReuseReleaseCore(engineDir), false, `profile=${stamp?.profile ?? 'unstamped'}`)
   }
 
-  // Restore fresh release core, then touch a Rust source file -> false.
-  write('page/core.wasm', stampCore(EMPTY, { ...LEGACY, profile: 'release' }))
+  // Restore fresh full release core -> true.
+  write('page/core.wasm', stampCore(FULL_CORE, { ...LEGACY, profile: 'release' }))
   setMtime('page/core.wasm', freshMs)
   assert.equal(canReuseReleaseCore(engineDir), true)
 
+  // Stale helper wasm (brotli.wasm or engine-sound.wasm older than inputs while core.wasm is fresh) -> false.
+  setMtime('page/brotli.wasm', olderMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'stale brotli.wasm must trigger rebuild')
+  setMtime('page/brotli.wasm', freshMs)
+  setMtime('page/engine-sound.wasm', olderMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'stale engine-sound.wasm must trigger rebuild')
+  setMtime('page/engine-sound.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  // Newer Rust source, brotli source, or core-meta.ts -> false.
   setMtime('core/src/bodies/mod.rs', newerMs)
   assert.equal(canReuseReleaseCore(engineDir), false, 'newer Rust source must trigger rebuild')
-
-  // Touching back older restores true; newer core-meta.ts or brotli source returns false.
   setMtime('core/src/bodies/mod.rs', oldMs)
   assert.equal(canReuseReleaseCore(engineDir), true)
   setMtime('core/brotli/src/lib.rs', newerMs)
@@ -344,6 +390,17 @@ test('canReuseReleaseCore keeps a fresh release core.wasm and refuses stale, non
   setMtime('core/brotli/src/lib.rs', oldMs)
   setMtime('page/core-meta.ts', newerMs)
   assert.equal(canReuseReleaseCore(engineDir), false, 'newer core-meta.ts must trigger rebuild')
+  setMtime('page/core-meta.ts', oldMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  // Deleting or renaming a file in core/src/ updates the directory mtime and invalidates reuse.
+  renameSync(join(engineDir, 'core/src/bodies/mod.rs'), join(engineDir, 'core/src/bodies/renamed.rs'))
+  assert.equal(canReuseReleaseCore(engineDir), false, 'renaming a file under core/src/ must trigger rebuild')
+  setMtime('core/src/bodies/renamed.rs', oldMs)
+  setMtime('core/src/bodies', oldMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+  rmSync(join(engineDir, 'core/src/bodies/renamed.rs'))
+  assert.equal(canReuseReleaseCore(engineDir), false, 'deleting a file under core/src/ must trigger rebuild')
 
   // Verify all.mjs wires canReuseReleaseCore before invoking `npm run -s core`.
   const allSrc = read('engine/test/all.mjs')

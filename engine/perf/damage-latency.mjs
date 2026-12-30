@@ -19,32 +19,40 @@ const valid = n => Number.isFinite(n) && n >= 0
 const count = n => Number.isSafeInteger(n) && n >= 0
 const roundMs = n => Math.round(n * 1000) / 1000
 const MAX_SUPPORT_TRANSITIONS = 24
+const HEAD_SUPPORT_TRANSITIONS = 12
+const TAIL_SUPPORT_TRANSITIONS = MAX_SUPPORT_TRANSITIONS - HEAD_SUPPORT_TRANSITIONS
 
 function buildRecoveryBreakdown(lastImpactMs, postSamples) {
-  if (lastImpactMs == null || !postSamples.length) {
+  let forcedFlushesPostImpact = 0
+  for (const s of postSamples) forcedFlushesPostImpact += s.forcedFlushes ?? 0
+  // Match the recovery loop verbatim: zero-depth action samples do not judge or clear recovery.
+  const judged = postSamples.filter(s => !(s.action && !s.supportDepth))
+  if (lastImpactMs == null || !judged.length) {
     return {
       lastImpactMs,
-      postImpactSamples: 0,
+      postImpactSamples: postSamples.length,
       postImpactNonZeroSamples: 0,
       supportDrainMs: null,
       owedSimDrainMs: null,
       supportPeakPostImpact: 0,
       owedSimPeakPostImpact: 0,
-      forcedFlushesPostImpact: 0,
+      forcedFlushesPostImpact,
       dominantChannel: 'none',
+      supportTransitionCount: 0,
+      supportTransitionsDropped: 0,
+      supportReopenings: 0,
       supportTransitions: [],
     }
   }
   let postImpactNonZeroSamples = 0
   let supportPeakPostImpact = 0
   let owedSimPeakPostImpact = 0
-  let forcedFlushesPostImpact = 0
   let lastSupportNonZero = -1
   let lastOwedNonZero = -1
 
-  for (let i = 0; i < postSamples.length; i++) {
-    const s = postSamples[i]
-    const owed = s.owedSimMs ?? 0
+  for (let i = 0; i < judged.length; i++) {
+    const s = judged[i]
+    const owed = !s.action ? s.owedSimMs : 0
     if (s.supportDepth > 0 || owed > 0) postImpactNonZeroSamples++
     if (s.supportDepth > 0) {
       lastSupportNonZero = i
@@ -54,19 +62,19 @@ function buildRecoveryBreakdown(lastImpactMs, postSamples) {
       lastOwedNonZero = i
       if (owed > owedSimPeakPostImpact) owedSimPeakPostImpact = owed
     }
-    forcedFlushesPostImpact += s.forcedFlushes ?? 0
   }
 
+  // Only a simulation step (`!s.action`) can clear either channel, matching `recoveryMs`.
   let supportDrainMs = 0
   if (lastSupportNonZero >= 0) {
-    const cleared = postSamples.slice(lastSupportNonZero + 1).find(s => s.supportDepth === 0)
-    supportDrainMs = cleared ? Math.max(0, roundMs(cleared.atMs - lastImpactMs)) : null
+    const cleared = judged.slice(lastSupportNonZero + 1).find(s => !s.action && s.supportDepth === 0)
+    supportDrainMs = cleared ? cleared.atMs - lastImpactMs : null
   }
 
   let owedSimDrainMs = 0
   if (lastOwedNonZero >= 0) {
-    const cleared = postSamples.slice(lastOwedNonZero + 1).find(s => !s.action && s.owedSimMs === 0)
-    owedSimDrainMs = cleared ? Math.max(0, roundMs(cleared.atMs - lastImpactMs)) : null
+    const cleared = judged.slice(lastOwedNonZero + 1).find(s => !s.action && s.owedSimMs === 0)
+    owedSimDrainMs = cleared ? cleared.atMs - lastImpactMs : null
   }
 
   const supportHad = supportPeakPostImpact > 0
@@ -83,8 +91,10 @@ function buildRecoveryBreakdown(lastImpactMs, postSamples) {
     else dominantChannel = 'both'
   }
 
-  const supportTransitions = []
+  const allTransitions = []
   let prevSupport = 0
+  let sawZeroSupport = false
+  let supportReopenings = 0
   let lastRecordedIdx = -1
   const entryOf = (s) => ({
     dtMs: Math.max(0, roundMs(s.atMs - lastImpactMs)),
@@ -93,20 +103,25 @@ function buildRecoveryBreakdown(lastImpactMs, postSamples) {
     forcedFlushes: s.forcedFlushes ?? 0,
     action: s.action ?? null,
   })
-  for (let i = 0; i < postSamples.length; i++) {
-    const s = postSamples[i]
+  for (let i = 0; i < judged.length; i++) {
+    const s = judged[i]
     if (s.supportDepth !== prevSupport) {
+      if (sawZeroSupport && prevSupport === 0 && s.supportDepth > 0) supportReopenings++
       prevSupport = s.supportDepth
-      if (supportTransitions.length < MAX_SUPPORT_TRANSITIONS) supportTransitions.push(entryOf(s))
-      else supportTransitions[MAX_SUPPORT_TRANSITIONS - 1] = entryOf(s)
+      allTransitions.push(entryOf(s))
       lastRecordedIdx = i
     }
+    if (s.supportDepth === 0) sawZeroSupport = true
   }
-  const lastIdx = postSamples.length - 1
-  if (postSamples[lastIdx].supportDepth > 0 && lastRecordedIdx !== lastIdx) {
-    if (supportTransitions.length < MAX_SUPPORT_TRANSITIONS) supportTransitions.push(entryOf(postSamples[lastIdx]))
-    else supportTransitions[MAX_SUPPORT_TRANSITIONS - 1] = entryOf(postSamples[lastIdx])
+  const lastIdx = judged.length - 1
+  if (judged[lastIdx].supportDepth > 0 && lastRecordedIdx !== lastIdx) {
+    allTransitions.push(entryOf(judged[lastIdx]))
   }
+  const supportTransitionCount = allTransitions.length
+  const supportTransitions = supportTransitionCount > MAX_SUPPORT_TRANSITIONS
+    ? [...allTransitions.slice(0, HEAD_SUPPORT_TRANSITIONS), ...allTransitions.slice(-TAIL_SUPPORT_TRANSITIONS)]
+    : allTransitions
+  const supportTransitionsDropped = supportTransitionCount - supportTransitions.length
 
   return {
     lastImpactMs,
@@ -118,6 +133,9 @@ function buildRecoveryBreakdown(lastImpactMs, postSamples) {
     owedSimPeakPostImpact: roundMs(owedSimPeakPostImpact),
     forcedFlushesPostImpact,
     dominantChannel,
+    supportTransitionCount,
+    supportTransitionsDropped,
+    supportReopenings,
     supportTransitions,
   }
 }
@@ -190,10 +208,10 @@ export function analyzeDamageRun(raw, budgets = {}) {
     previous = s.atMs
     peakSupportDepth = Math.max(peakSupportDepth, s.supportDepth)
     forcedFlushes += s.forcedFlushes ?? 0
-    if (Number.isFinite(last) && (s.postedMs ?? s.atMs) >= last) postImpactSamples.push(s)
     // Exclude a step already in flight when the last crater reached the
     // mover. Wait for both queues to stay empty through the observation.
     if (!Number.isFinite(last) || (s.postedMs ?? s.atMs) < ready) continue
+    postImpactSamples.push(s)
     // A blast/release also reports forced work and can reopen the queue,
     // but only a simulation step can tell us the remaining time debt.
     if (s.action && !s.supportDepth) continue
@@ -410,8 +428,9 @@ export function formatDamageReport(r) {
     ? `p95 ${ms(m.p95Ms)}, max ${ms(m.maxMs)}` : 'no samples'} (limits ${limit.p95Ms} / ${limit.maxMs} ms)`
   const drained = r.recoveryMs != null ? ms(r.recoveryMs) : r.unresolvedAtEnd ? 'not drained at end' : 'n/a'
   const rb = r.recoveryBreakdown
+  const reopen = rb?.supportReopenings > 0 ? `, reopenings ${rb.supportReopenings}` : ''
   const breakdown = rb && (rb.postImpactNonZeroSamples > 0 || rb.forcedFlushesPostImpact > 0)
-    ? [`  ${'breakdown'.padEnd(10)} dominant ${rb.dominantChannel}, support ${drain(rb.supportDrainMs)} (peak ${rb.supportPeakPostImpact}), owedSim ${drain(rb.owedSimDrainMs)} (peak ${ms(rb.owedSimPeakPostImpact)}), forcedFlushes ${rb.forcedFlushesPostImpact}`]
+    ? [`  ${'breakdown'.padEnd(10)} dominant ${rb.dominantChannel}, support ${drain(rb.supportDrainMs)} (peak ${rb.supportPeakPostImpact}), owedSim ${drain(rb.owedSimDrainMs)} (peak ${ms(rb.owedSimPeakPostImpact)}), forcedFlushes ${rb.forcedFlushesPostImpact}${reopen}`]
     : []
   return [
     `${r.verdict}: ${r.impacts} impacts`,
