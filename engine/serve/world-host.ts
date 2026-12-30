@@ -12,7 +12,7 @@ import { type Hit, seenShots, type Shot } from "../rules/shots.ts"
 import { door } from "../mind/door.ts"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
-import { valetAsk, VALET_ID, VALET_MOST } from "./valet.ts"
+import { type CheckedValetAsk, valetAsk, VALET_ID, VALET_MOST, type ValetSent } from "./valet.ts"
 import { Reader } from "./newest.ts"
 import { skyKeeper } from "./sky.ts"
 import {
@@ -35,6 +35,7 @@ import type { SkyAsk, SkyRecord } from '../page/world-sky.ts'
 import type { BuiltTag } from '../rules/built.ts'
 import type { Vec3 } from '../rules/records.ts'
 import type { AskSent, Stranger } from './protocol.ts'
+import type { Send } from './studio.ts'
 import type { Ask, Box, Frame, RealmKept, RuleKept, ThingKept } from './asks.ts'
 
 // ── What a host is given (serve.mjs) ─────────────────────────────────────
@@ -73,7 +74,7 @@ export interface WorldHostContext {
   /** How long a world's process waits for ground (ms), the most tiles it holds beside its players', and the most players with ground of their own. */ GROUND_WAIT: number; TILES_MOST: number; MOST: number
   /** The anchor zones of the world in a file, or null where nothing heals so; and where they are kept. */ anchorsFor: (worldFile: string) => AnchorsKept | null; anchorsFile: (worldFile: string) => string
   /** Writes a file whole, or leaves the old one. */ replace: (file: string, bytes: string | Uint8Array) => void
-  send: (res: ServerResponse, code: number, body: string | Buffer, type?: string) => void
+  send: Send
   HEADERS: OutgoingHttpHeaders; BODY_MOST: number
   /** What a model is told of the world. */ guide: () => string
   groundWord: () => GroundWord
@@ -127,7 +128,7 @@ export type ToWorld = Asking
   | { pick: { by: string; rule: string; id: string; pick: string }; id: number }
   | { passive: { by: string; on?: boolean; back?: true }; id: number } | { seat: SeatAsk; id: number }
   | { social: { by: string; actorId: string; action: string; seed: number; quiet: boolean; district?: string }; id: number }
-  | { valet: Exclude<ReturnType<typeof valetAsk>, string>; id: number } | { anchors: AnchorsAsk; id: number }
+  | { valet: CheckedValetAsk; id: number } | { anchors: AnchorsAsk; id: number }
   | { rules: true; id: number } | { city: true; id: number } | { grounds: true; id: number }
 
 /** What every answer may be instead: why it was not done, and the HTTP status that says so. */
@@ -1112,7 +1113,8 @@ function open(of: RealmOpened): OpenWorld {
       const from = await body(req, VALET_MOST)
       if (from === null) return send(res, 413, 'too much')
       if (logBytes + JSON.stringify(from ?? null).length > LOG_MOST) return send(res, 507, 'this world keeps no more')
-      const ask = valetAsk(from)
+      // (Taken for an ask of the valet: `valetAsk` checks every part of it.)
+      const ask = valetAsk(from as ValetSent | undefined)
       if (typeof ask === 'string') return send(res, 400, ask)
       const id = questions++
       const { error, status, id: _, ...said } = await new Promise<Answered<'valet'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ valet: ask, id }) })
