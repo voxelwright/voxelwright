@@ -1,7 +1,7 @@
 // Why frames came late, from a kept run (#2862): what ran before each late frame that does not run before a smooth one.
 //
 //   node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>]
-//        [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]
+//        [--dist <dir>] [--threshold-ms 25] [--top 15] [--json] [--inclusive] [--drill <pattern>]
 //        [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>]
 //        [--on-time-frames 4] [--control-window 40] [--frame-root <regular expression>]
 //
@@ -11,15 +11,18 @@
 //   --symbols       names for `wasm-function[N]` (wasm-symbols.mjs). Refused when they are not this build's
 //   --wasm          the module that ran, to check the names against every function body as well as the profile
 //   --dist          built SF folder (e.g. `dist-sf`) to attribute minified JS bundle culprits with source snippets
+//   --inclusive     also rank the whole run's functions by time, with what they called and alone (steady cost, not spikes)
+//   --drill         also show the callers and direct children of the functions a pattern finds: a regular expression, any
+//                   case, looked for in names, files and (with --dist) snippets. The largest 5, or --top
 //
 // The model, the columns and the classes are in autopsy-lib.mjs. As a library: `runAutopsy(options)` returns the report.
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertProfile, assertReport, autopsy, resolveBundleSnippet, sayAutopsy } from './autopsy-lib.mjs'
+import { assertProfile, assertReport, autopsy, drillProfile, resolveBundleSnippet, sayAutopsy, summarizeProfile } from './autopsy-lib.mjs'
 import { loadSymbols, readFlags, verifyAgainstProfile, verifySymbols, WASM_FRAME, withVerified } from './wasm-symbols.mjs'
 
-export { assertReport, autopsy, resolveBundleSnippet, sayAutopsy }
+export { assertReport, autopsy, drillProfile, resolveBundleSnippet, sayAutopsy, summarizeProfile }
 
 const RECORD = 'Record one: node engine/test/play-gate.mjs ... --trace <dir> --json <capture.json>'
 
@@ -103,8 +106,11 @@ export function runAutopsy({ input, symbols = null, wasm = null, dist = null, pr
       const jsKeys = new Set([...report.byOwner, ...report.bySelf].filter((r) => r.kind === 'js' && r.fileLine).map((r) => `${r.name}\u0000${r.fileLine}`))
       const hasJsCulprit = report.diagnosis.culprits.some((c) => jsKeys.has(`${c.name}\u0000${c.fileLine}`) || (c.hotspot && jsKeys.has(`${c.hotspot.name}\u0000${c.hotspot.fileLine}`)))
       const hasSnippet = report.diagnosis.culprits.some((c) => Boolean(c.snippet || c.hotspot?.snippet))
-      if (hasJsCulprit && !hasSnippet) {
-        report.warnings.push(`--dist ${dist} resolved 0 JS culprit snippets (pass the dist root containing assets/, not a subdirectory like assets/)`)
+      // The whole-run tables are looked up in the same folder: one snippet there shows that it is the right one.
+      const wholeRun = [...(report.profileSummary?.topInclusive ?? []), ...(report.profileSummary?.topSelf ?? []), ...(report.drill?.targets ?? []).flatMap((t) => [t, ...t.callers, ...t.children])]
+      const hasJs = hasJsCulprit || wholeRun.some((r) => r.kind === 'js' && r.fileLine)
+      if (hasJs && !hasSnippet && !wholeRun.some((r) => r.snippet)) {
+        report.warnings.push(`--dist ${dist} resolved 0 JS ${hasJsCulprit ? 'culprit ' : ''}snippets (pass the dist root containing assets/, not a subdirectory like assets/)`)
       }
     }
   }
@@ -113,14 +119,15 @@ export function runAutopsy({ input, symbols = null, wasm = null, dist = null, pr
   return assertReport(report)
 }
 
-const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]'
-const TEXT = { '--symbols': 'symbols', '--dist': 'dist', '--profile': 'profile', '--capture': 'capture', '--wasm': 'wasm', '--frame-root': 'frameRoot' }
+const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]\n       [--inclusive] [--drill <name, file or snippet, a regexp>]'
+const TEXT = { '--symbols': 'symbols', '--dist': 'dist', '--profile': 'profile', '--capture': 'capture', '--wasm': 'wasm', '--frame-root': 'frameRoot', '--drill': 'drill' }
 const NUMBER = { '--threshold-ms': ['thresholdMs', 0.1], '--top': ['top', 1], '--on-time-frames': ['onTimeFrames', 1], '--control-window': ['controlWindow', 2] }
 
 export function parseArgs(argv) {
-  const { files, flags, help } = readFlags(argv, { takes: [...Object.keys(TEXT), ...Object.keys(NUMBER)], bare: ['--json'], usage: USAGE })
+  const { files, flags, help } = readFlags(argv, { takes: [...Object.keys(TEXT), ...Object.keys(NUMBER)], bare: ['--json', '--inclusive'], usage: USAGE })
   if (help) return { help }
-  const out = { json: flags['--json'] ?? false }
+  if (argv.filter((a) => /^--drill(=|$)/.test(a)).length > 1) throw new Error('--drill is given once: join patterns with |, as in --drill "c-street|c-recorder"')
+  const out = { json: flags['--json'] ?? false, ...(flags['--inclusive'] ? { inclusive: true } : {}) }
   for (const [flag, key] of Object.entries(TEXT)) if (flags[flag] !== undefined) out[key] = flags[flag]
   for (const [flag, [key, least]] of Object.entries(NUMBER)) {
     if (flags[flag] === undefined) continue
@@ -141,7 +148,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const report = help ? null : runAutopsy(options)
     if (help) console.log(USAGE)
     else {
-      for (const w of report.warnings) if (w.startsWith('--dist ')) console.error(`autopsy: warning: ${w}`)
+      for (const w of report.warnings) if (/^--(dist|drill) /.test(w)) console.error(`autopsy: warning: ${w}`)
       if (json) console.log(JSON.stringify(report, null, 2))
       else {
         console.log(sayAutopsy(report))

@@ -253,6 +253,157 @@ const NOT_A_PASS = new Set(['totalGpuMs', 'marchMs', 'spanMs', 'marchSpan', 'que
 const passesOf = (o) => Object.entries(o ?? {}).filter(([k, v]) => typeof v === 'number' && !NOT_A_PASS.has(k))
 const passSum = (o) => (typeof o === 'number' ? o : typeof o?.totalGpuMs === 'number' ? o.totalGpuMs : passesOf(o).reduce((a, [, v]) => a + v, 0))
 
+// ── The samples ──
+
+const BLIND_FRAME = { kind: 'unknown', name: NO_SAMPLE, fileLine: '' }
+
+/** Every sample in the order of its time (V8 now and then writes one early), in ms on the profiler's clock. */
+function orderSamples(profile) {
+  const rawAt = new Float64Array(profile.samples.length)
+  let t = profile.startTime
+  for (let i = 0; i < rawAt.length; i++) { t += profile.timeDeltas[i]; rawAt[i] = t / 1000 }
+  const order = Uint32Array.from(rawAt, (_, i) => i).sort((a, b) => rawAt[a] - rawAt[b] || a - b)
+  const at = Float64Array.from(order, (i) => rawAt[i]), ids = Array.from(order, (i) => profile.samples[i])
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]))
+  for (const id of new Set(ids)) if (!byId.has(id)) throw new Error(`the profile has samples of node ${id}, which it does not hold: the file is damaged`)
+  return { at, ids, byId }
+}
+
+/** Each sampled stack once by its node, outermost first, without wrappers. */
+function sampledStacks(profile, ids, decoded) {
+  const parent = new Map(), stacks = new Map()
+  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id)
+  for (const id of new Set(ids)) {
+    const frames = []
+    for (let n = id; n !== undefined; n = parent.get(n)) { const f = decoded.get(n); if (f) frames.push(f) }
+    frames.reverse()
+    stacks.set(id, frames.length ? frames : [BLIND_FRAME])
+  }
+  return stacks
+}
+
+// ── The whole run (#2883): what every frame pays, which a late frame less a smooth one cancels out ──
+
+const DRILL = { targets: 5, callers: 8, children: 12 }
+// The caller of a function nothing called: the browser entered it.
+const ROOT_FRAME = { kind: 'root', name: '(root)', fileLine: '' }
+// Two functions on one line of a file that is no bundle have one `fileLine`: here the column tells them apart too.
+const exactKey = (f) => `${keyOf(f)}\u0000${f.kind}\u0000${f.columnNumber ?? ''}`
+
+/**
+ * The profile as `{ totalMs, activeMs, idleMs, stacks: [{ frames, keys, ms }], rows }`, idle stacks left out, with a row
+ * a function: `{ frame, inclusiveMs, selfMs }`. A sample lasts until the next one, as in `autopsy`. The clock marks are
+ * the recorder's own work, not the page's, and count nowhere.
+ */
+function weighStacks(profile, symbols) {
+  assertProfile(profile)
+  const { at, ids, byId } = orderSamples(profile), byStack = new Map()
+  let idleMs = 0, activeMs = 0
+  for (let i = 0; i < ids.length; i++) {
+    if (byId.get(ids[i]).callFrame.functionName === MARK_NAME) continue
+    // (The last sample lasts until the profiler stopped, when the profile says when that was.)
+    const ms = i + 1 < at.length ? at[i + 1] - at[i] : Math.max(0, (profile.endTime ?? 0) / 1000 - at[i])
+    byStack.set(ids[i], (byStack.get(ids[i]) ?? 0) + ms)
+  }
+  const decoded = sampledStacks(profile, byStack.keys(), decodeNodes(profile, symbols)), stacks = [], rows = new Map()
+  for (const [id, ms] of byStack) {
+    const frames = decoded.get(id)
+    if (frames.at(-1).kind === 'idle') { idleMs += ms; continue }
+    activeMs += ms
+    const keys = frames.map(exactKey)
+    stacks.push({ frames, keys, ms })
+    frames.forEach((frame, i) => {
+      let row = rows.get(keys[i])
+      if (!row) rows.set(keys[i], (row = { frame, inclusiveMs: 0, selfMs: 0 }))
+      // A function that calls itself is in the stack more than once, and the sample's time is one.
+      if (keys.indexOf(keys[i]) === i) row.inclusiveMs += ms
+    })
+    rows.get(keys.at(-1)).selfMs += ms
+  }
+  return { totalMs: activeMs + idleMs, activeMs, idleMs, stacks, rows }
+}
+
+/** `(frame) => snippet or null` from the built bundle in `dist`. */
+function snippetsOf(dist) {
+  const cache = new Map()
+  return (frame) => (dist && frame?.kind === 'js' ? resolveBundleSnippet(dist, frame.url, frame.lineNumber, frame.columnNumber, cache) : null)
+}
+
+function sayFrame(frame, snippetFor) {
+  const snippet = snippetFor(frame)
+  // (`col` counts from 1, as in `fileLine`; wasm and the browser's own functions have none.)
+  return { name: frame.name, kind: frame.kind, file: fileOf(frame).replace(/#\d+$/, ''), fileLine: frame.fileLine, col: frame.columnNumber >= 0 ? frame.columnNumber + 1 : null, ...(snippet ? { snippet } : {}) }
+}
+const pctOf = (ms, whole) => (whole > 0 ? round((100 * ms) / whole) : 0)
+// (Alike, they keep the order they were met in: a caller before what it calls.)
+const byInclusive = (a, b) => b.inclusiveMs - a.inclusiveMs
+
+/**
+ * Where the whole run's time went: `{ totalMs, activeMs, idleMs, topInclusive, topSelf }`. `inclusiveMs` is the time a
+ * function was anywhere in the stack, `selfMs` the time it was the innermost. Idle is no function's, and `pctActive` is
+ * of the time that was not idle.
+ */
+export function summarizeProfile(profile, { symbols = null, dist = null, top = DEFAULTS.top } = {}) {
+  const { totalMs, activeMs, idleMs, rows } = weighStacks(profile, symbols), snippetFor = snippetsOf(dist)
+  const say = (r) => ({ ...sayFrame(r.frame, snippetFor), inclusiveMs: round(r.inclusiveMs), selfMs: round(r.selfMs), pctActive: pctOf(r.inclusiveMs, activeMs), pctSelf: pctOf(r.selfMs, activeMs) })
+  const all = [...rows.values()]
+  return {
+    totalMs: round(totalMs), activeMs: round(activeMs), idleMs: round(idleMs),
+    topInclusive: [...all].sort(byInclusive).slice(0, top).map(say),
+    topSelf: all.filter((r) => r.selfMs > 0).sort((a, b) => b.selfMs - a.selfMs || b.inclusiveMs - a.inclusiveMs).slice(0, top).map(say),
+  }
+}
+
+function drillPattern(pattern) {
+  try { return new RegExp(pattern, 'i') } catch (e) { throw new Error(`--drill ${pattern} is not a regular expression (${e.message}). Escape what should be read as it is, like \\( or \\$`) }
+}
+
+/**
+ * The functions `pattern` finds (a regular expression, any case, in the name, the file and line, "name file:line", or the
+ * snippet), each with who called it and what it called: `{ pattern, activeMs, matched, targets }`.
+ *
+ * One sample counts once for each different caller and callee of the target in its stack, so none of them exceeds the
+ * target. In a mutual recursion (target, X, target, Y) both X and Y are callees, and callees can add up to more than it.
+ * The target's calls to itself are neither.
+ */
+export function drillProfile(profile, pattern, { symbols = null, dist = null, top = DRILL.targets } = {}) {
+  const wanted = drillPattern(pattern)
+  const { activeMs, stacks, rows } = weighStacks(profile, symbols), snippetFor = snippetsOf(dist)
+  const matchOf = (f) => {
+    if (wanted.test(f.name)) return 'name'
+    if ([fileOf(f), f.fileLine, `${f.name} ${f.fileLine}`].some((s) => wanted.test(s))) return 'file'
+    return wanted.test(snippetFor(f) ?? '') ? 'snippet' : null
+  }
+  const found = [...rows].map(([key, row]) => ({ key, ...row, matchedBy: matchOf(row.frame) })).filter((r) => r.matchedBy).sort(byInclusive)
+  const targets = found.slice(0, top).map(({ key, frame, inclusiveMs, selfMs, matchedBy }) => {
+    const callers = new Map(), children = new Map()
+    const add = (table, k, f, ms, self) => {
+      let row = table.get(k)
+      if (!row) table.set(k, (row = { frame: f, inclusiveMs: 0, selfMs: 0 }))
+      row.inclusiveMs += ms
+      if (self) row.selfMs += ms
+    }
+    for (const { frames, keys, ms } of stacks) {
+      if (!keys.includes(key)) continue
+      const above = new Map(), below = new Map()
+      keys.forEach((k, i) => {
+        if (k !== key) return
+        if (i === 0) above.set('', ROOT_FRAME)
+        else if (keys[i - 1] !== key) above.set(keys[i - 1], frames[i - 1])
+        if (i + 1 < keys.length && keys[i + 1] !== key) below.set(keys[i + 1], frames[i + 1])
+      })
+      for (const [k, f] of above) add(callers, k, f, ms, false)
+      for (const [k, f] of below) add(children, k, f, ms, k === keys.at(-1))
+    }
+    const list = (table, most, self) => [...table.values()].sort(byInclusive).slice(0, most).map((r) => ({ ...sayFrame(r.frame, snippetFor), inclusiveMs: round(r.inclusiveMs), ...(self ? { selfMs: round(r.selfMs) } : {}) }))
+    return {
+      ...sayFrame(frame, snippetFor), matchedBy, inclusiveMs: round(inclusiveMs), selfMs: round(selfMs), pctActive: pctOf(inclusiveMs, activeMs),
+      callerCount: callers.size, childCount: children.size, callers: list(callers, DRILL.callers, false), children: list(children, DRILL.children, true),
+    }
+  })
+  return { pattern, activeMs: round(activeMs), matched: found.length, targets }
+}
+
 // ── The analysis ──
 
 /** Throws when `profile` is not a `.cpuprofile`. */
@@ -269,12 +420,15 @@ export function assertProfile(profile) {
  *   gpuSamples optional: the capture's readings of the passes through the run (about one a second): a level, not blame
  *   symbols   a table of wasm-symbols.mjs that was verified for this profile
  *   dist      optional: built dist folder for resolving minified JS bundle snippets
+ *   options   `DEFAULTS`, and `inclusive: true` to add `profileSummary` (summarizeProfile), `drill: <pattern>` to add
+ *             `drill` (drillProfile): both are of the whole profile, not of the late frames
  * Returns the report (`REPORT_FORMAT`); throws, saying why, when the inputs cannot be trusted.
  */
 export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, gpuSamples = null, budgetMs = null, symbols = null, dist = null, options = {} }) {
   const opt = { ...DEFAULTS, ...options }
   const distDir = dist ?? opt.dist ?? null
   assertProfile(profile)
+  if (opt.drill) drillPattern(opt.drill)
   // The first frame that can be judged has K gaps before it, and the last frame of all is not judged.
   const K = opt.onTimeFrames
   if (!Array.isArray(ticks) || ticks.length < K + 3) throw new Error(`the capture holds ${ticks?.length ?? 'no'} frame ticks: at least ${K + 3} are needed to find a late frame after ${K} on time. Record a longer run, or lower --on-time-frames`)
@@ -284,31 +438,16 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
   const warnings = []
   const count = ticks.length
 
-  // Every sample in the order of its time (V8 now and then writes one early), on the profiler's clock.
-  const rawAt = new Float64Array(profile.samples.length)
-  let t = profile.startTime
-  for (let i = 0; i < rawAt.length; i++) { t += profile.timeDeltas[i]; rawAt[i] = t / 1000 }
-  const order = Uint32Array.from(rawAt, (_, i) => i).sort((a, b) => rawAt[a] - rawAt[b] || a - b)
-  const at = Float64Array.from(order, (i) => rawAt[i]), ids = Array.from(order, (i) => profile.samples[i])
-  const byId = new Map(profile.nodes.map((n) => [n.id, n])), parent = new Map()
-  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id)
-  for (const id of new Set(ids)) if (!byId.has(id)) throw new Error(`the profile has samples of node ${id}, which it does not hold: the file is damaged`)
+  const { at, ids, byId } = orderSamples(profile)
   const isMark = (i) => byId.get(ids[i]).callFrame.functionName === MARK_NAME
   const clocks = alignClocks({ at, isMark, marks })
   if (!clocks.ok) throw new Error(clocks.why)
   if (clocks.warning) warnings.push(clocks.warning)
   for (let i = 0; i < at.length; i++) at[i] -= clocks.offset
 
-  // Each sampled stack once, outermost first, without wrappers.
   const decoded = decodeNodes(profile, symbols)
-  const blind = { kind: 'unknown', name: NO_SAMPLE, fileLine: '' }
-  const stacks = new Map()
-  for (const id of new Set(ids)) {
-    const frames = []
-    for (let n = id; n !== undefined; n = parent.get(n)) { const f = decoded.get(n); if (f) frames.push(f) }
-    frames.reverse()
-    stacks.set(id, frames.length ? frames : [blind])
-  }
+  const blind = BLIND_FRAME
+  const stacks = sampledStacks(profile, ids, decoded)
   const start = ticks[0], end = ticks[count - 1]
   const spans = new Float64Array(at.length)
   for (let i = 0; i + 1 < at.length; i++) spans[i] = at[i + 1] - at[i]
@@ -534,8 +673,7 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     const k = keyOf(row.frame)
     if (!frameByKey.has(k)) frameByKey.set(k, row.frame)
   }
-  const snippetCache = distDir ? new Map() : null
-  const snippetFor = (frame) => (distDir && frame?.kind === 'js' ? resolveBundleSnippet(distDir, frame.url, frame.lineNumber, frame.columnNumber, snippetCache) : null)
+  const snippetFor = snippetsOf(distDir)
   const pairRows = [...tables.pairs.values()].map((row) => ({ owner: keyOf(row.frame), ...measure({ ...row, frame: row.extra }) }))
   const culprits = all.byOwner.filter((r) => r.combinedCausalScore > 0).slice(0, 5).map((r) => {
     const spot = pairRows.filter((p) => p.owner === keyOf(r)).sort((a, b) => b.combinedCausalScore - a.combinedCausalScore)[0]
@@ -560,6 +698,10 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     'gpu-bound': deltas['gpu-bound'] >= CAUSE_MS ? `the GPU's passes took longer (${said('gpu-bound')})` : `the GPU's passes take ${gpu?.meanMs} ms of a ${round(budgetMs ?? 0)} ms frame, and the page's thread did nothing unusual`,
   }[classification]
 
+  const profileSummary = opt.inclusive ? summarizeProfile(profile, { symbols, dist: distDir, top: opt.top }) : null
+  const drill = opt.drill ? drillProfile(profile, opt.drill, { symbols, dist: distDir, top: options.top ?? DRILL.targets }) : null
+  if (drill && !drill.matched) warnings.push(`--drill ${opt.drill} matches no function that ran, by name, file${distDir ? ' or snippet' : ' (pass --dist to search the bundle\'s source too)'}: list the largest with --inclusive`)
+
   const column = (of) => { const xs = frames.slice(1, -1).map(of).sort((a, b) => a - b); return { meanMs: round(mean(xs)), p95Ms: round(xs[Math.floor(0.95 * (xs.length - 1))] ?? 0), worstMs: round(xs.at(-1) ?? 0) } }
   return {
     format: REPORT_FORMAT, version: REPORT_VERSION,
@@ -573,7 +715,7 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     },
     diagnosis: { class: classification, summary, deltas, idleDeltaMs: idleDelta, classCounts, culprits },
     byOwner: all.byOwner.slice(0, opt.top), byCaller: all.byCaller.slice(0, opt.top), bySelf: all.bySelf.slice(0, opt.top),
-    gpu, onsets: perOnset, warnings,
+    gpu, onsets: perOnset, ...(profileSummary ? { profileSummary } : {}), ...(drill ? { drill } : {}), warnings,
   }
 }
 
@@ -603,6 +745,22 @@ export function assertReport(r) {
       shape(row, ROW, `${t}[${i}]`)
       if (i && row.combinedCausalScore > r[t][i - 1].combinedCausalScore) bad(`${t}[${i}].combinedCausalScore`, 'no more than the row above', row.combinedCausalScore)
     })
+  }
+  const ran = (rows, path, fields) => {
+    if (!Array.isArray(rows)) bad(path, 'a list', rows)
+    rows.forEach((row, i) => {
+      shape(row, { name: 'string', kind: 'string', file: 'string', fileLine: 'string', inclusiveMs: 'number', ...fields }, `${path}[${i}]`)
+      if (row.snippet !== undefined && typeof row.snippet !== 'string') bad(`${path}[${i}].snippet`, 'a string', row.snippet)
+    })
+  }
+  if (r.profileSummary !== undefined) {
+    shape(r.profileSummary, { totalMs: 'number', activeMs: 'number', idleMs: 'number' }, 'profileSummary')
+    for (const t of ['topInclusive', 'topSelf']) ran(r.profileSummary[t], `profileSummary.${t}`, { selfMs: 'number', pctActive: 'number', pctSelf: 'number' })
+  }
+  if (r.drill !== undefined) {
+    shape(r.drill, { pattern: 'string', activeMs: 'number', matched: 'number' }, 'drill')
+    ran(r.drill.targets, 'drill.targets', { selfMs: 'number', pctActive: 'number', matchedBy: 'string', callerCount: 'number', childCount: 'number' })
+    r.drill.targets.forEach((t, i) => { ran(t.callers, `drill.targets[${i}].callers`, {}); ran(t.children, `drill.targets[${i}].children`, { selfMs: 'number' }) })
   }
   for (const k of ['onsets', 'warnings', 'frameRoot']) if (!Array.isArray(r[k])) bad(k, 'a list', r[k])
   return r
@@ -640,6 +798,37 @@ export function sayAutopsy(r) {
   if (r.gpu) {
     lines.push('', `GPU: ${r.gpu.meanMs} ms a frame, worst ${r.gpu.worstMs} (${r.gpu.source === 'frames' ? 'every frame' : `${r.gpu.readings} readings through the run: a level, not tied to the late frames`})`)
     lines.push(`  ${r.gpu.passes.filter((p) => p.meanMs >= 0.01).map((p) => `${p.name} ${p.meanMs}${p.onsetDeltaMs === null ? '' : ` (${p.onsetDeltaMs >= 0 ? '+' : ''}${p.onsetDeltaMs})`}`).join(', ')}`)
+  }
+  const place = (x) => `${cut(x.name, 90)}${x.fileLine ? `  ${x.fileLine}` : ''}`
+  if (r.profileSummary) {
+    const p = r.profileSummary
+    lines.push('', `whole run: ${n(p.totalMs, 0)} ms sampled, ${n(p.activeMs, 0)} active, ${n(p.idleMs, 0)} idle; % is of active`)
+    for (const [title, rows, pct] of [['Top Inclusive (with what it called), ms:', p.topInclusive, 'pctActive'], ['Top Self (the function alone), ms:', p.topSelf, 'pctSelf']]) {
+      lines.push('', title, `  ${'incl'.padStart(9)} ${'self'.padStart(9)} ${'%'.padStart(6)}  name`)
+      for (const x of rows) {
+        lines.push(`  ${n(x.inclusiveMs, 9)} ${n(x.selfMs, 9)} ${x[pct].toFixed(1).padStart(6)}  ${place(x)}`)
+        if (x.snippet) lines.push(`${' '.repeat(30)}${x.snippet}`)
+      }
+    }
+  }
+  if (r.drill) {
+    const d = r.drill, more = (shown, all) => (all > shown ? ` (${shown} of ${all})` : '')
+    lines.push('', d.matched ? `drill ${d.pattern}: ${d.matched} function${d.matched > 1 ? 's match' : ' matches'}${d.matched > d.targets.length ? `, the largest ${d.targets.length} shown (--top)` : ''}; ms of the whole run` : `drill ${d.pattern}: no function matches`)
+    for (const t of d.targets) {
+      lines.push('', `${place(t)}${t.matchedBy === 'snippet' ? '  (matched in its snippet)' : ''}`, `  inclusive ${n(t.inclusiveMs, 0)} ms (${t.pctActive.toFixed(1)}% of active), self ${n(t.selfMs, 0)} ms`)
+      if (t.snippet) lines.push(`  ${t.snippet}`)
+      lines.push(`  Callers${more(t.callers.length, t.callerCount)}, ms:`)
+      for (const c of t.callers) {
+        lines.push(`    ${n(c.inclusiveMs, 9)}  ${place(c)}`)
+        if (c.snippet) lines.push(`${' '.repeat(15)}${c.snippet}`)
+      }
+      if (!t.children.length) { lines.push('  Direct Children: none'); continue }
+      lines.push(`  Direct Children${more(t.children.length, t.childCount)}, ms (inclusive, self):`)
+      for (const c of t.children) {
+        lines.push(`    ${n(c.inclusiveMs, 9)} ${n(c.selfMs, 9)}  ${place(c)}`)
+        if (c.snippet) lines.push(`${' '.repeat(25)}${c.snippet}`)
+      }
+    }
   }
   for (const w of r.warnings) lines.push('', `warning: ${w}`)
   return lines.join('\n')
