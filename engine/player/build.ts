@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The player as static files (#419): everything player/index.html needs, in one folder that any host of plain
 // files can serve.
 //
@@ -23,18 +22,18 @@ const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1
 const js = (text: string) => text.replace(NAMED, '$1$2$3.js')
 
 rmSync(out, { recursive: true, force: true })
-const files = (dir: string) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 const put = (path: string, body: string) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
 
 // Every module the player's page reaches, each stripped once. Imports of types alone are gone with the types, so they bring nothing in.
-const pages = ['player/index.html', 'player/host.html'], modules = new Set(), todo = []
+const pages = ['player/index.html', 'player/host.html'], modules = new Set<string>(), todo: string[] = []
 const reach = (from: string, text: string) => { for (const [, , , path] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.ts`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
 for (const page of pages) { const text = readFileSync(join(root, page), 'utf8'); reach(page, text); put(page, js(text)) }
 // The Voxelmorphism kit's renderer (#430) is built beside them: a page that uses the kit imports blocks/renderer.js.
 modules.add('blocks/renderer.ts'); todo.push('blocks/renderer.ts')
 // The kit itself (#434) beside its renderer: its modules with their .ts addresses written .js (the renderer they import is
 // reached above), and its stylesheet and fonts as they are. Its showcase, tools and notes stay out.
-for (const file of files(join(root, 'kit/src')).map((f: string) => relative(root, f))) {
+for (const file of files(join(root, 'kit/src')).map((f) => relative(root, f))) {
   const text = readFileSync(join(root, file), 'utf8')
   if (file.endsWith('.js')) { reach(file, text); put(file, js(text)) }
   // A module of the kit renamed to TypeScript (#2877) is stripped with the rest below, never copied as it is.
@@ -50,7 +49,7 @@ for (const [, font] of sheet.matchAll(/url\("?(fonts\/[^")]+)/g)) {
   if (existsSync(join(root, licence))) cpSync(join(root, licence), join(out, licence))
 }
 while (todo.length) {
-  const path = todo.pop(), text = stripTypeScriptTypes(readFileSync(join(root, path), 'utf8'))
+  const path = todo.pop()!, text = stripTypeScriptTypes(readFileSync(join(root, path), 'utf8'))
   reach(path, text)
   put(path.replace(/\.ts$/, '.js'), js(text))
 }

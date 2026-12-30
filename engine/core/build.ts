@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Builds the core as wasm into page/core.wasm (#465). The release build is one crate with LTO and one codegen unit,
 // 27 to 54 s on this machine under the load of parallel agents, and every new worktree paid it before its first check.
 // The wasm depends only on what git holds under core/ and on the compiler (the same tree built in two worktrees gave
@@ -101,9 +100,17 @@ const key = (optVersion: string | null) => {
   } catch { return null }
 }
 
+/** The names of a build's functions, as its sidecar keeps them (perf/wasm-symbols.mjs): what is read of them here. */
+export interface SymbolTable {
+  total: number
+  /** The module the names were found true of; nothing until they were compared with one. */
+  verified: { file: string; sha256: string; matched: number; total: number } | null
+}
+type VerifiedTable = SymbolTable & { verified: NonNullable<SymbolTable['verified']> }
+
 // Copy complete sections, including their original length encodings. A custom section before code can
 // shift the offsets V8 reports, so verify against the stamped, stripped bytes and record those offsets.
-export function splitSymbols(bytes: Uint8Array<ArrayBuffer>, file: string, required = false) {
+export function splitSymbols(bytes: Uint8Array<ArrayBuffer>, file: string, required = false): { wasm: Uint8Array<ArrayBuffer>; table: VerifiedTable | null } {
   const header = bytes.subarray(0, 8)
   if (!Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]).equals(header)) throw Error(`core: invalid Wasm header in ${file} (expected version 1)`)
   const parts = [header], decoder = new TextDecoder()
@@ -131,7 +138,7 @@ export function splitSymbols(bytes: Uint8Array<ArrayBuffer>, file: string, requi
 
 // Never leave a previous build's table for autopsy to discover. The Wasm goes last so a newly
 // cached symbols build already has both files when another worktree first sees it.
-function publish(source: string, target: string, table) {
+function publish(source: string, target: string, table: VerifiedTable | null) {
   const json = sidecar(target)
   if (table) {
     mkdirSync(dirname(target), { recursive: true })
@@ -150,7 +157,7 @@ if (import.meta.main) {
   const symbolTag = symbols ? '-symbols-' + short(readFileSync(join(engine, 'perf', 'wasm-symbols.mjs'))) : ''
   const kept = k && join(cache, `${k}${symbolTag}.wasm`)
   if (kept && existsSync(kept) && (!symbols || existsSync(sidecar(kept)))) {
-    let table = null
+    let table: VerifiedTable | null = null
     if (existsSync(sidecar(kept))) {
       const saved = loadSymbols(sidecar(kept))
       table = withVerified({ ...saved, source: basename(out) }, verifySymbols(saved, readFileSync(kept)), out)

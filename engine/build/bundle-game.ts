@@ -1,29 +1,33 @@
-// @ts-nocheck
 // Layer 1 Voxelwright Engine — Reusable Standalone Game Bundler (#1508, #1509).
 // Bundles any game built on `engine/` + opt-in `kits/` into a self-contained static web folder
 // with esbuild and verifies optional forbidden-prefix boundaries on the resolved bundle metafile.
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, type PathLike } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+
+/** What to bundle. Paths are absolute or, `outDir` apart, within `repoRoot`. */
+export interface StandaloneGameOptions {
+  repoRoot: string
+  entryPoint: string
+  htmlPath?: string
+  outDir: string
+  /** Folders of the repository that nothing in the bundle may come from. */
+  forbiddenPrefixes?: string[]
+  /** Without it, the installed one. */
+  esbuild?: Pick<typeof import('esbuild'), 'build'>
+}
+
+/** What was written: `bundleFile` is within `outDir`, `inputs` within the repository. */
+export interface StandaloneGameBundle {
+  outDir: string
+  bundleFile: string
+  bundleBytes: number
+  inputs: string[]
+}
 
 /**
  * Bundles a standalone game entry point (TypeScript/ESM) using esbuild into `outDir/assets/`
  * and copies/rewrites its HTML entry point.
- *
- * @param {{
- *   repoRoot: string,
- *   entryPoint: string,
- *   htmlPath?: string,
- *   outDir: string,
- *   forbiddenPrefixes?: string[],
- *   esbuild?: any,
- * }} opts
- * @returns {Promise<{
- *   outDir: string,
- *   bundleFile: string,
- *   bundleBytes: number,
- *   inputs: string[],
- * }>}
  */
 export async function bundleStandaloneGame({
   repoRoot,
@@ -32,12 +36,7 @@ export async function bundleStandaloneGame({
   outDir,
   forbiddenPrefixes = [],
   esbuild,
-}): Promise<{
-  outDir: string
-  bundleFile: string
-  bundleBytes: number
-  inputs: string[]
-}> {
+}: StandaloneGameOptions): Promise<StandaloneGameBundle> {
   esbuild ??= await import('esbuild')
   const absRepo = resolve(repoRoot)
   const absEntry = resolve(absRepo, entryPoint)
@@ -88,7 +87,7 @@ export async function bundleStandaloneGame({
     )
   }
 
-  const outFile = built.outputFiles.find((f: { path: string }) => f.path.endsWith('.js'))
+  const outFile = built.outputFiles.find((f) => f.path.endsWith('.js'))
   if (!outFile) {
     throw new Error('bundleStandaloneGame: esbuild produced no .js output file')
   }
@@ -120,7 +119,7 @@ export async function bundleStandaloneGame({
 }
 
 /** Copies a static file into an output folder, creating parent directories. */
-export function copyBuildAsset(srcPath: PathLike, destPath: PathLike) {
+export function copyBuildAsset(srcPath: string, destPath: string): string {
   mkdirSync(dirname(destPath), { recursive: true })
   copyFileSync(srcPath, destPath)
   return relative(dirname(destPath), destPath)
