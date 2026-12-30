@@ -54,7 +54,7 @@ export function found(dir: string | undefined) {
     const read = (file: string) => { try { return readFileSync(join(dir, name, file), 'utf8') } catch { return null } }
     let module: string | null = null, both = ''
     try { module = moduleOf(join(dir, name), 'world') } catch (e) { both = e.message }
-    const world = read(module ?? 'world.mjs'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
+    const world = read(module ?? 'world.ts'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
     if (world === null && page === null) continue
     if (!NAME.test(name)) {
       out.push({ name: name.slice(0, 48), world: '', page: '', guide: '', error: 'a plugin folder name is lower-case letters, digits and dashes, up to 24' })
@@ -109,7 +109,7 @@ export function plugger({ does, dir, doors, post }) {
         if (old?.v === v) { out.push({ name, v, does: old.names, ms: 0, error: '' }); continue }
         let error = ''
         try {
-          const file = moduleOf(join(dir, name), 'world') ?? 'world.mjs'
+          const file = moduleOf(join(dir, name), 'world') ?? 'world.ts'
           const factory = (await import(`${pathToFileURL(join(dir, name, file)).href}?v=${v}`)).default
           if (typeof factory !== 'function') throw new Error(`${file} has no default export that is a function`)
           // The old one hands on what it has and makes way; if the new one cannot be made, the old one is made again.

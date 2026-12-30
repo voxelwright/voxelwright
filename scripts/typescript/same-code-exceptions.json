@@ -3,6 +3,10 @@
     "code": "2b8ea8d36d92d72b",
     "reason": "It pastes director.ts and cast.ts into the page as text. Strip the types first."
   },
+  "engine/live.ts": {
+    "code": "186c9a235b298e97",
+    "reason": "It stops the server that holds the port, which may be a serve.mjs started before the rename."
+  },
   "engine/test/lib/paged-sectors.ts": {
     "code": "26c9f15f69e0dfc1",
     "reason": "The test route sends its own source to the browser. Strip TypeScript types before serving it at /paged-sectors.js."

@@ -102,6 +102,9 @@ export function apartFromDefault(source: string, changes: readonly Change[]): Ch
   return rest
 }
 
+/** A fix that adds a type to an import list ending in a comma may leave two commas, which is a syntax error. */
+export const oneComma = (source: string): string => source.replace(/^(import (?:type )?\{[^}]*?,)(?:\s*,)+/gm, '$1')
+
 /** Turns the checker off for a whole file: the comment counts only above the first statement, and `#!` only on line one. */
 export function uncheck(root: string, file: string): void {
   const path = join(root, file), source = readFileSync(path, 'utf8'), [first = ''] = /^#!.*(?:\n|$)/.exec(source) ?? []
@@ -183,6 +186,8 @@ export function addTypes(root: string, files: string[], alsoRead: string[]): Typ
       known = known.filter((c) => !lost.includes(c))
       apply()
     }
+    own.text = oneComma(own.text)
+    own.version++
     if (own.text === source) return false
     written += known.filter((c) => /\w/.test(c.add)).length
     return true

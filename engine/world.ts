@@ -42,7 +42,7 @@ import {
   VEHICLE_DENT_SPEED,
   worldHitToVehicleLocal,
   type VehicleDamageSnapshot,
-  type PhysicalVehicleDamage,,
+  type PhysicalVehicleDamage,
 } from './page/vehicle-damage.ts'
 import { PAGE_STAYS } from './rules/car-seats.ts'
 import { things as livingThings } from './rules/things.ts'

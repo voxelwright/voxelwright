@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { apartFromDefault } from './add-types.ts'
+import { apartFromDefault, oneComma } from './add-types.ts'
 import { rawUses } from './convert.ts'
 import { fixture } from './fixture.ts'
 import { ReferenceFinder } from './references.ts'
@@ -245,4 +245,8 @@ test('types asked for beside a default import become one line of their own', () 
   assert.deepEqual(apartFromDefault(source, beside('Env', 'Env', 'Page', 'Held')), [{ at: source.indexOf('import make'), length: 0, add: 'import type { Env, Page } from "made"\n' }])
   const other = { at: 0, length: 0, add: "import type { Env } from 'made'\n" }
   assert.deepEqual(apartFromDefault(source, [other, ...beside('Env')]), [other])
+})
+
+test('a type added to an import list that ends in a comma leaves one comma', () => {
+  assert.equal(oneComma("import {\n  a,\n  type B,\n  type C,,\n} from './a.ts'\nconst holes = [1,, 2]\n"), "import {\n  a,\n  type B,\n  type C,\n} from './a.ts'\nconst holes = [1,, 2]\n")
 })
