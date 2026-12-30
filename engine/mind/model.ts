@@ -9,7 +9,7 @@
 //   - it is Sonnet, not Haiku. Haiku 5.5 thinks before about four replies in five (some 250 hidden tokens, 1.5 s)
 //     and no flag or setting stops it; Sonnet 5.5 never did. Started ahead, Sonnet's first word comes in 0.6 s and
 //     Haiku's in 2.0 s.
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +19,15 @@ const ENV = ['HOME', 'PATH', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'SHELL']
 /** A process that waits is ended and started again after this long (ms): what it would be told by then may be stale. */
 const WAITS_MOST = 10 * 60_000
 
+/** How one reply is run: see `mind`. */
+export interface MindOptions { system: string; model?: string; binary?: string; warm?: number; limit?: number; more?: string[]; set?: Record<string, string> }
+/** The binary's lines on stdout that are read here. */
+interface Init { model: string; tools?: unknown[]; mcp_servers?: unknown[] }
+interface Result { subtype?: string; is_error?: boolean; result?: unknown; errors?: unknown; total_cost_usd?: number; usage?: { input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; output_tokens?: number; output_tokens_details?: { thinking_tokens?: number } } }
+type Line = Init & Result & { type?: string; event?: { type?: string; delta?: { type?: string; text?: string } } }
+/** A process that has been started: it takes one message, answers it and ends. */
+interface Started { child: ChildProcessWithoutNullStreams; cwd: string; began: number; dead: boolean; err: string; gone: Promise<number | null>; stale: NodeJS.Timeout | undefined }
+
 /**
  * @param system  what every reply is told first (the same for all, so it is read from the provider's cache)
  * @param warm    how many processes are kept started and waiting
@@ -27,27 +36,27 @@ const WAITS_MOST = 10 * 60_000
  * @returns `reply(prompt, heard)` resolves to { text, model, ms, first, cost, tokens } or throws; `heard(soFar)` is
  *          called with the reply so far as it comes. `close()` ends what waits.
  */
-export function mind({ system, model = 'sonnet', binary = 'claude', warm = 0, limit = 20_000, more = [], set = {} }) {
+export function mind({ system, model = 'sonnet', binary = 'claude', warm = 0, limit = 20_000, more = [], set = {} }: MindOptions) {
   const env = Object.fromEntries(ENV.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]))
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
   Object.assign(env, set)
   const args = ['-p', '--model', model, '--system-prompt', system, '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', ...more]
   /** Processes started and not yet asked anything. */
-  const waiting = []
+  const waiting: Promise<Started>[] = []
   let closed = false
   async function start() {
     const cwd = await mkdtemp(join(tmpdir(), 'voice-'))
     const child = spawn(binary, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })
-    const one = { child, cwd, began: Date.now(), dead: false, err: '', gone: null, stale: null }
+    const one: Started = { child, cwd, began: Date.now(), dead: false, err: '', gone: null!, stale: null! }
     child.stdin.on('error', () => {})
-    child.stderr.on('data', (c) => { one.err = (one.err + c).slice(-400) })
-    one.gone = new Promise((resolve) => { child.on('error', () => resolve(-1)); child.on('close', resolve) }).then((code) => { one.dead = true; clearTimeout(one.stale); void rm(cwd, { recursive: true, force: true }); return code })
+    child.stderr.on('data', (c: Buffer) => { one.err = (one.err + c).slice(-400) })
+    one.gone = new Promise<number | null>((resolve) => { child.on('error', () => resolve(-1)); child.on('close', resolve) }).then((code) => { one.dead = true; clearTimeout(one.stale); void rm(cwd, { recursive: true, force: true }); return code })
     return one
   }
   const top = () => { while (!closed && waiting.length < warm) { const p = start(); waiting.push(p); void p.then((one) => { one.stale = setTimeout(() => { const i = waiting.indexOf(p); if (i >= 0) { waiting.splice(i, 1); one.child.kill('SIGTERM'); top() } }, WAITS_MOST); void one.gone.then(() => { const i = waiting.indexOf(p); if (i >= 0) { waiting.splice(i, 1); setTimeout(top, 1000) } }) }) } }
   top()
   return {
-    async reply(prompt, heard = () => {}) {
+    async reply(prompt: string, heard: (soFar: string) => void = () => {}) {
       const began = Date.now()
       let one = await (waiting.shift() ?? start())
       const warmed = Date.now() - one.began > 1500
@@ -55,12 +64,12 @@ export function mind({ system, model = 'sonnet', binary = 'claude', warm = 0, li
       clearTimeout(one.stale)
       top()
       const { child } = one
-      let buffer = '', text = '', init = null, result = null, late = false, first = 0
-      child.stdout.on('data', (c) => {
+      let buffer = '', text = '', init = null as Init | null, result = null as Result | null, late = false, first = 0
+      child.stdout.on('data', (c: Buffer) => {
         buffer += c
         for (let at; (at = buffer.indexOf('\n')) >= 0;) {
           const line = buffer.slice(0, at); buffer = buffer.slice(at + 1)
-          let m
+          let m: Line
           try { m = JSON.parse(line) } catch { continue }
           if (m.type === 'system' && m.subtype === 'init') init = m
           else if (m.type === 'result') result = m

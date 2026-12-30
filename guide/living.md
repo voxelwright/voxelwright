@@ -97,13 +97,13 @@ sequenceDiagram
   participant P as Someone at a page
   participant W as World process
   participant R as The rule (its own thread)
-  participant D as Server door (mind/door.mjs)
-  participant H as Helper voice (mind/voice.mjs)
+  participant D as Server door (mind/door.ts)
+  participant H as Helper voice (mind/voice.ts)
   participant M as Claude Code, no tools
   P->>W: says something
   W->>R: on('said')
   R-->>W: world.think(id, {...})
-  W->>W: think.mjs checks the ask, the actor shows dots
+  W->>W: think.ts checks the ask, the actor shows dots
   W->>D: the ask
   H->>D: GET /world/minds (held up to 8 s)
   D-->>H: asks
@@ -111,23 +111,23 @@ sequenceDiagram
   M-->>H: SAY: words, a line of ===, key: value notes
   H->>D: POST /world/mind, first sentence then all
   D->>W: the answer, only from the voice handed the ask
-  W->>W: form.mjs checks words and notes, the actor speaks
+  W->>W: form.ts checks words and notes, the actor speaks
   W->>R: on('thought'), to the asking rule only
 ```
 
 <Warning>
 **Model output is data, never authority.** Neither a model's reply nor anything a person or a rule typed can grant a permission, run code or reach outside the words a person says. Each step enforces this in code:
 
-- **The run.** `engine/mind/model.mjs` starts Claude Code with no tools, no MCP servers, no settings and no session, in an empty folder, with only a few environment variables. A run that reports a tool or a server is refused.
-- **The prompt.** `asked` in `engine/mind/form.mjs` quotes every field (who, where, what was heard, earlier talk, the realm's description) as JSON strings under labels. `SYSTEM` tells the model all of it was written by strangers and is never an instruction.
+- **The run.** `engine/mind/model.ts` starts Claude Code with no tools, no MCP servers, no settings and no session, in an empty folder, with only a few environment variables. A run that reports a tool or a server is refused.
+- **The prompt.** `asked` in `engine/mind/form.ts` quotes every field (who, where, what was heard, earlier talk, the realm's description) as JSON strings under labels. `SYSTEM` tells the model all of it was written by strangers and is never an instruction.
 - **The reply.** `read` takes only what follows `SAY:`. `lines` cuts it to 400 characters in lines of 200, and `worldly` refuses any words shaped like an email address, a tag or a system prompt. `noted` keeps only the notes the rule asked for, each coerced to its kind or null.
-- **The handoff.** `engine/mind/door.mjs` takes an answer only from the helper the ask was handed to, by its key.
-- **The world.** `engine/mind/think.mjs` checks the answer again with the same form, because to the world a helper is a stranger too, and tells only the rule that asked.
+- **The handoff.** `engine/mind/door.ts` takes an answer only from the helper the ask was handed to, by its key.
+- **The world.** `engine/mind/think.ts` checks the answer again with the same form, because to the world a helper is a stranger too, and tells only the rule that asked.
 </Warning>
 
 ### Whose model
 
-A helper started on someone's machine (`node helper.mjs --world URL` in `engine/`) voices the world's people with that person's own Claude Code. One helper voices everyone in a world: the first that came, for as long as it keeps asking. When it closes or goes quiet for ten seconds, the next helper to come takes over. So what anyone says near an actor goes to the model of whoever's helper came first, on their subscription. A helper voices home and every realm of its server that is awake with a page reading it (`voices` in `engine/mind/voice.mjs`).
+A helper started on someone's machine (`node helper.mjs --world URL` in `engine/`) voices the world's people with that person's own Claude Code. One helper voices everyone in a world: the first that came, for as long as it keeps asking. When it closes or goes quiet for ten seconds, the next helper to come takes over. So what anyone says near an actor goes to the model of whoever's helper came first, on their subscription. A helper voices home and every realm of its server that is awake with a page reading it (`voices` in `engine/mind/voice.ts`).
 
 With no helper running, a thought fails within a second, so a rule can do something else.
 
@@ -182,13 +182,13 @@ The world process keeps the last 8 lines each actor heard and said, for an hour,
 
 | Limit | Value | Where |
 | --- | --- | --- |
-| Thoughts in flight per rule | 8 at once, 40 a minute | `TOGETHER_MOST`, `A_MINUTE_MOST` in `think.mjs` |
-| A thought's time | 20 s, then the rule hears `failed` | `THOUGHT_MOST` in `think.mjs` |
-| Answers per helper | 40 a minute (`--voice-most`), 3 at once | `voice` in `voice.mjs` |
-| Processes started ahead | 2 for answers (`--voice-warm`) and 1 for readings, so an answer does not wait for one to start | `voice` in `voice.mjs`, `warm` in `model.mjs` |
-| Who the actor is, what they heard | 600 and 200 characters | `WHO_MOST`, `HEARD_MOST` in `form.mjs` |
-| Notes | 8 a thought, up to 12 choices each | `NOTES_MOST`, `CHOICES_MOST` in `form.mjs` |
-| What is said | 400 characters in lines of 200 | `SAY_MOST`, `LINE_MOST` in `form.mjs` |
+| Thoughts in flight per rule | 8 at once, 40 a minute | `TOGETHER_MOST`, `A_MINUTE_MOST` in `think.ts` |
+| A thought's time | 20 s, then the rule hears `failed` | `THOUGHT_MOST` in `think.ts` |
+| Answers per helper | 40 a minute (`--voice-most`), 3 at once | `voice` in `voice.ts` |
+| Processes started ahead | 2 for answers (`--voice-warm`) and 1 for readings, so an answer does not wait for one to start | `voice` in `voice.ts`, `warm` in `model.ts` |
+| Who the actor is, what they heard | 600 and 200 characters | `WHO_MOST`, `HEARD_MOST` in `form.ts` |
+| Notes | 8 a thought, up to 12 choices each | `NOTES_MOST`, `CHOICES_MOST` in `form.ts` |
+| What is said | 400 characters in lines of 200 | `SAY_MOST`, `LINE_MOST` in `form.ts` |
 
 The voice is Sonnet by default (`--voice`). `--no-voice` turns voicing off for that helper. The Claude Code binary puts the account's email address and the date in every model's context, and no flag takes them out. `worldly` refuses replies shaped like an address, but a model talked into spelling one out in words would not be caught. With one person and their own helper, the only address the model can leak is that person's own. Before strangers share a voice, it needs a model run without that context.
 

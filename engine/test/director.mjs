@@ -5,7 +5,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { key } from '../mind/door.mjs'
+import { key } from '../mind/door.ts'
 import { serve } from './kit.mjs'
 
 const server = await serve('/dev/null', ['--world', join(mkdtempSync(join(tmpdir(), 'engine-director-')), 'world.log')])

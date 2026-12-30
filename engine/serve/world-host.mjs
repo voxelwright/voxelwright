@@ -9,7 +9,7 @@ import { RULES_MOST } from "../rules/run.mjs"
 import { actTold, skinTold } from "../rules/figure.mjs"
 import { radioOf, SEATS } from "../rules/car-seats.mjs"
 import { seenShots } from "../rules/shots.mjs"
-import { door } from "../mind/door.mjs"
+import { door } from "../mind/door.ts"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
 import { valetAsk, VALET_ID, VALET_MOST } from "./valet.mjs"
@@ -630,7 +630,7 @@ function open(of) {
       // The rule the engine gives every world (talk) is not one of the world's own: listed only when asked for.
       send(res, 200, JSON.stringify(url.searchParams.has('given') ? m.rules : m.rules.filter((r) => !r.given)), MIME_TYPES['.json'])
     },
-    /** A helper that voices this world asks what its people were asked to think, and answers (mind/door.mjs). */
+    /** A helper that voices this world asks what its people were asked to think, and answers (mind/door.ts). */
     minds: (url, res) => (down ? send(res, 503, 'the world has stopped') : minds.take(url, res)),
     mind: async (req, res) => { const b = await body(req, 4096); return down ? send(res, 503, 'the world has stopped') : minds.mind(b, res) },
     realm: (res) => send(res, 200, JSON.stringify({ ...realm, ...(sky ? { look: { ...realm.look, sky: sky.record } } : {}), ...(ground && !realm.arrive ? { arrive: groundWord().arrive } : {}), rules: [...rules.keys()] }), MIME_TYPES['.json']),

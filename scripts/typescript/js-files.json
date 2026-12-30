@@ -27,7 +27,6 @@
     "engine/kit/tools/parts": 64,
     "engine/landing/ina": 2,
     "engine/make": 26,
-    "engine/mind": 5,
     "engine/page": 1,
     "engine/perf": 30,
     "engine/perf/vk-shader-isa": 1,

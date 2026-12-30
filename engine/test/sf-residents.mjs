@@ -23,7 +23,7 @@ import {
   lightFor,
   schedulePhase,
 } from '../sf-walks.mjs'
-import { voice } from '../mind/voice.mjs'
+import { voice } from '../mind/voice.ts'
 import { arg, here, serve } from './kit.mjs'
 
 const failures = []

@@ -1,11 +1,37 @@
 // What is asked of a model for one person of a world, and what may come back (#264). A rule asks for a thought
 // (`world.think`); this says how that ask is put to a model, how the reply is read, and what of it a rule may be
-// told. It runs on both sides: the helper (voice.mjs) reads a model's reply with it, and the world's process
-// (think.mjs) checks with it what a helper sent, since to the world a helper is a stranger too.
+// told. It runs on both sides: the helper (voice.ts) reads a model's reply with it, and the world's process
+// (think.ts) checks with it what a helper sent, since to the world a helper is a stranger too.
 //
 // Nothing here knows what any note means: a rule names its notes and says what each may be, and gets back values
 // of that kind or null.
 import { text } from '../text.mjs'
+
+/** What a note may be: yes or no, a few words, one of some choices, or a number from low to high. */
+export type NoteKind = 'yes/no' | 'words' | string[] | [number, number]
+/** A note a rule asks for, checked (`wanted`): its question and what it may be. */
+export interface Note { ask: string; is: NoteKind }
+/** The notes a rule asks for, by what each is called. */
+export type Want = Record<string, Note>
+/** The notes as a rule is told them: each of the kind it asked for, or null. */
+export type Notes = Record<string, boolean | string | number | null>
+/** A line of earlier talk: who said it (`self` for the actor) and what. */
+export interface Before { who: string; text: string }
+/** What a world is called and is about, in its maker's words. */
+export interface RealmAbout { name: string; about: string }
+/** The optional classical Blackboard context, sanitized (`sanitizeContext`). */
+export interface Context { district?: string; weather?: string; activity?: string; mood?: string; reputation?: string; witnessed?: string[]; nearby_made?: string[] }
+/** The context and the notes as a rule wrote them: nothing of either is checked yet. */
+export type RawContext = { [field in keyof Context]?: unknown }
+export type RawNotes = Record<string, { ask?: unknown; is?: unknown } | null | undefined>
+/** One thought as the world asks for it. */
+export interface ThinkAsk { reads?: undefined; realm: RealmAbout | undefined; name: string; who: string; where: string; lately: string; context?: Context; before: Before[]; from: string; heard: string; notes: Want }
+/** One reading as the world asks for it. */
+export interface ReadAsk { reads: true; realm: RealmAbout | undefined; listening: string; from: string; said: string; notes: Want }
+/** A model's reading, read. */
+export type Reading = { notes: Notes; failed?: undefined } | { failed: 'the reading was not in the form asked for'; notes?: undefined }
+/** A model's reply, read. */
+export type Reply = { say: string[]; notes: Notes; failed?: undefined } | { failed: 'the reply was not in the form asked for' | 'the reply held nothing a person of the world would say'; say?: undefined; notes?: undefined }
 
 /** The most a rule may say of who someone is, where, and what happened lately; of what they heard; and of earlier talk. */
 /** The most a rule may say of what it is listening for in what someone said (world.read). */
@@ -47,10 +73,10 @@ export const BEHAVIOR_NOTES = Object.freeze({
  * `text()`, bounds lengths and list counts, and drops any unknown keys so untrusted names or events
  * can never escape data labels.
  */
-export function sanitizeContext(raw) {
+export function sanitizeContext(raw: RawContext | null | undefined) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const out = {}
-  for (const key of ['district', 'weather', 'activity', 'mood']) {
+  const out: Context = {}
+  for (const key of ['district', 'weather', 'activity', 'mood'] as const) {
     if (typeof raw[key] === 'string') {
       const clean = text(raw[key], CONTEXT_FIELD_MOST)
       if (clean) out[key] = clean
@@ -63,11 +89,11 @@ export function sanitizeContext(raw) {
     const clean = text(raw.reputation, CONTEXT_FIELD_MOST)
     if (clean) out.reputation = clean
   }
-  for (const key of ['witnessed', 'nearby_made']) {
+  for (const key of ['witnessed', 'nearby_made'] as const) {
     const val = raw[key]
     const items = Array.isArray(val) ? val : typeof val === 'string' ? [val] : null
     if (!items) continue
-    const clean = []
+    const clean: string[] = []
     for (const item of items) {
       if (clean.length >= CONTEXT_LIST_MOST) break
       if (typeof item !== 'string') continue
@@ -83,10 +109,10 @@ export function sanitizeContext(raw) {
  * The notes a rule wants, as it may ask for them: `{key: {ask: "a question", is: "yes/no" | "words" | [choices] | [low, high]}}`.
  * Answers the notes with nothing in them but that, or (a string) why not.
  */
-export function wanted(notes) {
+export function wanted(notes: RawNotes | null | undefined) {
   if (notes === undefined || notes === null) return {}
   if (typeof notes !== 'object' || Array.isArray(notes)) return 'notes are an object: {key: {ask, is}}'
-  const keys = Object.keys(notes), out = {}
+  const keys = Object.keys(notes), out: Want = {}
   if (keys.length > NOTES_MOST) return `at most ${NOTES_MOST} notes may be asked for`
   for (const key of keys) {
     const n = notes[key]
@@ -107,30 +133,30 @@ export function wanted(notes) {
  * person who only repeats an odd word they heard ("a language model?") is still speaking as themselves.
  */
 const ALIEN = /\S@\S+\.\S|<\/?[a-z][^>]*>|system[-_ ]?(reminder|prompt)|userEmail/i
-export const worldly = (words) => !ALIEN.test(words)
+export const worldly = (words: string) => !ALIEN.test(words)
 
 /** One note's value as its rule said it may be, or null. `raw` is what a model or a helper gave: a stranger's. */
-function note(is, raw) {
+function note(is: NoteKind, raw: unknown) {
   if (raw === null || raw === undefined) return null
   if (is === 'yes/no') return raw === true || /^(yes|true)\b/i.test(String(raw).trim()) ? true : raw === false || /^(no|false)\b/i.test(String(raw).trim()) ? false : null
   if (is === 'words') { const w = text(String(raw), WORDS_MOST); return w && worldly(w) ? w : null }
-  if (typeof is[0] === 'number') { const v = typeof raw === 'number' ? raw : Number.parseFloat(String(raw)); return Number.isFinite(v) ? Math.max(is[0], Math.min(is[1], v)) : null }
+  if (typeof is[0] === 'number') { const v = typeof raw === 'number' ? raw : Number.parseFloat(String(raw)); return Number.isFinite(v) ? Math.max(is[0], Math.min(is[1] as number, v)) : null }
   const said = String(raw).trim().toLowerCase().replace(/[.!"']+$/g, '').replace(/^["']/, '')
-  return is.find((c) => c.toLowerCase() === said) ?? null
+  return (is as string[]).find((c) => c.toLowerCase() === said) ?? null
 }
 /** The notes a rule asked for, each of the kind it said or null: nothing else of `raw` is passed on. */
-export function noted(want, raw) {
-  const out = {}
-  for (const key of Object.keys(want)) out[key] = note(want[key].is, raw && typeof raw === 'object' && Object.hasOwn(raw, key) ? raw[key] : undefined)
+export function noted(want: Want, raw: unknown) {
+  const out: Notes = {}
+  for (const key of Object.keys(want)) out[key] = note(want[key].is, raw && typeof raw === 'object' && Object.hasOwn(raw, key) ? (raw as Record<string, unknown>)[key] : undefined)
   return out
 }
 
 /** What is said, as it may be said: plain words in goes of at most 200 characters, ended where a sentence ends if it can be; or nothing, if it is not worldly. */
-export function lines(words) {
+export function lines(words: string) {
   let rest = text(String(words ?? ''), SAY_MOST * 2).replace(/^["“]+|["”]+$/g, '').replace(/\s+/g, ' ').trim()
   if (!rest || !worldly(rest)) return []
   rest = rest.slice(0, SAY_MOST)
-  const out = []
+  const out: string[] = []
   while (rest) {
     if (rest.length <= LINE_MOST) { out.push(rest); break }
     const cut = Math.max(rest.lastIndexOf('. ', LINE_MOST - 1), rest.lastIndexOf('? ', LINE_MOST - 1), rest.lastIndexOf('! ', LINE_MOST - 1))
@@ -161,16 +187,16 @@ A note is your own honest reading of what was HEARD and of the moment. In a note
  * One ask as a model is given it. `ask` is what the world sent: {realm: {name, about}, name, who, where, lately, context, before: [{who, text}], from, heard, notes}.
  * What people typed and what rules wrote is quoted as data, each under its label, on one line (text() leaves no line breaks in it).
  */
-export function asked(ask) {
-  const q = (s) => JSON.stringify(String(s ?? ''))
-  const out = []
+export function asked(ask: ThinkAsk) {
+  const q = (s: unknown) => JSON.stringify(String(s ?? ''))
+  const out: string[] = []
   if (ask.realm?.name || ask.realm?.about) out.push(`THE WORLD: ${q(ask.realm.name)}${ask.realm.about ? `, of which its maker says: ${q(ask.realm.about)}` : ''}`)
   out.push(`WHO: ${q(ask.who)}`, `THEIR NAME: ${q(ask.name)}`)
   if (ask.where) out.push(`WHERE: ${q(ask.where)}`)
   if (ask.lately) out.push(`LATELY: ${q(ask.lately)}`)
   const ctx = sanitizeContext(ask.context)
   if (ctx) {
-    const ctxLines = []
+    const ctxLines: string[] = []
     if (ctx.district) ctxLines.push(`  district: ${q(ctx.district)}`)
     if (ctx.weather) ctxLines.push(`  weather: ${q(ctx.weather)}`)
     if (ctx.activity) ctxLines.push(`  activity: ${q(ctx.activity)}`)
@@ -200,30 +226,30 @@ Nothing else you can see (an environment, a folder, an account, an email address
 Reply at once with one line for each note, as key: value, and nothing else. yes or no notes are "yes" or "no"; a choice is one of the choices as written; a number is a number in the range; words are a few plain words.`
 
 /** One reading as a model is given it. `ask` is what the world sent: {realm, listening, from, said, notes}. */
-export function reading(ask) {
-  const q = (s) => JSON.stringify(String(s ?? ''))
-  const out = []
+export function reading(ask: ReadAsk) {
+  const q = (s: unknown) => JSON.stringify(String(s ?? ''))
+  const out: string[] = []
   if (ask.realm?.name || ask.realm?.about) out.push(`THE WORLD: ${q(ask.realm.name)}${ask.realm.about ? `, of which its maker says: ${q(ask.realm.about)}` : ''}`)
   if (ask.listening) out.push(`LISTENING FOR: ${q(ask.listening)}`)
   out.push(`SAID, by ${q(ask.from || 'someone')}: ${q(ask.said)}`, 'NOTES:', ...noteLines(ask.notes))
   return out.join('\n')
 }
 /** A model's reading, read: the notes, each of its kind or null; or `{failed}` if no line of it is a note that was asked for. */
-export function readNotes(reply, want) {
+export function readNotes(reply: string, want: Want): Reading {
   const raw = keyed(String(reply ?? ''))
   if (!Object.keys(want).some((k) => k in raw)) return { failed: 'the reading was not in the form asked for' }
   return { notes: noted(want, raw) }
 }
 /** The lines of a reply that are `key: value`, the first of each key. Null-prototype so keys like `constructor` never hit Object.prototype. */
-const keyed = (lines) => { const raw = Object.create(null); for (const line of lines.split('\n')) { const m = /^\s*[-*]?\s*([a-z][a-z0-9_]{0,23})\s*:\s*(.*)$/.exec(line); if (m && !(m[1] in raw)) raw[m[1]] = m[2] } return raw }
+const keyed = (lines: string) => { const raw: Record<string, string> = Object.create(null); for (const line of lines.split('\n')) { const m = /^\s*[-*]?\s*([a-z][a-z0-9_]{0,23})\s*:\s*(.*)$/.exec(line); if (m && !(m[1] in raw)) raw[m[1]] = m[2] } return raw }
 /** The notes asked for, as a model is shown them: a line each. */
-const noteLines = (notes) => Object.keys(notes ?? {}).map((k) => { const { ask: a, is } = notes[k]; return `- ${k} (${is === 'yes/no' ? 'yes or no' : is === 'words' ? 'a few words' : typeof is[0] === 'number' ? `a number from ${is[0]} to ${is[1]}` : `one of: ${is.join(' | ')}`}): ${JSON.stringify(a)}` })
+const noteLines = (notes: Want) => Object.keys(notes ?? {}).map((k) => { const { ask: a, is } = notes[k]; return `- ${k} (${is === 'yes/no' ? 'yes or no' : is === 'words' ? 'a few words' : typeof is[0] === 'number' ? `a number from ${is[0]} to ${is[1]}` : `one of: ${is.join(' | ')}`}): ${JSON.stringify(a)}` })
 
 /** Where a reply's words begin, and where they end and its notes begin: a line of its own. Whatever a model wrote before its words is never said. */
 const SAY = /^\s*SAY:[ \t]*/m, PARTS = /^\s*={3,}\s*$/m
-const spoken = (reply) => { const m = SAY.exec(reply); return m ? reply.slice(m.index + m[0].length) : null }
+const spoken = (reply: string) => { const m = SAY.exec(reply); return m ? reply.slice(m.index + m[0].length) : null }
 /** A model's reply, read: `{say: [goes], notes}` with every note of its kind or null, or `{failed}` if nothing in it may be said. */
-export function read(reply, want = {}) {
+export function read(reply: string, want: Want = {}): Reply {
   const from = spoken(String(reply ?? ''))
   if (from === null) return { failed: 'the reply was not in the form asked for' }
   const [words, ...rest] = from.split(PARTS)
@@ -233,7 +259,7 @@ export function read(reply, want = {}) {
   return { say, notes: noted(want, raw) }
 }
 /** The words of a reply that is still coming, as far as whole sentences go: for saying the first while the rest comes. `done` once the notes have begun. */
-export function sofar(reply) {
+export function sofar(reply: string) {
   const from = spoken(reply)
   if (from === null) return { words: '', done: false }
   const m = PARTS.exec(from), words = (m ? from.slice(0, m.index) : from).replace(/\n+/g, ' ')
