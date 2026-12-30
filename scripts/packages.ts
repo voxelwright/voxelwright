@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The archives a host runs (#526): the master server (master/) and a dedicated server (engine/server.mjs with a
 // Node of its own), for macOS on Apple silicon and Linux x86-64 (glibc), written under dist-packages/. It builds and
 // never publishes: no registry, no release, no tag. What a host reads is guide/hosting.md, put in every archive as
@@ -29,15 +28,18 @@ import { PROTO } from '../engine/page/wire.ts'
 import { offerOf } from '../services/deploy/play-server/update.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), ENGINE = join(ROOT, 'engine'), OUT = join(ROOT, 'dist-packages'), CACHE = join(OUT, '.cache')
-const run = (cmd: string, argv, opts: { cwd?: string; env?: { COPYFILE_DISABLE?: string; TZ?: string; CARGO_ENCODED_RUSTFLAGS?: string }; stdio?: string[]; maxBuffer?: number } = {}) => (execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }) ?? '').trim()
-const sha256 = (bytes: string | NonSharedBuffer | Buffer<ArrayBuffer>) => createHash('sha256').update(bytes).digest('hex')
+const run = (cmd: string, argv: readonly string[], opts: Omit<ExecFileSyncOptions, 'encoding'> = {}) => (execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }) ?? '').trim()
+const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 /** libarchive's tar, whose flags below GNU tar does not know: macOS's own `tar`, `bsdtar` on Linux (Arch: libarchive). */
 const BSDTAR = process.platform === 'darwin' ? 'tar' : 'bsdtar'
 
 /** Node's own build for each platform, checked against the hashes in its SHASUMS256.txt for this version. */
 const NODE = { version: '24.22.3', 'darwin-arm64': '1d64136c8a43d648d1b3bad10797a4c995b1ca032d2bde8799de43b37f058fe5', 'linux-x64': '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb' }
-const PLATFORMS = {
+type Platform = 'darwin-arm64' | 'linux-x64'
+/** How each platform's archives are made: the Rust target and its linker, npm's flags, and node-datachannel's prebuilt package. */
+interface PlatformBuild { rust: string; linker?: string; npm: string[]; datachannel: string }
+const PLATFORMS: Record<Platform, PlatformBuild> = {
   'darwin-arm64': { rust: 'aarch64-apple-darwin', npm: ['--os=darwin', '--cpu=arm64'], datachannel: 'darwin-arm64' },
   'linux-x64': { rust: 'x86_64-unknown-linux-musl', linker: 'rust-lld', npm: ['--os=linux', '--cpu=x64', '--libc=glibc'], datachannel: 'linux-x64-gnu' },
 }
@@ -55,7 +57,7 @@ const NATIVE = [
 ]
 
 /** The licence text of each OpenSSL a server may be packaged with, by SHA-256: only lines that still get public security fixes (3.5 does until April 2030). */
-const OPENSSL_TEXTS = { '3.5.9': '7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a' }
+const OPENSSL_TEXTS: Record<string, string> = { '3.5.9': '7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a' }
 
 // ── What the dedicated server runs ──────────────────────────────────────
 /** Files the server reads that no import names, each with why (paths in engine/). */
@@ -80,7 +82,7 @@ const PLUGIN_FILES = ['world.mjs', 'world.ts', 'guide.txt', 'page.ts']
  * under engine/ is the page's, the Studio's or a developer tool's (serve.mjs offers those from a checkout), and is left out:
  * `starts` below runs the packed server, so one it does need shows.
  */
-const LAZY = {
+const LAZY: Record<string, readonly string[] | undefined> = {
   'serve.mjs': ['./sf/kerbs.ts', './sf/bridges.ts', './sf/marks.ts', './page/bay.ts'],
 }
 /** What may stand between `import` or `export` and `from`: names, braces and comments, so shader text and prose never match. */
@@ -90,20 +92,20 @@ const SPECIFIERS = [new RegExp(String.raw`^\s*(?:import|export)\s(?!type\s)${CLA
 const BESIDE = /new\s+URL\(\s*['"](\.[^'"\n]*)['"]\s*,\s*import\.meta\.url/g
 
 /** The engine's files a dedicated server needs: everything server.mjs and the plugins import, followed to the end, and DATA. Fails on anything it cannot account for. */
-export function serverFiles(engine = ENGINE, tracked = new Set(run('git', ['ls-files', '-z', 'engine'], { cwd: ROOT }).split('\0').filter(Boolean).map((f) => f.slice('engine/'.length)))) {
+export function serverFiles(engine = ENGINE, tracked = new Set(run('git', ['ls-files', '-z', 'engine'], { cwd: ROOT }).split('\0').filter(Boolean).map((f) => f.slice('engine/'.length)))): string[] {
   const plugins = readdirSync(join(engine, 'plugins')).filter((p) => statSync(join(engine, 'plugins', p)).isDirectory()).sort()
   /** A module by the name it had as `.mjs`, or the `.ts` it was renamed to (#2877). */
   const renamed = (f: string) => (!tracked.has(f) && tracked.has(f.replace(/mjs$/, 'ts')) ? f.replace(/mjs$/, 'ts') : f)
-  const files = new Set<string | undefined>(), packages = new Set(), wrong: string[] = []
+  const files = new Set<string>(), packages = new Set<string>(), wrong: string[] = []
   const todo = [renamed('server.mjs'), ...plugins.map((p) => renamed(`plugins/${p}/world.mjs`)).filter((f) => tracked.has(f))]
   for (const p of plugins) if (tracked.has(`plugins/${p}/world.mjs`) && tracked.has(`plugins/${p}/world.ts`)) wrong.push(`plugins/${p} has both world.mjs and world.ts: delete one`)
   while (todo.length) {
-    const file = todo.pop()
+    const file = todo.pop()!
     if (files.has(file)) continue
     files.add(file)
     const source = readFileSync(join(engine, file), 'utf8')
     // LAZY names each file as it was before any rename to `.ts`.
-    const lazies = (LAZY[file.replace(/ts$/, 'mjs')] ?? []).map((lazy: string) => (source.includes(`import('${lazy}')`) ? lazy : lazy.replace(/mjs$/, 'ts')))
+    const lazies = (LAZY[file.replace(/ts$/, 'mjs')] ?? []).map((lazy) => (source.includes(`import('${lazy}')`) ? lazy : lazy.replace(/mjs$/, 'ts')))
     const beside = [...source.matchAll(BESIDE)].map((m) => m[1])
     const named = [...SPECIFIERS.flatMap((re) => [...source.matchAll(re)].map((m) => m[1])), ...lazies, ...beside]
     for (const lazy of lazies) if (!source.includes(`import('${lazy}')`)) wrong.push(`${file} no longer asks for ${lazy}: take it out of LAZY`)
@@ -142,13 +144,15 @@ async function fetched(url: string, expect: string) {
 
 // ── The archive ─────────────────────────────────────────────────────────
 /** Every path under dir, folders first, sorted. */
-const walk = (dir: string, at = '') => readdirSync(join(dir, at)).sort().flatMap((name) => {
+const walk = (dir: string, at = ''): string[] => readdirSync(join(dir, at)).sort().flatMap((name) => {
   const rel = at ? `${at}/${name}` : name, st = lstatSync(join(dir, rel))
   if (st.isSymbolicLink()) throw new Error(`${rel} is a symbolic link: an archive here holds files and folders only`)
   return st.isDirectory() ? [rel, ...walk(dir, rel)] : [rel]
 })
+/** An archive as it lies in OUT. */
+interface Packed { file: string; size: number; sha256: string }
 /** dir as name.tar.gz in OUT: modes 755 or 644, the commit's time, owner 0, sorted, gzip with no name or time. */
-function archive(stage: string, name: string, epoch: number, executables: string[]) {
+function archive(stage: string, name: string, epoch: number, executables: string[]): Packed {
   const parent = dirname(stage), paths = [name, ...walk(stage).map((p) => `${name}/${p}`)]
   for (const p of paths.slice().reverse()) {
     const full = join(parent, p), dir = statSync(full).isDirectory()
@@ -173,7 +177,14 @@ const common = (stage: string) => {
 }
 
 // ── The master ──────────────────────────────────────────────────────────
-function master(platform: string, version: string, epoch: number) {
+/** What this reads of `cargo metadata --format-version 1`. */
+interface CargoMetadata {
+  /** The ids of the crates that each crate needs. `kind` is null for what is linked in, 'dev' or 'build' for the rest. */
+  resolve: { root: string; nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[] }
+  packages: { id: string; name: string; version: string; license: string | null; license_file: string | null; manifest_path: string }[]
+}
+
+function master(platform: Platform, version: string, epoch: number) {
   const { rust, linker } = PLATFORMS[platform], dir = join(ROOT, 'services', 'master')
   // Panic messages name source files: written as /cargo and /rustc, never this machine's home, so no user name is in the
   // binary and another machine builds the same bytes.
@@ -185,12 +196,12 @@ function master(platform: string, version: string, epoch: number) {
   copyFileSync(join(dir, 'target', rust, 'release', 'village-master'), join(stage, 'village-master'))
   common(stage)
   // The crates linked into the binary: what the root needs to build and run on this target, not to test or build scripts.
-  const meta = JSON.parse(run('cargo', ['metadata', '--format-version', '1', '--locked', '--filter-platform', rust], { cwd: dir, maxBuffer: 64 << 20 }))
-  const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n])), byId = new Map(meta.packages.map((p) => [p.id, p])), linked = new Set(), todo = [meta.resolve.root]
-  while (todo.length) { const id = todo.pop(); if (linked.has(id)) continue; linked.add(id); for (const d of nodes.get(id).deps) if (d.dep_kinds.some((k) => k.kind === null)) todo.push(d.pkg) }
+  const meta: CargoMetadata = JSON.parse(run('cargo', ['metadata', '--format-version', '1', '--locked', '--filter-platform', rust], { cwd: dir, maxBuffer: 64 << 20 }))
+  const nodes = new Map<string, CargoMetadata['resolve']['nodes'][number]>(meta.resolve.nodes.map((n) => [n.id, n])), byId = new Map<string, CargoMetadata['packages'][number]>(meta.packages.map((p) => [p.id, p])), linked = new Set<string>(), todo = [meta.resolve.root]
+  while (todo.length) { const id = todo.pop()!; if (linked.has(id)) continue; linked.add(id); for (const d of nodes.get(id)!.deps) if (d.dep_kinds.some((k) => k.kind === null)) todo.push(d.pkg) }
   linked.delete(meta.resolve.root)
   const rows: string[] = []
-  for (const p of [...linked].map((id) => byId.get(id)).sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))) {
+  for (const p of [...linked].map((id) => byId.get(id)!).sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))) {
     const from = dirname(p.manifest_path), texts = readdirSync(from).filter((f) => /^(licen[cs]e|copying|notice|unlicense)/i.test(f)).sort()
     const to = join(stage, 'licenses', `${p.name}-${p.version}`)
     if (texts.length) { mkdirSync(to, { recursive: true }); for (const t of texts) copyFileSync(join(from, t), join(to, t)) }
@@ -207,7 +218,7 @@ function master(platform: string, version: string, epoch: number) {
 }
 
 // ── The dedicated server ────────────────────────────────────────────────
-async function server(platform: string, version: string, epoch: number, files: unknown[]) {
+async function server(platform: Platform, version: string, epoch: number, files: string[]): Promise<Packed & { core: Buffer }> {
   const entry = files.includes('server.ts') ? 'server.ts' : 'server.mjs'
   const { npm, datachannel } = PLATFORMS[platform]
   const name = `voxelwright-server-${version}-${platform}`, stage = join(OUT, '.stage', name), engine = join(stage, 'engine')
@@ -224,7 +235,7 @@ async function server(platform: string, version: string, epoch: number, files: u
   const library = readFileSync(join(engine, 'node_modules', '@node-datachannel', datachannel, 'node_datachannel.node'))
   // OpenSSL faces whoever sends this machine a packet: a build with a version not looked at is not packaged.
   const openssl = /OpenSSL (\d+\.\d+\.\d+[a-z]?) /.exec(library.toString('latin1'))?.[1]
-  if (!OPENSSL_TEXTS[openssl]) throw new Error(`OpenSSL ${openssl ?? '(none found)'} is in ${datachannel}'s library: if its line still gets security fixes, pin its licence text's SHA-256 in OPENSSL_TEXTS`)
+  if (!OPENSSL_TEXTS[openssl!]) throw new Error(`OpenSSL ${openssl ?? '(none found)'} is in ${datachannel}'s library: if its line still gets security fixes, pin its licence text's SHA-256 in OPENSSL_TEXTS`)
   const ssl = { licence: 'Apache-2.0', tag: `openssl-${openssl}`, file: 'LICENSE.txt' }
   // Node, as nodejs.org builds it: the program and its licence (which lists what Node bundles).
   const nodeName = `node-v${NODE.version}-${platform}`, tarball = await fetched(`https://nodejs.org/dist/v${NODE.version}/${nodeName}.tar.xz`, NODE[platform])
@@ -248,10 +259,10 @@ async function server(platform: string, version: string, epoch: number, files: u
   ].join('\n'))
   common(stage)
   // What else is in it: npm packages (each folder keeps its own licence file), Node, and the native library's parts.
-  const packages = walk(join(engine, 'node_modules')).filter((p: string) => /(^|\/)package\.json$/.test(p) && p.split('/').filter((s: string) => s === 'node_modules').length === 0 && p.split('/').length === (p.startsWith('@') ? 3 : 2))
-    .map((p: string) => JSON.parse(readFileSync(join(engine, 'node_modules', p), 'utf8'))).sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))
+  const packages = walk(join(engine, 'node_modules')).filter((p) => /(^|\/)package\.json$/.test(p) && p.split('/').filter((s) => s === 'node_modules').length === 0 && p.split('/').length === (p.startsWith('@') ? 3 : 2))
+    .map((p): { name: string; version: string; license?: string } => JSON.parse(readFileSync(join(engine, 'node_modules', p), 'utf8'))).sort((a, b) => a.name.localeCompare(b.name))
   mkdirSync(join(stage, 'licenses'))
-  const native = [...NATIVE, { name: `OpenSSL ${openssl} (linked in statically)`, licence: ssl.licence, source: `https://github.com/openssl/openssl/tree/${ssl.tag}`, text: `https://raw.githubusercontent.com/openssl/openssl/${ssl.tag}/${ssl.file}`, sha256: OPENSSL_TEXTS[openssl] }]
+  const native = [...NATIVE, { name: `OpenSSL ${openssl} (linked in statically)`, licence: ssl.licence, source: `https://github.com/openssl/openssl/tree/${ssl.tag}`, text: `https://raw.githubusercontent.com/openssl/openssl/${ssl.tag}/${ssl.file}`, sha256: OPENSSL_TEXTS[openssl!] }]
   for (const n of native) writeFileSync(join(stage, 'licenses', `${n.name.split(' ')[0].toLowerCase()}.txt`), await fetched(n.text, n.sha256))
   writeFileSync(join(stage, 'THIRD-PARTY.md'), [
     '# What else is in this server', '',
@@ -287,13 +298,13 @@ async function starts(stage: string) {
 // ── Build ───────────────────────────────────────────────────────────────
 if (import.meta.main) {
   const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' }, 'built-core': { type: 'boolean', default: false } } })
-  const platforms = args.platforms.split(',')
+  const platforms = args.platforms.split(',') as Platform[] // the next line refuses any other
   for (const p of platforms) if (!PLATFORMS[p]) throw new Error(`no platform ${p}: ${Object.keys(PLATFORMS).join(', ')}`)
   const commit = run('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: ROOT }), dirty = run('git', ['status', '--porcelain', '--', 'engine', 'services/master', 'guide/hosting.md', 'LICENSE', 'NOTICE'], { cwd: ROOT }) !== ''
   const version = dirty ? `${commit}-dirty` : commit, epoch = Number(run('git', ['log', '-1', '--format=%ct'], { cwd: ROOT }))
   if (dirty) console.warn(`engine/, master/ or the page have changes not committed: the archives are named ${version} and are not that commit`)
   mkdirSync(OUT, { recursive: true })
-  const made: { file: string; size: number; sha256: string; core?: NonSharedBuffer }[] = []
+  const made: Packed[] = []
   if (args.only !== 'server') for (const p of platforms) made.push(master(p, version, epoch))
   if (args.only !== 'master') {
     if (!args['built-core']) run('node', ['core/build.ts', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })

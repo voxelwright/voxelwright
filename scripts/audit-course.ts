@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Walks a race course and reports what is wrong along its corridor, so nobody chases it one screenshot at a time (#704).
 //
 //   node scripts/audit-course.ts <course id> [--no-images] [--out DIR] [--release DIR] [--dist DIR]
@@ -30,13 +29,14 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { Breaker, GANTRY_CLEARANCE_M, KERB_GAP_M, STEP, type BreakerPlacement, type Mount } from '../engine/page/racing/pursuit-breakers.ts'
-import { ROAD_MAX_M, distanceToSegmentM, lapGates, parseCourses, type Gate, type XZ } from '../engine/page/racing/courses.ts'
-import { J_TUNNEL, JunctionRouter, readJunctionGraph } from '../engine/page/junction-graph.ts'
-import { COLOURS, blit, canvas, decodePng, encodePng, mcpClient, rect, shrink, text, textWidth } from '../engine/sf/corridor-shots.ts'
-import { paintPlan } from '../engine/sf/marks.ts'
+import { Breaker, GANTRY_CLEARANCE_M, KERB_GAP_M, STEP, type BreakerManifest, type BreakerPlacement, type Mount } from '../engine/page/racing/pursuit-breakers.ts'
+import { ROAD_MAX_M, distanceToSegmentM, lapGates, parseCourses, type Course, type CoursesDoc, type Gate, type XZ } from '../engine/page/racing/courses.ts'
+import { J_TUNNEL, JunctionRouter, readJunctionGraph, type JunctionGraph } from '../engine/page/junction-graph.ts'
+import { COLOURS, blit, canvas, decodePng, encodePng, mcpClient, rect, shrink, text, textWidth, type CorridorView, type McpClient, type RgbPicture, type ToolAnswer } from '../engine/sf/corridor-shots.ts'
+import { paintPlan, type RoadPaint, type StreetTags } from '../engine/sf/marks.ts'
 import { kerbsOf } from '../engine/sf/kerbs.ts'
-import type { StreetGraph } from '../engine/sf/road-surface.ts'
+import type { GraphRoad, Point, StreetGraph } from '../engine/sf/road-surface.ts'
+import type { ReleaseLevel, ReleaseManifest } from '../engine/sf/place-rules.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 export const AUDIT_SCHEMA = 'voxelwright.course-audit/1'
@@ -117,13 +117,44 @@ export const DETECTORS = {
   MARKINGS_UNREAD: { threshold: `the street graph puts paint under the camera (a centre line or lane dashes) and the frame gives fewer than ${MARK_MIN_SAMPLES} samples of it, or no road of the graph is under the camera`, unit: 'samples' },
 }
 
+export type DetectorName = keyof typeof DETECTORS
+
+/** A thing that a detector found wrong: where (world metres), how bad (`value`, in the detector's unit), and what it is. */
+export interface Finding {
+  type: DetectorName
+  x: number
+  z: number
+  value: number
+  detail: Record<string, unknown>
+  /** Metres along the course, where the detector knows it. */
+  s?: number
+  /** The number of the nearest station and how far off it is, once the stations are made. */
+  station?: number
+  awayM?: number
+}
+/** What a detector did, with the counts of its own beside: `skipped` says why it did not run. */
+export interface DetectorResult { ran: boolean; threshold: string; unit: string; examined?: number; skipped?: string; [count: string]: unknown }
+export type DetectorResults = Partial<Record<DetectorName, DetectorResult>>
+
 // ── Geometry ──
 
-const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+/** A closed outline and its holes, metres. */
+type Rings = readonly (readonly XZ[])[]
+/** A mark's line on the road, metres. */
+export type MarkLine = readonly [from: XZ, to: XZ]
+/** The ground's height (m) at world metres, or null where there is none to stand on. */
+export type GroundAt = (x: number, z: number) => number | null
+
+const dist = (a: XZ, b: XZ) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 /** A polyline in metres with distances along it. */
 export class Poly {
-  constructor(points: number[][]) {
+  declare readonly pts: readonly XZ[]
+  /** The distance along at each point. */
+  declare readonly cum: number[]
+  declare readonly length: number
+
+  constructor(points: readonly XZ[]) {
     this.pts = points
     this.cum = [0]
     for (let i = 1; i < points.length; i++) this.cum.push(this.cum[i - 1] + dist(points[i - 1], points[i]))
@@ -131,7 +162,7 @@ export class Poly {
   }
 
   /** The point `s` metres along. */
-  at(s: number) {
+  at(s: number): XZ {
     s = Math.max(0, Math.min(this.length, s))
     let i = 1
     while (i < this.cum.length - 1 && this.cum[i] < s) i++
@@ -140,13 +171,13 @@ export class Poly {
   }
 
   /** The way the line runs at `s`, a unit vector (x, z), over `span` metres each side. */
-  tangent(s: number, span = 8) {
+  tangent(s: number, span = 8): XZ {
     const a = this.at(s - span), b = this.at(s + span), l = dist(a, b) || 1
     return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
   }
 
   /** The nearest point at or after `from` metres along: { d: metres off the line, s: metres along }. */
-  project(p: number[] | import('../engine/page/racing/courses.ts').XZ, from = 0) {
+  project(p: XZ, from = 0): { d: number; s: number } {
     let best = { d: Infinity, s: 0 }
     for (let i = 1; i < this.pts.length; i++) {
       if (this.cum[i] < from) continue
@@ -162,11 +193,11 @@ export class Poly {
   }
 
   /** Distance from `p` to the line (whole line). */
-  distanceTo(p: number[]) { return this.project(p, 0).d }
+  distanceTo(p: XZ): number { return this.project(p, 0).d }
 }
 
 /** Even-odd point in rings (all rings of a footprint, so a courtyard is a hole). */
-export function inRings(rings, x: number, z: number) {
+export function inRings(rings: Rings, x: number, z: number): boolean {
   let inside = false
   for (const ring of rings) {
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -178,13 +209,13 @@ export function inRings(rings, x: number, z: number) {
 }
 
 /** How far a point is from the nearest edge of the rings. */
-export function distToRings(rings, x: number, z: number) {
+export function distToRings(rings: Rings, x: number, z: number): number {
   let best = Infinity
   for (const ring of rings) for (let i = 0; i < ring.length; i++) best = Math.min(best, distanceToSegmentM([x, z], ring[i], ring[(i + 1) % ring.length]))
   return best
 }
 
-const bbox = (pts) => {
+const bbox = (pts: readonly XZ[]): [x0: number, z0: number, x1: number, z1: number] => {
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
   for (const [x, z] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z) }
   return [x0, z0, x1, z1]
@@ -193,21 +224,21 @@ const bbox = (pts) => {
 // ── Street graph (raw squares: topology and kerbs) ──
 
 /** A square's file name from world metres: the graph squares are 1 km, named by their south-west corner in UTM km (racing-core's `covers`). */
-export function squareName(x: number, z: number) {
+export function squareName(x: number, z: number): string {
   const e = Math.floor((x + 500_000 - 700) / 1000) * 1000 + 700, n = Math.floor((4_250_000 - z - 500) / 1000) * 1000 + 500
   return `${(e / 1000).toFixed(1)}_${(n / 1000).toFixed(1)}`
 }
 
 /** The graph squares (names) a polyline's bounding box, grown by `marginM`, touches. */
-export function squaresAround(poly, marginM: number) {
+export function squaresAround(poly: Pick<Poly, 'pts'>, marginM: number): string[] {
   const [x0, z0, x1, z1] = bbox(poly.pts), names = new Set<string>()
   for (let x = x0 - marginM; x <= x1 + marginM + 500; x += 500) for (let z = z0 - marginM; z <= z1 + marginM + 500; z += 500) names.add(squareName(Math.min(x, x1 + marginM), Math.min(z, z1 + marginM)))
   return [...names]
 }
 
 /** Loads graph squares by name from a folder; a missing one is listed, not thrown. */
-export function loadSquares(dir: string, names: unknown[]) {
-  const graphs = [], missing = []
+export function loadSquares(dir: string, names: readonly string[]): { graphs: StreetGraph[]; missing: string[] } {
+  const graphs: StreetGraph[] = [], missing: string[] = []
   for (const n of names) {
     const f = join(dir, `${n}.json`)
     if (existsSync(f)) graphs.push(JSON.parse(readFileSync(f, 'utf8')))
@@ -216,18 +247,31 @@ export function loadSquares(dir: string, names: unknown[]) {
   return { graphs, missing }
 }
 
+/** A drivable road between two nodes, its centre line in metres. */
+export interface NetRoad { id: string; a: number; b: number; line: XZ[]; highway: string; name: string; tunnel: boolean; bridge: boolean; lanes: number }
+export interface RoadNet { roads: readonly NetRoad[] }
+
 /** The drivable roads of some graph squares as plain data: nodes, a centre line in metres, class, name, tunnel and bridge. */
-export function netOf(graphs) {
-  const roads = [], seen = new Set()
+export function netOf(graphs: readonly Pick<StreetGraph, 'roads'>[]): RoadNet {
+  const roads: NetRoad[] = [], seen = new Set<string>()
   for (const g of graphs) for (const r of g.roads ?? []) {
     if (seen.has(r.id)) continue
     seen.add(r.id)
-    roads.push({ id: r.id, a: r.nodes[0], b: r.nodes[1], line: r.line.map(([x, z]) => [x / 10, z / 10]), highway: r.highway, name: r.name ?? '', tunnel: r.tunnel != null && r.tunnel !== 'no', bridge: r.bridge != null && r.bridge !== 'no', lanes: r.lanes })
+    roads.push({ id: r.id, a: r.nodes[0], b: r.nodes[1], line: r.line.map(([x, z]): XZ => [x / 10, z / 10]), highway: r.highway, name: r.name ?? '', tunnel: r.tunnel != null && r.tunnel !== 'no', bridge: r.bridge != null && r.bridge !== 'no', lanes: r.lanes })
   }
   return { roads }
 }
 
 // ── Detectors: geometric ──
+
+/** What `detectDeadEnds` is told of the course and the city, each explained above it. */
+export interface DeadEndOptions {
+  nearM?: number
+  covers?: (p: XZ) => boolean
+  exempt?: ReadonlySet<number>
+  tunnelAt?: ((s: number) => boolean) | null
+  builtAt?: ((p: XZ) => boolean) | null
+}
 
 /**
  * DEAD_END: a drivable road end within `nearM` of the course with no onward road (one neighbour only, either way), that
@@ -239,23 +283,23 @@ export function netOf(graphs) {
  * alley ends at a garage or a back wall; a road that runs out into open ground is still flagged).
  * Returns { flags, examined, exempted, offData, otherLevel, closed }: examined is the road ends within reach of the course.
  */
-export function detectDeadEnds(net, course, { nearM = CORRIDOR_M, covers = () => true, exempt = new Set(), tunnelAt = null, builtAt = null } = {}) {
-  const neighbours = new Map(), at = new Map()
-  const add = (n, m, p, q) => {
+export function detectDeadEnds(net: RoadNet, course: Poly, { nearM = CORRIDOR_M, covers = () => true, exempt = new Set(), tunnelAt = null, builtAt = null }: DeadEndOptions = {}) {
+  const neighbours = new Map<number, Set<number>>(), at = new Map<number, { p: XZ; q: XZ }[]>()
+  const add = (n: number, m: number, p: XZ, q: XZ) => {
     if (!neighbours.has(n)) neighbours.set(n, new Set())
-    neighbours.get(n).add(m)
+    neighbours.get(n)!.add(m)
     if (!at.has(n)) at.set(n, [])
-    at.get(n).push({ p, q })
+    at.get(n)!.push({ p, q })
   }
   for (const r of net.roads) {
     if (r.a === r.b) continue
     add(r.a, r.b, r.line[0], r.line[1] ?? r.line[0])
     add(r.b, r.a, r.line[r.line.length - 1], r.line[r.line.length - 2] ?? r.line[r.line.length - 1])
   }
-  const flags = []
+  const flags: Finding[] = []
   let examined = 0, exempted = 0, offData = 0, otherLevel = 0, closed = 0
   for (const [node, set] of neighbours) {
-    const { p, q } = at.get(node)[0]
+    const { p, q } = at.get(node)![0]
     const near = course.project(p)
     if (near.d > nearM) continue
     examined++
@@ -276,10 +320,10 @@ export function detectDeadEnds(net, course, { nearM = CORRIDOR_M, covers = () =>
 }
 
 /** The ids of the nodes of the road under each gate, so that the course's road component is known by where the gates stand. */
-export function courseNodes(net, gates) {
-  const nodes = new Set()
+export function courseNodes(net: RoadNet, gates: readonly { at: XZ; tunnel?: boolean; name?: string }[]): Set<number> {
+  const nodes = new Set<number>()
   for (const g of gates) {
-    let best = null
+    let best: { d: number; r: NetRoad } | null = null
     for (const r of net.roads) {
       if (r.tunnel !== Boolean(g.tunnel)) continue
       if (g.name && r.name !== g.name) continue
@@ -297,13 +341,13 @@ export function courseNodes(net, gates) {
  * the course's own component (the components of `gateNodes`). One flag a piece, at the point of it nearest the course.
  * Also says when the gates themselves lie in more than one component. Undirected, so a one-way street is not a break.
  */
-export function detectDisconnected(net, course, gateNodes: Set<unknown>, { nearM = CORRIDOR_M } = {}) {
-  const parent = new Map()
-  const find = (n) => { let r = n; while (parent.get(r) !== r) r = parent.get(r); while (parent.get(n) !== r) { const up = parent.get(n); parent.set(n, r); n = up } return r }
+export function detectDisconnected(net: RoadNet, course: Poly, gateNodes: ReadonlySet<number>, { nearM = CORRIDOR_M } = {}) {
+  const parent = new Map<number, number>() // every node asked for below is in it
+  const find = (n: number) => { let r = n; while (parent.get(r) !== r) r = parent.get(r)!; while (parent.get(n) !== r) { const up = parent.get(n)!; parent.set(n, r); n = up } return r }
   for (const r of net.roads) for (const n of [r.a, r.b]) if (!parent.has(n)) parent.set(n, n)
   for (const r of net.roads) { const x = find(r.a), y = find(r.b); if (x !== y) parent.set(x, y) }
   const own = new Set([...gateNodes].filter((n) => parent.has(n)).map(find))
-  const pieces = new Map()
+  const pieces = new Map<number, { segments: number; best: { d: number; p: XZ; s: number }; road: NetRoad }>()
   let examined = 0
   for (const r of net.roads) {
     let best = { d: Infinity, p: r.line[0], s: 0 }
@@ -317,9 +361,12 @@ export function detectDisconnected(net, course, gateNodes: Set<unknown>, { nearM
     if (best.d < piece.best.d) { piece.best = best; piece.road = r }
     pieces.set(root, piece)
   }
-  const flags = [...pieces.values()].map((p) => ({ type: 'DISCONNECTED', x: p.best.p[0], z: p.best.p[1], s: p.best.s, value: p.best.d, detail: { segments: p.segments, road: p.road.name || '(unnamed)', highway: p.road.highway } }))
+  const flags = [...pieces.values()].map((p): Finding => ({ type: 'DISCONNECTED', x: p.best.p[0], z: p.best.p[1], s: p.best.s, value: p.best.d, detail: { segments: p.segments, road: p.road.name || '(unnamed)', highway: p.road.highway } }))
   return { flags, examined, gateComponents: own.size }
 }
+
+/** A building's footprint and the height of its base, metres. */
+export interface Building { id: string; base: number; rings: Rings }
 
 /**
  * FLOATING_BUILDING: buildings `{ id, base, rings }` (metres in x, z; `base` and `groundAt` in metres) near the course whose base is more than
@@ -330,8 +377,8 @@ export function detectDisconnected(net, course, gateNodes: Set<unknown>, { nearM
  * footprint within FLOAT_LOOK_M of its lowest ground has at least FLOAT_AIR_M of air under it; the others are counted as
  * `filledToGround`.
  */
-export function detectFloatingBuildings(buildings, course, groundAt, { nearM = CORRIDOR_M, thresholdM = FLOAT_M, airUnder = null }: { airUnder?: ((x: number, z: number, lowM: number, topM: number) => number) | null; nearM?: number; thresholdM?: number } = {}) {
-  const flags = [], gaps: number[] = []
+export function detectFloatingBuildings(buildings: readonly Building[], course: Poly, groundAt: GroundAt, { nearM = CORRIDOR_M, thresholdM = FLOAT_M, airUnder = null }: { airUnder?: ((x: number, z: number, lowM: number, topM: number) => number) | null; nearM?: number; thresholdM?: number } = {}) {
+  const flags: Finding[] = [], gaps: number[] = []
   let examined = 0, sampledBuildings = 0, filledToGround = 0
   for (const b of buildings) {
     const verts = b.rings.flat()
@@ -339,11 +386,11 @@ export function detectFloatingBuildings(buildings, course, groundAt, { nearM = C
     for (const v of verts) { const d = course.distanceTo(v); if (d < near) { near = d; nearP = v } }
     if (near > nearM) continue
     examined++
-    const samples = []
+    const samples: XZ[] = []
     for (const ring of b.rings) for (let i = 0; i < ring.length; i++) { const p = ring[i], q = ring[(i + 1) % ring.length]; samples.push(p, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]) }
     const [x0, z0, x1, z1] = bbox(verts)
     for (let z = z0 + 1; z < z1; z += 2) for (let x = x0 + 1; x < x1; x += 2) if (inRings(b.rings, x, z)) samples.push([x, z])
-    let low = Infinity, lowAt = null
+    let low = Infinity, lowAt: XZ | null = null
     for (const p of samples) { const g = groundAt(p[0], p[1]); if (g !== null && g < low) { low = g; lowAt = p } }
     if (lowAt === null) continue
     sampledBuildings++
@@ -367,21 +414,32 @@ export function detectFloatingBuildings(buildings, course, groundAt, { nearM = C
   return { flags, examined, sampled: sampledBuildings, filledToGround, gapM: { p10: at(0.1), median: at(0.5), p90: at(0.9), p99: at(0.99) } }
 }
 
+/** Where a breaker stands, metres. `breakerGeometry` says what `solids` and `offRoad` hold. */
+export interface BreakerGeometry extends Pick<BreakerPlacement, 'id' | 'kind' | 'at'> {
+  mount: Mount
+  origin: XZ
+  bounds: XZ[]
+  solids: XZ[][]
+  offRoad: XZ[][]
+  road: { at: XZ; right: XZ; along: XZ; lo: number; hi: number }
+  gantryClearanceM: number | null
+}
+
 /**
  * Where a placement stands in the world as the page puts it (a `Breaker`'s own origin and axes), in metres: its bounds as a
  * rectangle, the rectangles that must stand clear of buildings (the bounds, or a gantry's legs: the span is over the road), the
  * ones that must stand off the carriageway, and the carriageway as a band across the road. Nothing here is a copy of the rules:
  * the box and the origin come from the blueprint and the Breaker.
  */
-export function breakerGeometry(placement: BreakerPlacement) {
+export function breakerGeometry(placement: BreakerPlacement): BreakerGeometry {
   const br = new Breaker(placement), bp = br.blueprint
-  const origin = [br.ox / 10, br.oz / 10]
-  const world = (lx: number, lz: number) => [origin[0] + (lx * br.ax + lz * br.fx) / 10, origin[1] + (lx * br.az + lz * br.fz) / 10]
+  const origin: XZ = [br.ox / 10, br.oz / 10]
+  const world = (lx: number, lz: number): XZ => [origin[0] + (lx * br.ax + lz * br.fx) / 10, origin[1] + (lx * br.az + lz * br.fz) / 10]
   const rect4 = (x0: number, z0: number, x1: number, z1: number) => [world(x0, z0), world(x1, z0), world(x1, z1), world(x0, z1)]
   const bounds = rect4(bp.min[0], bp.min[2], bp.max[0], bp.max[2])
   const og = bp.grid.origin
   const legs = bp.mount === 'over' ? bp.pillars.map((p) => rect4((p.box[0] - og[0]) * STEP, (p.box[2] - og[2]) * STEP, (p.box[3] - og[0]) * STEP, (p.box[5] - og[2]) * STEP)) : []
-  const b = (placement.road.bearingDeg * Math.PI) / 180, right = [Math.cos(b), Math.sin(b)], along = [Math.sin(b), -Math.cos(b)]
+  const b = (placement.road.bearingDeg * Math.PI) / 180, right: XZ = [Math.cos(b), Math.sin(b)], along: XZ = [Math.sin(b), -Math.cos(b)]
   const half = placement.road.widthM / 2
   return {
     id: placement.id, kind: placement.kind, mount: bp.mount, at: placement.at, origin, bounds,
@@ -395,7 +453,7 @@ export function breakerGeometry(placement: BreakerPlacement) {
 }
 
 /** Metres a polygon stands off the carriageway band (negative: into it). */
-export function clearanceOf(poly, road: { at: number[]; right: number[]; lo: number; hi: number }) {
+export function clearanceOf(poly: readonly XZ[], road: Omit<BreakerGeometry['road'], 'along'>): number {
   let lo = Infinity, hi = -Infinity
   for (const p of poly) { const c = (p[0] - road.at[0]) * road.right[0] + (p[1] - road.at[1]) * road.right[1]; lo = Math.min(lo, c); hi = Math.max(hi, c) }
   return Math.max(road.lo - hi, lo - road.hi)
@@ -405,9 +463,9 @@ export function clearanceOf(poly, road: { at: number[]; right: number[]; lo: num
  * BREAKER_CLIP for one breaker: how far its solid footprint sinks into a building (m, sampled every 0.25 m) and how far the
  * parts that must stand off the road do (m). `buildings`: `{ id, rings }` in metres.
  */
-export function detectBreakerClip(geom, buildings, { depthM = CLIP_DEPTH_M, clearanceM = CLEARANCE_M } = {}) {
-  const flags = []
-  let worst = { depth: 0, id: null, at: null }
+export function detectBreakerClip(geom: BreakerGeometry, buildings: readonly Pick<Building, 'id' | 'rings'>[], { depthM = CLIP_DEPTH_M, clearanceM = CLEARANCE_M } = {}) {
+  const flags: Finding[] = []
+  let worst: { depth: number; id: string | null; at: XZ | null } = { depth: 0, id: null, at: null }
   for (const poly of geom.solids) {
     const [x0, z0, x1, z1] = bbox(poly)
     for (const b of buildings) {
@@ -420,7 +478,7 @@ export function detectBreakerClip(geom, buildings, { depthM = CLIP_DEPTH_M, clea
       }
     }
   }
-  if (worst.depth > depthM) flags.push({ type: 'BREAKER_CLIP', x: worst.at[0], z: worst.at[1], value: worst.depth, detail: { breaker: geom.id, kind: geom.kind, what: 'building', building: worst.id } })
+  if (worst.depth > depthM) flags.push({ type: 'BREAKER_CLIP', x: worst.at![0], z: worst.at![1], value: worst.depth, detail: { breaker: geom.id, kind: geom.kind, what: 'building', building: worst.id } })
   let tightest = Infinity, tightAt = geom.origin
   for (const poly of geom.offRoad) { const c = clearanceOf(poly, geom.road); if (c < tightest) { tightest = c; tightAt = poly[0] } }
   if (tightest < clearanceM) flags.push({ type: 'BREAKER_CLIP', x: tightAt[0], z: tightAt[1], value: tightest, detail: { breaker: geom.id, kind: geom.kind, what: 'carriageway', requiredM: clearanceM } })
@@ -428,13 +486,17 @@ export function detectBreakerClip(geom, buildings, { depthM = CLIP_DEPTH_M, clea
   return { flags, worstDepthM: worst.depth, tightestM: Number.isFinite(tightest) ? tightest : null }
 }
 
+/** A kerb, metres. */
+export interface KerbLine { closed: boolean; pts: readonly XZ[] }
+
 /**
  * KERB_SEAM: kerb polylines (`{ pts: [[x, z] metres], closed }`) within `nearM` of the course whose open ends nearly meet
  * another kerb's end (within KERB_SEAM_REACH_M, the two running toward each other) and miss by more than KERB_TOL_M, as a
  * gap along the line or a step across it. Value is the larger of the two. Each pair once.
  */
-export function detectKerbSeams(polys: { closed: boolean; pts: number[][]; }[], course, { nearM = CORRIDOR_M, tolM = KERB_TOL_M, reachM = KERB_SEAM_REACH_M } = {}) {
-  const ends: { k: { closed: boolean; pts: number[][] }; p: number[]; t: number[] }[] = []
+export function detectKerbSeams(polys: readonly KerbLine[], course: Poly, { nearM = CORRIDOR_M, tolM = KERB_TOL_M, reachM = KERB_SEAM_REACH_M } = {}) {
+  /** `t` is the way the kerb runs out of its end `p`. */
+  const ends: { k: KerbLine; p: XZ; t: XZ }[] = []
   for (const k of polys) {
     if (k.closed || k.pts.length < 2) continue
     for (const first of [true, false]) {
@@ -443,7 +505,7 @@ export function detectKerbSeams(polys: { closed: boolean; pts: number[][]; }[], 
       ends.push({ k, p, t: [(p[0] - q[0]) / l, (p[1] - q[1]) / l] })
     }
   }
-  const flags = []
+  const flags: Finding[] = []
   for (let i = 0; i < ends.length; i++) for (let j = i + 1; j < ends.length; j++) {
     const a = ends[i], b = ends[j]
     if (a.k === b.k || dist(a.p, b.p) > reachM) continue
@@ -454,7 +516,7 @@ export function detectKerbSeams(polys: { closed: boolean; pts: number[][]; }[], 
     if (value > tolM) flags.push({ type: 'KERB_SEAM', x: (a.p[0] + b.p[0]) / 2, z: (a.p[1] + b.p[1]) / 2, s: course.project(a.p).s, value, detail: { gapM: gap, stepM: step } })
   }
   // Two kerbs drawn twice (overlapping squares) find the same seam twice: one flag a place.
-  const kept = []
+  const kept: Finding[] = []
   for (const f of flags.sort((a, b) => b.value - a.value)) if (!kept.some((k) => Math.hypot(k.x - f.x, k.z - f.z) < 0.5)) kept.push(f)
   return { flags: kept, examined: ends.length }
 }
@@ -464,8 +526,11 @@ export function detectKerbSeams(polys: { closed: boolean; pts: number[][]; }[], 
 const BAY_MAGIC = 0x3159_4142
 const BED = -30
 
+/** What the audit reads of a .bay pack. The ground is in cells, `gw` by `gw`, a sample every `gstep` cells from (gx0, gz0). */
+export interface BayPack { gstep: number; gw: number; gx0: number; gz0: number; ground: Int16Array; buildings: { base: number; rings: Point[][] }[] }
+
 /** One .bay pack: its ground grid and its buildings (rings in cells), read as bay.rs `read` does for the parts the audit needs. */
-export function readPack(buf: NonSharedBuffer) {
+export function readPack(buf: Buffer): BayPack {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
   const head = Array.from({ length: 16 }, (_, i) => dv.getInt32(i * 4, true))
   if (head[0] !== BAY_MAGIC) throw new Error('not a BAY1 pack')
@@ -482,8 +547,8 @@ export function readPack(buf: NonSharedBuffer) {
   for (let i = 0; i < nv; i++) verts.push([dv.getInt32(at + i * 12, true), dv.getInt32(at + i * 12 + 4, true), dv.getInt32(at + i * 12 + 8, true)])
   void nt
   const buildings = rows.map(([first, count, , , , base]) => {
-    const rings: number[][][] = []
-    let ring: number[][] = []
+    const rings: Point[][] = []
+    let ring: Point[] = []
     for (const v of verts.slice(first, first + count)) { ring.push([v[0], v[1]]); if (v[2] & 4) { rings.push(ring); ring = [] } }
     if (ring.length) rings.push(ring)
     return { base, rings }
@@ -497,11 +562,11 @@ const CORE = join(ROOT, 'engine/page/core.wasm')
  * core is not built. `airUnder(x, z, lowM, topM)`: where a cell stands at `topM` (metres), the metres of air between
  * `lowM` and it in that column; 0 where nothing stands there or the column is solid.
  */
-export function cellWorld(releaseDir: string) {
+export function cellWorld(releaseDir: string | null): { airUnder(x: number, z: number, lowM: number, topM: number): number } | null {
   if (!releaseDir || !existsSync(CORE)) return null
   const api = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(CORE)), {}).exports as unknown as import('../engine/page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
-  const manifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
-  const level = manifest.levels.find((l: { level: number }) => l.level === 0), size = level.size, loaded = new Set<string>()
+  const manifest: ReleaseManifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
+  const level = manifest.levels.find((l) => l.level === 0)!, size = level.size, loaded = new Set<string>()
   api.bay_begin()
   const load = (x: number, z: number) => {
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
@@ -527,26 +592,33 @@ export function cellWorld(releaseDir: string) {
 
 /** A release's level-0 tiles by place, read when asked and kept. */
 export class TileStore {
+  declare readonly dir: string
+  declare readonly level: ReleaseLevel
+  /** A tile's side, cells. */
+  declare readonly size: number
+  /** By `key`: null for a place with no tile. */
+  declare readonly packs: Map<string, BayPack | null>
+
   constructor(releaseDir: string) {
     this.dir = releaseDir
-    const manifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
-    this.level = manifest.levels.find((l: { level: number }) => l.level === 0)
+    const manifest: ReleaseManifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
+    this.level = manifest.levels.find((l) => l.level === 0)!
     this.size = this.level.size
     this.packs = new Map()
   }
 
-  key(xCells: number, zCells: number) { return `${Math.floor(xCells / this.size)}_${Math.floor(zCells / this.size)}` }
+  key(xCells: number, zCells: number): string { return `${Math.floor(xCells / this.size)}_${Math.floor(zCells / this.size)}` }
 
-  pack(key: string) {
+  pack(key: string): BayPack | null {
     if (!this.packs.has(key)) {
       const t = this.level.tiles[key]
       this.packs.set(key, t ? readPack(readFileSync(join(this.dir, t.path))) : null)
     }
-    return this.packs.get(key)
+    return this.packs.get(key)!
   }
 
   /** Ground (m over the datum) at world metres, as bay.rs `ground_height` interpolates it; null off the tiles or in water. */
-  groundAt(x: number, z: number) {
+  groundAt(x: number, z: number): number | null {
     const xc = x * 10, zc = z * 10, p = this.pack(this.key(xc, zc))
     if (!p) return null
     const fx = (xc - p.gx0) / p.gstep, fz = (zc - p.gz0) / p.gstep
@@ -559,14 +631,14 @@ export class TileStore {
   }
 
   /** Buildings (rings and base in metres) whose tiles the polyline's box, grown by marginM, touches; each once. */
-  buildingsNear(poly, marginM: number) {
-    const [x0, z0, x1, z1] = bbox(poly.pts), out = [], seen = new Set<string>()
+  buildingsNear(poly: Pick<Poly, 'pts'>, marginM: number): { buildings: Building[]; tilesMissing: number } {
+    const [x0, z0, x1, z1] = bbox(poly.pts), out: Building[] = [], seen = new Set<string>()
     const tile = this.size / 10
     for (let tx = Math.floor((x0 - marginM) / tile); tx <= Math.floor((x1 + marginM) / tile); tx++) for (let tz = Math.floor((z0 - marginM) / tile); tz <= Math.floor((z1 + marginM) / tile); tz++) {
       const p = this.pack(`${tx}_${tz}`)
       if (!p) continue
       for (const b of p.buildings) {
-        const rings = b.rings.map((r) => r.map(([x, z]) => [x / 10, z / 10]))
+        const rings = b.rings.map((r) => r.map(([x, z]): XZ => [x / 10, z / 10]))
         const id = `${rings[0][0][0]}_${rings[0][0][1]}`
         if (seen.has(id)) continue
         seen.add(id)
@@ -579,32 +651,54 @@ export class TileStore {
 
 // ── The course: route and stations ──
 
+/** An edge of the junction graph near a place: how far off (m) and the way it runs there (null only while none of it has been measured). */
+export interface Candidate { e: number; d: number; along: XZ | null }
+
 /** The edges of a junction graph within `slackM` of the nearest one to a place (m), nearest first, at most `most`; those running the way of `dir` (a unit vector) only, when given. */
-export function snapCandidates(g: import('../engine/page/junction-graph.ts').JunctionGraph, p: import('../engine/page/racing/courses.ts').XZ, { tunnel = null, dir = null, radiusM = 40, slackM = 6, most = 6 }: { tunnel?: boolean; dir?: number[] | null; radiusM?: number; slackM?: number; most?: number } = {}) {
-  const cands: { e: number; d: number; along: number[] | null }[] = []
+export function snapCandidates(g: JunctionGraph, p: XZ, { tunnel = null, dir = null, radiusM = 40, slackM = 6, most = 6 }: { tunnel?: boolean | null; dir?: XZ | null; radiusM?: number; slackM?: number; most?: number } = {}): Candidate[] {
+  const cands: Candidate[] = []
   let best = Infinity
   for (let e = 0; e < g.edgeCount; e++) {
     if (tunnel !== null && Boolean(g.edgeFlags[e] & J_TUNNEL) !== tunnel) continue
-    let d = Infinity, along: number[] | null = null
+    let d = Infinity, along: XZ | null = null
     for (let k = g.pointStart[e]; k < g.pointStart[e + 1] - 1; k++) {
-      const a = [g.pointX[k] / 10, g.pointZ[k] / 10], b = [g.pointX[k + 1] / 10, g.pointZ[k + 1] / 10], dd = distanceToSegmentM(p, a, b)
+      const a: XZ = [g.pointX[k] / 10, g.pointZ[k] / 10], b: XZ = [g.pointX[k + 1] / 10, g.pointZ[k + 1] / 10], dd = distanceToSegmentM(p, a, b)
       if (dd < d) { d = dd; const l = dist(a, b) || 1; along = [(b[0] - a[0]) / l, (b[1] - a[1]) / l] }
     }
     if (d > radiusM) continue
     cands.push({ e, d, along })
     best = Math.min(best, d)
   }
-  return cands.filter((c) => c.d <= best + slackM && (!dir || c.along[0] * dir[0] + c.along[1] * dir[1] > 0)).sort((a, b) => a.d - b.d).slice(0, most)
+  return cands.filter((c) => c.d <= best + slackM && (!dir || c.along![0] * dir[0] + c.along![1] * dir[1] > 0)).sort((a, b) => a.d - b.d).slice(0, most)
 }
 
 /** Metres of road the router drives from the end of edge `a` to the start of edge `b` (0 when they join), or Infinity when it finds none. */
-function legLength(g: import('../engine/page/junction-graph.ts').JunctionGraph, router: JunctionRouter, a: string | number | undefined, b: string | number, out: Int32Array<ArrayBuffer>) {
+function legLength(g: JunctionGraph, router: JunctionRouter, a: number, b: number, out: Int32Array): { n: number; metres: number } {
   if (a === b || g.edgeTo[a] === g.edgeFrom[b]) return { n: 0, metres: 0 }
   const n = router.route(g.edgeTo[a], g.edgeFrom[b], 'racer', out, a)
   if (n < 0) return { n, metres: Infinity }
   let metres = 0
   for (let i = 0; i < n; i++) metres += g.edgeLen[out[i]] / 10
   return { n, metres }
+}
+
+/** The start or a gate, with the edges it may stand on. The start has a heading and the others a gate. */
+interface Waypoint { id: string; at: XZ; tunnel: boolean; radiusM: number; heading?: number; gate?: Gate; cands: Candidate[] }
+/** Where the start or a gate stands along the route, and how far off it (m). */
+export interface Stand { id: string; gate: Gate | null; s: number; offM: number }
+/** A tunnel's mouth on the route. */
+export interface Portal { s: number; at: XZ; kind: 'portal-in' | 'portal-out' }
+/** A course driven over the junction graph, as `routeCourse` tells it. `edgeOf` and `flags` (in a tunnel) go with `pts`. */
+export interface CourseRoute {
+  poly: Poly
+  pts: XZ[]
+  edges: number[]
+  edgeOf: number[]
+  flags: boolean[]
+  stands: Stand[]
+  portals: Portal[]
+  tunnelAt: (s: number) => boolean
+  problems: string[]
 }
 
 /**
@@ -614,12 +708,12 @@ function legLength(g: import('../engine/page/junction-graph.ts').JunctionGraph, 
  * each point's edge and tunnel flag, and where each gate stands along it (the closest approach after the one before).
  * Problems (a gate off the route, a gap) are listed, never thrown.
  */
-export function routeCourse(course: import('../engine/page/racing/courses.ts').Course, g: import('../engine/page/junction-graph.ts').JunctionGraph, router: JunctionRouter) {
+export function routeCourse(course: Course, g: JunctionGraph, router: JunctionRouter): CourseRoute {
   const problems: string[] = []
   const waypoints = [
     { id: 'start', at: course.start.at, tunnel: course.start.road.tunnel, radiusM: ROAD_MAX_M, heading: (course.start.headingDeg * Math.PI) / 180 },
     ...lapGates(course).map((gate) => ({ id: gate.id, at: gate.at, tunnel: gate.road.tunnel, radiusM: gate.radiusM, gate })),
-  ]
+  ] as Waypoint[] // `cands` is filled in just below
   waypoints.forEach((w) => {
     w.cands = snapCandidates(g, w.at, { tunnel: w.tunnel, dir: w.heading !== undefined ? [Math.sin(w.heading), -Math.cos(w.heading)] : null })
     if (!w.cands.length) problems.push(`${w.id}: no ${w.tunnel ? 'tunnel ' : ''}road in the graph within 40 m of (${w.at.join(', ')})`)
@@ -627,22 +721,22 @@ export function routeCourse(course: import('../engine/page/racing/courses.ts').C
   const placed = waypoints.filter((w) => w.cands.length)
   const out = new Int32Array(4096)
   // The cheapest choice of one candidate a waypoint, by dynamic programming over the legs.
-  let best = placed[0].cands.map((c) => ({ cost: 0, from: -1, c }))
+  let best: { cost: number; from: number; c: Candidate }[] = placed[0].cands.map((c) => ({ cost: 0, from: -1, c }))
   const table = [best]
   for (let i = 1; i < placed.length; i++) {
-    const row = placed[i].cands.map((c: { e: string | number; d: number }) => {
+    const row = placed[i].cands.map((c) => {
       let pick = { cost: Infinity, from: -1, c }
-      best.forEach((prev: { cost: number; c: { e: string | number | undefined } }, k) => { const cost = prev.cost + legLength(g, router, prev.c.e, c.e, out).metres + c.d; if (cost < pick.cost) pick = { cost, from: k, c } })
+      best.forEach((prev, k) => { const cost = prev.cost + legLength(g, router, prev.c.e, c.e, out).metres + c.d; if (cost < pick.cost) pick = { cost, from: k, c } })
       return pick
     })
     table.push(row)
     best = row
   }
-  let k = best.reduce((m: string | number, r: { cost: number }, i) => (r.cost < best[m].cost ? i : m), 0)
-  const chosen = []
+  let k = best.reduce((m, r, i) => (r.cost < best[m].cost ? i : m), 0)
+  const chosen: Candidate[] = []
   for (let i = placed.length - 1; i >= 0; i--) { chosen[i] = table[i][k].c; k = table[i][k].from }
-  const edges = []
-  let prev: { id: string; at: XZ; tunnel: boolean; radiusM: number; gate: Gate } | { id: string; at: XZ; tunnel: boolean; radiusM: number; heading: number } | null = null
+  const edges: number[] = []
+  let prev: Waypoint | null = null
   placed.forEach((w, i) => {
     const e = chosen[i].e
     if (prev === null) edges.push(e)
@@ -654,10 +748,10 @@ export function routeCourse(course: import('../engine/page/racing/courses.ts').C
     }
     prev = w
   })
-  const pts: number[][] = [], flags: boolean[] = [], edgeOf = []
+  const pts: XZ[] = [], flags: boolean[] = [], edgeOf: number[] = []
   for (const e of edges) {
     for (let j = g.pointStart[e]; j < g.pointStart[e + 1]; j++) {
-      const p = [g.pointX[j] / 10, g.pointZ[j] / 10]
+      const p: XZ = [g.pointX[j] / 10, g.pointZ[j] / 10]
       if (pts.length && dist(pts[pts.length - 1], p) < 1e-6) continue
       pts.push(p); flags.push(Boolean(g.edgeFlags[e] & J_TUNNEL)); edgeOf.push(e)
     }
@@ -672,27 +766,44 @@ export function routeCourse(course: import('../engine/page/racing/courses.ts').C
     return { id: w.id, gate: w.gate ?? null, s: j.s, offM: j.d }
   })
   // Tunnel mouths: where the route goes into and out of tunnel edges (the shared vertex before the flag changes).
-  const portals = []
+  const portals: Portal[] = []
   for (let i = 1; i < pts.length; i++) if (flags[i] !== flags[i - 1]) portals.push({ s: poly.cum[i - 1], at: pts[i - 1], kind: flags[i] ? 'portal-in' : 'portal-out' })
   const tunnelAt = (s: number) => { let i = 1; while (i < poly.cum.length - 1 && poly.cum[i] < s) i++; return flags[i] ?? false }
   return { poly, pts, edges, edgeOf, flags, stands, portals, tunnelAt, problems }
 }
+
+/** Why a station is there: `ref` names the gate or the breaker. */
+interface Stop { s: number; kind: 'start' | 'gate' | 'breaker' | 'tick' | Portal['kind']; ref: string | null; /** Of a breaker: how far off the route (m). */ offM?: number }
+/** A place on the course that is looked at, from its number `n` (1 is the first). `s` is metres along the route and `dM` from the start gate. */
+export interface Station extends Stop {
+  n: number
+  dM: number
+  x: number
+  z: number
+  headingDeg: number
+  tunnel: boolean
+  /** What the image pass read of its frame, once it has. */
+  image?: StationFrame
+}
+/** What `makeStations` needs of a route. */
+export interface StationRoute extends Pick<CourseRoute, 'poly' | 'tunnelAt'> { stands: readonly Pick<Stand, 'id' | 's'>[]; portals: readonly Pick<Portal, 's' | 'kind'>[] }
 
 /**
  * Stations in drive order, numbered from 1: every STATION_EVERY_M metres of the course, each gate, each tunnel mouth and each
  * breaker within BREAKER_ON_COURSE_M of the route. A 50 m tick within 10 m of another station is left out (that station
  * covers it). `s` is the route distance; `dM` the course distance from the start gate.
  */
-export function makeStations({ poly, stands, portals, tunnelAt }, breakers = [], { everyM = STATION_EVERY_M } = {}) {
+export function makeStations({ poly, stands, portals, tunnelAt }: StationRoute, breakers: readonly Pick<BreakerPlacement, 'id' | 'at'>[] = [], { everyM = STATION_EVERY_M } = {}): Station[] {
   const s0 = stands[0].s, sEnd = stands[stands.length - 1].s
-  const specials = []
+  const specials: Stop[] = []
   for (const st of stands.slice(1)) specials.push({ s: st.s, kind: 'gate', ref: st.id })
   specials.push({ s: s0, kind: 'start', ref: 'start' })
   for (const p of portals) if (p.s >= s0 && p.s <= sEnd) specials.push({ s: p.s, kind: p.kind, ref: p.kind })
   for (const b of breakers) { const j = poly.project(b.at); if (j.d <= BREAKER_ON_COURSE_M && j.s >= s0 && j.s <= sEnd) specials.push({ s: j.s, kind: 'breaker', ref: b.id, offM: j.d }) }
   const list = [...specials]
   for (let d = 0; s0 + d <= sEnd + 1e-6; d += everyM) if (!specials.some((sp) => Math.abs(sp.s - (s0 + d)) < 10)) list.push({ s: s0 + d, kind: 'tick', ref: null })
-  list.sort((a, b) => a.s - b.s || (a.kind === 'tick') - (b.kind === 'tick'))
+  // Subtracting makes 0 or 1 of a boolean, which the types do not allow for.
+  list.sort((a, b) => a.s - b.s || ((a.kind === 'tick') as unknown as number) - ((b.kind === 'tick') as unknown as number))
   return list.map((st, i) => {
     const at = poly.at(st.s), t = poly.tangent(st.s)
     return { n: i + 1, dM: Math.round((st.s - s0) * 10) / 10, s: st.s, x: Math.round(at[0] * 10) / 10, z: Math.round(at[1] * 10) / 10, kind: st.kind, ref: st.ref, headingDeg: Math.round(((Math.atan2(t[0], -t[1]) * 180) / Math.PI) * 10) / 10, tunnel: tunnelAt(st.s), ...(st.offM !== undefined ? { offM: Math.round(st.offM * 10) / 10 } : {}) }
@@ -700,7 +811,7 @@ export function makeStations({ poly, stands, portals, tunnelAt }, breakers = [],
 }
 
 /** The station a flag belongs to: the nearest in x, z. */
-export function stationOf(stations, x: number, z: number) {
+export function stationOf(stations: readonly Pick<Station, 'n' | 'x' | 'z'>[], x: number, z: number): { station: number; awayM: number } {
   let best = stations[0], bd = Infinity
   for (const s of stations) { const d = Math.hypot(s.x - x, s.z - z); if (d < bd) { bd = d; best = s } }
   return { station: best.n, awayM: Math.round(bd * 10) / 10 }
@@ -708,14 +819,17 @@ export function stationOf(stations, x: number, z: number) {
 
 // ── Image detectors ──
 
+type Vec3 = [x: number, y: number, z: number]
+export type Camera = CorridorView['camera']
+
 /** A camera as corridor-views has it: [x, y, z, yaw, pitch, fov] (yaw clockwise from north, pitch up, vertical fov, degrees). */
-export function cameraBasis([, , , yaw, pitch]) {
+export function cameraBasis([, , , yaw, pitch]: Camera): { f: Vec3; r: Vec3; u: Vec3 } {
   const [sy, cy, sp, cp] = [Math.sin((yaw * Math.PI) / 180), Math.cos((yaw * Math.PI) / 180), Math.sin((pitch * Math.PI) / 180), Math.cos((pitch * Math.PI) / 180)]
   return { f: [cp * sy, sp, -cp * cy], r: [cy, 0, sy], u: [-sp * sy, cp, sp * cy] }
 }
 
 /** A world point [x, y, z] (metres) to pixels [px, py, depth] in a w x h frame, or null behind the camera. */
-export function project(camera, w: number, h: number, p) {
+export function project(camera: Camera, w: number, h: number, p: Readonly<Vec3>): [px: number, py: number, depth: number] | null {
   const { f, r, u } = cameraBasis(camera), d = [p[0] - camera[0], p[1] - camera[1], p[2] - camera[2]]
   const zc = d[0] * f[0] + d[1] * f[1] + d[2] * f[2]
   if (zc <= 0.1) return null
@@ -724,7 +838,7 @@ export function project(camera, w: number, h: number, p) {
 }
 
 /** The world point on the ground plane `y` under pixel (px, py), or null above the horizon. */
-export function unproject(camera: number[], w: number, h: number, px: number, py: number, y: number) {
+export function unproject(camera: Camera, w: number, h: number, px: number, py: number, y: number): Vec3 | null {
   const { f, r, u } = cameraBasis(camera), fpx = h / 2 / Math.tan((camera[5] * Math.PI) / 360)
   const dir = [0, 1, 2].map((i) => f[i] + ((px - w / 2) / fpx) * r[i] - ((py - h / 2) / fpx) * u[i])
   if (dir[1] >= -1e-6) return null
@@ -735,7 +849,12 @@ export function unproject(camera: number[], w: number, h: number, px: number, py
 const lin = (c: number) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
 const LIN = Float32Array.from({ length: 256 }, (_, i) => lin(i))
 /** Relative luminance of pixel (x, y) in an RGB frame, 0..1. */
-export const luminance = (img: import('../engine/sf/corridor-shots.ts').RgbPicture, x: number, y: number) => { const o = (y * img.width + x) * 3; return 0.2126 * LIN[img.rgb[o]] + 0.7152 * LIN[img.rgb[o + 1]] + 0.0722 * LIN[img.rgb[o + 2]] }
+export const luminance = (img: RgbPicture, x: number, y: number) => { const o = (y * img.width + x) * 3; return 0.2126 * LIN[img.rgb[o]] + 0.7152 * LIN[img.rgb[o + 1]] + 0.0722 * LIN[img.rgb[o + 2]] }
+
+type Paint = 'yellow' | 'white'
+/** The paint read along some marks: the share of the samples that is painted, and the median contrast. Both are null with no sample. */
+export type MarkSamples = { samples: 0; coverage: null; contrast: null } | { samples: number; coverage: number; contrast: number }
+export type MarkReading = MarkSamples & { groundOffsetM: number }
 
 /**
  * Lane marks in a frame, measured where the road geometry says they are. `marks` are solid mark lines [[x, z], [x, z]] in
@@ -745,22 +864,22 @@ export const luminance = (img: import('../engine/sf/corridor-shots.ts').RgbPictu
  * searched over +-GROUND_SEARCH_M and the best fit (most painted samples) is the one judged; `groundOffsetM` says which.
  * Returns { samples, coverage (share painted), contrast (median ratio of the painted, else of all), groundOffsetM }.
  */
-export function measureMarks(img: import('../engine/sf/corridor-shots.ts').RgbPicture, camera: number[], marks, ground, paint = 'yellow') {
+export function measureMarks(img: RgbPicture, camera: Camera, marks: readonly MarkLine[], ground: number | ((x: number, z: number) => number), paint: Paint = 'yellow'): MarkReading {
   const groundAt = typeof ground === 'function' ? ground : () => ground
-  let best = { samples: 0, coverage: null, contrast: null, groundOffsetM: 0 }
+  let best: MarkReading = { samples: 0, coverage: null, contrast: null, groundOffsetM: 0 }
   if (!marks.length) return best
   for (let k = 0; k <= 2 * GROUND_SEARCH_M * 10; k++) {
     const dy = (k % 2 ? 1 : -1) * Math.ceil(k / 2) / 10 // 0, -0.1, +0.1, -0.2 ...: the least shift first
     const m = measureAt(img, camera, marks, (x, z) => groundAt(x, z) + dy, paint)
-    if (m.samples && (best.coverage === null || m.coverage > best.coverage + 1e-9)) best = { ...m, groundOffsetM: Math.round(dy * 10) / 10 }
+    if (m.samples && (best.coverage === null || m.coverage! > best.coverage + 1e-9)) best = { ...m, groundOffsetM: Math.round(dy * 10) / 10 }
   }
   return best
 }
 
-function measureAt(img: import('../engine/sf/corridor-shots.ts').RgbPicture, camera: number[], marks, groundAt, paint: string) {
+function measureAt(img: RgbPicture, camera: Camera, marks: readonly MarkLine[], groundAt: (x: number, z: number) => number, paint: Paint): MarkSamples {
   const ratios: number[] = [], painted: number[] = []
   const { width: w, height: h } = img
-  const px = (x, z) => { const p = project(camera, w, h, [x, groundAt(x, z), z]); return p && p[0] >= 1 && p[0] < w - 1 && p[1] >= 1 && p[1] < h - 1 ? p : null }
+  const px = (x: number, z: number) => { const p = project(camera, w, h, [x, groundAt(x, z), z]); return p && p[0] >= 1 && p[0] < w - 1 && p[1] >= 1 && p[1] < h - 1 ? p : null }
   const sy = Math.sin((camera[3] * Math.PI) / 180), cy = Math.cos((camera[3] * Math.PI) / 180)
   for (const [a, b] of marks) {
     const len = dist(a, b)
@@ -797,29 +916,33 @@ function measureAt(img: import('../engine/sf/corridor-shots.ts').RgbPicture, cam
 }
 
 /** The marks whose both ends are within `nearM` of the route: its own carriageway's, not a cross street's. */
-export function marksNearRoute(marks, poly, nearM = MARK_ROUTE_M) {
+export function marksNearRoute(marks: readonly MarkLine[], poly: Poly, nearM = MARK_ROUTE_M): MarkLine[] {
   return marks.filter(([a, b]) => poly.distanceTo(a) <= nearM && poly.distanceTo(b) <= nearM)
 }
 
 /** Share of a frame's pixels that are near black. */
-export function blackShare(img: import('../engine/sf/corridor-shots.ts').RgbPicture) {
+export function blackShare(img: RgbPicture): number {
   let dark = 0
   for (let i = 0; i < img.rgb.length; i += 3) if (img.rgb[i] < BLACK_LEVEL && img.rgb[i + 1] < BLACK_LEVEL && img.rgb[i + 2] < BLACK_LEVEL) dark++
   return dark / (img.rgb.length / 3)
 }
 
 /** The flag a measurement earns (or null: judged fine, or too few samples to judge). */
-export function judgeMarks(m, paint = 'yellow') {
+export function judgeMarks(m: MarkSamples, paint: Paint = 'yellow'): Pick<Finding, 'type' | 'value'> | null {
   if (m.samples < MARK_MIN_SAMPLES) return null
-  if (m.coverage < (paint === 'yellow' ? MARK_COVERAGE_MIN : DASH_COVERAGE_MIN)) return { type: 'MARKINGS_MISSING', value: m.coverage }
-  if (m.contrast < MARK_CONTRAST_MIN) return { type: 'MARKINGS_LOW_CONTRAST', value: m.contrast }
+  if (m.coverage! < (paint === 'yellow' ? MARK_COVERAGE_MIN : DASH_COVERAGE_MIN)) return { type: 'MARKINGS_MISSING', value: m.coverage! }
+  if (m.contrast! < MARK_CONTRAST_MIN) return { type: 'MARKINGS_LOW_CONTRAST', value: m.contrast! }
   return null
 }
 
 /** The marks in front of a station's camera, to hand to `measureMarks`. */
-export function marksAhead(marks, camera: number[]) {
+export function marksAhead(marks: readonly MarkLine[], camera: Camera): MarkLine[] {
   return marks.filter(([a, b]) => distanceToSegmentM([camera[0], camera[2]], a, b) < MARK_AHEAD_M[1] + 20)
 }
+
+/** The paint a station should show and the lines it lies on. With no paint to expect, or no road to tell by ('unknown'), `why` says so. */
+export type ExpectedPaint = { lines: readonly MarkLine[]; road: { id: string; name: string; highway: string } | null } & ({ paint: Paint; why: null } | { paint: 'unknown' | null; why: string })
+export type PaintExpectation = (s: Pick<Station, 'x' | 'z' | 'headingDeg' | 'tunnel' | 'kind'>) => ExpectedPaint
 
 /**
  * What paint each station should show, from the street graph and not from the marks the page was given: the road under
@@ -831,12 +954,12 @@ export function marksAhead(marks, camera: number[]) {
  * was given, so 49 of Course 1's 100 stations had no reading and the gaps in the centre line went unflagged).
  * Returns (station) => { paint: 'yellow' | 'white' | null, why, lines, road }.
  */
-export function paintExpected(graphs, tags, poly: Poly) {
+export function paintExpected(graphs: readonly Pick<StreetGraph, 'roads' | 'tracks'>[], tags: StreetTags, poly: Poly): PaintExpectation {
   const { roads, paint, trackNear } = paintPlan(graphs, { tags })
-  const near = (a: number[], b: number[]) => poly.distanceTo(a) <= MARK_ROUTE_M && poly.distanceTo(b) <= MARK_ROUTE_M
-  const centre: number[][][] = [], dashes: number[][][] = [], list: { r: import('../engine/sf/road-surface.ts').GraphRoad; a: number[]; b: number[]; l: number; plan: import('../engine/sf/marks.ts').RoadPaint | undefined }[] = []
+  const near = (a: XZ, b: XZ) => poly.distanceTo(a) <= MARK_ROUTE_M && poly.distanceTo(b) <= MARK_ROUTE_M
+  const centre: MarkLine[] = [], dashes: MarkLine[] = [], list: { r: GraphRoad; a: XZ; b: XZ; l: number; plan: RoadPaint }[] = []
   for (const r of roads.values()) {
-    const [a, b] = r.line.map(([x, z]) => [x / 10, z / 10]), l = dist(a, b), plan = paint.get(r.id)
+    const [a, b] = r.line.map(([x, z]): XZ => [x / 10, z / 10]), l = dist(a, b), plan = paint.get(r.id)! // the plan has every road
     if (l < 0.5 || poly.distanceTo([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]) > CORRIDOR_M) continue
     list.push({ r, a, b, l, plan })
     const t = [(b[0] - a[0]) / l, (b[1] - a[1]) / l], right = [-t[1], t[0]]
@@ -844,12 +967,12 @@ export function paintExpected(graphs, tags, poly: Poly) {
       // In pieces of 5 m, those clear of rails (the page leaves a track's middle unpainted).
       const n = Math.max(1, Math.ceil(l / 5))
       for (let k = 0; k < n; k++) {
-        const p = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n], q = [a[0] + ((b[0] - a[0]) * (k + 1)) / n, a[1] + ((b[1] - a[1]) * (k + 1)) / n]
+        const p: XZ = [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n], q: XZ = [a[0] + ((b[0] - a[0]) * (k + 1)) / n, a[1] + ((b[1] - a[1]) * (k + 1)) / n]
         if (trackNear([(p[0] + q[0]) * 5, (p[1] + q[1]) * 5]) > 25 && near(p, q)) centre.push([p, q])
       }
     }
     if (plan.why === 'one-way' && plan.lanes > 1) for (let k = 1; k < plan.lanes; k++) {
-      const off = (k - plan.lanes / 2) * LANE_M, p = [a[0] + right[0] * off, a[1] + right[1] * off], q = [b[0] + right[0] * off, b[1] + right[1] * off]
+      const off = (k - plan.lanes / 2) * LANE_M, p: XZ = [a[0] + right[0] * off, a[1] + right[1] * off], q: XZ = [b[0] + right[0] * off, b[1] + right[1] * off]
       if (near(p, q)) dashes.push([p, q])
     }
   }
@@ -857,7 +980,7 @@ export function paintExpected(graphs, tags, poly: Poly) {
     // A portal-in station stands at the mouth looking down the bore: what it sees is the bore's paint, not the street's.
     if (s.tunnel || s.kind === 'portal-in') return { paint: null, why: 'bore', lines: [], road: null }
     const h = (s.headingDeg * Math.PI) / 180, v = [Math.sin(h), -Math.cos(h)]
-    let under = null, best = ROAD_UNDER_M
+    let under: (typeof list)[number] | null = null, best = ROAD_UNDER_M
     for (const e of list) {
       if (e.plan.why === 'apart' && !s.tunnel) continue
       if (Math.abs(((e.b[0] - e.a[0]) * v[0] + (e.b[1] - e.a[1]) * v[1]) / e.l) < MARK_ALIGN) continue
@@ -869,28 +992,30 @@ export function paintExpected(graphs, tags, poly: Poly) {
     const { plan } = under
     if (plan.centre) return trackNear([s.x * 10, s.z * 10]) > 25 ? { paint: 'yellow', why: null, lines: centre, road } : { paint: null, why: 'rails', lines: [], road }
     if (plan.why === 'one-way') return plan.lanes > 1 ? { paint: 'white', why: null, lines: dashes, road } : { paint: null, why: 'one lane', lines: [], road }
-    return { paint: null, why: plan.why, lines: [], road }
+    return { paint: null, why: plan.why!, lines: [], road } // no centre line without a reason
   }
 }
 
 /** The expectation of the old form: every station shows the given centre lines (tests, and a caller with marks alone). */
-export const expectLines = (marks) => (s) => (s.tunnel ? { paint: null, why: 'bore', lines: [], road: null } : { paint: 'yellow', why: null, lines: marks, road: null })
+export const expectLines = (marks: readonly MarkLine[]): PaintExpectation => (s) => (s.tunnel ? { paint: null, why: 'bore', lines: [], road: null } : { paint: 'yellow', why: null, lines: marks, road: null })
 
 // ── The contact sheet ──
 
 const THUMB = [400, 225], SHEET = { margin: 10, gap: 8, head: 34, title: 26, columns: 4 }
+/** A station's tile on the sheet. `flags` are detectors' names. */
+export interface StationTile { n: number; dM: number; kind: string; ref: string | null; image: RgbPicture | null; flags: readonly string[] }
 /** A numbered contact sheet: one tile a station with its number, course distance and kind, and its flags; tiles with a geometric flag are outlined. */
-export function renderStationSheet(entries, heading: string) {
+export function renderStationSheet(entries: readonly StationTile[], heading: string): RgbPicture {
   const [tw, th] = THUMB, { margin, gap, head, title, columns } = SHEET
   const rows = Math.ceil(entries.length / columns), cell = tw + gap, cellH = head + th + gap
   const sheet = canvas(margin * 2 + columns * cell - gap, title + margin * 2 + rows * cellH, COLOURS.back)
   const clean = (s: string) => s.replace(/_/g, ' ').toUpperCase()
   text(sheet, margin, 8, clean(heading), COLOURS.text, 2)
-  entries.forEach((e, i: number) => {
+  entries.forEach((e, i) => {
     const x = margin + (i % columns) * cell, y = title + margin + Math.floor(i / columns) * cellH
     const hot = e.flags.length > 0, colour = hot ? COLOURS.changed : COLOURS.dim
     text(sheet, x, y, `${e.n}  ${Math.round(e.dM)} M  ${clean(e.kind === 'tick' ? '' : `${e.kind} ${e.ref && e.ref !== e.kind ? e.ref : ''}`)}`.slice(0, 64), COLOURS.text, 1)
-    const counts = {}
+    const counts: Record<string, number> = {}
     for (const f of e.flags) counts[f] = (counts[f] ?? 0) + 1
     text(sheet, x, y + 12, clean(Object.entries(counts).map(([t, n]) => (n > 1 ? `${t} X${n}` : t)).join(' ')).slice(0, 64), colour, 1)
     const iy = y + head
@@ -905,10 +1030,40 @@ export function renderStationSheet(entries, heading: string) {
 
 // ── The capture (through the voxelwright-game MCP server) ──
 
+/** The game as the audit drives it: `mcpClient`, or a stand-in. */
+export type GameClient = Pick<McpClient, 'init' | 'call' | 'close'>
+/** What game_pick answers: the cell it met, if any. */
+interface PickAnswer extends ToolAnswer { cell?: Vec3 }
+/** A station's DIR/<n>.json: the camera it was taken with, and what was read back. `failed` says why it has no frame. */
+export interface StationMeta {
+  n: number
+  camera: Camera
+  floorFrom?: string
+  pose?: ToolAnswer['pose']
+  settled?: boolean
+  pickErrM?: number | null
+  eyeClearM?: number | null
+  failed?: string
+  notes: string[]
+}
+export interface StationCapture {
+  stations: readonly Station[]
+  /** By the station's number. */
+  cameras: ReadonlyMap<number, Camera>
+  size: readonly [width: number, height: number]
+  /** The folder to write. */
+  out: string
+  /** A built city, or the one the server has. */
+  dist?: string
+  client?: GameClient
+  settleMs?: number
+  hour?: number
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /** The camera for a station: car height over the road, looking along the course, a little down. A bore's floor comes from the engine at capture (`boreFloorM`). */
-export function stationCamera(station, groundY: number, { eyeM = EYE_M, fov = 70, pitch = -3 } = {}) {
+export function stationCamera(station: Pick<Station, 'x' | 'z' | 'headingDeg'>, groundY: number, { eyeM = EYE_M, fov = 70, pitch = -3 } = {}): Camera {
   return [station.x, groundY + eyeM, station.z, station.headingDeg, pitch, fov]
 }
 
@@ -918,9 +1073,9 @@ export function stationCamera(station, groundY: number, { eyeM = EYE_M, fov = 70
  * portal to the west, so no single height (a gate's `floorM` holds only at that gate) can stand for it: from a fixed
  * 47.5 m eye the first Course 1 run put stations 36 and 37 in the bore's ceiling and 42 to 47 under its floor (#704).
  */
-export async function boreFloorM(client, sessionId: string, x: number, z: number) {
+export async function boreFloorM(client: GameClient, sessionId: string, x: number, z: number): Promise<number | null> {
   const r = await client.call('game_eval', { sessionId, expression: `engine.tunnelY?.(${Math.round(x * 10)}, ${Math.round(z * 10)}) ?? null` })
-  const cells = r?.value
+  const cells = r?.value as number // held to be one on the next line
   return Number.isFinite(cells) && cells > -1_000_000_000 ? cells / 10 : null
 }
 
@@ -930,25 +1085,25 @@ export async function boreFloorM(client, sessionId: string, x: number, z: number
  * DIR/<n>.json (the camera and what was read back). `game_pick` at the road 15 m ahead records how far the engine's
  * ground is from where the projection puts it, so the marks' pixels can be trusted (or not).
  */
-export async function captureStations({ stations, cameras, size, out, dist: distDir, client = mcpClient(), settleMs = 1500, hour = 12 }) {
+export async function captureStations({ stations, cameras, size, out, dist: distDir, client = mcpClient(), settleMs = 1500, hour = 12 }: StationCapture): Promise<Map<number, StationMeta>> {
   mkdirSync(out, { recursive: true })
   await client.init()
   let sessionId: string | undefined
-  const frames = new Map()
+  const frames = new Map<number, StationMeta>()
   try {
-    const first = cameras.get(stations[0].n)
+    const first = cameras.get(stations[0].n)!
     const spawned = await client.call('game_session_spawn', { realm: 'sf', viewport: size, at: first.slice(0, 3), look: first.slice(3, 5), hour, ...(distDir ? { distDir: resolve(distDir) } : {}) }, 660_000)
     sessionId = spawned.sessionId ?? spawned.id
     if (!sessionId) throw new Error(`game_session_spawn gave no session: ${JSON.stringify(spawned).slice(0, 300)}`)
     await client.call('game_act', { sessionId, action: 'explore' }, 180_000)
     for (const s of stations) {
-      let cam = cameras.get(s.n), floorFrom: string | null = null
+      let cam = cameras.get(s.n)!, floorFrom: string | null = null
       const notes: string[] = []
       try {
         if (s.tunnel) {
           const floor = await boreFloorM(client, sessionId, s.x, s.z)
           if (floor === null) notes.push('a tunnel station outside the bore (engine.tunnelY): the camera is on the tiles\' ground')
-          else { cam = [cam[0], floor + EYE_M, ...cam.slice(2)]; floorFrom = 'engine.tunnelY' }
+          else { cam = [cam[0], floor + EYE_M, ...cam.slice(2)] as Camera; floorFrom = 'engine.tunnelY' }
         }
         await client.call('game_camera', { sessionId, at: cam.slice(0, 3), look: cam.slice(3, 5), fov: cam[5], mode: 'flying' })
         await client.call('game_world', { sessionId, hour, weather: 'clear', fog: 0, rain: 0, scale: 1 })
@@ -971,7 +1126,7 @@ export async function captureStations({ stations, cameras, size, out, dist: dist
         const px = project(cam, img.width, img.height, [ahead[0], cam[1] - EYE_M, ahead[1]])
         if (px && px[1] > 0 && px[1] < img.height) {
           try {
-            const pick = await client.call('game_pick', { sessionId, u: px[0] / img.width, v: px[1] / img.height })
+            const pick = await client.call('game_pick', { sessionId, u: px[0] / img.width, v: px[1] / img.height }) as PickAnswer
             if (pick?.cell) pickErrM = Math.round(Math.hypot(pick.cell[0] / 10 - ahead[0], pick.cell[2] / 10 - ahead[1]) * 10) / 10
           } catch (err) { notes.push(`game_pick failed: ${err instanceof Error ? err.message : String(err)}`) }
         }
@@ -979,7 +1134,7 @@ export async function captureStations({ stations, cameras, size, out, dist: dist
         let eyeClearM: number | null = null
         try {
           await client.call('game_camera', { sessionId, at: cam.slice(0, 3), look: [cam[3], -89.9], fov: cam[5], mode: 'flying' })
-          const down = await client.call('game_pick', { sessionId, u: 0.5, v: 0.5 })
+          const down = await client.call('game_pick', { sessionId, u: 0.5, v: 0.5 }) as PickAnswer
           if (down?.cell) eyeClearM = Math.round((cam[1] - (down.cell[1] + 1) / 10) * 100) / 100
         } catch (err) { notes.push(`the pick under the eye failed: ${err instanceof Error ? err.message : String(err)}`) }
         const meta = { n: s.n, camera: cam, ...(floorFrom ? { floorFrom } : {}), pose, settled, pickErrM, eyeClearM, notes }
@@ -999,17 +1154,30 @@ export async function captureStations({ stations, cameras, size, out, dist: dist
   return frames
 }
 
+export interface FakeClientOptions {
+  marks?: readonly MarkLine[]
+  groundY?: number | null
+  paint?: boolean
+  size?: readonly [width: number, height: number]
+  /** The folder its frames are written to. */
+  dir: string
+  boreFloor?: GroundAt | null
+  tunnelY?: boolean
+}
+/** The arguments of the tools that the stand-in answers. Each call has its own tool's only. */
+type FakeCall = { at: Vec3; look: [yaw: number, pitch: number]; fov: number; expression?: string; u: number; v: number }
+
 /**
  * A client that draws no world: it answers the game's calls and writes a synthetic frame (asphalt grey, the given marks
  * painted yellow where the camera projects them, or none with `paint: false`). For the dry run and the test: the whole image pass
  * runs without Chrome or a GPU.
  */
-export function fakeClient({ marks = [], groundY = null, paint = true, size = [640, 360], dir, boreFloor = null, tunnelY = true }) {
-  let cam = [0, 1.3, 0, 0, 0, 70], shots = 0
+export function fakeClient({ marks = [], groundY = null, paint = true, size = [640, 360], dir, boreFloor = null, tunnelY = true }: FakeClientOptions): GameClient {
+  let cam: Camera = [0, 1.3, 0, 0, 0, 70], shots = 0
   return {
     async init() {},
     async close() {},
-    async call(name: string, args = {}) {
+    async call(name: string, args: FakeCall = {} as FakeCall): Promise<ToolAnswer> {
       if (name === 'game_session_spawn') return { sessionId: 'fake' }
       if (name === 'game_camera') { cam = [...args.at, ...args.look, args.fov]; return {} }
       if (name === 'game_snapshot') {
@@ -1048,7 +1216,7 @@ export function fakeClient({ marks = [], groundY = null, paint = true, size = [6
 const DEFAULT_RELEASE_ROOT = join(homedir(), '.village/engine/bay/450-city-paint/sf/releases')
 
 /** The junction graph of a folder of street graphs, exported with the repo's own exporter and cached as the engine's checks do. */
-export function junctionGraphOf(graphDir: string) {
+export function junctionGraphOf(graphDir: string): JunctionGraph {
   const exporter = join(ROOT, 'engine/bay/junction_graph.py')
   const tag = createHash('sha256').update(graphDir).update(readFileSync(exporter)).digest('hex').slice(0, 16)
   const cacheDir = join(tmpdir(), 'voxelwright-junctions')
@@ -1058,9 +1226,12 @@ export function junctionGraphOf(graphDir: string) {
   return readJunctionGraph(new Uint8Array(readFileSync(vjg)))
 }
 
+/** The release the courses were laid on (`pin`), and where the data that the audit reads is. `whole` is whether that release is here. */
+export interface AuditData { pin: string; releaseDir: string | null; graphDir: string; whole: boolean }
+
 /** Where the data is: the staged release of the courses' pin, else the pilot squares in the repository (no tiles). */
-export function findData({ release, graphs } = {}) {
-  const courses = JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/sf-courses.json'), 'utf8'))
+export function findData({ release, graphs }: { release?: string; graphs?: string } = {}): AuditData {
+  const courses: Pick<CoursesDoc, 'release'> = JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/sf-courses.json'), 'utf8'))
   const pin = courses.release
   const releaseDir = release ? resolve(release) : process.env.VW_SF_RELEASE ? resolve(process.env.VW_SF_RELEASE) : join(DEFAULT_RELEASE_ROOT, pin)
   const hasRelease = existsSync(join(releaseDir, 'manifest.json')) && existsSync(join(releaseDir, 'graph'))
@@ -1068,28 +1239,37 @@ export function findData({ release, graphs } = {}) {
   return { pin, releaseDir: hasRelease ? releaseDir : null, graphDir, whole: hasRelease }
 }
 
+export interface GeometricPass {
+  course: Course
+  route: CourseRoute
+  stations: readonly Station[]
+  data: AuditData
+  tiles: TileStore | null
+  breakers: readonly BreakerPlacement[]
+}
+
 /** The geometric pass over a routed course. Each detector reports what it examined; one that could not run says why. */
-export function geometricPass({ course, route, stations, data, tiles, breakers }) {
+export function geometricPass({ course, route, stations, data, tiles, breakers }: GeometricPass): { flags: Finding[]; results: DetectorResults; graphs: StreetGraph[] } {
   const poly = route.poly
-  const results = {}
-  const flags = []
-  const run = (type: string, fn) => {
+  const results: DetectorResults = {}
+  const flags: Finding[] = []
+  const run = (type: DetectorName, fn: () => { flags: Finding[]; examined: number; extra?: Record<string, unknown> }) => {
     try { const r = fn(); results[type] = { ran: true, ...DETECTORS[type], examined: r.examined, ...(r.extra ?? {}) }; flags.push(...r.flags) } catch (err) { results[type] = { ran: false, ...DETECTORS[type], skipped: `failed: ${err instanceof Error ? err.message : String(err)}` } }
   }
-  const skip = (type: string, why: string) => { results[type] = { ran: false, ...DETECTORS[type], skipped: why } }
+  const skip = (type: DetectorName, why: string) => { results[type] = { ran: false, ...DETECTORS[type], skipped: why } }
   const names = squaresAround(poly, CORRIDOR_M + 150)
   const { graphs, missing } = loadSquares(data.graphDir, names)
   const available = new Set(readdirSync(data.graphDir).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)))
-  const covers = ([x, z]) => available.has(squareName(x, z))
+  const covers = ([x, z]: XZ) => available.has(squareName(x, z))
   if (!graphs.length) {
-    for (const t of ['DEAD_END', 'DISCONNECTED', 'KERB_SEAM']) skip(t, `no street-graph squares for the corridor in ${data.graphDir}`)
+    for (const t of ['DEAD_END', 'DISCONNECTED', 'KERB_SEAM'] as const) skip(t, `no street-graph squares for the corridor in ${data.graphDir}`)
   } else {
     const net = netOf(graphs)
     const notes = missing.length ? { notLoaded: missing } : {}
     run('DEAD_END', () => {
       // A building closing an end is read from the tiles' footprints; without tiles none is set aside for it.
       const near = tiles ? tiles.buildingsNear(poly, CORRIDOR_M + 20).buildings : null
-      const builtAt = near ? ([x, z]) => near.some((b) => inRings(b.rings, x, z)) : null
+      const builtAt = near ? ([x, z]: XZ) => near.some((b) => inRings(b.rings, x, z)) : null
       const r = detectDeadEnds(net, poly, { covers, tunnelAt: route.tunnelAt, builtAt })
       return { flags: r.flags, examined: r.examined, extra: { exempted: r.exempted, runOffData: r.offData, otherLevel: r.otherLevel, closedByBuilding: near ? r.closed : 'not read: no tiles', culDeSacs: 'the street graph carries no cul-de-sac or turning-circle mapping, so none is exempt', ...notes } }
     })
@@ -1100,7 +1280,7 @@ export function geometricPass({ course, route, stations, data, tiles, breakers }
       return { flags: r.flags, examined: r.examined, extra: { courseComponents: r.gateComponents, ...notes } }
     })
     run('KERB_SEAM', () => {
-      const kerbs = kerbsOf(graphs).map((k) => ({ closed: k.closed, pts: k.pts.map(([x, z]) => [x / 40, z / 40]) }))
+      const kerbs = kerbsOf(graphs).map((k) => ({ closed: k.closed, pts: k.pts.map(([x, z]): XZ => [x / 40, z / 40]) }))
       const r = detectKerbSeams(kerbs, poly)
       return { flags: r.flags, examined: r.examined, extra: { asphaltEdge: 'not read: the tiles\' asphalt edge needs the core (page/core.wasm); the kerb polylines the page draws kerbs from are', ...notes } }
     })
@@ -1118,10 +1298,10 @@ export function geometricPass({ course, route, stations, data, tiles, breakers }
   const onCourse = breakers.filter((b) => poly.distanceTo(b.at) <= BREAKER_ON_COURSE_M)
   if (!onCourse.length) skip('BREAKER_CLIP', 'no breaker stands within 25 m of the route')
   else if (!tiles) {
-    run('BREAKER_CLIP', () => { const fl = []; for (const b of onCourse) fl.push(...detectBreakerClip(breakerGeometry(b), []).flags); return { flags: fl, examined: onCourse.length, extra: { buildings: 'not checked: no tiles, so only the carriageway clearance and clear height ran' } } })
+    run('BREAKER_CLIP', () => { const fl: Finding[] = []; for (const b of onCourse) fl.push(...detectBreakerClip(breakerGeometry(b), []).flags); return { flags: fl, examined: onCourse.length, extra: { buildings: 'not checked: no tiles, so only the carriageway clearance and clear height ran' } } })
   } else {
     run('BREAKER_CLIP', () => {
-      const fl = []
+      const fl: Finding[] = []
       for (const b of onCourse) {
         const g = breakerGeometry(b), { buildings } = tiles.buildingsNear(new Poly(g.bounds), 10)
         fl.push(...detectBreakerClip(g, buildings).flags)
@@ -1134,13 +1314,13 @@ export function geometricPass({ course, route, stations, data, tiles, breakers }
 }
 
 /** One line a flag type for the console and the report (the worst three stations first). */
-export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
+export function summariseFlags(flags: readonly Finding[], results: DetectorResults, types = Object.keys(DETECTORS) as DetectorName[]): string[] {
   const lines: string[] = []
   for (const t of types) {
     const r = results[t]
     // Worst first: the lowest share or ratio for marks, the nearest to the course for roads (a dead end in view matters before one 40 m off), the largest for the rest.
     const lowFirst = t === 'FRAME_BLACK' ? false : t === 'CAMERA_BURIED' || t === 'MARKINGS_MISSING' || t === 'MARKINGS_LOW_CONTRAST' || t === 'MARKINGS_UNREAD' || t === 'DEAD_END' || t === 'DISCONNECTED'
-    const mine = flags.filter((f: { type: string }) => f.type === t).sort((a: { value: number }, b: { value: number }) => (lowFirst ? a.value - b.value : b.value - a.value))
+    const mine = flags.filter((f) => f.type === t).sort((a, b) => (lowFirst ? a.value - b.value : b.value - a.value))
     if (!r) { lines.push(`${t}: not run`); continue }
     if (r.skipped) { lines.push(`${t}: skipped (${r.skipped})`); continue }
     const top = mine.slice(0, 3).map((f) => `#${f.station} (${f.value.toFixed(f.value < 10 ? 2 : 0)})`).join(', ')
@@ -1149,20 +1329,40 @@ export function summariseFlags(flags, results, types = Object.keys(DETECTORS)) {
   return lines
 }
 
+/** What the image pass read at a station. `file` is null where there is no frame. */
+export interface StationFrame {
+  file: string | null
+  notes: string[]
+  camera?: Camera
+  floorFrom?: string
+  eyeClearM?: number | null
+  markings?: MarkReading & { expected: ExpectedPaint['paint']; why: string | null; road: ExpectedPaint['road'] }
+  pickErrM?: number | null
+}
+export interface ImagePass {
+  stations: readonly Station[]
+  frameDir: string
+  marks?: readonly MarkLine[] | null
+  expect?: PaintExpectation | null
+  /** The height (m) of the road under a station, for where `groundAt` has none. */
+  groundOf: (s: Station) => number
+  groundAt?: GroundAt | null
+}
+
 /**
  * The image pass over kept or fresh frames: reads DIR/<n>.png for each station, measures the paint the street graph
  * expects there (`expect`, from `paintExpected`; or `marks`, centre lines every station should show) and judges it.
  * Every station with a frame is judged, flagged MARKINGS_UNREAD, or set aside with why no paint is expected; the three
  * counts are in the report. Returns { flags, frames, results }.
  */
-export function imagePass({ stations, frameDir, marks = null, expect = null, groundOf, groundAt = null }) {
+export function imagePass({ stations, frameDir, marks = null, expect = null, groundOf, groundAt = null }: ImagePass): { flags: Finding[]; frames: Record<number, StationFrame>; results: DetectorResults } {
   const want = expect ?? expectLines(marks ?? [])
-  const belowWcag = [], blackFrames = [], buried = [], unread = [], notExpected = {}
-  const flags = [], frames = {}
+  const belowWcag: number[] = [], blackFrames: number[] = [], buried: number[] = [], unread: number[] = [], notExpected: Record<string, number[]> = {}
+  const flags: Finding[] = [], frames: Record<number, StationFrame> = {}
   let judged = 0, missing = 0, buriedExamined = 0
-  const pickErr = []
+  const pickErr: number[] = []
   for (const s of stations) {
-    const png = join(frameDir, `${s.n}.png`), meta = existsSync(join(frameDir, `${s.n}.json`)) ? JSON.parse(readFileSync(join(frameDir, `${s.n}.json`), 'utf8')) : null
+    const png = join(frameDir, `${s.n}.png`), meta: StationMeta | null = existsSync(join(frameDir, `${s.n}.json`)) ? JSON.parse(readFileSync(join(frameDir, `${s.n}.json`), 'utf8')) : null
     if (!existsSync(png) || !meta?.camera) { missing++; frames[s.n] = { file: null, notes: meta?.notes ?? ['no frame'] }; continue }
     const img = decodePng(readFileSync(png)), cam = meta.camera
     const black = blackShare(img)
@@ -1171,7 +1371,7 @@ export function imagePass({ stations, frameDir, marks = null, expect = null, gro
     if (clear !== null) { buriedExamined++; if (clear < BURIED_M) { buried.push(s.n); flags.push({ type: 'CAMERA_BURIED', x: s.x, z: s.z, station: s.n, awayM: 0, value: clear, detail: { camera: cam, tunnel: s.tunnel, floorFrom: meta.floorFrom ?? null, kept: `${s.n}.png` } }) } }
     // In a bore the surface street over it is not what the car drives on: no marks are expected there.
     const e = want(s), paint = e.paint === 'white' ? 'white' : 'yellow'
-    const m = e.paint === 'yellow' || e.paint === 'white' ? measureMarks(img, cam, marksAhead(e.lines, cam), groundAt ? (x, z) => groundAt(x, z) ?? groundOf(s) : groundOf(s), paint) : { samples: 0, coverage: null, contrast: null, groundOffsetM: 0 }
+    const m: MarkReading = e.paint === 'yellow' || e.paint === 'white' ? measureMarks(img, cam, marksAhead(e.lines, cam), groundAt ? (x, z) => groundAt(x, z) ?? groundOf(s) : groundOf(s), paint) : { samples: 0, coverage: null, contrast: null, groundOffsetM: 0 }
     if (meta.pickErrM !== null && meta.pickErrM !== undefined) pickErr.push(meta.pickErrM)
     frames[s.n] = { file: `${s.n}.png`, camera: cam, ...(meta.floorFrom ? { floorFrom: meta.floorFrom } : {}), eyeClearM: meta.eyeClearM ?? null, markings: { ...m, expected: e.paint, why: e.why, road: e.road }, pickErrM: meta.pickErrM ?? null, notes: meta.notes ?? [] }
     const detail = { expected: e.paint, road: e.road, samples: m.samples, coverage: m.coverage, contrast: m.contrast, pickErrM: meta.pickErrM ?? null }
@@ -1182,7 +1382,7 @@ export function imagePass({ stations, frameDir, marks = null, expect = null, gro
       continue
     }
     judged++
-    if (paint === 'yellow' && m.contrast < MARK_CONTRAST_WCAG) belowWcag.push(s.n)
+    if (paint === 'yellow' && m.contrast! < MARK_CONTRAST_WCAG) belowWcag.push(s.n)
     const flag = judgeMarks(m, paint)
     if (flag) flags.push({ ...flag, x: s.x, z: s.z, station: s.n, awayM: 0, detail })
   }
@@ -1194,8 +1394,42 @@ export function imagePass({ stations, frameDir, marks = null, expect = null, gro
   return { flags, frames, results: { FRAME_BLACK: { ...DETECTORS.FRAME_BLACK, ran: true, examined: stations.length - missing, extra: { stations: blackFrames } }, CAMERA_BURIED: { ...DETECTORS.CAMERA_BURIED, ran: true, examined: buriedExamined, extra: { stations: buried, unpicked: stations.length - missing - buriedExamined } }, MARKINGS_MISSING: { ...DETECTORS.MARKINGS_MISSING, ...base }, MARKINGS_LOW_CONTRAST: { ...DETECTORS.MARKINGS_LOW_CONTRAST, ...base }, MARKINGS_UNREAD: { ...DETECTORS.MARKINGS_UNREAD, ran: true, examined: judged + unread.length, extra: { coverage } } } }
 }
 
+/** The command line's options. `reanalyse` is a folder of kept frames, and `limit` how many stations to photograph. */
+export interface AuditOptions {
+  courseId: string
+  images?: boolean
+  out?: string
+  release?: string
+  graphs?: string
+  dist?: string
+  reanalyse?: string | null
+  settleMs?: number
+  limit?: number | null
+  client?: GameClient | null
+}
+/** A finding as the report has it: rounded, with its threshold and its unit. */
+export interface ReportedFlag extends Pick<Finding, 'type' | 'station' | 'x' | 'z' | 'value' | 'detail'> { threshold?: string; unit: string; stationAwayM?: number }
+/** audit-<course>.json. */
+export interface AuditReport {
+  schema: string
+  createdAt: string
+  course: Pick<Course, 'id' | 'name' | 'rev' | 'mode'>
+  release: { courses: string; data: string | null; graph: string; whole: boolean; match: string }
+  lengthM: number
+  gates: { id: string; dM: number; offRouteM: number }[]
+  stations: Station[]
+  detectors: DetectorResults
+  /** Reported flags once the audit has ended. */
+  flags: readonly (Finding | ReportedFlag)[]
+  summary: string[]
+  notes: string[]
+  /** Paths of the contact sheet and of the report itself. */
+  sheet?: string
+  file?: string
+}
+
 /** Runs the whole audit; returns the report (and writes it, with the sheet, when `out` is given). */
-export async function audit({ courseId, images = true, out, release, graphs, dist: distDir, reanalyse = null, settleMs = 1500, limit = null, client = null }) {
+export async function audit({ courseId, images = true, out, release, graphs, dist: distDir, reanalyse = null, settleMs = 1500, limit = null, client = null }: AuditOptions): Promise<AuditReport> {
   const doc = parseCourses(JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/sf-courses.json'), 'utf8')))
   const course = doc.courses.find((c) => c.id === courseId)
   if (!course) throw new Error(`No course "${courseId}"; the courses are ${doc.courses.map((c) => c.id).join(', ')}`)
@@ -1207,38 +1441,38 @@ export async function audit({ courseId, images = true, out, release, graphs, dis
   const route = routeCourse(course, g, router)
   if (route.poly.length < 10) throw new Error(`The course could not be routed (${route.problems.join('; ') || 'no road found'})`)
   notes.push(...route.problems)
-  const breakers = JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/breakers.json'), 'utf8')).placements
+  const breakers: BreakerManifest['placements'] = JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/breakers.json'), 'utf8')).placements
   const stations = makeStations(route, breakers)
   const tiles = data.releaseDir ? new TileStore(data.releaseDir) : null
   const geo = geometricPass({ course, route, stations, data, tiles, breakers })
   const flags = [...geo.flags]
   const results = { ...geo.results }
-  const report = {
+  const report: AuditReport = {
     schema: AUDIT_SCHEMA, createdAt: new Date().toISOString(),
     course: { id: course.id, name: course.name, rev: course.rev, mode: course.mode },
     release: { courses: doc.release, data: data.releaseDir ? doc.release : null, graph: data.graphDir, whole: data.whole, match: data.whole ? 'the courses were read from this release' : 'no staged release' },
     lengthM: Math.round(route.stands[route.stands.length - 1].s - route.stands[0].s),
     gates: route.stands.map((s) => ({ id: s.id, dM: Math.round((s.s - route.stands[0].s) * 10) / 10, offRouteM: Math.round(s.offM * 10) / 10 })),
-    stations, detectors: results, flags, summary: [] as string[], notes,
+    stations, detectors: results, flags, summary: [], notes,
   }
   const outDir = resolve(out ?? join(ROOT, '.check/audit', course.id))
   mkdirSync(outDir, { recursive: true })
   const frameDir = reanalyse ? resolve(reanalyse) : join(outDir, 'frames')
-  let frames = null
+  let frames: Record<number, StationFrame> | null = null
   if (images || reanalyse) {
     if (!tiles) {
-      for (const t of ['FRAME_BLACK', 'CAMERA_BURIED', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST', 'MARKINGS_UNREAD']) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
+      for (const t of ['FRAME_BLACK', 'CAMERA_BURIED', 'MARKINGS_MISSING', 'MARKINGS_LOW_CONTRAST', 'MARKINGS_UNREAD'] as const) results[t] = { ran: false, ...DETECTORS[t], skipped: 'no tiles, so no ground height to put the camera at' }
       notes.push('image pass skipped: it needs a staged release for the ground height')
     } else {
       const todo = limit ? stations.slice(0, limit) : stations
       // A bore station's camera is put on the bore's floor at capture (boreFloorM); the tiles' ground stands only where there is no bore.
-      const groundOf = (s) => tiles.groundAt(s.x, s.z) ?? 0
+      const groundOf = (s: Station) => tiles.groundAt(s.x, s.z) ?? 0
       if (!reanalyse) {
         const cameras = new Map(todo.map((s) => [s.n, stationCamera(s, groundOf(s))]))
         await captureStations({ stations: todo, cameras, size: [1280, 720], out: frameDir, dist: distDir, settleMs, ...(client ? { client } : {}) })
       }
       const expect = paintExpected(geo.graphs, JSON.parse(readFileSync(join(ROOT, 'engine/sf/street-tags.json'), 'utf8')), route.poly)
-      const pass = imagePass({ stations: todo, frameDir, expect, groundOf, groundAt: (x: number, z: number) => tiles.groundAt(x, z) })
+      const pass = imagePass({ stations: todo, frameDir, expect, groundOf, groundAt: (x, z) => tiles.groundAt(x, z) })
       flags.push(...pass.flags)
       Object.assign(results, pass.results)
       frames = pass.frames
@@ -1258,8 +1492,8 @@ export async function audit({ courseId, images = true, out, release, graphs, dis
 
 const round = (n: number, d = 1) => Math.round(n * 10 ** d) / 10 ** d
 
-function decodeKept(stations, dir: string) {
-  const m = new Map()
+function decodeKept(stations: readonly Station[], dir: string) {
+  const m = new Map<number, RgbPicture>()
   for (const s of stations) { const f = join(dir, `${s.n}.png`); if (existsSync(f)) m.set(s.n, decodePng(readFileSync(f))) }
   return m
 }
