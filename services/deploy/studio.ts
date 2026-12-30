@@ -11,7 +11,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -906,7 +906,7 @@ export async function writeStudioUi(studio: string): Promise<void> {
   writeFileSync(join(studio, 'finish/index.html'), finishHtml(`../kit/${kitCss}`))
   await writeHub(studio, kitCss, build)
   await writeWorkbench(studio, kitCss, build)
-  writeFileSync(join(studio, 'navigation.js'), readFileSync(join(here, 'studio-navigation.ts'), 'utf8') + '\nmountStudioNavigation(document, window)\n')
+  writeFileSync(join(studio, 'navigation.js'), stripTypeScriptTypes(readFileSync(join(here, 'studio-navigation.ts'), 'utf8')) + '\nmountStudioNavigation(document, window)\n')
 }
 
 /** Install only the most recently published showroom. Old build bookmarks open it too. */
