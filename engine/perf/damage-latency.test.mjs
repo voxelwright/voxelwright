@@ -1,12 +1,12 @@
 // node engine/perf/damage-latency.test.mjs --unit
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { analyzeDamageRun, damageInitScript } from './damage-latency.mjs'
+import { analyzeDamageRun, damageInitScript, formatDamageReport } from './damage-latency.mjs'
 
 const impact = (t, confirmed = 40, first) => ({
   impactMs: t, workerPostMs: t + 2, workerStartMs: t + 3, workerDoneMs: t + 8, replyMs: t + 10,
@@ -155,6 +155,50 @@ test('CLI analyze round-trips raw JSON and returns distinct verdict codes', asyn
     assert.equal(result.status, status, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), analyzeDamageRun(data))
   }
+})
+
+test('analyze --report saves the full report in a new folder and still prints the summary', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'damage-report-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'raw.json'), out = join(dir, 'new', 'folder', 'report.json')
+  const data = run([impact(0, 120)]), report = analyzeDamageRun(data)
+  await writeFile(file, JSON.stringify(data))
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), ...args], { encoding: 'utf8' })
+  const human = cli('analyze', file, '--report', out)
+  assert.equal(human.status, 1, human.stderr)
+  assert.equal(human.stdout, formatDamageReport(report) + '\n')
+  assert.deepEqual(JSON.parse(await readFile(out, 'utf8')), report)
+  await rm(out)
+  const json = cli('analyze', file, '--json', '--report=' + out)
+  assert.deepEqual(JSON.parse(json.stdout), report)
+  assert.deepEqual(JSON.parse(await readFile(out, 'utf8')), report)
+
+  // The report never replaces the raw events, and bad paths stop a run before it opens SF.
+  for (const args of [['analyze', file, '--report', file],
+    ['run', '--dist', '/missing', '--out', file, '--report', join(dir, '.', 'raw.json')]]) {
+    const same = cli(...args)
+    assert.equal(same.status, 2)
+    assert.match(same.stderr, /overwrite the raw events/)
+  }
+  assert.equal(await readFile(file, 'utf8'), JSON.stringify(data))
+  assert.match(cli('run', '--dist', '/missing', '--report=').stderr, /--report needs a file path/)
+  assert.match(cli('--help').stdout, /--report report\.json/)
+})
+
+test('human summary names the verdict, latencies, recovery and every reason', () => {
+  assert.equal(formatDamageReport(analyzeDamageRun(run([impact(100, 120.04)]))), [
+    'FAIL: 1 impacts',
+    '  first      p95 120 ms, max 120 ms (limits 50 / 100 ms)',
+    '  confirmed  p95 120 ms, max 120 ms (limits 50 / 100 ms)',
+    '  recovery   100 ms (limit 2000 ms)',
+    '  - firstPresented p95Ms exceeds 50 ms', '  - firstPresented maxMs exceeds 100 ms',
+    '  - confirmedPresented p95Ms exceeds 50 ms', '  - confirmedPresented maxMs exceeds 100 ms',
+  ].join('\n'))
+  // Missing evidence must not read as a 0 ms latency.
+  const empty = formatDamageReport(analyzeDamageRun(run([])))
+  assert.match(empty, /^INCOMPLETE: 0 impacts\n  first      no samples/)
+  assert.match(empty, /recovery   n\/a/)
+  assert.match(formatDamageReport(analyzeDamageRun(run([impact(100)], [sample(200, 1)]))), /not drained at end/)
 })
 
 test('worker keeps the arrival time of each impact through deferred survey turns', async () => {

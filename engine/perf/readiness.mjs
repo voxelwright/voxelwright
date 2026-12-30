@@ -223,6 +223,24 @@ export function readinessInitScript() {
   return '(' + watchFrames + ')(); globalThis.__startSweep = ' + sweep
 }
 
+const round = (n, digits = 1) => Number.isFinite(n) ? Number(n.toFixed(digits)) : n
+
+// Flat rows for console.table, which prints a nested object as [Object].
+// Only the terminal view is rounded. report.json and --json keep raw values.
+export function formatTransitionTable(transitions = []) {
+  const join = list => (list ?? []).join(', ')
+  return transitions.map(t => ({
+    phase: t.phase, camera: t.camera, observed: t.observed,
+    // What the page showed instead of the requested view or weather.
+    actual: t.observed === false && t.actual
+      ? `${t.actual.camera ?? 'none'} h=${round(t.actual.hour, 2)} r=${round(t.actual.rain, 2)}` : '',
+    playCompilesStarted: t.playCompilesStarted, latePipelineCompiles: t.latePipelineCompiles, coldDraws: t.coldDraws,
+    worstGapMs: round(t.worstGapMs), frames: t.frames,
+    coldDrawLabels: join(t.coldDrawLabels), playCompileLabels: join(t.playCompileLabels),
+    lateCompiles: join(t.lateCompiles?.map(c => `${c.label} ${round(c.compileMs)} ms`)),
+  }))
+}
+
 const usage = `node engine/perf/readiness.mjs <command> [--json]
   list
   run [--dist DIR] [--out DIR] [--phases 6] [--cameras 6]
@@ -264,8 +282,8 @@ async function main() {
   } else throw Error(usage)
   if (opts.json) console.log(JSON.stringify(report))
   else {
-    console.table(report.transitions)
-    console.log(report.verdict, report.totals, report.failures, report.reasons)
+    console.table(formatTransitionTable(report.transitions))
+    console.log(report.verdict, { ...report.totals, worstGapMs: round(report.totals.worstGapMs) }, report.failures, report.reasons)
   }
   process.exitCode = report.verdict === 'PASS' ? 0 : report.verdict === 'FAIL' ? 1 : 2
 }

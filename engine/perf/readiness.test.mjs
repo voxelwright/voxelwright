@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { driveRoute, ROUTES } from '../test/play-route.mjs'
-import { evaluateReadiness, measurementDriver, readinessInitScript, READINESS_CAMERAS, READINESS_PHASES } from './readiness.mjs'
+import { evaluateReadiness, formatTransitionTable, measurementDriver, readinessInitScript, READINESS_CAMERAS, READINESS_PHASES } from './readiness.mjs'
 
 function sweep() {
   return { transitions: READINESS_PHASES.flatMap(({ name }) => READINESS_CAMERAS.map(camera => ({
@@ -106,6 +106,37 @@ test('CLI lists the matrix and judges saved reports with distinct exit codes', a
     data.transitions.pop()
     if (status === 0) data.transitions.push({ ...sweep().transitions.at(-1), coldDraws: 1 })
   }
+})
+
+test('terminal table is flat and rounded, and leaves the report untouched', () => {
+  const clean = { phase: 'day-clear', camera: 'close', observed: true, actual: { camera: 'close', hour: 13, rain: 0 },
+    playCompilesStarted: 0, latePipelineCompiles: 0, coldDraws: 0, worstGapMs: 16.699999999999818, frames: 24 }
+  const bad = { ...clean, camera: 'far', observed: false, actual: { camera: undefined, hour: 13.000417, rain: .30000000000000004 },
+    playCompilesStarted: 2, latePipelineCompiles: 1, coldDraws: 2, worstGapMs: null, coldDrawLabels: ['rain', 'glass'],
+    playCompileLabels: ['taa', 'puffs'], lateCompiles: [{ label: 'taa', compileMs: 12.345 }] }
+  const input = [clean, bad], before = structuredClone(input)
+  const rows = formatTransitionTable(input)
+  assert.deepEqual(input, before)
+  for (const row of rows) for (const [key, value] of Object.entries(row)) assert.ok(value === null || typeof value !== 'object', key)
+  assert.equal(rows[0].worstGapMs, 16.7)
+  assert.deepEqual([rows[0].actual, rows[0].coldDrawLabels, rows[0].playCompileLabels, rows[0].lateCompiles], ['', '', '', ''])
+  assert.equal(rows[1].worstGapMs, null)
+  assert.equal(rows[1].actual, 'none h=13 r=0.3')
+  assert.equal(rows[1].coldDrawLabels, 'rain, glass')
+  assert.equal(rows[1].playCompileLabels, 'taa, puffs')
+  assert.equal(rows[1].lateCompiles, 'taa 12.3 ms')
+})
+
+test('human judge output prints the flat table', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'readiness-table-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'report.json'), data = sweep()
+  Object.assign(data.transitions[0], { worstGapMs: 16.699999999999818, observed: false, actual: { camera: 'hood', hour: 13, rain: 0 } })
+  await writeFile(file, JSON.stringify(data))
+  const { stdout } = spawnSync(process.execPath, [join(import.meta.dirname, 'readiness.mjs'), 'judge', file], { encoding: 'utf8' })
+  assert.match(stdout, /hood h=13 r=0/)
+  assert.match(stdout, /16\.7 /)
+  assert.doesNotMatch(stdout, /\[Object\]|16\.69/)
 })
 
 test('only primary scene canvas submissions count, and a lost car leaves the view unobserved', () => {
