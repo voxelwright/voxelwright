@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Warm Asset Workbench CLI daemon & client (#584, #630):
 // Keeps one headless WebGPU Chrome `?stage=workbench` session + Studio Bridge + `serve.mjs` warm
 // using worktree-scoped state/assets (`<worktree>/.voxelwright/workbench/`), with:
@@ -18,31 +17,291 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-  type PathLike,
 } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { strobeMask, strobePhase } from '../page/workbench-camera.ts'
+import type { ConsoleError, DiagnosticsReport, HttpFailure } from '../studio/game-hub.ts'
+import type { EnvProbeStats } from '../page/env-probe.ts'
+import type { AssetBoxPickResult, AssetPickResult } from '../page/workbench.ts'
+import type { WorkbenchKnobs } from '../page/workbench-knobs.ts'
+import type { StudioLightingPatch } from '../page/workbench-lights.ts'
+import { strobeMask, strobePhase, type ShotCamera, type StrobePhase } from '../page/workbench-camera.ts'
 import { capturePinProblems } from './capture-pins.ts'
 import { readPng, writePng } from './detail.ts'
 import { inspectSculptedGlbFile, inspectVlodFile } from './vlod-read.ts'
+import type { Bytes, CoarseRuns, Picture, Vec3 } from './shapes.ts'
 import {
   DEFAULT_HERO_GLB,
   WORKBENCH_SUITES,
   resolveShotRoiCrops,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
+  type ResolvedSuite,
+  type ShotSpec,
 } from './workbench-suites.ts'
 import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.ts'
 import { amberGate, amberOver } from './lamp-look.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
+type Rect = { x: number; y: number; w: number; h: number }
+export interface GitStamp { sha: string | null; dirty: boolean | null }
+
+// ── What the page answers ──
+// The page is this checkout's own (`game_ext_workbench_*` in page/studio/workbench-ext.ts, the ops in
+// page/studio/agent-bridge.ts). Its answers come through the Studio bridge as JSON and are taken for these shapes.
+
+/** The staged asset, as the page's workbench says it (page/workbench.ts `status`). A sculpted car may say no paints. */
+export interface StagedAsset {
+  type?: string
+  id?: string
+  /** Which of `variants` it wears. */
+  variant?: number
+  variants?: readonly string[]
+  renderer?: string
+  heroMesh?: unknown
+  [more: string]: unknown
+}
+interface StageStatus {
+  environment?: string
+  debugView?: string
+  lighting?: { preset?: string }
+  asset?: StagedAsset | null
+  /** After `stage_shot` only. */
+  staged?: { envChanged: boolean; skippedPristine: boolean; seatSettled: boolean | null; seatEyeDelta: number | null }
+  [more: string]: unknown
+}
+/** What each of the page's workbench tools answers. */
+interface ToolAnswers {
+  game_ext_workbench_status: StageStatus | null
+  game_ext_workbench_load: StageStatus | null
+  game_ext_workbench_env: StageStatus | null
+  game_ext_workbench_lighting: StageStatus | null
+  game_ext_workbench_camera: StageStatus | null
+  game_ext_workbench_stage_shot: StageStatus | null
+  game_ext_workbench_debug_view: { debugView: string } | null
+  game_ext_workbench_knobs: { ok: true; action: string; knobs: WorkbenchKnobs } | null
+  game_ext_workbench_pick: AssetPickResult | AssetBoxPickResult | null
+  /** By the action: most say whether it was done. */
+  game_ext_workbench_action: { ok?: boolean; [more: string]: unknown } | null
+}
+/** What each op of the bridge answers. */
+interface OpAnswers {
+  assert: SessionAssert | null
+  /** `value` is whatever the expression gave, as JSON. */
+  eval: { value?: unknown } | null
+  frame: { mode: string; width: number; height: number; imageBase64?: string }
+  waitFor: unknown
+}
+/** The answer of the bridge's `assert`, as much as is read of it. */
+export interface SessionAssert {
+  passed?: boolean
+  failures?: string[]
+  /** Left out for a live tab, whose errors nobody counts. */
+  diagnostics?: DiagnosticsReport | null
+  status?: { gpuFaults?: unknown[]; anomalies?: { criticalCount?: number } }
+}
+/** The camera a frame was taken with and the screen it was taken on (`engine.shotCamera()`). */
+interface FrameCamera extends Required<ShotCamera> { driveFov: number; lampPhases: number | null; viewport: number[]; dpr: number; canvas: number[] }
+
+// ── The daemon ──
+
+/** The display a sculpted car was put on with (`setSculptedDisplay`). */
+interface SculptedDisplay {
+  on: boolean
+  name: string
+  base: string
+  baseSha256: string
+  hi: string
+  hiSha256: string
+  understructure?: string
+  understructureSha256?: string
+  fit?: number
+  reload: boolean
+}
+/** The daemon's private state file, which `cmdServe` writes. `secret` lets one drive the page: it is never printed. */
+export interface DaemonState {
+  version: number
+  pid: number
+  serverPid?: number
+  worktreeRoot?: string
+  serverUrl: string
+  studioUrl: string
+  secret: string
+  sessionId: string
+  workbenchDir: string
+  viewport?: number[]
+  startedAt?: string
+  lastReloadAt?: number
+  /** A daemon from before these two were recorded counts as stale. */
+  daemonSourceMtime?: number
+  startedMs?: number
+  /** What was loaded last, for a reload to put back. */
+  lastLoad?: { file: string; type?: string; id?: string; variant?: string | number; provenanceUrl?: string; sculpted?: SculptedDisplay }
+  /** Where a daemon started from here writes its log. */
+  logPath?: string
+}
+interface StartingMarker { pid: number; startedMs: number }
+
+// ── What the commands are asked ──
+// Each command takes its options from another command, or from a step of a `batch` file, and what those leave out from
+// the command line. A batch file is somebody's JSON: a step is taken for its command's options as it is.
+
+interface CommandOptions { st?: DaemonState; /** Prints nothing. */ quiet?: boolean }
+interface LoadOptions extends CommandOptions {
+  file?: string
+  url?: string
+  id?: string
+  type?: string
+  variant?: string | number
+  provenanceUrl?: string
+  hotSwap?: boolean
+  sculpted?: boolean
+  hi?: string
+  understructure?: string
+  core?: string
+  /** Refused: these packs were retired. */
+  husk?: unknown
+}
+interface ReloadOptions { wait?: boolean; restore?: boolean; timeoutMs?: number; quiet?: boolean }
+interface ShotOptions extends CommandOptions, ShotSpec {
+  out?: string
+  name?: string
+  shotName?: string
+  /** The hero the shot is of, for its crops. */
+  assetId?: string
+  rigYawDeg?: number
+  crashMode?: string
+  lamps?: string | number[]
+  /** `left,right` in radians. */
+  doors?: string | number[]
+  crops?: boolean
+  cropsDir?: string
+  deferContactSheet?: boolean
+  returnRoiTiles?: boolean
+  baseline?: string
+}
+interface PickOptions extends CommandOptions { box?: string | number[]; grid?: number; u?: number; v?: number }
+type KnobPatch = Record<string, unknown>
+interface KnobOptions extends CommandOptions { reset?: boolean; get?: boolean; patch?: KnobPatch; raw?: string | KnobPatch }
+interface SweepOptions { knob?: string; values?: string | (string | number)[]; shot?: string; out?: string; crop?: string }
+interface StateOptions extends CommandOptions { action?: string; params?: Record<string, unknown> }
+interface MaskOptions {
+  rebake?: boolean
+  swap?: boolean
+  maskDir?: string
+  view?: string
+  /** `rect`, `circle`, `polygon` or `flood`. */
+  op?: string
+  cls?: string | number
+  rect?: number[]
+  circle?: number[]
+  polygon?: number[][]
+  points?: number[][]
+  seed?: number[]
+  start?: number[]
+}
+interface LightOptions extends CommandOptions {
+  preset?: string
+  rigYawDeg?: number
+  sunAzimuthDeg?: number
+  sunElevationDeg?: number
+  floorGloss?: number
+  darkBackdrop?: number
+  overcast?: number
+  fog?: number
+  hour?: number
+}
+interface EnvOptions extends CommandOptions { environment?: string }
+/** A step of a batch file: which command, and its options. */
+type BatchStep =
+  | { op: 'reload' } & ReloadOptions
+  | { op: 'bake' }
+  | { op: 'load' } & LoadOptions
+  | { op: 'shot' } & ShotOptions
+  | { op: 'pick' } & PickOptions
+  | { op: 'knobs'; reset?: boolean; get?: boolean; patch?: KnobPatch; [knob: string]: unknown }
+  | { op: 'state' | 'action' } & StateOptions
+  | { op: 'mask' } & MaskOptions
+  | { op: 'debug'; mode?: string }
+  | { op: 'camera'; preset?: string; at?: number[]; look?: number[]; lookAt?: number[]; fov?: number }
+  | { op: 'lighting' | 'light' } & StudioLightingPatch
+  | { op: 'env'; environment?: string }
+
+// ── What a run writes ──
+
+export interface ImageLuma { min: number; max: number; mean: number; pctAbove5: number }
+/** A picture on a contact sheet, under its label. */
+export interface SheetTile { label: string; img: Picture }
+/** A crop of a shot, as it was written. */
+export interface RoiTile extends SheetTile { roi: string; shot: string; rect: Rect; scale: number; size: number[]; path: string }
+/** How a shot differs from its baseline. */
+interface ShotDiff { baseline: string; mae: number; rmse: number; changedPixels: number; changedPct: number; changedBbox: number[] | null; diffPath: string | null }
+/** What a shot's record in `manifest.json` says of how it was taken. */
+export interface ShotInfo {
+  ok: true
+  out: string
+  /** The debug view, `color` for none. */
+  mode: string
+  crashMode: string
+  strobe: { phase: StrobePhase; mask: number }
+  preset?: string
+  variant?: string | number
+  paint?: number[]
+  camera: FrameCamera | null
+  seatSettled?: boolean
+  seatEyeDelta?: number
+  /** Only when the car was struck. */
+  crash?: { impacts?: number; [more: string]: unknown }
+  size: number[]
+  luma: ImageLuma
+  crop?: Rect
+  /** Each crop's picture, by its name. */
+  crops?: Record<string, string>
+  contactSheet?: string
+  diff?: ShotDiff
+  envProbe?: EnvProbeStats
+  /** How long it took, from staging to the last reading. */
+  ms: number
+  /** For the run that asked, and not written. */
+  _roiTiles?: RoiTile[]
+  _stagedAsset?: StagedAsset | null
+}
+interface SessionHealth { ok: true; consoleErrors: number; pageErrors: number; httpErrors: number; gpuFaults: number; criticalAnomalies: number }
+/** A shot of a run in its manifest. (`heroMesh` is read for the run's own, and no shot has one.) */
+export interface RunShot extends Omit<ShotInfo, '_roiTiles' | '_stagedAsset'> { name: string; health: SessionHealth; renderer?: string; heroMesh?: unknown }
+/** A run's `manifest.json`. */
+export interface RunManifest {
+  ok: boolean
+  git: GitStamp
+  suite: string
+  assetId: string
+  assetPath: string
+  outDir: string
+  autoStarted: boolean
+  autoReloaded: boolean
+  baked: false
+  renderer?: string
+  heroMesh: unknown
+  shotCount: number
+  crops?: Record<string, string>
+  contactSheet?: string | null
+  refCompare?: string
+  refComparePairs?: number
+  scorecard?: ScorecardInfo
+  totalMs: number
+  shots: RunShot[]
+}
+/** The output gates' scorecard: how many gates gave each status, and where it was written. */
+interface ScorecardInfo { counts: Record<string, number>; exit: number; json: string; text: string }
+/** Where a shot of a run stands beside its reference photograph. */
+interface RefCompare { path: string | null; width?: number; height?: number; pairs: { name: string; ref: string; rendered: string }[] }
+
 /**
  * The commit a workbench run was made from and whether its tree had changes (`git status --porcelain`), read in this
  * checkout (never the caller's cwd), so a manifest says what made its frames. `sha` null outside a git checkout.
  */
-export function gitStamp(cwd = here) {
+export function gitStamp(cwd = here): GitStamp {
   const git = (...args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8' })
   const head = git('rev-parse', 'HEAD')
   if (head.status !== 0) return { sha: null, dirty: null }
@@ -87,7 +346,8 @@ const BOOL_FLAGS = new Set([
 
 export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
   const args = [...argv]
-  const flag = (name: string, fallback = undefined) => {
+  // (`undefined as T`: T is `undefined` in a call that gives no fallback.)
+  const flag = <T extends string | undefined = undefined>(name: string, fallback: T = undefined as T): string | T => {
     const eq = args.find((a) => a.startsWith(`--${name}=`))
     if (eq) return eq.slice(name.length + 3)
     const i = args.indexOf(`--${name}`)
@@ -131,7 +391,7 @@ export function formatUsage() {
   ].join('\n')
 }
 
-export function buildReloadUrl(currentHref: string, st, nonce = Date.now()) {
+export function buildReloadUrl(currentHref: string, st: Pick<DaemonState, 'serverUrl' | 'studioUrl' | 'secret' | 'sessionId'>, nonce = Date.now()) {
   const fallback = `${st.serverUrl}/city?seat=1&scale=1&studio=1&headless=1&fly=0&stage=workbench&people=0&fire=0&hour=12.5`
   let url: URL
   try {
@@ -152,7 +412,7 @@ export function buildReloadUrl(currentHref: string, st, nonce = Date.now()) {
 }
 
 /** Parses `--crop u0,v0,u1,v1` (normalized 0..1) or `--crop px:x,y,w,h` into an integer pixel rectangle. */
-export function parseCropRect(spec, width: number, height: number) {
+export function parseCropRect(spec: string | null | undefined, width: number, height: number): Rect | null {
   if (!spec) return null
   const raw = String(spec).trim()
   if (!raw) return null
@@ -183,7 +443,7 @@ export function parseCropRect(spec, width: number, height: number) {
 }
 
 /** Extracts an RGBA sub-rectangle from a decoded PNG `{ width, height, data }`. */
-export function cropRgbaImage(img: { width: number; height: number; data: Uint8Array<ArrayBuffer> }, rect: { x: number; y: number; w: number; h: number } | null) {
+export function cropRgbaImage(img: Picture, rect: Rect | null): Picture {
   if (!rect) return img
   const { x, y, w, h } = rect
   const out = new Uint8Array(w * h * 4)
@@ -195,7 +455,7 @@ export function cropRgbaImage(img: { width: number; height: number; data: Uint8A
 }
 
 /** Exact integer nearest-neighbor magnification (`scale >= 1`) with zero blurring/interpolation. */
-export function upscaleNearestRgba(img: { width: number; height: number; data: Uint8Array<ArrayBuffer> }, scale = 4) {
+export function upscaleNearestRgba(img: Picture, scale = 4): Picture {
   const s = Math.max(1, Math.round(Number(scale) || 1))
   if (s === 1) return { width: img.width, height: img.height, data: Uint8Array.from(img.data) }
   const outW = img.width * s
@@ -220,7 +480,8 @@ export function upscaleNearestRgba(img: { width: number; height: number; data: U
   return { width: outW, height: outH, data: out }
 }
 
-const FONT_5X7 = {
+/** Each letter's seven rows of five dots. */
+const FONT_5X7: Readonly<Record<string, readonly string[]>> = {
   A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
   B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
   C: ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
@@ -267,7 +528,7 @@ const FONT_5X7 = {
   ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
 }
 
-export function drawBitmapText(buf: Uint8Array<ArrayBuffer>, W: number, H: number, x0: number, y0: number, text, color = [242, 246, 255], scale = 2) {
+export function drawBitmapText(buf: Uint8Array, W: number, H: number, x0: number, y0: number, text: string, color = [242, 246, 255], scale = 2) {
   const s = Math.max(1, scale | 0)
   let cx = x0
   const up = String(text ?? '').toUpperCase()
@@ -297,10 +558,10 @@ export function drawBitmapText(buf: Uint8Array<ArrayBuffer>, W: number, H: numbe
  * Builds a labeled, bordered RGBA contact sheet from an array of `{ label, img: { width, height, data } }` tiles
  * with zero resampling/blurring (every tile pixel is copied verbatim).
  */
-export function buildContactSheetRgba(tiles, { cols, gap = 16, pad = 16, headerH = 28, border = 2 }: { cols?: number; gap?: number; pad?: number; headerH?: number; border?: number } = {}) {
+export function buildContactSheetRgba(tiles: readonly SheetTile[], { cols, gap = 16, pad = 16, headerH = 28, border = 2 }: { cols?: number; gap?: number; pad?: number; headerH?: number; border?: number } = {}): Picture | null {
   if (!Array.isArray(tiles) || !tiles.length) return null
   const numCols = Math.max(1, cols ?? (tiles.length === 1 ? 1 : tiles.length <= 4 ? 2 : 3))
-  const rows = []
+  const rows: SheetTile[][] = []
   for (let i = 0; i < tiles.length; i += numCols) {
     rows.push(tiles.slice(i, i + numCols))
   }
@@ -358,11 +619,11 @@ export function buildContactSheetRgba(tiles, { cols, gap = 16, pad = 16, headerH
  * Extracts hero `assetId`'s crops of `shotName` (its entry's `workbench.crops`), upscales each 4x with exact
  * nearest-neighbor, writes `<cropsDir>/<roi>.png`, and returns generated tile metadata + RGBA buffers.
  */
-export function extractAndWriteShotRoiCrops(decodedImg: { width: number; height: number; data: Uint8Array<ArrayBuffer> }, assetId: PropertyKey, shotName: string, cropsDir: string) {
+export function extractAndWriteShotRoiCrops(decodedImg: Picture, assetId: string, shotName: string, cropsDir: string): RoiTile[] {
   const rois = resolveShotRoiCrops(assetId, shotName, decodedImg.width, decodedImg.height)
   if (!rois.length) return []
   mkdirSync(cropsDir, { recursive: true })
-  const tiles = []
+  const tiles: RoiTile[] = []
   for (const r of rois) {
     const cropped = cropRgbaImage(decodedImg, r)
     const up = upscaleNearestRgba(cropped, r.scale)
@@ -383,7 +644,7 @@ export function extractAndWriteShotRoiCrops(decodedImg: { width: number; height:
 }
 
 /** Decodes a local `.png` or `.jpg`/`.jpeg` file into `{ width, height, data }` (RGBA Uint8Array) with zero network calls. */
-export function decodeImageFileRgba(filePath: string) {
+export function decodeImageFileRgba(filePath: string): Picture {
   const abs = resolve(filePath)
   if (!existsSync(abs)) throw new Error(`Reference image not found: ${abs}`)
   const ext = extname(abs).toLowerCase()
@@ -430,7 +691,7 @@ export function decodeImageFileRgba(filePath: string) {
 }
 
 /** Scales an RGBA image cleanly with bilinear filtering to fit aspect-preserved inside `boxW x boxH`. */
-export function fitImageIntoBoxRgba(img, boxW: number, boxH: number, bgRgb = [16, 18, 24]) {
+export function fitImageIntoBoxRgba(img: Picture, boxW: number, boxH: number, bgRgb = [16, 18, 24]): Picture {
   const out = new Uint8Array(boxW * boxH * 4)
   for (let i = 0; i < boxW * boxH; i++) {
     const o = i * 4
@@ -469,13 +730,16 @@ export function fitImageIntoBoxRgba(img, boxW: number, boxH: number, bgRgb = [16
   return { width: boxW, height: boxH, data: out }
 }
 
+/** A shot and its reference photograph. */
+export interface RefPair { name: string; refLabel?: string; refImg: Picture; renderedImg: Picture }
+
 /**
  * Builds a 2-column side-by-side (`REFERENCE | RENDERED`) comparison sheet RGBA image.
  * Each pair is `{ name, refLabel, refImg, renderedImg }`.
  */
-export function buildRefCompareRgba(pairs, { cellW = 640, cellH = 360, gap = 14, pad = 16, headerH = 28, border = 2 } = {}) {
+export function buildRefCompareRgba(pairs: readonly RefPair[], { cellW = 640, cellH = 360, gap = 14, pad = 16, headerH = 28, border = 2 } = {}): Picture | null {
   if (!Array.isArray(pairs) || !pairs.length) return null
-  const tiles: { label: string; img: { width: number; height: number; data: Uint8Array<ArrayBuffer> } }[] = []
+  const tiles: SheetTile[] = []
   for (const pair of pairs) {
     tiles.push({
       label: `REF ${pair.name}`,
@@ -493,18 +757,19 @@ export function buildRefCompareRgba(pairs, { cellW = 640, cellH = 360, gap = 14,
  * Reads `<refsDir>/manifest.json`, pairs matched rendered full shots and 4x focal crops against
  * their reference photos, and writes `<cropsDir>/ref-compare.png`.
  */
-export function generateRefCompareFromDir(refsDir: string, outDir: string, cropsDir = join(outDir, 'crops')) {
+export function generateRefCompareFromDir(refsDir: string, outDir: string, cropsDir = join(outDir, 'crops')): RefCompare {
   const absRefs = resolve(refsDir)
   const manifestPath = join(absRefs, 'manifest.json')
   if (!existsSync(manifestPath)) {
     throw new Error(`Reference manifest not found: ${manifestPath}`)
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  // The reference pack's own list, written by hand: a shot's photograph, or an entry that names its `primary` one.
+  const manifest: { refs?: Record<string, string | { primary?: string } | null> } | null = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const refs = manifest?.refs
   if (!refs || typeof refs !== 'object') {
     throw new Error(`Invalid reference manifest (missing refs map): ${manifestPath}`)
   }
-  const pairs = []
+  const pairs: RefPair[] = []
   const matched: { name: string; ref: string; rendered: string }[] = []
   for (const [name, entry] of Object.entries(refs)) {
     const relRef = typeof entry === 'string' ? entry : entry?.primary
@@ -530,11 +795,14 @@ export function generateRefCompareFromDir(refsDir: string, outDir: string, crops
   return { path: outPath, width: sheet.width, height: sheet.height, pairs: matched }
 }
 
+/** How two pictures of one size differ. */
+export interface PictureDiff { mae: number; rmse: number; changedPixels: number; totalPixels: number; changedPct: number; /** Left, top, right, bottom. */ changedBbox: number[] | null; /** Null when nothing differs. */ diffPng: Bytes | null }
+
 /**
  * Computes MAE, RMSE, changed-pixel %, changed bbox, and a side-by-side 3-panel
  * `before | after | 4x-amplified-diff` PNG buffer when two images differ.
  */
-export function compareAndBuildDiffPng(beforeImg: { width: number; height: number; data: Uint8Array<ArrayBuffer> }, afterImg: { width: number; height: number; data: Uint8Array<ArrayBuffer> }, { threshold = 2, amplify = 4 } = {}) {
+export function compareAndBuildDiffPng(beforeImg: Picture, afterImg: Picture, { threshold = 2, amplify = 4 } = {}): PictureDiff {
   if (beforeImg.width !== afterImg.width || beforeImg.height !== afterImg.height) {
     throw new Error(`Diff image dimensions differ: baseline ${beforeImg.width}x${beforeImg.height} vs after ${afterImg.width}x${afterImg.height}`)
   }
@@ -598,7 +866,7 @@ export function compareAndBuildDiffPng(beforeImg: { width: number; height: numbe
 }
 
 /** Parses a JSON string or `@path/to/file.json` argument. */
-export function loadJsonArg(raw: string) {
+export function loadJsonArg(raw: string): unknown {
   const str = String(raw ?? '').trim()
   if (!str) throw new Error('expected JSON string or @file path')
   if (str.startsWith('@')) {
@@ -662,8 +930,11 @@ export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
   return Math.floor(newest)
 }
 
+/** A failed check, with what it saw: `payload` is the same as its message says, for a caller to read. */
+interface WorkbenchError extends Error { luma?: ImageLuma; payload?: Record<string, unknown> }
+
 /** Computes Rec. 709 pixel luma stats (`min`, `max`, `mean`, `pctAbove5`) for a decoded RGBA image or PNG buffer. */
-export function computeImageLumaStats(imgOrPng: Buffer<ArrayBuffer> | { width: number; height: number; data: Uint8Array<ArrayBuffer> }) {
+export function computeImageLumaStats(imgOrPng: Uint8Array | Picture): ImageLuma {
   const img = Buffer.isBuffer(imgOrPng) || imgOrPng instanceof Uint8Array
     ? readPng(imgOrPng)
     : imgOrPng
@@ -696,7 +967,7 @@ export function computeImageLumaStats(imgOrPng: Buffer<ArrayBuffer> | { width: n
  * Guards every captured workbench PNG against blank or degenerate flat frames (`max <= 4` or `max - min <= 2`).
  * Throws loudly with shot name and pixel luma stats unless `allowBlank` is explicitly true.
  */
-export function assertNonBlankFrame(imgOrPng: Buffer<ArrayBuffer> | { width: number; height: number; data: Uint8Array<ArrayBuffer> }, { shotName = 'shot', allowBlank = false }: { shotName?: string; allowBlank?: boolean } = {}) {
+export function assertNonBlankFrame(imgOrPng: Uint8Array | Picture, { shotName = 'shot', allowBlank = false }: { shotName?: string; allowBlank?: boolean } = {}): ImageLuma {
   const luma = computeImageLumaStats(imgOrPng)
   if (!allowBlank && (luma.max <= 4 || luma.max - luma.min <= 2)) {
     const reason = luma.max <= 4
@@ -708,7 +979,7 @@ export function assertNonBlankFrame(imgOrPng: Buffer<ArrayBuffer> | { width: num
       reason,
       luma,
     }
-    const err = new Error(
+    const err: WorkbenchError = new Error(
       `Workbench blank-frame guard failed for "${shotName}": ${reason} `
       + `(min=${luma.min}, max=${luma.max}, mean=${luma.mean}, pctAbove5=${luma.pctAbove5}%)`,
     )
@@ -720,21 +991,21 @@ export function assertNonBlankFrame(imgOrPng: Buffer<ArrayBuffer> | { width: num
 }
 
 /** Validates a `game-hub` `assert` response and throws loudly with full JSON diagnostics on any browser/HTTP/WebGPU error. */
-export function assertZeroSessionErrors(assertRes, context = 'workbench') {
+export function assertZeroSessionErrors(assertRes: SessionAssert | null | undefined, context = 'workbench'): SessionHealth {
   const diag = assertRes?.diagnostics ?? null
   let failures = Array.isArray(assertRes?.failures) ? [...assertRes.failures] : []
   // The dev server does not serve the kit (production does): a page module's optional kit import (podium-ui.ts,
   // garage-ui.ts, realm-ui.ts, ...; each catches it) 404s there. When every console and HTTP error is one of those
   // and nothing else went wrong, it is not a fault of the capture (#584). Any other error still fails it.
   const recentConsole = diag?.recent?.consoleErrors ?? [], recentHttp = diag?.recent?.httpErrors ?? []
-  const kitMiss = (e: { url: string | URL }) => { try { return new URL(e.url).pathname.startsWith('/kit/') } catch { return false } }
+  const kitMiss = (e: ConsoleError | HttpFailure) => { try { return new URL(e.url!).pathname.startsWith('/kit/') } catch { return false } }
   const kitOnly = Boolean(diag && !(diag.pageErrors > 0) && recentConsole.length + recentHttp.length > 0
     && (diag.consoleErrors ?? 0) === recentConsole.length && (diag.httpErrors ?? 0) === recentHttp.length
     && recentConsole.every(kitMiss) && recentHttp.every(kitMiss))
   if (kitOnly) {
     failures = failures.filter((f) => !/console error|failed request/i.test(f))
-    diag.consoleErrors = 0
-    diag.httpErrors = 0
+    diag!.consoleErrors = 0
+    diag!.httpErrors = 0
   }
   if (diag) {
     if ((diag.pageErrors ?? 0) > 0 && !failures.some((f) => /page error/i.test(f))) {
@@ -756,7 +1027,7 @@ export function assertZeroSessionErrors(assertRes, context = 'workbench') {
       diagnostics: diag,
       gpuFaults: assertRes?.status?.gpuFaults ?? undefined,
     }
-    const err = new Error(`Workbench error check failed (${context}): ${failures.join(' ; ')}\n${JSON.stringify(payload, null, 2)}`)
+    const err: WorkbenchError = new Error(`Workbench error check failed (${context}): ${failures.join(' ; ')}\n${JSON.stringify(payload, null, 2)}`)
     err.payload = payload
     throw err
   }
@@ -772,25 +1043,25 @@ export function assertZeroSessionErrors(assertRes, context = 'workbench') {
 
 let { args, cmd, positionals, flag, hasFlag, statePath } = parseWorkbenchArgs()
 
-function readDaemonState(path = statePath) {
+function readDaemonState(path = statePath): DaemonState {
   if (!existsSync(path)) {
     throw new Error(`Workbench daemon not running (missing ${path}). Start with: node engine/sf/workbench.ts serve --detached`)
   }
-  const st = JSON.parse(readFileSync(path, 'utf8'))
+  const st: DaemonState = JSON.parse(readFileSync(path, 'utf8')) // (`writeDaemonState` wrote it.)
   try { process.kill(st.pid, 0) } catch { throw new Error(`Workbench daemon PID ${st.pid} is not running (${path})`) }
   return st
 }
 
-function writeDaemonState(st, path = statePath) {
+function writeDaemonState(st: DaemonState, path = statePath) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, JSON.stringify(st, null, 2), { mode: 0o600 })
 }
 
 /** A daemon's log: the worktree's default beside the default state file, else beside its own state file (a heavy-queue job's). */
 const logBeside = (path: string) => (path === DEFAULT_STATE ? DEFAULT_LOG : path.replace(/(\.json)?$/, '.log'))
-const pidAlive = (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
+const pidAlive = (pid: number | undefined): pid is number => {
+  if (!Number.isInteger(pid) || pid! <= 0) return false
+  try { process.kill(pid!, 0); return true } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM' }
 }
 /**
  * The marker beside a daemon's state file while it starts: `{ pid, startedMs }`, written as it is spawned and removed
@@ -800,19 +1071,19 @@ const pidAlive = (pid) => {
  */
 export const startingPath = (path = statePath) => `${path}.starting`
 /** The daemon still starting for state file `path`, or null; a marker its process outlived is removed. */
-export function startingDaemon(path = statePath) {
-  let marker = null
+export function startingDaemon(path = statePath): StartingMarker | null {
+  let marker: StartingMarker | null = null
   try { marker = JSON.parse(readFileSync(startingPath(path), 'utf8')) } catch { return null }
   if (pidAlive(marker?.pid)) return marker
   rmSync(startingPath(path), { force: true })
   return null
 }
-const writeStarting = (pid: number, path = statePath) => {
+const writeStarting = (pid: number | undefined, path = statePath) => {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(startingPath(path), JSON.stringify({ pid, startedMs: Date.now() }))
 }
 /** Removes the starting marker only while it is `pid`'s, so a later daemon's marker is never taken away. */
-const clearStarting = (pid: number, path = statePath) => {
+const clearStarting = (pid: number | undefined, path = statePath) => {
   try { if (JSON.parse(readFileSync(startingPath(path), 'utf8'))?.pid === pid) rmSync(startingPath(path), { force: true }) } catch { /* none */ }
 }
 /**
@@ -820,7 +1091,7 @@ const clearStarting = (pid: number, path = statePath) => {
  * detached, so it leads one, and its serve.mjs is in it), by that process number, TERM then KILL.
  */
 export async function stopStartedDaemon(pid: number | undefined, path = statePath, { graceMs = 3000 } = {}) {
-  const signal = (sig: string) => { try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch { /* gone */ } } }
+  const signal = (sig: NodeJS.Signals) => { try { process.kill(-pid!, sig) } catch { try { process.kill(pid!, sig) } catch { /* gone */ } } }
   signal('SIGTERM')
   const until = Date.now() + graceMs
   while (Date.now() < until && pidAlive(pid)) await new Promise((r) => setTimeout(r, 100))
@@ -828,7 +1099,10 @@ export async function stopStartedDaemon(pid: number | undefined, path = statePat
   clearStarting(pid, path)
 }
 
-async function callJson(url: string, secret, body) {
+/** An answer of the bridge or of the daemon's server: `ok: false` and `error` when it was refused. */
+interface JsonAnswer { ok?: boolean; error?: string; result?: unknown; [more: string]: unknown }
+
+async function callJson(url: string, secret: string | null, body: Record<string, unknown>): Promise<JsonAnswer | null> {
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -839,7 +1113,7 @@ async function callJson(url: string, secret, body) {
     body: JSON.stringify(body),
   })
   const text = await res.text()
-  let parsed = null
+  let parsed: JsonAnswer | null = null
   try { parsed = JSON.parse(text) } catch { /* non-json */ }
   if (!res.ok || (parsed && parsed.ok === false)) {
     throw new Error(parsed?.error || `HTTP ${res.status} from ${url}: ${text.slice(0, 300)}`)
@@ -847,7 +1121,7 @@ async function callJson(url: string, secret, body) {
   return parsed
 }
 
-async function invokeTool(st, toolName: string, toolArgs = {}) {
+async function invokeTool<N extends keyof ToolAnswers>(st: DaemonState, toolName: N, toolArgs: object = {}): Promise<ToolAnswers[N]> {
   const res = await callJson(`${st.studioUrl}/studio/api/game/invoke`, st.secret, {
     sessionId: st.sessionId,
     agentId: 'workbench-cli',
@@ -857,10 +1131,10 @@ async function invokeTool(st, toolName: string, toolArgs = {}) {
     ...(toolName.endsWith('_env') || toolName.endsWith('_action') || toolName.endsWith('_load') || toolName.endsWith('_stage_shot') ? { timeoutMs: 90_000 } : {}),
     params: { name: toolName, args: toolArgs },
   })
-  return res.result
+  return res!.result as ToolAnswers[N] // (The page's own tool: see `ToolAnswers`. The bridge always answers in JSON.)
 }
 
-async function invokeOp(st, op: string, params = {}, access = 'observe') {
+async function invokeOp<O extends keyof OpAnswers>(st: DaemonState, op: O, params: Record<string, unknown> = {}, access: 'observe' | 'act' = 'observe'): Promise<OpAnswers[O]> {
   const res = await callJson(`${st.studioUrl}/studio/api/game/invoke`, st.secret, {
     sessionId: st.sessionId,
     agentId: 'workbench-cli',
@@ -868,10 +1142,10 @@ async function invokeOp(st, op: string, params = {}, access = 'observe') {
     op,
     params,
   })
-  return res.result
+  return res!.result as OpAnswers[O] // (The page's own op: see `OpAnswers`.)
 }
 
-async function checkSessionHealth(st, context = 'workbench') {
+async function checkSessionHealth(st: DaemonState, context = 'workbench') {
   const assertRes = await invokeOp(st, 'assert', {
     noGpuFaults: true,
     noCriticalAnomalies: true,
@@ -882,19 +1156,24 @@ async function checkSessionHealth(st, context = 'workbench') {
   return assertZeroSessionErrors(assertRes, context)
 }
 
-function stageLocalAsset(st: { workbenchDir: string }, fileOrUrl: PathLike) {
+/** A file beside a baked record, named by its bytes. */
+interface Sidecar { sha256: string; url: string }
+/** What is read of a baked record: its sidecars, which `stageLocalAsset` checks. */
+interface BakedSidecars { heroMesh?: Sidecar; heroSubMeshes?: ({ descriptor?: Sidecar } | null)[]; heroLod1?: Sidecar; heroSurfaceMask?: Sidecar }
+
+function stageLocalAsset(st: { workbenchDir: string }, fileOrUrl: string): { assetUrl: string; provenanceUrl: string | undefined } {
   if (/^https?:\/\//.test(fileOrUrl) || (fileOrUrl.startsWith('/') && !existsSync(fileOrUrl))) {
     return { assetUrl: fileOrUrl, provenanceUrl: undefined }
   }
   const abs = resolve(fileOrUrl)
   if (!existsSync(abs)) throw new Error(`asset file not found: ${abs}`)
-  const { heroMesh, heroSubMeshes, heroLod1, heroSurfaceMask } = JSON.parse(readFileSync(abs, 'utf8'))
-  const sidecarOk = (d: { sha256: string; url: string }) => d && /^[\da-f]{64}$/.test(d.sha256) && d.url === `${d.sha256}.hms` && existsSync(join(dirname(abs), d.url))
+  const { heroMesh, heroSubMeshes, heroLod1, heroSurfaceMask }: BakedSidecars = JSON.parse(readFileSync(abs, 'utf8'))
+  const sidecarOk = (d: Sidecar | undefined) => d && /^[\da-f]{64}$/.test(d.sha256) && d.url === `${d.sha256}.hms` && existsSync(join(dirname(abs), d.url))
   if (heroMesh !== undefined && !sidecarOk(heroMesh)) {
     throw new Error(`Invalid or missing heroMesh sidecar for ${abs}`)
   }
   if (heroLod1 !== undefined && !sidecarOk(heroLod1)) throw new Error(`Invalid or missing heroLod1 sidecar for ${abs}`)
-  const maskOk = (d: { sha256: string; url: string }) => d && /^[\da-f]{64}$/.test(d.sha256) && d.url === `${d.sha256}.png` && existsSync(join(dirname(abs), d.url))
+  const maskOk = (d: Sidecar) => d && /^[\da-f]{64}$/.test(d.sha256) && d.url === `${d.sha256}.png` && existsSync(join(dirname(abs), d.url))
   if (heroSurfaceMask !== undefined && !maskOk(heroSurfaceMask)) throw new Error(`Invalid or missing heroSurfaceMask sidecar for ${abs}`)
   const subSidecars = (Array.isArray(heroSubMeshes) ? heroSubMeshes : []).map((sub) => sub?.descriptor)
   if (subSidecars.some((d) => !sidecarOk(d))) throw new Error(`Invalid or missing heroSubMeshes sidecar for ${abs}`)
@@ -920,7 +1199,10 @@ function stageLocalAsset(st: { workbenchDir: string }, fileOrUrl: PathLike) {
   return { assetUrl: urlPath, provenanceUrl: hasProv ? `/workbench/asset/${targetRel.replace(/\\/g, '/')}` : '' }
 }
 
-async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport = '1280,720', idle = '3600', logPath = DEFAULT_LOG, targetStatePath = statePath }: { workbenchDir?: string; viewport?: string; idle?: string; logPath?: string; targetStatePath?: string } = {}) {
+/** How to start a daemon: `viewport` is `width,height`, `idle` the seconds until it stops by itself. */
+interface DaemonStart { workbenchDir?: string; viewport?: string | number[]; idle?: string; logPath?: string; targetStatePath?: string }
+
+async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport = '1280,720', idle = '3600', logPath = DEFAULT_LOG, targetStatePath = statePath }: DaemonStart = {}): Promise<DaemonState> {
   mkdirSync(dirname(targetStatePath), { recursive: true })
   mkdirSync(dirname(logPath), { recursive: true })
   mkdirSync(workbenchDir, { recursive: true })
@@ -933,7 +1215,7 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
       'serve',
       '--workbench-dir', workbenchDir,
       '--viewport', String(viewport),
-      ...(flag('quality') ? ['--quality', flag('quality')] : []),
+      ...(flag('quality') ? ['--quality', flag('quality')!] : []),
       '--idle', String(idle),
       '--state', targetStatePath,
     ],
@@ -949,7 +1231,7 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
   const waitMs = Number(process.env.VW_WORKBENCH_START_MS ?? 90_000)
   const deadline = Date.now() + waitMs
   // Stopped while it waits (a lane's shell timing out), it stops the daemon it spawned too.
-  const onSignal = (sig: string) => { void stopStartedDaemon(child.pid, targetStatePath).finally(() => process.exit(sig === 'SIGINT' ? 130 : 143)) }
+  const onSignal = (sig: NodeJS.Signals) => { void stopStartedDaemon(child.pid, targetStatePath).finally(() => process.exit(sig === 'SIGINT' ? 130 : 143)) }
   process.once('SIGTERM', onSignal)
   process.once('SIGINT', onSignal)
   try {
@@ -980,17 +1262,19 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
  * a page reload does not refresh in the daemon's process. `startedMs` is when the daemon began loading; a daemon from
  * before it was recorded counts as stale.
  */
-export const daemonBakeStale = (st, engineDir = ENGINE_ROOT) =>
+export const daemonBakeStale = (st: Pick<DaemonState, 'startedMs' | 'daemonSourceMtime'> | null | undefined, engineDir = ENGINE_ROOT) =>
   daemonCodeStale(st, engineDir) || latestPageSourceMtimeMs(join(engineDir, 'page')) > Number(st?.startedMs ?? 0)
 
 /**
  * Whether daemon `st` started before its own bake code last changed (serve.mjs, and the modules of sf/ and sf/cars/): it bakes
  * in-process with the modules it loaded, so it would bake the old code, a cut spec edit included.
  */
-export const daemonCodeStale = (st, engineDir = ENGINE_ROOT) => latestDaemonSourceMtimeMs(engineDir) > Number(st?.daemonSourceMtime ?? 0)
+export const daemonCodeStale = (st: Pick<DaemonState, 'daemonSourceMtime'> | null | undefined, engineDir = ENGINE_ROOT) => latestDaemonSourceMtimeMs(engineDir) > Number(st?.daemonSourceMtime ?? 0)
 
-async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }: { noReload?: boolean; restoreOnReload?: boolean } = {}) {
-  let st = null
+interface HealthyDaemon { st: DaemonState; autoStarted: boolean; autoReloaded: boolean }
+
+async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }: { noReload?: boolean; restoreOnReload?: boolean } = {}): Promise<HealthyDaemon> {
+  let st: DaemonState | null = null
   let autoStarted = false
   let autoReloaded = false
 
@@ -1017,7 +1301,7 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
       }
     } catch {
       try {
-        const dead = JSON.parse(readFileSync(statePath, 'utf8'))
+        const dead: DaemonState | null = JSON.parse(readFileSync(statePath, 'utf8'))
         if (dead?.pid) process.kill(dead.pid, 'SIGTERM')
       } catch { /* ignore */ }
       rmSync(statePath, { force: true })
@@ -1065,12 +1349,12 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
 }
 
 // The local bridge credential belongs only in the private state file.
-export function serveSummary(state) {
+export function serveSummary(state: DaemonState): Omit<DaemonState, 'secret'> & { ok: true } {
   const { secret, ...summary } = state
   return { ok: true, ...summary }
 }
 
-async function cmdServe() {
+async function cmdServe(): Promise<DaemonState | undefined> {
   if (hasFlag('detached')) {
     const logPath = resolve(flag('log', logBeside(statePath)))
     const workbenchDir = resolve(flag('workbench-dir', DEFAULT_ASSETS_DIR))
@@ -1108,7 +1392,7 @@ async function cmdServe() {
     const timer = setTimeout(() => {
       if (!done) { done = true; child.kill('SIGTERM'); rejectStart(new Error(`serve.mjs timed out: ${out.slice(0, 250)}`)) }
     }, 15_000)
-    const onData = (chunk: { toString: (arg0: string) => string }) => {
+    const onData = (chunk: Buffer) => {
       out += chunk.toString('utf8')
       const m = /(http:\/\/127\.0\.0\.1:\d+)/.exec(out)
       if (m && !done) {
@@ -1124,7 +1408,7 @@ async function cmdServe() {
     })
   })
 
-  const { createStudioBridge } = await import(join(ENGINE_ROOT, 'studio', 'bridge.ts'))
+  const { createStudioBridge }: typeof import('../studio/bridge.ts') = await import(join(ENGINE_ROOT, 'studio', 'bridge.ts'))
   const bridge = await createStudioBridge({
     port: 0,
     gameUrl: srv.url,
@@ -1149,14 +1433,14 @@ async function cmdServe() {
   const session = await bridge.hub.spawnHeadless({
     agentId: 'workbench-cli',
     realm: 'workbench',
-    url: `${srv.url}/city?seat=1&scale=1${flag('quality') ? '&tier=desktop&quality=' + encodeURIComponent(flag('quality')) : ''}`,
+    url: `${srv.url}/city?seat=1&scale=1${flag('quality') ? '&tier=desktop&quality=' + encodeURIComponent(flag('quality')!) : ''}`,
     device: 'desktop',
     viewport,
     timeoutMs: 60_000,
   })
 
   const nowMs = Date.now()
-  const state = {
+  const state: DaemonState = {
     version: 2,
     pid: process.pid,
     serverPid: srv.process.pid,
@@ -1183,7 +1467,7 @@ async function cmdServe() {
   idleTimer.unref?.()
 }
 
-async function stopDaemonProcess(st) {
+async function stopDaemonProcess(st: DaemonState) {
   try { process.kill(st.pid, 'SIGTERM') } catch { /* already gone */ }
   const until = Date.now() + 4000
   while (Date.now() < until) {
@@ -1193,7 +1477,7 @@ async function stopDaemonProcess(st) {
   // A daemon still up after its SIGTERM wait would be orphaned once its state file goes, holding a GPU turn idle
   // (#584: a foreground `serve` outlived it): kill it and its server outright.
   for (const pid of [st.pid, st.serverPid]) {
-    try { process.kill(pid, 0); process.kill(pid, 'SIGKILL') } catch { /* gone */ }
+    try { process.kill(pid!, 0); process.kill(pid!, 'SIGKILL') } catch { /* gone */ }
   }
   rmSync(statePath, { force: true })
 }
@@ -1207,7 +1491,7 @@ async function cmdStop() {
     console.log(JSON.stringify({ ok: true, stoppedPid: starting.pid, starting: true }))
     return
   }
-  const st = JSON.parse(readFileSync(statePath, 'utf8'))
+  const st: DaemonState = JSON.parse(readFileSync(statePath, 'utf8'))
   await stopDaemonProcess(st)
   console.log(JSON.stringify({ ok: true, stoppedPid: st.pid }))
 }
@@ -1218,11 +1502,13 @@ async function cmdStop() {
  */
 export const BAKE_NODE_MAJOR = 24
 /** Why this Node cannot bake, or null when it can. */
-export function bakeNodeProblem(version = process.versions.node, f16round = Math.f16round) {
+export function bakeNodeProblem(version = process.versions.node, f16round: unknown = Math.f16round): string | null {
   if (Number(String(version).split('.')[0]) >= BAKE_NODE_MAJOR && typeof f16round === 'function') return null
   return `workbench bake needs Node ${BAKE_NODE_MAJOR} or newer (it uses Math.f16round); this is Node ${version}. Install Node ${BAKE_NODE_MAJOR}+ and run it again.`
 }
 
+// (A batch step gives itself, and it is not looked at.)
+async function cmdBake(step?: BatchStep): Promise<never>
 async function cmdBake() {
   const nodeProblem = bakeNodeProblem()
   if (nodeProblem) throw new Error(nodeProblem)
@@ -1243,10 +1529,23 @@ function encodeUniformRuns(cellCount: number) {
   return Buffer.from(bytes).toString('base64')
 }
 
-export function buildSculptedStageCore(vlodPath: string, id = 'sculpted') {
+/** A foot of the stage's stand-in car, in cells. */
+interface StageFoot { at: Vec3; reach: number; steers: boolean; drives: boolean }
+/** What a sculpted car without a record of its own is staged by: a car's record with nothing in its cells. */
+export interface SculptedStageCore {
+  name: string
+  controls: string
+  size: Vec3
+  motor: { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: StageFoot[] }
+  seats: Vec3[]
+  eye: Vec3
+  body: CoarseRuns
+}
+
+export function buildSculptedStageCore(vlodPath: string, id = 'sculpted'): SculptedStageCore {
   const info = inspectVlodFile(basename(vlodPath), readFileSync(vlodPath))
   const [len, tall, wide] = [48, 16, 21]
-  const feet = [
+  const feet: StageFoot[] = [
     { at: [len * 0.22, 3, 2.5], reach: 6, steers: false, drives: true },
     { at: [len * 0.22, 3, wide - 2.5], reach: 6, steers: false, drives: true },
     { at: [len * 0.78, 3, 2.5], reach: 6, steers: true, drives: false },
@@ -1263,7 +1562,7 @@ export function buildSculptedStageCore(vlodPath: string, id = 'sculpted') {
   }
 }
 
-async function cmdLoad(opts = {}) {
+async function cmdLoad(opts: LoadOptions = {}) {
   const st = opts.st ?? readDaemonState()
   const target = opts.file ?? opts.url ?? positionals[1]
   if (!target) throw new Error('load requires <fileOrUrl>')
@@ -1299,9 +1598,9 @@ async function cmdLoad(opts = {}) {
       ? resolve(explicitCore)
       : [join(dirname(absVlod), `${sculptedName}.json`), join(dirname(absVlod), 'car-core.json')].find((p) => existsSync(p))
     const coreDest = join(wbDir, `${sculptedName}.json`)
-    let coreFit
+    let coreFit: number | undefined
     if (sideCore) {
-      const core = JSON.parse(readFileSync(resolve(sideCore), 'utf8'))
+      const core: { sculpted?: { fit?: unknown }; drive?: object } = JSON.parse(readFileSync(resolve(sideCore), 'utf8')) // (A car's record; the page checks the rest.)
       if (typeof core?.sculpted?.fit === 'number' && Number.isFinite(core.sculpted.fit) && core.sculpted.fit > 0) {
         coreFit = core.sculpted.fit
       }
@@ -1320,11 +1619,11 @@ async function cmdLoad(opts = {}) {
     const sideManifest = join(dirname(absVlod), 'vlod-manifest.json')
     if (existsSync(sideManifest)) {
       try {
-        const mf = JSON.parse(readFileSync(sideManifest, 'utf8'))
+        const mf: { fit?: unknown } | null = JSON.parse(readFileSync(sideManifest, 'utf8'))
         if (typeof mf?.fit === 'number' && Number.isFinite(mf.fit) && mf.fit > 0) manifestFit = mf.fit
       } catch { /* ignore malformed side manifest */ }
     }
-    const sculptedParams = {
+    const sculptedParams: SculptedDisplay = {
       on: true,
       name: sculptedName,
       base: `/workbench/asset/sculpted/${sculptedName}_base.vlod`,
@@ -1379,14 +1678,14 @@ async function cmdLoad(opts = {}) {
   return out
 }
 
-async function cmdReload(opts = {}) {
+async function cmdReload(opts: ReloadOptions = {}) {
   const st = readDaemonState()
   const t0 = performance.now()
   const timeoutMs = Math.max(5_000, Number(opts.timeoutMs ?? flag('timeout', '45000')))
   const waitSettled = Boolean(opts.wait ?? hasFlag('wait'))
   const restore = Boolean(opts.restore ?? hasFlag('restore'))
 
-  let prevStatus = null
+  let prevStatus: StageStatus | null = null
   try { prevStatus = await invokeTool(st, 'game_ext_workbench_status', {}) } catch { /* page may be recovering */ }
 
   let currentHref = ''
@@ -1404,14 +1703,14 @@ async function cmdReload(opts = {}) {
 
   const deadline = Date.now() + timeoutMs
   await new Promise((r) => setTimeout(r, 120))
-  let status = null
+  let status: StageStatus | null = null
   while (Date.now() < deadline) {
     try {
       const probe = await invokeOp(st, 'eval', {
         expression: '({ epoch: globalThis.__vwWorkbenchReloadEpoch ?? null, ready: Boolean(globalThis.__workbench || globalThis.engine?.workbench), readyState: document.readyState })',
         awaitPromise: false,
       }, 'observe')
-      const val = probe?.value
+      const val = probe?.value as { epoch: string | null; ready: boolean } | null | undefined // (What the expression above makes.)
       if (val && val.epoch !== epoch && val.ready) {
         status = await invokeTool(st, 'game_ext_workbench_status', {})
         if (status) break
@@ -1482,7 +1781,7 @@ async function cmdReload(opts = {}) {
   return out
 }
 
-function resolveBaselinePng(baselineArg: string, shotFileName: string) {
+function resolveBaselinePng(baselineArg: string, shotFileName: string): string | null {
   if (!baselineArg) return null
   const abs = resolve(baselineArg)
   if (!existsSync(abs)) throw new Error(`baseline path not found: ${abs}`)
@@ -1494,7 +1793,7 @@ function resolveBaselinePng(baselineArg: string, shotFileName: string) {
 
 /** Throws unless the staged asset wears the paint a shot asked for (`variant`, a name or an index): a later staging
  * step (an environment switch reloads the asset) must never silently repaint the car before the frame (#584). */
-export function assertStagedVariant(asset, variant) {
+export function assertStagedVariant(asset: StagedAsset | null | undefined, variant: string | number | undefined): void {
   if (variant === undefined) return
   // A shot that names a paint the staged asset cannot show fails too: a car with no variants, or an index past them,
   // would otherwise be photographed in some other paint.
@@ -1504,11 +1803,14 @@ export function assertStagedVariant(asset, variant) {
   const want = typeof variant === 'number' ? variant : variants.indexOf(String(variant))
   if (!Number.isInteger(want) || want < 0 || want >= variants.length) throw new Error(`unknown variant ${JSON.stringify(variant)} (asset has ${variants.join(', ')})`)
   if (asset.variant !== want) {
-    throw new Error(`shot staged variant ${JSON.stringify(asset.variants[asset.variant] ?? asset.variant)}, asked for ${JSON.stringify(asset.variants[want])}`)
+    throw new Error(`shot staged variant ${JSON.stringify(asset.variants![asset.variant!] ?? asset.variant)}, asked for ${JSON.stringify(asset.variants![want])}`)
   }
 }
 
-async function stageShotWithFallback(st, stageArgs: {} | undefined) {
+/** What `game_ext_workbench_stage_shot` is given. */
+type StageArgs = Pick<ShotSpec, 'variant' | 'env' | 'scenario' | 'light' | 'hour' | 'fog' | 'rain' | 'preset' | 'at' | 'look' | 'fov'> & { rigYawDeg?: number }
+
+async function stageShotWithFallback(st: DaemonState, stageArgs: StageArgs): Promise<StageStatus | null> {
   const keys = Object.keys(stageArgs)
   if (!keys.length) return null
   try {
@@ -1550,7 +1852,7 @@ async function stageShotWithFallback(st, stageArgs: {} | undefined) {
 }
 
 /** A shot's `paint`, `r,g,b` or `[r, g, b]` in linear 0..1, or null for none; anything else throws. */
-export function parsePaint(raw: null | undefined) {
+export function parsePaint(raw: string | readonly unknown[] | null | undefined): number[] | null {
   if (raw === undefined || raw === null) return null
   const parts = Array.isArray(raw) ? raw : String(raw).split(',')
   // An empty or missing channel is no 0: `,,` and [null, null, null] are malformed, not black.
@@ -1560,7 +1862,7 @@ export function parsePaint(raw: null | undefined) {
 }
 
 /** A shot's `lamps`, `head,brake` or `[head, brake]` (head 0..2, brake 0..1.5), or null for none. */
-export function parseLamps(raw: null | undefined) {
+export function parseLamps(raw: string | readonly unknown[] | null | undefined): { head: number; brake: number } | null {
   if (raw === undefined || raw === null) return null
   const parts = Array.isArray(raw) ? raw : String(raw).split(',')
   if (parts.length < 1 || parts.length > 2) throw new Error(`--lamps must be head[,brake] (got ${JSON.stringify(raw)})`)
@@ -1569,7 +1871,7 @@ export function parseLamps(raw: null | undefined) {
   return { head: vals[0], brake: vals[1] ?? 0 }
 }
 
-async function cmdShot(opts = {}) {
+async function cmdShot(opts: ShotOptions = {}): Promise<ShotInfo> {
   const st = opts.st ?? readDaemonState()
   const outFile = resolve(opts.out ?? positionals[1] ?? '')
   if (!outFile) throw new Error('shot requires <out.png>')
@@ -1582,7 +1884,7 @@ async function cmdShot(opts = {}) {
   const hour = opts.hour ?? flag('hour')
   const fogVal = opts.fog ?? flag('fog')
   const rainVal = opts.rain ?? flag('rain')
-  const SCENARIO_DEFAULT_PRESET = {
+  const SCENARIO_DEFAULT_PRESET: Readonly<Record<string, string>> = {
     'night-front': 'night-front',
     'night-braking': 'night-braking',
     'sliced-engine': 'engine-bay',
@@ -1594,7 +1896,7 @@ async function cmdShot(opts = {}) {
   const atRaw = opts.at ?? flag('at')
   const lookRaw = opts.look ?? flag('look')
   const fov = opts.fov ?? flag('fov')
-  const stageArgs = {
+  const stageArgs: StageArgs = {
     ...(variant !== undefined ? { variant } : {}),
     ...(env ? { env } : {}),
     ...(scenario ? { scenario } : {}),
@@ -1670,7 +1972,7 @@ async function cmdShot(opts = {}) {
   let pngBuf = Buffer.from(b64, 'base64')
   let outSize = [frame.width, frame.height]
   const cropSpec = opts.crop ?? flag('crop')
-  let cropRect: { x: number; y: number; w: number; h: number } | null = null
+  let cropRect: Rect | null = null
   const fullDecoded = readPng(pngBuf)
   let afterDecoded = fullDecoded
   if (cropSpec) {
@@ -1688,8 +1990,8 @@ async function cmdShot(opts = {}) {
   const luma = assertNonBlankFrame(afterDecoded, { shotName, allowBlank })
 
   const wantAutoCrops = Boolean(opts.crops ?? hasFlag('crops'))
-  let roiTiles = []
-  let cropsMap = null
+  let roiTiles: RoiTile[] = []
+  let cropsMap: Record<string, string> | null = null
   let contactSheetPath: string | null = null
   if (wantAutoCrops) {
     const cropsDir = resolve(opts.cropsDir ?? join(dirname(outFile), 'crops'))
@@ -1700,7 +2002,7 @@ async function cmdShot(opts = {}) {
     // is the result, so the run goes on and writes it.
     for (const tile of roiTiles) {
       const share = amberGate(assetId, tile.roi, tile.img)
-      if (amberOver(share)) console.error(`warning: hero "${assetId}" crop ${tile.roi} draws ${(share * 100).toFixed(2)}% amber; its lamps (sf/hero-vehicles.ts) have no brow and white side lenses (the lamp-amber gate reports it)`)
+      if (amberOver(share)) console.error(`warning: hero "${assetId}" crop ${tile.roi} draws ${(share! * 100).toFixed(2)}% amber; its lamps (sf/hero-vehicles.ts) have no brow and white side lenses (the lamp-amber gate reports it)`)
     }
     if (roiTiles.length) {
       cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
@@ -1715,7 +2017,7 @@ async function cmdShot(opts = {}) {
   }
 
   const baselineArg = opts.baseline ?? flag('baseline')
-  let diffInfo: { baseline: string; mae: number; rmse: number; changedPixels: number; changedPct: number; changedBbox: number[] | null; diffPath: string | null } | null = null
+  let diffInfo: ShotDiff | null = null
   if (baselineArg) {
     const basePngPath = resolveBaselinePng(baselineArg, basename(outFile))
     if (basePngPath) {
@@ -1744,19 +2046,19 @@ async function cmdShot(opts = {}) {
   }
 
   // Prove the capture used the asked probe: the page's own stats, read after the frame.
-  let envProbe = null
+  let envProbe: EnvProbeStats | null = null
   if (envProbeSize) {
-    envProbe = (await invokeOp(st, 'eval', { expression: 'engine.envProbe.stats()', awaitPromise: false }, 'observe'))?.value ?? null
+    envProbe = ((await invokeOp(st, 'eval', { expression: 'engine.envProbe.stats()', awaitPromise: false }, 'observe'))?.value ?? null) as EnvProbeStats | null
     if (envProbe?.size !== envProbeSize || !envProbe?.warmed) throw new Error(`env probe is ${JSON.stringify(envProbe)} after asking for ${envProbeSize}`)
   }
 
   // The camera the frame was taken with and the screen it was taken on (#584): a shot depends on the car and its spec
   // alone, and this is what a run on another host is compared with (sf/pose-diff.ts).
-  const camera = (await invokeOp(st, 'eval', { expression: 'engine.shotCamera()', awaitPromise: false }, 'observe').catch(() => null))?.value ?? null
+  const camera = ((await invokeOp(st, 'eval', { expression: 'engine.shotCamera()', awaitPromise: false }, 'observe').catch(() => null))?.value ?? null) as FrameCamera | null
   // What the frame drew of the crash: the page's own record of its last grid.
-  const crash = (await invokeOp(st, 'eval', { expression: 'engine.crash.status()', awaitPromise: false }, 'observe'))?.value ?? null
+  const crash = ((await invokeOp(st, 'eval', { expression: 'engine.crash.status()', awaitPromise: false }, 'observe'))?.value ?? null) as ShotInfo['crash'] | null
   const ms = Math.round(performance.now() - t0)
-  const info = {
+  const info: ShotInfo = {
     ok: true,
     out: outFile,
     mode: frame.mode,
@@ -1783,7 +2085,7 @@ async function cmdShot(opts = {}) {
   return info
 }
 
-async function cmdPick(opts = {}) {
+async function cmdPick(opts: PickOptions = {}) {
   const st = opts.st ?? readDaemonState()
   const boxRaw = opts.box ?? flag('box')
   let toolArgs: { box?: number[]; grid?: number; u?: number; v?: number }
@@ -1804,11 +2106,11 @@ async function cmdPick(opts = {}) {
   return res
 }
 
-async function cmdKnobs(opts = {}) {
+async function cmdKnobs(opts: KnobOptions = {}) {
   const st = opts.st ?? readDaemonState()
   const reset = Boolean(opts.reset ?? hasFlag('reset'))
   const getOnly = Boolean(opts.get ?? hasFlag('get'))
-  let payload
+  let payload: { action: 'reset' | 'get' | 'patch'; reset?: true; patch?: unknown }
   if (reset) {
     payload = { action: 'reset', reset: true }
   } else if (getOnly) {
@@ -1829,7 +2131,7 @@ async function cmdKnobs(opts = {}) {
   return res
 }
 
-async function cmdSweep(opts = {}) {
+async function cmdSweep(opts: SweepOptions = {}) {
   const knob = String(opts.knob ?? flag('knob', '')).trim()
   const valuesRaw = opts.values ?? flag('values', '')
   const shotName = String(opts.shot ?? flag('shot', 'podium-white-3q')).trim()
@@ -1852,7 +2154,7 @@ async function cmdSweep(opts = {}) {
     await cmdLoad({ st, file: defaultAsset, id: 'suv', hotSwap: false, quiet: true })
   }
 
-  let shotSpec
+  let shotSpec: ShotSpec & { name: string }
   try {
     shotSpec = resolveWorkbenchShot(shotName)
   } catch {
@@ -1861,7 +2163,7 @@ async function cmdSweep(opts = {}) {
 
   mkdirSync(outDir, { recursive: true })
   const t0 = performance.now()
-  const results = []
+  const results: (ShotInfo & { value: number })[] = []
   try {
     // Stage shot environment/scenario/lighting/camera once in one batched call before sweeping knob values.
     await stageShotWithFallback(st, {
@@ -1908,6 +2210,9 @@ async function cmdSweep(opts = {}) {
   return summary
 }
 
+/** A baked car's seams, as sf/trim-guard.ts finds them. */
+interface SeamAudit { asset: string; ok: boolean; counts: Record<string, number>; summary: string }
+
 async function cmdCheck() {
   const t0 = performance.now()
   const noStart = hasFlag('no-start')
@@ -1920,16 +2225,16 @@ async function cmdCheck() {
   const health = await checkSessionHealth(st, 'check')
   const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
 
-  let staticChecks = null
+  let staticChecks: { typecheck: 'ok'; seamAudit: SeamAudit | null } | null = null
   if (hasFlag('static')) {
     const tsc = spawnSync('npm', ['--prefix', ENGINE_ROOT, 'run', 'typecheck'], { encoding: 'utf8' })
     if (tsc.status !== 0) {
       throw new Error(`Static typecheck failed (exit ${tsc.status}):\n${tsc.stdout}\n${tsc.stderr}`)
     }
     const suvPath = join(st.workbenchDir ?? DEFAULT_ASSETS_DIR, 'suv.json')
-    let seamAudit = null
+    let seamAudit: SeamAudit | null = null
     if (existsSync(suvPath)) {
-      const { auditBakedCarSeams } = await import(join(here, 'trim-guard.ts'))
+      const { auditBakedCarSeams }: typeof import('./trim-guard.ts') = await import(join(here, 'trim-guard.ts'))
       const report = auditBakedCarSeams(JSON.parse(readFileSync(suvPath, 'utf8')))
       seamAudit = { asset: suvPath, ok: report.ok, counts: report.counts, summary: report.summary }
     }
@@ -1984,7 +2289,31 @@ async function cmdRun() {
   }
 }
 
-async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded }) {
+/** A car's scorecard, as much as is read here. */
+interface Scorecard { counts: Record<string, number>; exit: number }
+/** What is used of sf/gates/run.ts: a directory it is not given leaves the gates that read it unmeasured. */
+interface GateRunner {
+  runGates(asked: { id: string; bakeDir?: string | null; captureDir?: string | null; oracleDir?: string | null; strict?: boolean }): Promise<Scorecard>
+  writeScorecard(outDir: string, card: Scorecard): { json: string; text: string }
+  scorecardText(card: Scorecard): string
+}
+
+/** What `cmdRun` read off the command line, and the daemon it found. */
+interface RunSetup {
+  t0: number
+  resolved: ResolvedSuite
+  outDir: string
+  wantAutoCrops: boolean
+  refsArg: string | undefined
+  glbPath: string
+  baselineArg: string | undefined
+  cropSpec: string | undefined
+  knobsArg: string | undefined
+  autoStarted: boolean
+  autoReloaded: boolean
+}
+
+async function runWith(st: DaemonState, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPath, baselineArg, cropSpec, knobsArg, autoStarted, autoReloaded }: RunSetup): Promise<RunManifest> {
   const assetDir = resolve(st.workbenchDir ?? DEFAULT_ASSETS_DIR)
   const assetPath = join(assetDir, `${resolved.assetId}.json`)
   const provJsonPath = join(assetDir, `${resolved.assetId}.prov.json`)
@@ -2003,19 +2332,19 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
   await cmdLoad({ st, file: assetPath, id: resolved.assetId, hotSwap: false, quiet: true })
 
   if (knobsArg) {
-    await cmdKnobs({ st, patch: loadJsonArg(knobsArg), quiet: true })
+    await cmdKnobs({ st, patch: loadJsonArg(knobsArg) as KnobPatch, quiet: true })
   }
 
   mkdirSync(outDir, { recursive: true })
   const cropsDir = join(outDir, 'crops')
-  const allRoiTiles = []
-  const allCropsMap = {}
+  const allRoiTiles: RoiTile[] = []
+  const allCropsMap: Record<string, string> = {}
   let contactSheetPath: string | null = null
-  let refCompareInfo = null
-  let scorecardInfo: { counts: { [k: string]: number; }; exit: number; json: string; text: string } | null = null
-  const rendered = []
+  let refCompareInfo: RefCompare | null = null
+  let scorecardInfo: ScorecardInfo | null = null
+  const rendered: RunShot[] = []
   const saveRun = () => {
-    const manifest = {
+    const manifest: RunManifest = {
       ok: rendered.length === resolved.shots.length,
       git: gitStamp(),
       suite: resolved.suite,
@@ -2041,7 +2370,7 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
   // Isolate paint variants across sequential suite shots: shots that omit `variant`
   // reset cleanly to `'white'` (or the asset's default variant) instead of inheriting
   // an adjacent black/navy/green shot's paint.
-  let suiteDefaultVariant
+  let suiteDefaultVariant: string | undefined
   try {
     const cur = await invokeTool(st, 'game_ext_workbench_status', {})
     const vars = cur?.asset?.variants
@@ -2112,8 +2441,8 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
   // Every `<id>-all` run ends with the output gates' scorecard (#584). The diff oracle that fed some of them was
   // retired with the Gen 2 bake (#1601), so those gates read `--oracle <dir>` or stay unmeasured; `--no-gates` skips all.
   if (/-all$/.test(resolved.suite) && !hasFlag('no-gates')) {
-    const oracleDir = flag('oracle') ? resolve(flag('oracle')) : null
-    const { runGates, writeScorecard, scorecardText } = await import('./gates/run.ts')
+    const oracleDir = flag('oracle') ? resolve(flag('oracle')!) : null
+    const { runGates, writeScorecard, scorecardText } = await import('./gates/run.ts') as GateRunner
     const card = await runGates({ id: resolved.assetId, bakeDir: assetDir, captureDir: outDir, oracleDir, strict: hasFlag('strict') })
     scorecardInfo = { ...writeScorecard(outDir, card), counts: card.counts, exit: card.exit }
     console.error(scorecardText(card))
@@ -2131,7 +2460,7 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
   return manifest
 }
 
-async function cmdState(opts = {}) {
+async function cmdState(opts: StateOptions = {}) {
   const st = opts.st ?? readDaemonState()
   const action = opts.action ?? positionals[1]
   if (!action) throw new Error('state requires <action> [jsonParams]')
@@ -2141,7 +2470,7 @@ async function cmdState(opts = {}) {
   return res
 }
 
-async function cmdMask(opts = {}) {
+async function cmdMask(opts: MaskOptions = {}) {
   if (opts.rebake || opts.swap || hasFlag('swap') || flag('glb')) return cmdBake()
   const maskDir = resolve(opts.maskDir ?? positionals[1] ?? '')
   const view = opts.view ?? positionals[2]
@@ -2163,7 +2492,7 @@ async function cmdMask(opts = {}) {
     ...(opts.seed ?? opts.start ?? flag('start') ? { seed: opts.seed ?? opts.start ?? parseNums(flag('start')) } : {}),
   }
 
-  let running = null
+  let running: DaemonState | null = null
   try { running = readDaemonState() } catch { /* offline mask fallback */ }
   if (running) {
     const res = await callJson(`${running.serverUrl}/workbench/mask`, null, body)
@@ -2171,16 +2500,16 @@ async function cmdMask(opts = {}) {
     return res
   }
 
-  const { patchSemanticMask } = await import(join(here, 'asset-masks.ts'))
-  const res = patchSemanticMask(maskDir, body)
+  const { patchSemanticMask }: typeof import('./asset-masks.ts') = await import(join(here, 'asset-masks.ts'))
+  const res: object = patchSemanticMask(maskDir, body)
   console.log(JSON.stringify({ ok: true, ...res }, null, 2))
   return res
 }
 
-async function cmdLight(opts = {}) {
+async function cmdLight(opts: LightOptions = {}) {
   const st = opts.st ?? readDaemonState()
   const raw = opts.preset ?? positionals[1]
-  let patch = {}
+  let patch: Omit<StudioLightingPatch, 'preset'> & { preset?: string } = {}
   if (raw) {
     if (typeof raw === 'string' && raw.trim().startsWith('{')) patch = JSON.parse(raw)
     else patch = { preset: raw }
@@ -2206,7 +2535,7 @@ async function cmdLight(opts = {}) {
   return res
 }
 
-async function cmdEnv(opts = {}) {
+async function cmdEnv(opts: EnvOptions = {}) {
   const st = opts.st ?? readDaemonState()
   const environment = opts.environment ?? positionals[1] ?? 'podium'
   const res = await invokeTool(st, 'game_ext_workbench_env', { environment })
@@ -2217,7 +2546,7 @@ async function cmdEnv(opts = {}) {
 async function cmdBatch() {
   const specFile = resolve(positionals[1] ?? '')
   if (!specFile || !existsSync(specFile)) throw new Error('batch requires an existing <spec.json>')
-  const steps = JSON.parse(readFileSync(specFile, 'utf8'))
+  const steps: BatchStep[] = JSON.parse(readFileSync(specFile, 'utf8'))
   if (!Array.isArray(steps)) throw new Error('batch spec must be a JSON array')
   for (const step of steps) {
     switch (step.op) {
@@ -2259,26 +2588,29 @@ async function cmdBatch() {
         break
       }
       default:
-        throw new Error(`unknown batch step op "${step.op}"`)
+        throw new Error(`unknown batch step op "${(step as { op: unknown }).op}"`)
     }
   }
 }
 
 /** Evaluates an expression on the warm page and returns its value, with room for long GPU work. */
-async function evalPage(st, expression, timeoutMs = 180_000) {
+async function evalPage(st: DaemonState, expression: string, timeoutMs = 180_000): Promise<unknown> {
   const res = await callJson(`${st.studioUrl}/studio/api/game/invoke`, st.secret, {
     sessionId: st.sessionId, agentId: 'workbench-cli', access: 'act', op: 'eval', timeoutMs,
     params: { expression, awaitPromise: true },
   })
-  return res.result?.value
+  return (res!.result as OpAnswers['eval'])?.value
 }
+
+/** What is read of a baked car's record. */
+interface InspectedCar { id?: string; looks?: { size: Vec3; surface?: string; palette?: unknown[] }[]; detail?: { /** Base64. */ png?: string }; variants?: { name: string }[] }
 
 async function cmdInspect() {
   const carPath = resolve(positionals[1] ?? '')
   if (!carPath || !existsSync(carPath)) throw new Error('inspect requires an existing <car.json>')
-  const { DETAIL_SIZE } = await import(join(here, 'detail.ts'))
-  const { decodeSurface } = await import(join(ENGINE_ROOT, 'page', 'fine.ts'))
-  const car = JSON.parse(readFileSync(carPath, 'utf8'))
+  const { DETAIL_SIZE }: typeof import('./detail.ts') = await import(join(here, 'detail.ts'))
+  const { decodeSurface }: typeof import('../page/fine.ts') = await import(join(ENGINE_ROOT, 'page', 'fine.ts'))
+  const car: InspectedCar = JSON.parse(readFileSync(carPath, 'utf8'))
   const look = car.looks?.[0]
   if (!look) throw new Error(`${carPath} has no looks[0]`)
   const [w, h, d] = look.size

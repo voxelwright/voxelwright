@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The loader's postcards (page/loading.html): the game at its best, each a moment staged and taken in the engine itself,
 // for the loader to pan slowly across and dissolve boldly one into the next. A card is a low camera on a real street, a
 // car (or four) from the showroom, a landmark where the street ends, and one thing the engine does well: tyre smoke, wet
@@ -40,43 +39,110 @@ import { spawnSync } from 'node:child_process'
 import { arg, has, here, launchChrome, realmShot, turn } from '../test/kit.mjs'
 import { mirrorPage } from '../test/lib/mirror.ts'
 import { plain } from '../player/serve.mjs'
+import type { Page } from 'playwright'
+import type { Thing } from '../page/living/types.ts'
+import type { LookThemeId } from '../page/looks.ts'
+import type { SimClock } from '../runtime/sim-clock.ts'
+import type { Remade } from '../page/summon.ts'
+import type { PageEngine } from '../../scripts/typescript/page-globals.ts'
+
+/** [x, z], metres, z south. */
+type Place = [x: number, z: number]
+type Size = [width: number, height: number]
+type Quat = [x: number, y: number, z: number, w: number]
+/** Brake, reverse, head: 0 to 1. */
+type Lamps = [brake: number, reverse: number, head: number]
+type Framing = 'wide' | 'upright'
+/** Where a slow pan starts and ends: the point held at the window's middle as shares of the card, and the zoom. */
+type Pan = [from: [x: number, y: number, zoom: number], to: [x: number, y: number, zoom: number]]
+interface Shot { eye: [yaw: number, pitch: number, fov: number]; pan: Pan }
+/** Where a car stands and the way it faces (degrees). */
+interface Stand { at: Place; yaw: number }
+interface CardCar extends Stand { model: string; hex?: string; finish?: number; lamps?: Lamps }
+/** One postcard, as CARDS says it. */
+interface Card extends Record<Framing, Shot> {
+  id: string; minute: number; title: string
+  at: Place; up: number; deck?: number
+  hour: number; sky: 'clear' | 'rain'; rain?: number; fog?: number; look?: LookThemeId
+  people?: boolean; kerb?: string[]
+  /** Why it is out of the loader. */
+  rests?: string
+  cars: CardCar[]
+  drive?: { v: [ahead: number, right: number]; T: number; keys: [from: number, to: number, key: string][] }
+  boom?: { at: Place; y: number; r: number; lead: number }
+}
+/** A card being taken: its kerb is always said. */
+type Taken = Card & { kerb: string[] }
+/** One drive of a card's car: where it was begun and where it ended. */
+interface Go { from: Stand; end: Stand }
+/** A card's picture in sf/loaders/postcards.json. */
+interface Postcard { id: string; title: string; file: string; size: Size; pan: Pan }
+
+/** The take's clock and dice, as takeClock puts them on the page. */
+interface Take { at(ms: number): void; seed(n: number): void; frames(n: number): Promise<void> }
+/** The stage hands, as stageHands puts them on the page. */
+interface Stage {
+  /** The camera a card put up: x, y, z (metres), yaw, pitch, fov (degrees). */
+  eye: [x: number, y: number, z: number, yaw: number, pitch: number, fov: number] | null
+  cars: Thing[]
+  hold(): void
+  road(x: number, z: number, deck?: number): number
+  dress(card: Taken): Promise<void>
+  look(card: Card, framing: Framing): void
+  cast(card: Card): Promise<void>
+  begin(card: Card): Promise<void>
+  passed(card: Card): Promise<void>
+  light(car: Thing, lamps: Lamps): void
+  ready(): boolean
+  drive(card: Card, from: Stand): Promise<Stand>
+}
+declare global {
+  var take: Take
+  var stage: Stage
+}
+/** The page's clocks, as `clocks` in the game's main/tools-api.ts has them (the engine may not import from a game, and page-globals.ts does not name it). */
+interface PageClocks { readonly started: number; readonly sim: SimClock; readonly solving: boolean }
+/** The page's engine once the city is open (`open` waits for it): its street and its marcher are there. */
+type CityEngine = PageEngine & { readonly clocks: PageClocks; readonly street: NonNullable<PageEngine['street']>; readonly march: NonNullable<PageEngine['march']> }
+/** What the street takes for a race. The cards give no `line`, which it takes as none. */
+type RaceTraffic = NonNullable<Parameters<CityEngine['street']['raceTraffic']>[0]>
 
 const OWN_DIST = 'dist-sf-postcards'
-const dist = resolve(here, arg('dist', OWN_DIST)), peek = arg('peek', null), keep = arg('keep', null), only = arg('only', null)?.split(',')
+const dist = resolve(here, arg('dist', OWN_DIST)), peek: string | null = arg('peek', null), keep: string | null = arg('keep', null), only: string[] | undefined = arg('only', null)?.split(',')
 if (!has('no-build')) {
   // (The quick build, in a folder of its own: dist-sf is the one that ships.)
   console.log('  building the city from this checkout')
   const built = spawnSync(process.execPath, [join(here, 'heavy.mjs'), 'cpu', '--label', 'postcards build', '--', process.execPath, join(here, 'sf/build.ts'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
-const ffmpeg = (args) => { const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}\n${r.stderr}`) }
+const ffmpeg = (args: string[]) => { const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}\n${r.stderr}`) }
 const out = join(here, 'sf/loaders')
 mkdirSync(out, { recursive: true })
 if (peek) mkdirSync(peek, { recursive: true })
 if (keep) mkdirSync(keep, { recursive: true })
 
 /** How much of `now` is not as it was in `was`: the share of its dots, at a quarter of the size, a tenth or more brighter or darker. */
-const changed = (was: string, now: string, [w, h]) => {
+const changed = (was: string, now: string, [w, h]: Size) => {
   const grey = (f: string) => spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', f, '-vf', `scale=${w / 4}:${h / 4}:flags=area,format=gray`, '-f', 'rawvideo', '-'], { maxBuffer: 1 << 26 }).stdout
   const a = grey(was), b = grey(now)
   return a.length === b.length ? b.reduce((n, v, i) => n + (Math.abs(v - a[i]) > 25 ? 1 : 0), 0) / b.length : 1
 }
 /** A card before, after, and the difference five times over, side by side. */
-const strip = (was: string, now: string, to: string, [w, h]) => {
+const strip = (was: string, now: string, to: string, [w, h]: Size) => {
   const small = `scale=${Math.round((480 * w) / h)}:480:flags=area,format=gbrp`
   ffmpeg(['-i', was, '-i', now, '-filter_complex', `[0]${small},split[a][a2];[1]${small},split[b][b2];[a2][b2]blend=all_mode=difference,lutrgb=r=val*5:g=val*5:b=val*5[d];[a][b][d]hstack=3`, to])
   return to
 }
 
 /** Each framing's size, and how much larger it is taken. */
-const SIZES = { wide: [2400, 1200], upright: [1080, 2160] }, OVER = 1.25
+const SIZES: Record<Framing, Size> = { wide: [2400, 1200], upright: [1080, 2160] }, OVER = 1.25
 /** The window a card is staged in: of the wide card's shape, since the street brings its traffic on where the camera does not see it. */
 const STAGE = { width: 320, height: 160 }
 
 /** Places by a street: `f` metres ahead of [x, z] along `yaw` (degrees clockwise from north), `r` to the right of it. */
-const along = ([x, z], yaw: number) => {
+const along = ([x, z]: Place, yaw: number) => {
   const a = (yaw * Math.PI) / 180
-  return (f: number, r = 0) => [x + Math.sin(a) * f + Math.cos(a) * r, z - Math.cos(a) * f + Math.sin(a) * r]
+  return (f: number, r = 0): Place => [x + Math.sin(a) * f + Math.cos(a) * r, z - Math.cos(a) * f + Math.sin(a) * r]
 }
 const HILL = along([49165.4, 66919.8], -9), DECK = along([45990.4, 64995.6], -5.6), COLUMBUS = along([52190, 66399], 139)
 const HAIGHT = along([48685.7, 69559.6], -99), STEINER = along([49920, 68874], 70), POWELL = along([52108.6, 67652], -9), BUSH = along([52340, 67262], -9)
@@ -104,7 +170,7 @@ const KERB = ['rove', 'suv', 'pious', 'polygon', 'hoshi_wrt']
  * at `v` [ahead, right] metres a second with `keys` held [from, to, key]. `boom` is a charge set off `lead` seconds
  * before the world stops.
  */
-const CARDS = [
+const CARDS: Card[] = [
   {
     id: 'hill', minute: 20, title: 'Sideways over Divisadero, the Bay at the bottom of the hill',
     at: HILL(0), up: 0.95, hour: 13, sky: 'clear',
@@ -176,7 +242,7 @@ const takeClock = () => {
   const ask = requestAnimationFrame.bind(globalThis), drop = cancelAnimationFrame.bind(globalThis), asked = new Map<number, number>()
   let base: number | null = null, shown = 0, began = 0, seed: number | null = null, held = false, ids = 0
   /** Whether this frame waits: the solver works beside the page, and what it broke would come a frame sooner or later each time. */
-  const waits = () => !!globalThis.engine?.clocks?.solving && real() - began < 5000
+  const waits = () => !!(globalThis.engine as CityEngine | undefined)?.clocks?.solving && real() - began < 5000
   performance.now = () => base === null ? real() : base + Math.min(real() - began, FRAME * 0.98)
   globalThis.requestAnimationFrame = (each) => {
     const id = ++ids
@@ -210,18 +276,19 @@ const takeClock = () => {
 
 /** The stage hands, in the page: `globalThis.stage`. */
 const stageHands = () => {
-  const e = globalThis.engine, rad = Math.PI / 180
-  const st = globalThis.stage = { eye: null, cars: [] }
+  const e = globalThis.engine as CityEngine, rad = Math.PI / 180
+  // (The hands themselves are put on it below, before anything asks for one.)
+  const st = globalThis.stage = { eye: null, cars: [] } as Partial<Stage> as Stage
   /** What a car of the fleet calls its front, as a turn about y (motor.front: +x, -x, +z, -z). */
   const OWN = [0, Math.PI, -Math.PI / 2, Math.PI / 2], AHEAD = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
-  const mul = (a: number[], b: number[]) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
+  const mul = (a: number[], b: number[]): Quat => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
   /** Yaw (degrees) a car faces now. */
-  const facing = (car) => {
-    const [x, y, z, w] = e.alive.where(car).rot, [a, b, c] = AHEAD[car.motor.front], t = [y * c - z * b, z * a - x * c, x * b - y * a]
+  const facing = (car: Thing) => {
+    const [x, y, z, w] = e.alive.where(car)!.rot, [a, b, c] = AHEAD[car.motor.front], t = [y * c - z * b, z * a - x * c, x * b - y * a]
     return Math.atan2(a + 2 * (w * t[0] + y * t[2] - z * t[1]), -(c + 2 * (w * t[2] + x * t[1] - y * t[0]))) / rad
   }
   /** Does `each(t)` a frame for `seconds`, or until it says it is done. */
-  const during = (seconds: number, each?: (() => boolean) | ((t: number) => boolean)) => new Promise<void>((done) => { let t0: number | null = null; const step = (now: number) => { t0 ??= now; const t = (now - t0) / 1000; if (each?.(t) || t >= seconds - 1e-6) done(); else requestAnimationFrame(step) }; requestAnimationFrame(step) })
+  const during = (seconds: number, each?: (t: number) => boolean) => new Promise<void>((done) => { let t0: number | null = null; const step = (now: number) => { t0 ??= now; const t = (now - t0) / 1000; if (each?.(t) || t >= seconds - 1e-6) done(); else requestAnimationFrame(step) }; requestAnimationFrame(step) })
 
   /** The camera stays where the card put it, also while a car is ridden (the chase camera would have it): set again behind each of the cars' frames. */
   st.hold = () => {
@@ -234,7 +301,7 @@ const stageHands = () => {
   e.alive.frame = function (...given) { const said = frame.apply(e.alive, given); st.hold(); return said }
 
   /** The road's top at [x, z] (metres), in cells: the ground's, or on a bridge the first thing met looking down from `deck` metres. */
-  st.road = (x: number, z: number, deck: number) => {
+  st.road = (x, z, deck) => {
     const cx = Math.round(x * 10), cz = Math.round(z * 10)
     if (!deck) return e.feet(cx, cz)
     let y = Math.round(deck * 10)
@@ -242,7 +309,7 @@ const stageHands = () => {
     return y + 1
   }
   /** Sets a car down on the slope of the road under it, facing `yaw`. */
-  const lay = (car, [x, z], yaw: number, deck) => {
+  const lay = (car: Thing, [x, z]: Place, yaw: number, deck?: number) => {
     const f = [Math.sin(yaw * rad), -Math.cos(yaw * rad)], q = [-f[1], f[0]], reach = 1.4
     const rise = (d: number[]) => (st.road(x + d[0] * reach, z + d[1] * reach, deck) - st.road(x - d[0] * reach, z - d[1] * reach, deck)) / (20 * reach)
     const a = rise(f), b = rise(q), up = [-(f[0] * a + q[0] * b), 1, -(f[1] * a + q[1] * b)], long = Math.hypot(...up), n = up.map((v) => v / long)
@@ -256,32 +323,33 @@ const stageHands = () => {
     await globalThis.take.frames(2)
     e.alive.forget()
     // (The settings lie open over a realm nobody has clicked into, and hold its world still.)
-    if (e.menuPaused) document.querySelector('#realm .esc-resume')?.click()
+    if (e.menuPaused) document.querySelector<HTMLElement>('#realm .esc-resume')?.click()
     if (e.me?.on) e.me.walk(false)
     if (card.people === false) e.off.add('people')
     e.street.pinCast(card.kerb)
-    e.street.raceTraffic({ density: 0 }) // (No through traffic, as in a race, to drive into the shot: the parked cars stay.)
+    e.street.raceTraffic({ density: 0 } as RaceTraffic) // (No through traffic, as in a race, to drive into the shot: the parked cars stay.)
     e.realmControls?.sky?.set?.(card.sky)
     e.hour = card.hour; e.fog = card.fog ?? 0; e.rain = card.rain ?? 0
     e.pillars?.setLookTheme?.(card.look ?? 'natural')
   }
-  st.look = (card, framing: string | number) => { st.eye = [card.at[0], st.road(...card.at, card.deck) / 10 + card.up, card.at[1], ...card[framing].eye]; st.hold() }
+  st.look = (card, framing) => { st.eye = [card.at[0], st.road(...card.at, card.deck) / 10 + card.up, card.at[1], ...card[framing].eye]; st.hold() }
   /** Brings a card's cars out of the showroom, each to its place. */
   st.cast = async (card) => {
     for (const c of card.cars) {
       const paint = c.hex ? { respray: { colour: null, matte: false, hex: c.hex, finish: c.finish ?? 4 } } : {}
-      const car = await e.carSummon.remake({ model: c.model, color: 'Red', ...paint }, { x: c.at[0] * 10, y: st.road(...c.at, card.deck), z: c.at[1] * 10, yaw: c.yaw * rad }, null, undefined, true)
+      // (The cards' models are names of the fleet, and the marked patrol car's, which `open` has the page serve.)
+      const car = await e.carSummon.remake({ model: c.model, color: 'Red', ...paint } as Remade, { x: c.at[0] * 10, y: st.road(...c.at, card.deck), z: c.at[1] * 10, yaw: c.yaw * rad }, null, undefined, true)
       if (!car) throw new Error(`the showroom has no ${c.model}`)
       st.cars.push(car)
       lay(car, c.at, c.yaw, card.deck)
       if (c.lamps) st.light(car, c.lamps)
     }
   }
-  const patrol = (card: { cars: { model: string }[] }) => card.cars[0].model === 'caliber_hawk_patrol'
+  const patrol = (card: Card) => card.cars[0].model === 'caliber_hawk_patrol'
   /** How bright the first car's strobes are now, red and blue: one flashes at a time. */
   const strobe = () => e.alive.huskCars('caliber_hawk_patrol', []).find((c) => c.key === st.cars[0].id)?.strobe ?? [0, 0]
   /** Waits for the patrol's strobes to turn from blue to red, the start of their round. */
-  const round = async (card: { cars: { model: string }[] }) => {
+  const round = async (card: Card) => {
     let was = true
     if (patrol(card)) await during(2, () => { const dark = strobe()[1] < 0.1, now = dark && !was; was = dark; return now })
   }
@@ -294,7 +362,7 @@ const stageHands = () => {
     globalThis.take.seed(card.minute)
     sim.setEpoch(1_800_000_000 + card.minute * 60 - sim.worldCursor)
     e.street.reset()
-    e.street.raceTraffic({ density: 0 })
+    e.street.raceTraffic({ density: 0 } as RaceTraffic)
     e.smoke.clear()
     e.debris.clear?.()
     for (const [i, c] of card.cars.entries()) lay(st.cars[i], c.at, c.yaw, card.deck)
@@ -302,11 +370,11 @@ const stageHands = () => {
   /** Waits for the street's own cable cars and trams, which run on whatever is dressed, to pass the camera and the cast. */
   st.passed = async (card) => {
     const spots = [card.at, ...card.cars.map((c) => c.at)]
-    const near = () => spots.some(([x, z]) => e.street?.cars(x * 10, z * 10, 250).some((c: { kind: string }) => c.kind === 'cable' || c.kind === 'tram'))
+    const near = () => spots.some(([x, z]) => e.street?.cars(x * 10, z * 10, 250).some((c) => c.kind === 'cable' || c.kind === 'tram'))
     for (let s = 0; s < 60 && near(); s++) await during(1)
   }
   /** Lights a car nobody drives: it would sit dark, its lamps written over each frame. */
-  st.light = (car: { motor: { front: number } }, lamps) => {
+  st.light = (car, lamps) => {
     const all = [...lamps, car.motor.front + 1], pieces = e.alive.pieces(car)
     for (const p of [pieces.body, ...(pieces.worn ?? [])]) if (p) { Object.defineProperty(p, 'lamps', { configurable: true, get: () => all, set() {} }); p.strobes = true }
   }
@@ -314,7 +382,7 @@ const stageHands = () => {
 
   /** Drives the first car once, begun at `from`, and stops the world at the end of it. Says where it ended. */
   st.drive = async (card, from) => {
-    const car = st.cars[0], { v, T, keys } = card.drive, held = new Set()
+    const car = st.cars[0], { v, T, keys } = card.drive!, held = new Set<string>()
     e.alive.mount(car)
     await during(0.4)
     // (A patrol car goes with its siren on, a tap of the horn, and the world is stopped on the blue of its strobes.)
@@ -328,13 +396,13 @@ const stageHands = () => {
     await during(T + 1, (t: number) => {
       if (stopped) return true
       for (const [a, b, key] of keys) { const on = t >= a && t < b; if (on !== held.has(key)) { if (on) held.add(key); else held.delete(key); e.input.hold(key, on) } }
-      if (!lit && t >= T - card.boom.lead) { lit = true; e.strike([card.boom.at[0] * 10, card.boom.y * 10, card.boom.at[1] * 10], card.boom.r) }
+      if (!lit && t >= T - card.boom!.lead) { lit = true; e.strike([card.boom!.at[0] * 10, card.boom!.y * 10, card.boom!.at[1] * 10], card.boom!.r) }
       if (t < T || (t < T + 0.5 && patrol(card) && strobe()[1] < 1)) return false
       e.tempo.rate = 0
       return (stopped = true)
     })
     for (const key of held) e.input.hold(key, false)
-    const [x, , z] = e.alive.where(car).at
+    const [x, , z] = e.alive.where(car)!.at
     return { at: [x / 10, z / 10], yaw: facing(car) }
   }
 }
@@ -346,8 +414,8 @@ const GOES = 12
  * altogether from a start a hand's breadth off, so one that missed by more than the best so far is tried again half as
  * far from the best one's start. `goes` are the ones so far, `{ from, end }` each; the answer to a landed one is null.
  */
-const again = (goes, { at, yaw }) => {
-  let best = null, share = 1
+const again = (goes: Go[], { at, yaw }: Stand): Stand | null => {
+  let best: { miss: number; from: Stand; to: Place; turned: number } | null = null, share = 1
   for (const { from, end } of goes) {
     const turned = ((yaw - end.yaw + 540) % 360) - 180, off = Math.hypot(end.at[0] - at[0], end.at[1] - at[1]), miss = off + Math.abs(turned) / 10
     if (off < 0.3 && Math.abs(turned) < 3) return null
@@ -357,22 +425,24 @@ const again = (goes, { at, yaw }) => {
     share = 1
   }
   if (goes.length >= GOES - 1) share = 0 // (The last is the best one over again.)
-  return { at: best.from.at.map((v: number, k: string | number) => v + (best.to[k] - v) * share), yaw: best.from.yaw + best.turned * share }
+  // (There is a best one: the first go either landed or was it.)
+  return { at: best!.from.at.map((v, k) => v + (best!.to[k] - v) * share) as Place, yaw: best!.from.yaw + best!.turned * share }
 }
 
 const site = await plain(dist, '127.0.0.1', 0, {}), back = await turn(), browser = await launchChrome()
 const work = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'postcards-')), strips: string[] = []
 const cards = CARDS.filter((c) => only ? only.includes(c.id) : !c.rests).map((c) => ({ kerb: KERB, ...c }))
 for (const c of cards) if (c.rests && !peek) { console.error(`${c.id} is out of the loader (${c.rests}): take it with --peek DIR, or take its \`rests\` line out`); process.exit(1) }
-const file = join(out, 'postcards.json'), before = (() => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return {} } })()
+// (Both files are read as this script wrote them.)
+const file = join(out, 'postcards.json'), before = ((): Partial<Record<Framing, Postcard[]>> => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return {} } })()
 /** Where each card's drive last began to land on its mark: the next take begins there. */
-const marksFile = join(out, 'marks.json'), marks = (() => { try { return JSON.parse(readFileSync(marksFile, 'utf8')) } catch { return {} } })()
-const made = { wide: new Map((before.wide ?? []).map((c) => [c.id, c])), upright: new Map((before.upright ?? []).map((c) => [c.id, c])) }
+const marksFile = join(out, 'marks.json'), marks = ((): Record<string, Stand> => { try { return JSON.parse(readFileSync(marksFile, 'utf8')) } catch { return {} } })()
+const made: Record<Framing, Map<string, Postcard>> = { wide: new Map((before.wide ?? []).map((c) => [c.id, c] as const)), upright: new Map((before.upright ?? []).map((c) => [c.id, c] as const)) }
 try {
-  const view = (framing: string) => { const [width, height] = SIZES[framing].map((n: number) => Math.round(n * (peek ? 0.5 : OVER))); return { width, height } }
+  const view = (framing: Framing) => { const [width, height] = SIZES[framing].map((n) => Math.round(n * (peek ? 0.5 : OVER))); return { width, height } }
   /** The city, opened for one card. */
   const open = async () => {
-    const page = await browser.newPage({ viewport: STAGE })
+    const page: Page = await browser.newPage({ viewport: STAGE })
     // (Headless Chrome on an NVIDIA card sees nothing of a WebGPU canvas: its frames are copied out.)
     await page.addInitScript(takeClock)
     await mirrorPage(page)
@@ -397,18 +467,18 @@ try {
     return page
   }
   /** Waits for the city around the camera, and for the shading the card asks for: while a variant compiles another stands in for it, without the street lamps' light. */
-  const settled = async (page, id: string) => {
+  const settled = async (page: Page, id: string) => {
     const there = () => {
-      const e = globalThis.engine, s = e.world?.stats, m = e.march
+      const e = globalThis.engine as CityEngine, s = e.world?.stats, m = e.march
       // (The page takes a new window's shape some frames after the window has it: a card taken before that is the last one's picture, squashed.)
-      const seen = document.querySelector('canvas'), fits = Math.abs(seen.width - innerWidth) < 3 && Math.abs(seen.height - innerHeight) < 3
+      const seen = document.querySelector('canvas')!, fits = Math.abs(seen.width - innerWidth) < 3 && Math.abs(seen.height - innerHeight) < 3
       return fits && !e.settling && s?.wanted === 0 && s?.stale === 0 && s?.ready > 0 && e.far?.whole && m.shadeDrawn.wanted && m.glassReady
     }
     await page.waitForFunction(there, null, { timeout: 180_000 }).catch(() => console.log(`  ${id}: not settled in 180 s, taken as it is`))
-    await page.evaluate(() => globalThis.engine.march.whenWarm())
+    await page.evaluate(() => (globalThis.engine as CityEngine).march.whenWarm())
   }
   /** The city opened and dressed for the card, its cars on their marks. */
-  const staged = async (card) => {
+  const staged = async (card: Taken) => {
     const page = await open()
     await page.evaluate(async (card) => { await globalThis.stage.dress(card); globalThis.stage.look(card, 'wide') }, card)
     await page.waitForTimeout(500)
@@ -423,15 +493,15 @@ try {
     return page
   }
   for (const card of cards) {
-    const began = Date.now(), goes = []
+    const began = Date.now(), goes: Go[] = []
     let page = await staged(card)
     // (A go that strayed has felled a tree or shoved a parked car, and the next would find the street without it: each has a city of its own.)
-    for (let from = marks[card.id] ?? card.cars[0]; card.drive;) {
+    for (let from: Stand = marks[card.id] ?? card.cars[0]; card.drive;) {
       const end = await page.evaluate(({ card, from }) => globalThis.stage.drive(card, from), { card, from: { at: from.at, yaw: from.yaw } })
       goes.push({ from: { at: from.at, yaw: from.yaw }, end })
       const off = Math.hypot(end.at[0] - card.cars[0].at[0], end.at[1] - card.cars[0].at[1]), next = again(goes, card.cars[0])
       console.log(`  ${card.id}, go ${goes.length}: ${off.toFixed(2)} m off its mark, ${Math.round(((card.cars[0].yaw - end.yaw + 540) % 360) - 180)} degrees${next ? '' : ', landed'}`)
-      if (!next) marks[card.id] = goes.at(-1).from
+      if (!next) marks[card.id] = goes.at(-1)!.from
       else if (goes.length >= GOES) console.log(`  ${card.id}: it did not land, look at the card`)
       if (!next || goes.length >= GOES) break
       from = next
@@ -440,13 +510,13 @@ try {
     }
     await page.evaluate(() => { globalThis.engine.tempo.rate = 0 })
     const there = Date.now()
-    for (const [i, framing] of ['wide', 'upright'].entries()) {
+    for (const [i, framing] of (['wide', 'upright'] as const).entries()) {
       await page.setViewportSize(view(framing))
       await page.evaluate(({ card, framing }) => globalThis.stage.look(card, framing), { card, framing })
       await page.waitForTimeout(500)
       await settled(page, card.id)
       // (The picture gathers over its frames at rest, the temporal passes, the far city, the lights: as many each time, from the same instant.)
-      await page.evaluate(async ({ at, frames }) => { globalThis.take.at(globalThis.engine.clocks.started + at); await globalThis.take.frames(frames) }, { at: (card.minute + 6 + i * 5) * 60_000, frames: peek ? 90 : 240 })
+      await page.evaluate(async ({ at, frames }) => { globalThis.take.at((globalThis.engine as CityEngine).clocks.started + at); await globalThis.take.frames(frames) }, { at: (card.minute + 6 + i * 5) * 60_000, frames: peek ? 90 : 240 })
       const png = join(peek ?? work, `${card.id}-${framing}.png`)
       await realmShot(page, png)
       if (peek) continue
@@ -466,7 +536,7 @@ try {
   if (!peek) {
     const pointer = JSON.parse(readFileSync(join(dist, 'sf/current.json'), 'utf8'))
     // (In the order above, whatever was taken this time. The pans are the ones written above, retaken or not.)
-    const list = (framing: string) => CARDS.filter((c) => !c.rests).map((c) => made[framing].get(c.id) && { ...made[framing].get(c.id), title: c.title, pan: c[framing].pan }).filter(Boolean)
+    const list = (framing: Framing) => CARDS.filter((c) => !c.rests).map((c) => made[framing].get(c.id) && { ...made[framing].get(c.id), title: c.title, pan: c[framing].pan }).filter(Boolean) as Postcard[]
     const roster = { wide: list('wide'), upright: list('upright') }
     writeFileSync(marksFile, `${JSON.stringify(marks, null, 2)}\n`)
     writeFileSync(file, `${JSON.stringify({ release: pointer.release, ...roster }, null, 2)}\n`)

@@ -1,10 +1,9 @@
-// @ts-nocheck
 // Zero-dependency readers and validators for sculpted 5-tier vehicle packages (#2161, #2162):
 //   - `<id>_base.vlod` (VLOD1 binary container: L1-L4 + shared rig, materials, and PNG textures)
 //   - `<id>_hi.glb`    (glTF 2.0 binary: L0 hero exterior, wheels, and cabin, streamed on demand)
 //   - `<id>_understructure.glb` (optional glTF 2.0 binary: mechanical under-structure revealed on crash, #2165)
 // Mirrors `sf/husk-read.ts` so build, release, podium, and Valet tools validate sculpted cars without GPU or bundler deps.
-import { createHash, type BinaryLike } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { inflateSync } from 'node:zlib'
 
 export const VLOD_MAGIC = 'VLOD'
@@ -22,17 +21,64 @@ const SCULPTED_ID_RE = /^[a-z0-9_-]{1,64}$/
 const HASHED_VLOD_RE = /^[0-9a-f]{64}\.vlod$/
 const HASHED_GLB_RE = /^[0-9a-f]{64}\.glb$/
 
-export const isValidSculptedId = (id: string) => typeof id === 'string' && SCULPTED_ID_RE.test(id)
-export const isHashedVlodName = (name: string) => typeof name === 'string' && HASHED_VLOD_RE.test(name)
-export const isHashedGlbName = (name: string) => typeof name === 'string' && HASHED_GLB_RE.test(name)
+export const isValidSculptedId = (id: unknown): id is string => typeof id === 'string' && SCULPTED_ID_RE.test(id)
+export const isHashedVlodName = (name: unknown): name is string => typeof name === 'string' && HASHED_VLOD_RE.test(name)
+export const isHashedGlbName = (name: unknown): name is string => typeof name === 'string' && HASHED_GLB_RE.test(name)
 
-const sha256Hex = (bytes: NonSharedBuffer) => createHash('sha256').update(bytes).digest('hex')
+/** A tier as a VLOD1 header says it: nothing of it is checked yet. */
+interface SaidTier { level?: unknown; vertices?: unknown; triangles?: unknown; batches?: unknown; geoOffset?: unknown; geoBytes?: unknown; idxOffset?: unknown; idxBytes?: unknown; shadowCount?: unknown }
+/** The JSON header of a VLOD1 file as the file has it. `inspectVlodFile` has checked its format, its offsets and its tiers. */
+export interface VlodHeader {
+  format?: unknown
+  name?: unknown
+  pngBytes?: unknown
+  geoDeflateOffset?: unknown
+  geoDeflateBytes?: unknown
+  geoRawBytes?: unknown
+  /** (An entry that is no tier has no level, and is refused.) */
+  tiers?: SaidTier[]
+  rig?: unknown
+  materialCount?: unknown
+  images?: unknown
+  [more: string]: unknown
+}
+export interface VlodTier { /** 1 to 4. */ level: number; vertices: number; triangles: number; draws: number; shadowTriangles: number }
+/** What `inspectVlodFile` says of a sound base pack. */
+export interface VlodInfo {
+  format: 'vlod1'
+  name: string | null
+  bytes: number
+  sha256: string
+  materialCount: number
+  imageCount: number
+  rigBones: number
+  /** L1 to L4, in order. */
+  tiers: VlodTier[]
+  header: VlodHeader
+}
+/** A GLB's JSON as the file has it, as much as is read here. */
+interface SaidGltf { meshes?: unknown; nodes?: unknown }
+/** A node of it. `extras` is what the sculpt tools wrote on it. */
+interface SaidNode { name?: unknown; extras?: { partId?: unknown; revealZone?: unknown; deformWithCrashGrid?: unknown } | null }
+/** What `inspectSculptedGlbFile` says of a sound GLB. */
+export interface SculptedGlbInfo {
+  format: 'glb2'
+  bytes: number
+  sha256: string
+  meshes: number
+  nodes: number
+  hasRotorBones: boolean
+  hasPartIds: boolean
+  hasUnderstructureExtras: boolean
+}
+
+const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 /**
  * Validates a VLOD1 base container (`<id>_base.vlod`) holding L1-L4 geometry, rig, materials, and textures.
  * Fails closed on truncated buffers, bad magic/version, missing L1-L4 tiers, out-of-range slices, or >25 MiB release size.
  */
-export function inspectVlodFile(fileName: string, bytes: NonSharedBuffer, { release = false }: { release?: boolean } = {}) {
+export function inspectVlodFile(fileName: string, bytes: Uint8Array, { release = false }: { release?: boolean } = {}): VlodInfo {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
   if (release && buf.byteLength > SCULPTED_RELEASE_MAX_FILE_BYTES) {
     throw new Error(`${fileName} is ${(buf.byteLength / 1048576).toFixed(2)} MiB, over the 25 MiB release asset limit`)
@@ -48,7 +94,7 @@ export function inspectVlodFile(fileName: string, bytes: NonSharedBuffer, { rele
   if (totalBytes !== buf.byteLength || jsonLen === 0 || 20 + jsonLen + payloadLen !== totalBytes) {
     throw new Error(`${fileName}: inconsistent VLOD1 frame sizes (total=${totalBytes}, actual=${buf.byteLength}, json=${jsonLen}, payload=${payloadLen})`)
   }
-  let header
+  let header: VlodHeader | null
   try {
     header = JSON.parse(buf.toString('utf8', 20, 20 + jsonLen))
   } catch (err) {
@@ -71,7 +117,7 @@ export function inspectVlodFile(fileName: string, bytes: NonSharedBuffer, { rele
     throw new Error(`${fileName}: VLOD1 payload offsets exceed container payload (${payloadLen} bytes)`)
   }
   const payloadStart = 20 + jsonLen
-  let inflated: NonSharedBuffer
+  let inflated: Uint8Array
   try {
     inflated = inflateSync(buf.subarray(payloadStart + geoDeflateOffset, payloadStart + geoDeflateOffset + geoDeflateBytes))
   } catch (err) {
@@ -84,7 +130,7 @@ export function inspectVlodFile(fileName: string, bytes: NonSharedBuffer, { rele
     throw new Error(`${fileName}: VLOD1 must carry tiers L1-L4`)
   }
   const seenLevels = new Set<number>()
-  const tiers = []
+  const tiers: VlodTier[] = []
   for (const tier of header.tiers) {
     const level = Number(tier?.level)
     if (!Number.isInteger(level) || level < 1 || level > 4 || seenLevels.has(level)) {
@@ -140,7 +186,7 @@ export function inspectVlodFile(fileName: string, bytes: NonSharedBuffer, { rele
  * Validates a glTF 2.0 binary file used for sculpted L0 (`<id>_hi.glb`) or mechanical under-structure (`<id>_understructure.glb`).
  * Reads only the GLB framing and JSON chunk so large L0 assets validate quickly without decoding geometry buffers.
  */
-export function inspectSculptedGlbFile(fileName: string, bytes: NonSharedBuffer, { release = false }: { release?: boolean } = {}) {
+export function inspectSculptedGlbFile(fileName: string, bytes: Uint8Array, { release = false }: { release?: boolean } = {}): SculptedGlbInfo {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
   if (release && buf.byteLength > SCULPTED_RELEASE_MAX_FILE_BYTES) {
     throw new Error(`${fileName} is ${(buf.byteLength / 1048576).toFixed(2)} MiB, over the 25 MiB release asset limit`)
@@ -152,7 +198,7 @@ export function inspectSculptedGlbFile(fileName: string, bytes: NonSharedBuffer,
   if (declaredLen !== buf.byteLength) {
     throw new Error(`${fileName}: GLB length mismatch (header=${declaredLen}, actual=${buf.byteLength})`)
   }
-  let off = 12, json = null, binLen = 0
+  let off = 12, json: SaidGltf | null = null, binLen = 0
   while (off + 8 <= buf.byteLength) {
     const chunkLen = buf.readUInt32LE(off)
     const chunkType = buf.readUInt32LE(off + 4)
@@ -174,8 +220,8 @@ export function inspectSculptedGlbFile(fileName: string, bytes: NonSharedBuffer,
   if (binLen <= 0) throw new Error(`${fileName}: GLB has no BIN chunk`)
   const meshes = Array.isArray(json.meshes) ? json.meshes.length : 0
   if (meshes === 0) throw new Error(`${fileName}: GLB has no meshes`)
-  const nodes = Array.isArray(json.nodes) ? json.nodes : []
-  const hasRotorBones = nodes.some((n: { name: string }) => typeof n?.name === 'string' && /_Rotor$/.test(n.name))
+  const nodes: (SaidNode | null)[] = Array.isArray(json.nodes) ? json.nodes : []
+  const hasRotorBones = nodes.some((n) => typeof n?.name === 'string' && /_Rotor$/.test(n.name))
   const hasPartIds = nodes.some((n) => n?.extras && typeof n.extras.partId === 'number')
   const hasUnderstructureExtras = nodes.some((n) => n?.extras && (typeof n.extras.revealZone === 'string' || n.extras.deformWithCrashGrid === true))
   return {

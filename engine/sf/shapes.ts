@@ -3,6 +3,7 @@
 import type { Motor } from '../page/living/types.ts'
 import type { FootProfile } from '../page/wheel-carve.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
+import type { StrobePhase } from '../page/workbench-camera.ts'
 
 /** Along, up and across. */
 export type Vec3 = [number, number, number]
@@ -213,7 +214,9 @@ export interface HeroLamps { head: string; brow: boolean; aux: string; tail: str
 export interface HeroSeals { top?: Vec3[]; foot?: Vec3[]; columns?: Vec3[]; inset?: number }
 export interface HeroPose { long: number; pad: number; fitTall: number; fitWide: number; flipFront: boolean; symmetrize: boolean; bilateralIters: number; creaseCos: number }
 /** One picture the workbench takes. */
-export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string }
+export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string; strobe?: StrobePhase }
+/** A box of a shot to look at closely, in pixels of a 1280 x 720 picture. It is drawn `scale` times as large (4). */
+export interface WorkbenchCrop { roi: string; x: number; y: number; w: number; h: number; scale?: number }
 
 export interface HeroVehicle {
   id: string
@@ -250,6 +253,6 @@ export interface HeroVehicle {
   workbench: {
     suites: Record<string, readonly WorkbenchShot[]>
     /** By the shot's name. */
-    crops: Record<string, unknown>
+    crops: Record<string, readonly WorkbenchCrop[]>
   }
 }

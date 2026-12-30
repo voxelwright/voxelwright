@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A kept living thing as a plain file a static page reads (#450): the shelf's record (make/cells.ts reads it, with
 // its body, motor, seats and look in finer cells) written as living.ts `Making` has it, its cells as runs: a count
 // and a kind, both unsigned LEB128, in base64 (`runs`), which the page reads back (main.ts `unrun`). A car's look is
@@ -9,24 +8,26 @@
 //   node sf/kept.ts <record.json> <out.json> [--name "a grey saloon"]
 import { readFileSync, writeFileSync } from 'node:fs'
 import { read } from '../make/cells.ts'
+import type { CoarseRuns } from './shapes.ts'
 import { cleanInterior, cleanShell, clipInteriorToShell, paintOf, polishShelfCar } from './sculpt-cars.ts'
 
 const [from, to] = process.argv.slice(2)
 const at = process.argv.indexOf('--name'), named = at > 0 ? process.argv[at + 1] : null
 if (!from || !to) { console.error('node sf/kept.ts <record.json> <out.json> [--name words]'); process.exit(1) }
-const record = JSON.parse(readFileSync(from, 'utf8'))
+// (The shelf's own record. `read` checks the reply it was `made` from.)
+const record: { made: unknown } = JSON.parse(readFileSync(from, 'utf8'))
 const t = read(record.made, { joined: true })
 if (!t.living) { console.error(`${from} is not a living thing`); process.exit(1) }
 /** Cells as their kinds (`palette`) and runs of the same one: a count and which kind, each unsigned LEB128, the bytes in base64. */
-const runs = (values: Uint16Array<ArrayBuffer>) => {
+const runs = (values: Uint16Array): CoarseRuns => {
   const bytes: number[] = [], palette: number[] = [], which = new Map<number, number>()
-  const leb = (v: number | undefined) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
+  const leb = (v: number) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
   for (let i = 0; i < values.length;) {
     let j = i + 1
     while (j < values.length && values[j] === values[i]) j++
     const v = values[i] >>> 0
     if (!which.has(v)) { which.set(v, palette.length); palette.push(v) }
-    leb(j - i); leb(which.get(v)); i = j
+    leb(j - i); leb(which.get(v)!); i = j
   }
   return { palette, runs: Buffer.from(bytes).toString('base64') }
 }
