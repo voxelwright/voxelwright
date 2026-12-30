@@ -1,7 +1,7 @@
-// @ts-nocheck
 // Static markup is usable before the module loads. The same SD-01 fittings appear in the hub window.
 import { HARDWARE_OPTIONS, HARDWARE_PRESETS, SWITCH_SOUNDS } from '../../engine/kit/src/core/hardware-theme.js'
 import { STUDIO_PREFIX } from './public-routes.ts'
+import type { HardwarePresets } from './finish-controls.ts'
 
 const presets = {
   'obsidian-walnut': 'Obsidian', 'prism-poly': 'Prism Poly', 'atomic-purple': 'Atomic Purple',
@@ -15,7 +15,9 @@ const caps = { 'sculpted-pbt': 'Opaque PBT', 'ridgeline-pbt': 'Ridgeline PBT', '
 const colors = { '#FF4726': 'Vermilion', '#FF7A2F': 'Tangerine', '#FF9E3B': 'Amber', '#38DB92': 'Emerald', '#4BE8FF': 'Ice Cyan', '#A978FF': 'Violet', '#EC75BB': 'Prism' }
 const mats = { 'dark-weave': 'Dark Weave', 'sf-topo': 'SF Topo', oatmeal: 'Oatmeal', 'dove-felt': 'Dove Felt', plum: 'Plum', 'slate-navy': 'Slate Navy', 'forest-weave': 'Forest Weave' }
 const metals = Object.fromEntries(HARDWARE_OPTIONS.hardwareFinish.map(id => [id, id.replaceAll('-', ' ').replace(/\b\w/g, c => c.toUpperCase())]))
-const entries = (items: { [s: string]: unknown } | ArrayLike<unknown>, render) => Object.entries(items).map(([id, label]) => render(id, label)).join('\n')
+/** Choices by the value each one stores, with the words shown for it. */
+type Choices = Readonly<Record<string, string>>
+const entries = (items: Choices, render: (id: string, label: string) => string) => Object.entries(items).map(([id, label]) => render(id, label)).join('\n')
 // The arrow that turns the dial, printed on the panel beside it: a legend, not a second cap to press.
 const arrow = (text: string) => `<kbd aria-hidden="true">${text}</kbd>`
 // One cap an action, its shortcut etched on it. A key that can stay chosen (aria-pressed) also has a lamp.
@@ -50,20 +52,20 @@ function signalDesk() {
     </div></div>`
 }
 // A chip of the material in its bore, or the lens itself on a dome: both are dark until chosen.
-const chip = (id) => `<span class="vx-craft-swatch-bore"><i data-sample="${id}"></i></span>`
+const chip = (id: string) => `<span class="vx-craft-swatch-bore"><i data-sample="${id}"></i></span>`
 const lens = (id: string) => `<span class="vx-craft-dome"${id === '#EC75BB' ? ' data-prism' : ''} style="--vx-lamp:${id}"><i></i></span>`
-function swatches(field: string, items: ArrayLike<unknown> | { [s: string]: unknown }, face = chip) {
+function swatches(field: string, items: Choices, face = chip) {
   return entries(items, (id, label) => `<button type="button" class="vx-craft-swatch" data-field="${field}" value="${id}" aria-pressed="false">${face(id)}<span>${label}</span></button>`)
 }
-function select(id: string, label: string, items: Readonly<{ 'tactile-brown': "Tactile Brown"; 'linear-red': "Linear Red"; 'clicky-blue': "Clicky Blue"; 'silent-thock': "Silent Thock" }>) {
+function select(id: string, label: string, items: Choices) {
   return `<label><span class="vx-craft-label">${label}</span><span class="vx-craft-picker"><select id="${id}" class="vx-craft-well">${entries(items, (id, name) => `<option value="${id}">${name}</option>`)}</select></span></label>`
 }
 const segment = (label: string, attrs: string) => `<button type="button" class="vx-craft-seg" ${attrs} aria-pressed="false">${label}</button>`
-export function finishHtml(kitCss: string) {
+export function finishHtml(kitCss: string): string {
   return page('Finish &amp; Fittings · Voxelwright Studio', kitCss, 'finish', `<main class="builder">
   <header class="intro"><a class="back" href="${STUDIO_PREFIX}/">‹　VOXELWRIGHT STUDIO</a><small>FF-03</small><a href="${STUDIO_PREFIX}/ui-kit">UI Kit</a>
   <h1>FINISH &amp; FITTINGS</h1><p>Customize your hardware kit. Every studio and menu follows your build.</p>
-  <div class="presets vx-craft-strip" role="group" aria-label="Quick builds">${entries(presets, (id: string | number, label) => segment(`<i data-sample="${HARDWARE_PRESETS[id].build.enclosure}"></i>${label}`, `data-preset="${id}"`))}</div></header>
+  <div class="presets vx-craft-strip" role="group" aria-label="Quick builds">${entries(presets, (id, label) => segment(`<i data-sample="${(HARDWARE_PRESETS as HardwarePresets)[id].build.enclosure}"></i>${label}`, `data-preset="${id}"`))}</div></header>
   <section class="stage" aria-label="Live hardware preview"><div class="stage-mat vx-craft-mat">${signalDesk()}</div></section>
   <aside class="rail vx-craft-module" aria-label="Hardware inspector">
     <section><h2>ENCLOSURE <output data-read="enclosure"></output></h2>

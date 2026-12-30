@@ -1,30 +1,45 @@
-// @ts-nocheck
 // Exercise the production shader against controlled HDR light. Read back the
 // target texture itself so a CSS fallback cannot make a broken pass look lit.
 import { start } from '../../engine/test/kit.mjs'
+import type { HwPrimitive } from '../../engine/page/hw-ui/primitives.ts'
+import type { HwBuild } from '../../engine/page/hw-ui/theme.ts'
+import type { PageKit } from './studio-render.ts'
 
-const { page, url, check, finish } = await start()
+/** The light summed over patches of one drawing of the pass, and what else is measured on it. */
+type Reading = Record<
+  'width' | 'height' | 'lip' | 'shoulder' | 'upper' | 'lower' | 'left' | 'right' | 'lens' | 'wall' | 'far' |
+  'jointLight' | 'nextRim' | 'innerBevel' | 'nextFace' | 'farRim' | 'bottomReturn' | 'topReturn' | 'sideReturn' |
+  'capLip' | 'capUndercut' | 'capDish' | 'belowWing' | 'lowerPanel' | 'contact' | 'shadow' | 'rollerEdge' | 'rollerMiddle' |
+  'carriageEdge' | 'carriage' | 'fill' | 'gap' | 'lever' | 'bezel' | 'joint' | 'flange' | 'pinsTop' | 'chip' | 'pinsBottom' |
+  'hub' | 'guided' | 'south' | 'corner' | 'foot' | 'face' | 'outsideBottom' | 'outsideTop' | 'outsideSide', number
+> & Record<'lensProfile' | 'capDishRgb' | 'brassRgb' | 'ribs' | 'bus' | 'spaces' | 'slots' | 'outsideBottomRows' | 'housedBottomRows', number[]>
+
+const { page, url, check, finish }: PageKit = await start()
 const p = await page()
 try {
   await p.route(url + '/optics', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Hardware optics</title>' }))
   await p.goto(url + '/optics')
   const result = await p.evaluate(async () => {
-    const { createHwUiRenderer } = await import('/page/hw-ui/gpu.ts')
-    const { HW_FLAG, wheelPrimitive } = await import('/page/hw-ui/primitives.ts')
-    const { HARDWARE_PRESETS } = await import('/kit/src/core/hardware-theme.js')
+    // The check's server gives these addresses: the types are those of the files it serves there.
+    const { createHwUiRenderer } = await import('/page/hw-ui/gpu.ts' as string) as typeof import('../../engine/page/hw-ui/gpu.ts')
+    const { HW_FLAG, wheelPrimitive } = await import('/page/hw-ui/primitives.ts' as string) as typeof import('../../engine/page/hw-ui/primitives.ts')
+    const { HARDWARE_PRESETS } = await import('/kit/src/core/hardware-theme.js' as string) as typeof import('../../engine/kit/src/core/hardware-theme.js')
     const adapter = await navigator.gpu.requestAdapter()
-    const device = await adapter.requestDevice()
-    const size = [256, 128]
+    const device = await adapter!.requestDevice() // without an adapter there is no check to run
+    const size: [number, number] = [256, 128]
     const renderer = await createHwUiRenderer(device, { format: 'rgba8unorm' })
     const hdr = device.createTexture({ size, format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     const out = device.createTexture({ size, format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.STORAGE_BINDING })
     const read = device.createBuffer({ size: 256 * 128 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const scene = { color: hdr.createView(), size }
     const view = out.createView()
-    const plate = { kind: 'panel', x: 48, y: 12, w: 160, h: 104, radius: 6 }
-    const groove = { kind: 'grooveLed', x: 102, y: 46, w: 5, h: 36, radius: 2 }
+    const plate: HwPrimitive = { kind: 'panel', x: 48, y: 12, w: 160, h: 104, radius: 6 }
+    const groove: HwPrimitive = { kind: 'grooveLed', x: 102, y: 46, w: 5, h: 36, radius: 2 }
     const build = HARDWARE_PRESETS['atomic-jade'].build
-    async function draw(side: string, led: number, power = true, parts = [plate, { ...groove, led }], preset = build, scale = 1, readPixels = false) {
+    // With `readPixels` the drawing itself comes back, and without it what is measured on it.
+    async function draw(side: string, led: number, power: boolean, parts: HwPrimitive[], preset: HwBuild, scale: number, readPixels: true): Promise<Uint8Array>
+    async function draw(side: string, led: number, power?: boolean, parts?: HwPrimitive[], preset?: HwBuild, scale?: number): Promise<Reading>
+    async function draw(side: string, led: number, power = true, parts: HwPrimitive[] = [plate, { ...groove, led }], preset: HwBuild = build, scale = 1, readPixels = false): Promise<Uint8Array | Reading> {
       // Half floats. A strip outside the case reflects off the nearest rim.
       const light = new Uint16Array(256 * 128 * 4)
       for (let i = 0; i < light.length; i += 4) {
@@ -123,28 +138,28 @@ try {
       const wheel = (lit: number) => wheelPrimitive(68, 4, 120, { lit, held: -1, empty: 0 }, [1, 0.08, 0.02])
       const purple = HARDWARE_PRESETS['atomic-purple'].build
       const rest = await draw('left', 0, true, [wheel(-1)], purple)
-      const sweeps = []
+      const sweeps: Reading[] = []
       for (let i = 0; i < 8; i++) sweeps.push(await draw('left', 0, true, [wheel(i)], purple))
-      const key = { kind: 'keycap', x: 56, y: 36, w: 144, h: 56, radius: 7,
+      const key: HwPrimitive & { flags: number } = { kind: 'keycap', x: 56, y: 36, w: 144, h: 56, radius: 7,
         flags: HW_FLAG.emitter | HW_FLAG.upright, value: 0.08, emitterY: 0.5 }
       const left = await draw('left', 0)
       const right = await draw('right', 0)
       const on = await draw('left', 1)
       const off = await draw('left', 1, false)
-      const fader = { kind: 'fader', x: 48, y: 58, w: 168, h: 12, led: 1 }
-      const lever = { kind: 'metalToggle', x: 51, y: 47, w: 34, h: 34, value: 0 }
-      const metals = []
-      for (const name of ['obsidian-walnut', 'glossy-white-ceramic', 'carbon-low-pro']) {
+      const fader: HwPrimitive = { kind: 'fader', x: 48, y: 58, w: 168, h: 12, led: 1 }
+      const lever: HwPrimitive = { kind: 'metalToggle', x: 51, y: 47, w: 34, h: 34, value: 0 }
+      const metals: [near: Reading, far: Reading][] = []
+      for (const name of ['obsidian-walnut', 'glossy-white-ceramic', 'carbon-low-pro'] as const) {
         const preset = HARDWARE_PRESETS[name].build
         metals.push([await draw('left', 0, true, [plate], preset), await draw('right', 0, true, [plate], preset)])
       }
-      const pedal = { kind: 'touchGlass', x: 98, y: 12, w: 60, h: 104, chamfer: 14, color: [0.028, 0.78, 0.19] }
+      const pedal: HwPrimitive = { kind: 'touchGlass', x: 98, y: 12, w: 60, h: 104, chamfer: 14, color: [0.028, 0.78, 0.19] }
       const graphite = HARDWARE_PRESETS['obsidian-walnut'].build
-      const tab = { ...key, flags: key.flags | HW_FLAG.low }
-      const inset = [{ ...plate, x: 8, w: 240 }, { ...key, flags: HW_FLAG.primary }]
-      const pair = [{ ...tab, y: 4, led: 1 }, { ...tab, y: 68, led: 0 }]
-      const housing = { ...plate, flags: HW_FLAG.rails, w: 1200, h: 600, x: -738, y: -204 }
-      const resume = { kind: 'keycap', x: 56, y: 31, w: 125, h: 65, radius: 7 * 20 / 13, flags: HW_FLAG.primary }
+      const tab: HwPrimitive & { flags: number } = { ...key, flags: key.flags | HW_FLAG.low }
+      const inset: HwPrimitive[] = [{ ...plate, x: 8, w: 240 }, { ...key, flags: HW_FLAG.primary }]
+      const pair: HwPrimitive[] = [{ ...tab, y: 4, led: 1 }, { ...tab, y: 68, led: 0 }]
+      const housing: HwPrimitive = { ...plate, flags: HW_FLAG.rails, w: 1200, h: 600, x: -738, y: -204 }
+      const resume: HwPrimitive = { kind: 'keycap', x: 56, y: 31, w: 125, h: 65, radius: 7 * 20 / 13, flags: HW_FLAG.primary }
       // Compare real pixels after partial damage against a complete bake
       // of the identical assembly, including the halo outside the socket.
       const switchAt = (x: number, led: number) => draw('left', led, true, [plate, { ...key, w: 42, x, led }], build, 1, true)
@@ -153,7 +168,7 @@ try {
       const restored = await switchAt(60, 0)
       await draw('left', 0, false, [plate])
       const cold = await switchAt(94, 1)
-      const equal = (a, b) => a.every((v, i: string | number) => v === b[i])
+      const equal = (a: Uint8Array, b: Uint8Array) => a.every((v, i) => v === b[i])
       const clean = equal(moved, cold) && equal(original, restored) && !equal(original, moved)
       // Reuse the output that held the large panel. The two corner
       // plates leave its centre outside both live-light regions.
@@ -164,7 +179,7 @@ try {
       const pixel = (x: number, y: number) => (256 * y + x) * 4
       const cleared = cold[pixel(128, 64) + 3] > 0 &&
         corners[pixel(24, 96) + 3] > 0 && corners[pixel(224, 24) + 3] > 0 &&
-        corners.subarray(pixel(96, 64), pixel(160, 64)).every((v: number) => v === 0)
+        corners.subarray(pixel(96, 64), pixel(160, 64)).every((v) => v === 0)
       // Two phase-inverted, two-pixel stripes have identical diffuse
       // energy. Only the polished rim should resolve their sharp edges.
       const bars = await draw('bars', 0, false, [plate], build, 1, true)
@@ -245,12 +260,12 @@ try {
     pushed.width <= resume.width && pushed.height <= resume.height - 2,
     'the orange cap fits its well and recedes on press (' + [resume.width, resume.height, pushed.width, pushed.height] + ')')
   const { bus, spaces } = result.wide
-  check(bus.every((track: number, i: string | number) => track > spaces[i] * 1.04),
+  check(bus.every((track, i) => track > spaces[i] * 1.04),
     'parallel copper tracks are individually visible through the wide console (' + [bus, spaces] + ')')
   // Move the case, keeping the same unlit key, incident light and pixels.
   check(result.topTab.face > 1.12 * result.bottomTab.face,
     'the sky reflection falls off down the bank of unlit keys (' + [result.topTab.face, result.bottomTab.face] + ')')
-  check(bus.every((value: number, i: string | number) => {
+  check(bus.every((value, i) => {
     const through = result.frosted.bus[i] - result.frosted.spaces[i]
     return through > 0 && through < 0.6 * (value - spaces[i])
   }), 'a frosted socket softens the underlying tracks without hiding them')
@@ -258,9 +273,9 @@ try {
   check(Math.min(pinsTop, pinsBottom) > chip * 1.1,
     'both rows of pins show through the unlit cover above the dark connector (' + [pinsTop, chip, pinsBottom] + ')')
   check(left.contact >= left.shadow && left.shadow > 0, 'the shadow starts at the case and fades without a bright gap')
-  check(sweeps.every((frame, i: string | number) => frame.slots.every((v: number, j: string | number) => i === j ? v > rest.slots[j] : v === rest.slots[j])),
+  check(sweeps.every((frame, i) => frame.slots.every((v, j) => i === j ? v > rest.slots[j] : v === rest.slots[j])),
     'each of the eight selected bays lights just its own groove')
-  check(rest.slots.every((v: number) => v > 0) && rest.hub > 0 && sweeps.every((frame) => frame.hub === rest.hub && !frame.corner),
+  check(rest.slots.every((v) => v > 0) && rest.hub > 0 && sweeps.every((frame) => frame.hub === rest.hub && !frame.corner),
     'dark wheel grooves persist and the recessed hub and transparent corners stay independent of selection')
   check(litKey.guided > darkKey.guided && litKey.south === darkKey.south,
     'the left guide lights the nearby resin without spilling along the bottom wall')
@@ -301,11 +316,11 @@ try {
   const botDelta = result.housed.bottomReturn - result.housedOff.bottomReturn
   const topDelta = result.housed.topReturn - result.housedOff.topReturn
   const sideDelta = result.housed.sideReturn - result.housedOff.sideReturn
-  const housedRows = result.housed.housedBottomRows.map((v: number, i: string | number) => v - result.housedOff.housedBottomRows[i])
+  const housedRows = result.housed.housedBottomRows.map((v, i) => v - result.housedOff.housedBottomRows[i])
   check(botDelta > 3000 && topDelta < botDelta * 0.10 && sideDelta < botDelta * 0.05
-    && housedRows.every((v: number, i: number) => v > 0 && (i === 0 || v <= housedRows[i - 1]))
+    && housedRows.every((v, i) => v > 0 && (i === 0 || v <= housedRows[i - 1]))
     && result.accent.bottomReturn > result.accentOff.bottomReturn
     && result.accent.topReturn === result.accentOff.topReturn && result.accent.sideReturn === result.accentOff.sideReturn,
     'the primary key casts smooth bottom-centre amber glow without an even outer halo on top or sides (' + [botDelta, topDelta, sideDelta, ...housedRows] + ')')
-} catch (e) { check(false, e.message) }
+} catch (e) { check(false, (e as Error).message) } // what Playwright and check throw
 finally { await p.context().close(); await finish('studio-optics') }

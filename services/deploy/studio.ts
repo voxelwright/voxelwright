@@ -1,4 +1,3 @@
-// @ts-nocheck
 // voxels.world/studio: the hub and the latest podium build,
 // each the engine's page from its own commit with that commit's car bake (engine/podium/build.mjs).
 //
@@ -26,6 +25,14 @@ import { hardwareCss } from '../../engine/kit/tools/css.mjs'
 import { scopePaths, studioShortcut } from './finish-controls.ts'
 import { assembleAudio } from './assemble-audio.ts'
 import { AUDIO_PREFIX, STUDIO_PREFIX } from './public-routes.ts'
+import type { build as Bundle } from 'esbuild'
+import type { MapData } from '../../engine/page/nav-data.ts'
+import type { MapCamera, MapGpu, projectMapPoint } from '../../engine/page/map-gpu.ts'
+import type { PlaceRecord, parseSave } from '../../engine/page/save.ts'
+import type { latLon, place } from '../../engine/runtime/utm.ts'
+import type { HwBuild } from '../../engine/page/hw-ui/theme.ts'
+import type { HardwareRange } from './finish-controls.ts'
+import type { MountOptions, StudioWindow } from './studio-navigation.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(dirname(here))
@@ -319,20 +326,50 @@ export const hubStyle = `
 @media (prefers-reduced-motion: reduce) { .vws-beacon::before { animation: none; } }
 `
 
+/** The kit's WebGPU renderer (engine/kit/src/engine.js), as far as the Hub uses it. */
+export interface HubRenderer { stage: { device: GPUDevice }; /** Called once a lost device has been replaced. */ onrestore?: (() => void) | null }
+/** What the Hub's dial and lamps take from the kit's hardware-theme.js, with its `bindHardwareRange`. */
+export interface HubHardware {
+  HARDWARE_BUILD_KEY: string
+  applyHardwareBuild(root: HTMLElement, build: HwBuild): unknown
+  bindHardwareRange(input: HTMLInputElement): HardwareRange
+  loadHardwareBuild(): HwBuild
+  saveHardwareBuild(build: HwBuild): HwBuild
+}
+/** The parts of the interface kit (engine/kit/src/index.js) the Hub calls. */
+export interface HubKit {
+  adopt(root: HTMLElement): unknown
+  release(root: HTMLElement): void
+  use(renderer: HubRenderer): unknown
+  cue(name: string, options: { target: Element }): void
+  /** With no argument, says whether sound is on. */
+  sound(on?: boolean): unknown
+}
+export interface HubControls extends Partial<MountOptions> {
+  hardware: HubHardware
+  kit: HubKit
+  /** Gives null where the browser cannot draw. */
+  renderer: () => Promise<HubRenderer | null>
+  shortcut: typeof studioShortcut
+  /** Called with the renderer as WebGPU comes on, and with null in Lite. */
+  onRenderer: (renderer: HubRenderer | null) => void
+}
+
 // These browser functions are also called by the deploy tests. Bundle them with their browser-only imports below.
-export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, onRenderer, signal, navigate = (href) => win.location.assign(href) }) {
+export function mountHubControls(doc: Document, win: StudioWindow, { hardware, kit, renderer, shortcut, onRenderer, signal, navigate = (href) => win.location.assign(href) }: HubControls): Promise<void> | undefined {
   const root = doc.documentElement, body = doc.body
-  const gpu = doc.querySelector('[data-gpu]'), audio = doc.querySelector('[data-audio]'), light = doc.querySelector('[data-light]')
-  const keys = [...doc.querySelectorAll('[data-shortcut]')]
+  // landingHtml draws all three, and a door for the key P.
+  const gpu = doc.querySelector<HTMLButtonElement>('[data-gpu]')!, audio = doc.querySelector<HTMLButtonElement>('[data-audio]')!, light = doc.querySelector<HTMLInputElement>('[data-light]')!
+  const keys = [...doc.querySelectorAll<HTMLAnchorElement>('[data-shortcut]')]
   const bays = new Map(keys.map(link => [link.dataset.shortcut, link.href]))
-  bays.set('P', bays.get('p'))
+  bays.set('P', bays.get('p')!)
   const { applyHardwareBuild, bindHardwareRange, HARDWARE_BUILD_KEY, loadHardwareBuild, saveHardwareBuild } = hardware
   const soundKey = 'vw.studioMuted', liteKey = 'vw.studioLite'
   const stored = (key: string) => { try { return win.localStorage.getItem(key) === '1' } catch { return false } }
   const keep = (key: string, on: boolean) => { try { win.localStorage.setItem(key, on ? '1' : '0') } catch { /* keep this visit */ } }
-  const pressed = (button, on: boolean) => button.setAttribute('aria-pressed', String(on))
+  const pressed = (button: Element, on: boolean) => button.setAttribute('aria-pressed', String(on))
   const range = bindHardwareRange(light)
-  let build = loadHardwareBuild(), native = null, enabled = false, waiting = false
+  let build = loadHardwareBuild(), native: HubRenderer | null = null, enabled = false, waiting = false
   const audioAvailable = Boolean(win.AudioContext || win.webkitAudioContext)
   let audioOn = audioAvailable && !stored(soundKey)
 
@@ -415,15 +452,23 @@ export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, 
   else return useWebGpu()
 }
 
-export function studioMapLocation(map, rawSave, { parseSave, latLon, place }) {
+/** Where the Hub's map looks, in world metres, and the words beside its beacon. */
+export interface MapLocation { x: number; z: number; label: string }
+/** The game's own readers of a save and of places, which the built page takes from the engine. */
+export interface MapReaders { parseSave: typeof parseSave; latLon: typeof latLon; place: typeof place }
+/** Draws the flat chart where WebGPU cannot. */
+export type PaintLite = (canvas: HTMLCanvasElement, w: number, h: number, cam: Pick<MapCamera, 'span' | 'cx' | 'cz'>) => void
+
+export function studioMapLocation(map: MapData, rawSave: string | null, { parseSave, latLon, place }: MapReaders): MapLocation {
   const save = parseSave(rawSave)
-  const entry = save.kind === 'ok' ? save.blob.records.place : null
+  // parseSave has put a record that fails its own check aside, so a place that is not gone is a PlaceRecord.
+  const entry = save.kind === 'ok' ? save.blob.records.place as { gone?: boolean; value?: PlaceRecord } | undefined : null
   const pose = entry && !entry.gone ? entry.value : null
   const saved = pose?.realm === 'sf' && pose.x / 10 >= map.x0 && pose.x / 10 <= map.x0 + map.spanX &&
     pose.z / 10 >= map.z0 && pose.z / 10 <= map.z0 + map.spanZ
   const cells = saved ? pose : place(37.800, -122.410)
   const x = cells.x / 10, z = cells.z / 10
-  const { lat, lon } = latLon(cells.x, cells.z, '10n4250')
+  const { lat, lon } = latLon(cells.x, cells.z, '10n4250')! // null only for a frame utm.ts does not know
   let name = saved ? 'San Francisco' : 'North Beach', nearest = 1200 ** 2
   if (saved) for (const hood of map.places) {
     if (hood.kind !== 'hood') continue
@@ -433,11 +478,11 @@ export function studioMapLocation(map, rawSave, { parseSave, latLon, place }) {
   return { x, z, label: `${Math.abs(lat).toFixed(3)}° ${lat < 0 ? 'S' : 'N'} · ${Math.abs(lon).toFixed(3)}° ${lon < 0 ? 'W' : 'E'} · ${name}` }
 }
 
-function liteMapPicture(doc, map) {
+function liteMapPicture(doc: Document, map: MapData): PaintLite {
   const { rw, rh, raster, nEdges, edgeA, edgeB, edgeFlags, nodes } = map
   const terrain = doc.createElement('canvas')
   terrain.width = rw; terrain.height = rh
-  const ctx = terrain.getContext('2d')
+  const ctx = terrain.getContext('2d')!
   const pixels = ctx.createImageData(rw, rh)
   const water = [10, 23, 31], shore = [28, 75, 94], park = [22, 42, 44], land = [22, 38, 49]
   for (let i = 0; i < rw * rh; i++) {
@@ -453,10 +498,10 @@ function liteMapPicture(doc, map) {
     const path = edgeFlags[i] & 12 ? highways : streets, a = edgeA[i] * 2, b = edgeB[i] * 2
     path.moveTo(nodes[a], nodes[a + 1]); path.lineTo(nodes[b], nodes[b + 1])
   }
-  return (canvas, w: number, h: number, cam: { span: number; cx: number; cz: number }) => {
+  return (canvas, w, h, cam) => {
     if (canvas.width !== w) canvas.width = w
     if (canvas.height !== h) canvas.height = h
-    const output = canvas.getContext('2d'), scale = h / (2 * cam.span)
+    const output = canvas.getContext('2d')!, scale = h / (2 * cam.span)
     output.resetTransform()
     output.fillStyle = '#0a171f'
     output.fillRect(0, 0, w, h)
@@ -467,17 +512,35 @@ function liteMapPicture(doc, map) {
   }
 }
 
-export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoint, locationOf, paintLite, saveKey, signal }) {
-  const viewport = doc.querySelector('[data-map]'), beacon = doc.querySelector('[data-beacon]'), coordinates = doc.querySelector('[data-coordinates]')
-  const status = doc.querySelector('[data-map-status]'), lite = doc.querySelector('[data-map-lite]'), canvas = doc.querySelector('[data-map-gpu]')
-  let map, anchor: { x: number; z: number; label: string }, paint, native: { onrestore: { (): void; (): void; } } | null, observed: { onrestore: { (): void; (): void; } }, gpu, device, drawRequest, unobserve: () => void, zoom = 1, cx: number | undefined, cz: number | undefined
+export interface HubMapOptions {
+  mapUrl: string
+  parseMap: (buffer: ArrayBuffer) => MapData | null
+  MapGpu: typeof MapGpu
+  projectMapPoint: typeof projectMapPoint
+  locationOf: (map: MapData, rawSave: string | null) => MapLocation
+  paintLite: (doc: Document, map: MapData) => PaintLite
+  saveKey: string
+  signal?: AbortSignal
+}
+export interface HubMap {
+  /** Settles once the map is drawn, or said to be unavailable. */
+  ready: Promise<void>
+  setRenderer(renderer: HubRenderer | null): void
+}
+
+export function mountHubMap(doc: Document, win: StudioWindow, { mapUrl, parseMap, MapGpu, projectMapPoint, locationOf, paintLite, saveKey, signal }: HubMapOptions): HubMap {
+  // Both pages that hold a map (landingHtml, uiKitHtml) draw all of these.
+  const viewport = doc.querySelector<HTMLElement>('[data-map]')!, beacon = doc.querySelector<HTMLElement>('[data-beacon]')!, coordinates = doc.querySelector<HTMLElement>('[data-coordinates]')!
+  const status = doc.querySelector<HTMLElement>('[data-map-status]')!, lite = doc.querySelector<HTMLCanvasElement>('[data-map-lite]')!, canvas = doc.querySelector<HTMLCanvasElement>('[data-map-gpu]')!
+  // `anchor` and `paint` are set with `map`, and read only once it is there.
+  let map: MapData | undefined, anchor: MapLocation, paint: PaintLite, native: HubRenderer | null, observed: HubRenderer | undefined, gpu: MapGpu | null | undefined, device: GPUDevice | null | undefined, drawRequest: number | undefined, unobserve: (() => void) | undefined, zoom = 1, cx: number | undefined, cz: number | undefined
   const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
-  const pointers = new Map()
+  const pointers = new Map<number, PointerEvent>()
   // Foreshorten the north axis of the wide chart. Project and drag in
   // chart coordinates so the saved location stays pinned to the same road.
   const minimap = viewport.classList?.contains('ui-minimap')
   const chartHeight = () => minimap ? viewport.clientHeight : Math.max(viewport.clientHeight, viewport.clientWidth / 3)
-  const span = () => zoom * (minimap ? 1050 :
+  const span = (): number => zoom * (minimap ? 1050 :
     Math.max(2300, 1750 * chartHeight() / viewport.clientHeight, 6850 * chartHeight() / viewport.clientWidth))
   function queueDraw() { if (!signal?.aborted) drawRequest ??= win.requestAnimationFrame(draw) }
   function recenter() {
@@ -492,7 +555,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
   }
   function readPosition() {
     if (!map) return
-    let raw = null
+    let raw: string | null = null
     try { raw = win.localStorage.getItem(saveKey) } catch { /* no saved location */ }
     const next = locationOf(map, raw)
     if (next.x === anchor?.x && next.z === anchor.z) return
@@ -529,11 +592,12 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     const w = viewport.clientWidth, h = viewport.clientHeight
     if (!map || !w || !h) return
     if (cx === undefined) centerCamera()
-    const cam = { cx, cz, yaw: 0, tilt: 0, span: span(), style: 0, studio: !minimap, extrude: 0, targetOffsetY: 0, playerX: anchor.x, playerZ: anchor.z,
+    // centerCamera, just above, has set both.
+    const cam = { cx: cx!, cz: cz!, yaw: 0, tilt: 0, span: span(), style: 0, studio: !minimap, extrude: 0, targetOffsetY: 0, playerX: anchor.x, playerZ: anchor.z,
       routeAlong: 0, routeFadeLen: 0, time: 0, destActive: false, destX: 0, destZ: 0, night: 1 }
     const dpr = minimap ? Math.min(Math.max(1.5, win.devicePixelRatio || 1), 2) : 2
     const pw = Math.round(w * dpr), ph = Math.round(chartHeight() * dpr)
-    let vp = null
+    let vp: Float32Array | null = null
     if (native && gpu) {
       try { vp = gpu.render(canvas, pw, ph, cam) }
       catch { gpu.destroy(); gpu = null }
@@ -541,7 +605,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     canvas.hidden = !vp
     lite.hidden = Boolean(vp)
     if (!vp) paint(lite, pw, ph, cam)
-    const at = vp ? projectMapPoint(vp, anchor.x, 0, anchor.z, w, h) : [w / 2 + (anchor.x - cx) * chartHeight() / (2 * cam.span), h / 2 + (anchor.z - cz) * h / (2 * cam.span)]
+    const at = vp ? projectMapPoint(vp, anchor.x, 0, anchor.z, w, h) : [w / 2 + (anchor.x - cx!) * chartHeight() / (2 * cam.span), h / 2 + (anchor.z - cz!) * h / (2 * cam.span)]
     const visible = at && at[0] >= 10 && at[0] <= w - 10 && at[1] >= 10 && at[1] <= h - 10
     beacon.hidden = coordinates.hidden = !visible
     if (!visible) return
@@ -563,8 +627,8 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     if (!map || !viewport.clientWidth || !viewport.clientHeight) return
     if (cx === undefined) centerCamera()
     const metres = 2 * span() / viewport.clientHeight
-    cx = clamp(cx - dx * metres * viewport.clientHeight / chartHeight(), map.x0, map.x0 + map.spanX)
-    cz = clamp(cz - dy * metres, map.z0, map.z0 + map.spanZ)
+    cx = clamp(cx! - dx * metres * viewport.clientHeight / chartHeight(), map.x0, map.x0 + map.spanX)
+    cz = clamp(cz! - dy * metres, map.z0, map.z0 + map.spanZ)
     queueDraw()
   }
   function magnify(factor: number) { zoom = clamp(zoom * factor, .18, 2.7); queueDraw() }
@@ -579,7 +643,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     pointers.set(e.pointerId, e)
     if (pointers.size === 1) move(e.clientX - from.clientX, e.clientY - from.clientY)
     else if (pointers.size === 2) {
-      const other = [...pointers.values()].find(p => p.pointerId !== e.pointerId)
+      const other = [...pointers.values()].find(p => p.pointerId !== e.pointerId)! // two are held, and this is one
       const distance = (p: { clientX: number; clientY: number }) => Math.hypot(p.clientX - other.clientX, p.clientY - other.clientY)
       magnify(distance(from) / Math.max(1, distance(e)))
     }
@@ -631,7 +695,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
       viewport.tabIndex = 0
     } catch { status.textContent = 'San Francisco map unavailable.' }
   })()
-  return { ready, setRenderer(next: { onrestore: { (): void; (): void } }) {
+  return { ready, setRenderer(next) {
     if (!next) gpu?.release(canvas)
     else if (observed !== next) {
       unobserve?.()
@@ -647,7 +711,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
   } }
 }
 
-async function writeHub(studio: string, kitCss: string, build) {
+async function writeHub(studio: string, kitCss: string, build: typeof Bundle) {
   const hub = join(studio, 'hub')
   mkdirSync(join(hub, 'audio'), { recursive: true })
   copyFileSync(join(here, 'logo-world.png'), join(hub, 'wordmark.png'))
@@ -701,7 +765,7 @@ async function writeHub(studio: string, kitCss: string, build) {
   writeFileSync(join(studio, 'index.html'), landingHtml(`./kit/${kitCss}`))
 }
 
-async function writeWorkbench(studio: string, kitCss: string, build) {
+async function writeWorkbench(studio: string, kitCss: string, build: typeof Bundle) {
   const dir = join(studio, 'ui-kit')
   mkdirSync(dir)
   const kit = join(repo, 'engine/kit/css')
@@ -726,14 +790,21 @@ export const PACK = 'podium.tar.gz'
 /** Workers Static Assets on the Free plan: at most 25 MiB a file and 20,000 files a version. */
 export const MAX_FILE = 25 * 1024 * 1024, MAX_FILES = 20_000
 
-export const tagOf = (commit) => {
+export const tagOf = (commit: string): string => {
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`not a full commit: ${commit}`)
   return `studio-${commit.slice(0, 12)}`
 }
-export const isStudioTag = (tag: string | null) => /^studio-[0-9a-f]{12}$/.test(tag)
+export const isStudioTag = (tag: string | null): boolean => /^studio-[0-9a-f]{12}$/.test(tag as string) // null is read as "null", which does not match
+
+/** A build's build.json, as engine/podium/build.mjs writes it: what is read of it here. */
+export interface BuildRecord { commit: string; /** publishedTime refuses one that is missing or wrong. */ builtAt: string }
+/** An unpacked, checked build that may be served. */
+export interface PodiumBuild { dir: string; time: number; commit: string }
+/** What writeSite wrote. */
+export interface WrittenSite { commit: string; files: number; bytes: number }
 
 /** Timestamp used to choose a local build, or the release time when it was published. */
-function publishedTime(raw, publishedAt = raw.builtAt) {
+function publishedTime(raw: BuildRecord, publishedAt = raw.builtAt) {
   const time = Date.parse(publishedAt)
   if (!Number.isFinite(time)) throw new Error('build has no publish time')
   return time
@@ -789,13 +860,13 @@ export function studioHeaders() {
   ].join('\n')
 }
 
-const files = (dir: string) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
 /**
  * Checks an unpacked build before it is served: only plain files and folders, each small enough for the host, and a
  * page whose record names the commit it is filed under. Returns its build.json.
  */
-export function checkBuild(dir: string, commit) {
+export function checkBuild(dir: string, commit: string): BuildRecord {
   tagOf(commit)
   const walk = (d: string) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
@@ -808,16 +879,17 @@ export function checkBuild(dir: string, commit) {
   walk(dir)
   const page = join(dir, 'index.html'), record = join(dir, 'build.json')
   if (!existsSync(page) || !existsSync(record)) throw new Error('a build has index.html and build.json')
-  const built = JSON.parse(readFileSync(record, 'utf8'))
+  // Taken for a build record; the commit, which is what a build is filed under, is checked on the next line.
+  const built = JSON.parse(readFileSync(record, 'utf8')) as BuildRecord
   if (built.commit !== commit) throw new Error(`build.json says ${built.commit}, filed as ${commit}`)
   const m = /<script type="application\/json" id="podium">([^<]*)<\/script>/.exec(readFileSync(page, 'utf8'))
-  if (!m || JSON.parse(m[1]).commit !== commit) throw new Error('index.html does not carry this commit\'s podium record')
+  if (!m || (JSON.parse(m[1]) as { commit?: unknown }).commit !== commit) throw new Error('index.html does not carry this commit\'s podium record')
   return built
 }
 
 // Shared with the engine's dev server. Podium keeps its pinned kit inside its own
 // directory. All other instruments use the kit that shipped with their controls.
-export async function writeStudioUi(studio: string) {
+export async function writeStudioUi(studio: string): Promise<void> {
   mkdirSync(studio, { recursive: true })
   copyRadioIcons(studio)
   const kit = join(repo, 'engine/kit')
@@ -827,7 +899,7 @@ export async function writeStudioUi(studio: string) {
   writeFileSync(join(studio, 'kit', kitCss), css)
   // Build the UI with the current hardware kit even when the latest Podium archive predates it.
   const require = createRequire(import.meta.url)
-  const { build } = require(require.resolve('esbuild', { paths: [here, join(repo, 'engine'), join(repo, 'services', 'site')] }))
+  const { build } = require(require.resolve('esbuild', { paths: [here, join(repo, 'engine'), join(repo, 'services', 'site')] })) as { build: typeof Bundle }
   await build({ entryPoints: [join(here, 'finish-controls.ts')], outfile: join(studio, 'hardware.js'), bundle: true, format: 'esm', minify: true })
   writeFileSync(join(studio, 'hardware.css'), hardwareCss() + studioStyle)
   mkdirSync(join(studio, 'finish'))
@@ -838,8 +910,8 @@ export async function writeStudioUi(studio: string) {
 }
 
 /** Install only the most recently published showroom. Old build bookmarks open it too. */
-export async function writeSite(out: string, builds: { time: number }[], audioOptions: { includeWaveforms: boolean }) {
-  const latest = builds.toSorted((a: { time: number }, b: { time: number }) => b.time - a.time)[0]
+export async function writeSite(out: string, builds: PodiumBuild[], audioOptions: { includeWaveforms?: boolean }): Promise<WrittenSite> {
+  const latest = builds.toSorted((a, b) => b.time - a.time)[0]
   if (!latest) throw new Error('no podium builds to publish')
   rmSync(out, { recursive: true, force: true })
   const studio = join(out, STUDIO_PREFIX.slice(1))
@@ -849,7 +921,7 @@ export async function writeSite(out: string, builds: { time: number }[], audioOp
   // Published Podium bundles still carry the original navigation markup. Update the copy we serve.
   const oldLinks = '<a href="/">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a>'
   const links = `<a href="${STUDIO_PREFIX}/">Studio</a><a href="${AUDIO_STUDIO}">Audio Studio</a>`
-  for (const file of files(newest).filter((path: string) => /\.(?:js|html)$/.test(path))) {
+  for (const file of files(newest).filter((path) => /\.(?:js|html)$/.test(path))) {
     const text = readFileSync(file, 'utf8')
     if (text.includes(oldLinks)) writeFileSync(file, text.replaceAll(oldLinks, links))
   }
@@ -877,9 +949,9 @@ export async function writeSite(out: string, builds: { time: number }[], audioOp
 
 // ── The command line ──
 
-const arg = (name: string, fallback: string | null) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = <Fallback extends string | null>(name: string, fallback: Fallback): string | Fallback => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const flag = (name: string) => process.argv.includes(`--${name}`)
-const run = (cmd: string, args, opts = {}) => execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }).trim()
+const run = (cmd: string, args: string[], opts: { cwd?: string } = {}) => execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }).trim()
 
 async function publish() {
   if (!flag('cars') && !flag('car')) throw new Error('pass --cars <release>/cars for the whole fleet, or --car <baked car json> for each model')
@@ -901,13 +973,14 @@ async function publish() {
   const work = mkdtempSync(join(tmpdir(), 'vw-studio-'))
   try {
     const out = join(work, 'build')
-    const steps = [
+    type Step = [command: string, args: string[]]
+    const steps: Step[] = [
       ['node', [join('engine', 'podium', 'build.mjs'), ...cars.flatMap((file) => ['--car', file]), '--out', out, '--commit', commit, '--branch', branch]],
       ['tar', ['-czf', join(work, PACK), '-C', out, '.']],
-      ...(exists ? [['gh', ['release', 'delete', tag, '--yes', '--cleanup-tag']]] : []),
+      ...(exists ? [['gh', ['release', 'delete', tag, '--yes', '--cleanup-tag']] satisfies Step] : []),
       ['gh', ['release', 'create', tag, join(work, PACK), join(out, 'build.json'), '--target', commit, '--prerelease', '--latest=false',
         '--title', `Car Podium ${commit.slice(0, 7)} (${branch})`, '--notes', `The Car Podium as built from ${commit} on ${branch}, for voxels.world/studio. Made by deploy/studio.ts.`]],
-      ...(flag('no-deploy') ? [] : [['gh', ['workflow', 'run', 'studio.yml', '--ref', 'main', '-f', 'target=dev']]]),
+      ...(flag('no-deploy') ? [] : [['gh', ['workflow', 'run', 'studio.yml', '--ref', 'main', '-f', 'target=dev']] satisfies Step]),
     ]
     for (const [cmd, args] of steps) {
       console.log(`${dry ? '[dry-run] ' : ''}${cmd} ${args.join(' ')}`)
@@ -924,26 +997,28 @@ async function publish() {
 
 async function assemble() {
   const out = resolve(repo, arg('out', join('services', 'deploy', 'dist-studio')))
-  const builds = []
+  const builds: PodiumBuild[] = []
   const local = arg('local', null)
   if (local) {
     // A folder of unpacked builds (each with its build.json), for trying the site without GitHub.
     for (const name of readdirSync(resolve(local))) {
       const dir = join(resolve(local), name)
       if (!existsSync(join(dir, 'build.json'))) continue
-      const raw = JSON.parse(readFileSync(join(dir, 'build.json'), 'utf8'))
+      // Taken for a build record until checkBuild and publishedTime have read it.
+      const raw = JSON.parse(readFileSync(join(dir, 'build.json'), 'utf8')) as BuildRecord
       checkBuild(dir, raw.commit)
       builds.push({ dir, time: publishedTime(raw), commit: raw.commit })
     }
   } else {
     const cache = resolve(arg('cache', join(homedir(), '.cache', 'vw-studio')))
     const release = arg('release', null), expectedDigest = arg('sha256', null)
-    if ((release || expectedDigest) && (!isStudioTag(release) || !/^[0-9a-f]{64}$/.test(expectedDigest))) {
+    if ((release || expectedDigest) && (!isStudioTag(release) || !/^[0-9a-f]{64}$/.test(expectedDigest as string))) { // null does not match
       throw new Error('pin both --release studio-<12 hex> and --sha256 <64 hex>')
     }
-    const listed = JSON.parse(run('gh', ['release', 'list', '--limit', '1000', '--json', 'tagName,publishedAt,isPrerelease']))
+    // Taken for what `gh` prints for the three fields asked of it.
+    const listed = JSON.parse(run('gh', ['release', 'list', '--limit', '1000', '--json', 'tagName,publishedAt,isPrerelease'])) as { tagName: string; publishedAt: string; isPrerelease: boolean }[]
     const tags = listed.filter((r) => r.isPrerelease && (release ? r.tagName === release : isStudioTag(r.tagName)))
-      .sort((a: { publishedAt: number }, b: { publishedAt: number }) => (a.publishedAt < b.publishedAt ? 1 : -1)).slice(0, 1)
+      .sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1)).slice(0, 1)
     for (const { tagName, publishedAt } of tags) {
       // Cache the archive, then verify and extract it afresh for each deployment.
       const dir = join(cache, `${tagName}-${Date.parse(publishedAt)}`), unpacked = join(dir, 'build')
@@ -960,7 +1035,7 @@ async function assemble() {
       rmSync(unpacked, { recursive: true, force: true })
       mkdirSync(unpacked, { recursive: true })
       run('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', archive, '-C', unpacked])
-      const raw = JSON.parse(readFileSync(join(unpacked, 'build.json'), 'utf8'))
+      const raw = JSON.parse(readFileSync(join(unpacked, 'build.json'), 'utf8')) as BuildRecord // checked by the two lines below
       if (tagOf(raw.commit) !== tagName) throw new Error(`${tagName} holds a build of ${raw.commit}`)
       checkBuild(unpacked, raw.commit)
       builds.push({ dir: unpacked, time: publishedTime(raw, publishedAt), commit: raw.commit })

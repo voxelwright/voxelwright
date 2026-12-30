@@ -1,64 +1,79 @@
-// @ts-nocheck
 import { clockFace } from '../../engine/page/hw-ui/clock.ts'
 import * as hardware from '../../engine/kit/src/core/hardware-theme.js'
 import { bindHardwareRange } from '../../engine/kit/src/core/hardware-controls.js'
 import { auditionSwitchSound } from '../../engine/kit/src/core/sound.js'
 import { FINISH_SLUGS, PAINT_FAMILIES, paintPicker } from '../../engine/page/paint.ts'
 import { needleAt, needleStep, n2oOffset } from '../../engine/page/tachometer.ts'
+import type { HwBuild } from '../../engine/page/hw-ui/theme.ts'
+import type { HardwarePresets, HardwareRange } from './finish-controls.ts'
+import type { MountOptions, StudioWindow } from './studio-navigation.ts'
 
 const studioLite = 'vw.studioLite'
 const studioMuted = 'vw.studioMuted'
-const setBoolean = (element, name: string, value: boolean) => element.setAttribute(name, String(value))
-const isOn = (element: { getAttribute: (arg0: string) => string }, name: string) => element.getAttribute(name) === 'true'
+const setBoolean = (element: Element, name: string, value: boolean) => element.setAttribute(name, String(value))
+const isOn = (element: Element, name: string) => element.getAttribute(name) === 'true'
 const clean = (value: string) => value.toLowerCase().normalize('NFKD').trim()
-export function matchesComponent(text: string, query: string) {
+export function matchesComponent(text: string, query: string): boolean {
   const haystack = clean(text)
   return clean(query).split(/\s+/).every((word) => haystack.includes(word))
 }
 
-export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound = auditionSwitchSound, bindRange = bindHardwareRange }) {
+/** The bench's shared WebGPU pass (ui-kit-gpu.ts). */
+export interface WorkbenchGpu { setTheme(build: HwBuild): void; draw(): void; destroy(): void }
+export interface WorkbenchOptions extends Partial<Pick<MountOptions, 'signal'>> {
+  /** Gives null where the browser cannot draw it. `failed` is called if the pass stops later. */
+  openGpu: (canvas: HTMLCanvasElement, failed: () => void) => Promise<WorkbenchGpu | null>
+  /** The Hub's street map, mounted in the minimap specimen. */
+  mountMap: (doc: Document, win: StudioWindow, signal?: AbortSignal) => unknown
+  playSound?: (switchSound: string) => unknown
+  bindRange?: (input: HTMLInputElement) => HardwareRange
+}
+
+export function mountWorkbench(doc: Document, win: StudioWindow, { signal, openGpu, mountMap, playSound = auditionSwitchSound, bindRange = bindHardwareRange }: WorkbenchOptions): void {
   const body = doc.body
-  const find = (selector: string) => body.querySelector(selector)
-  const all = (selector: string) => [...body.querySelectorAll(selector)]
-  const listen = (target, event: string, handler) => target.addEventListener(event, handler, { signal })
+  // uiKitHtml (ui-kit-page.ts) draws every part that is asked for by itself here.
+  const find = <E extends Element = HTMLElement>(selector: string) => body.querySelector<E>(selector)!
+  const all = <E extends Element = HTMLElement>(selector: string) => [...body.querySelectorAll<E>(selector)]
+  const listen = <E extends Event = Event>(target: EventTarget, event: string, handler: (event: E) => void) => target.addEventListener(event, handler as EventListener, { signal })
   const read = (key: string) => { try { return win.localStorage.getItem(key) === '1' } catch { return false } }
   const save = (key: string, on: boolean) => { try { win.localStorage.setItem(key, on ? '1' : '0') } catch { /* use this visit */ } }
   const preview = win.matchMedia('(max-width: 720px)')
   const motion = win.matchMedia('(prefers-reduced-motion: reduce)')
   const buildRoots = [body, ...all('[data-vx-surface="hardware"]')]
-  const selectors = all('[data-ui-theme]')
-  const light = find('[data-light]')
-  const ranges = all('.vx-craft-range > input').map(bindRange)
-  const savedBuild = () => {
-    try { return hardware.loadHardwareBuild(win.localStorage) } catch { return hardware.resolveHardwareBuild() }
+  const selectors = all<HTMLSelectElement>('[data-ui-theme]')
+  const light = find<HTMLInputElement>('[data-light]')
+  const ranges = all<HTMLInputElement>('.vx-craft-range > input').map(bindRange)
+  const savedBuild = (): HwBuild => {
+    try { return hardware.loadHardwareBuild(win.localStorage) as HwBuild } catch { return hardware.resolveHardwareBuild() as HwBuild }
   }
-  const presetFor = (build) => Object.keys(hardware.HARDWARE_PRESETS).find(id => Object.entries(hardware.HARDWARE_PRESETS[id].build)
-    .every(([key, value]) => value === build[key])) ?? ''
+  const presetFor = (build: HwBuild) => Object.keys(hardware.HARDWARE_PRESETS).find(id => Object.entries((hardware.HARDWARE_PRESETS as HardwarePresets)[id].build)
+    .every(([key, value]) => value === build[key as keyof HwBuild])) ?? ''
   let build = savedBuild(), preset = presetFor(build), previewing = false
   let audioOn = Boolean(win.AudioContext || win.webkitAudioContext) && !read(studioMuted)
-  let activeGpu = null, gpuWanted = Boolean(win.navigator.gpu) && !read(studioLite), opening = false
+  let activeGpu: WorkbenchGpu | null = null, gpuWanted = Boolean(win.navigator.gpu) && !read(studioLite), opening = false
   let frame = 0, last = 0, refreshUntil = 0
 
-  const animation = all('[data-animate]')
-  const search = find('[data-search]')
-  const gpu = find('[data-gpu]')
-  const audio = find('[data-audio]')
+  const animation = all<HTMLInputElement>('[data-animate]')
+  const search = find<HTMLInputElement>('[data-search]')
+  const gpu = find<HTMLButtonElement>('[data-gpu]')
+  const audio = find<HTMLButtonElement>('[data-audio]')
   const cards = all('[data-card]')
   const categories = all('[data-category-filter]')
   const views = all('[data-view]')
-  const viewMenu = find('[data-workbench-view]')
+  const viewMenu = find<HTMLSelectElement>('[data-workbench-view]')
   const panels = all('[data-panel]')
   const city = find('.ui-city')
-  const throttle = find('[data-throttle]')
+  const throttle = find<HTMLInputElement>('[data-throttle]')
   const tach = find('[data-tach]')
-  const needle = tach.querySelector('.dh-needle')
-  const crown = tach.querySelector('.dh-n2o')
-  const gear = tach.querySelector('.dh-gear')
-  const speed = tach.querySelector('.dh-spd')
-  const time = find('[data-time]'), offset = find('[data-offset]'), roller = find('[data-roller]')
+  // The dial is drawn whole by tachometer.ts and ui-kit-page.ts.
+  const needle = tach.querySelector<SVGElement>('.dh-needle')!
+  const crown = tach.querySelector('.dh-n2o')!
+  const gear = tach.querySelector<HTMLElement>('.dh-gear')!
+  const speed = tach.querySelector<HTMLElement>('.dh-spd')!
+  const time = find<HTMLInputElement>('[data-time]'), offset = find<HTMLInputElement>('[data-offset]'), roller = find<HTMLInputElement>('[data-roller]')
   const health = find('.ui-health'), segments = [...health.children], stars = all('[data-star]')
-  const lights = find('[data-headlamps]')
-  function instrumentDigits(el, value: string) {
+  const lights = find<HTMLInputElement>('[data-headlamps]')
+  function instrumentDigits(el: HTMLElement, value: string) {
     if (el.textContent === value && el.hasAttribute('data-segmented')) return
     el.textContent = value
     // Neutral has no seven-segment glyph. Leave it to the text layer.
@@ -66,8 +81,8 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     el.style.setProperty('--clock-digits', clockFace(value, '#ffe6b5'))
     el.setAttribute('data-segmented', '')
   }
-  const actions = new Map()
-  let view = 'components', category = 'all', mobileChoice: boolean | null = null, demoStart: number | null = null, drive = false, target = .36
+  const actions = new Map<string, HTMLElement>()
+  let view = 'components', category: string | undefined = 'all', mobileChoice: boolean | null = null, demoStart: number | null = null, drive = false, target = .36
   let position = needleAt(target), boost = .8, held: string | null = null, sweepUntil = 0, wanted = 3
   let healthLevel = 8, animatedStep = -1
 
@@ -83,7 +98,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     for (const root of buildRoots) hardware.applyHardwareBuild(root, build)
     for (const select of selectors) select.value = preset
     for (const button of all('[data-quick-build]')) setBoolean(button, 'aria-pressed', button.dataset.quickBuild === preset)
-    for (const token of all('[data-token]')) token.textContent = String(build[token.dataset.token])
+    for (const token of all('[data-token]')) token.textContent = String(build[token.dataset.token as keyof HwBuild])
     light.value = String(Math.round(build.lightingBrightness * 100))
     light.setAttribute('aria-valuetext', light.value + '%')
     for (const range of ranges) range.sync()
@@ -91,22 +106,22 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     schedule()
   }
   for (const select of selectors) listen(select, 'change', () => previewBuild(select.value))
-  for (const button of all('[data-quick-build]')) listen(button, 'click', () => previewBuild(button.dataset.quickBuild))
+  for (const button of all('[data-quick-build]')) listen(button, 'click', () => previewBuild(button.dataset.quickBuild!))
   function previewBuild(id: string) {
-    const choice = hardware.HARDWARE_PRESETS[id]
+    const choice = (hardware.HARDWARE_PRESETS as HardwarePresets)[id]
     if (!choice) return
     preset = id
     previewing = true
-    build = hardware.resolveHardwareBuild(choice.build)
+    build = hardware.resolveHardwareBuild(choice.build) as HwBuild
     showBuild()
     cue()
   }
   listen(light, 'input', () => {
     previewing = true
-    build = hardware.resolveHardwareBuild({ ...build, lightingBrightness: light.valueAsNumber / 100 })
+    build = hardware.resolveHardwareBuild({ ...build, lightingBrightness: light.valueAsNumber / 100 }) as HwBuild
     showBuild()
   })
-  listen(win, 'storage', (event: { key: string | null }) => {
+  listen(win, 'storage', (event: StorageEvent) => {
     if (previewing || (event.key !== hardware.HARDWARE_BUILD_KEY && event.key !== null)) return
     build = savedBuild()
     preset = presetFor(build)
@@ -136,9 +151,9 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
       if (!card.hidden) visible++
     }
     if (body.dataset.preview === 'mobile' && dial && strips && telemetry &&
-        !dial.closest('article').hidden && !strips.closest('article').hidden) {
+        !dial.closest('article')!.hidden && !strips.closest('article')!.hidden) {
       dial.append(telemetry)
-      strips.closest('article').hidden = true
+      strips.closest('article')!.hidden = true
     }
     find('[data-empty]').hidden = view !== 'components' || visible !== 0
     schedule()
@@ -156,7 +171,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
       lamp.toggleAttribute('data-on', on)
       lamp.setAttribute('data-vx-led', on ? 'on' : 'off')
     }
-    find('[data-mobile-mode]').checked = mobile
+    find<HTMLInputElement>('[data-mobile-mode]').checked = mobile
     filter()
   }
   for (const button of categories) listen(button, 'click', () => {
@@ -169,7 +184,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     win.scrollTo(0, 0)
   })
   for (const button of views) listen(button, 'click', () => {
-    showView(button.dataset.view)
+    showView(button.dataset.view!)
     win.scrollTo(0, 0)
   })
   for (const button of all('[data-mode]')) listen(button, 'click', () => {
@@ -199,7 +214,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   }
   function setWanted(value: number) {
     wanted = value
-    for (const button of stars) setBoolean(button, 'aria-pressed', +button.dataset.star <= value)
+    for (const button of stars) setBoolean(button, 'aria-pressed', +button.dataset.star! <= value)
   }
   function showTime() {
     const minutes = (time.valueAsNumber + offset.valueAsNumber + 1440) % 1440
@@ -209,14 +224,14 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     city.style.setProperty('--scene-light', String(.65 + .35 * Math.max(0, Math.sin(Math.PI * (minutes - 360) / 840))))
   }
   for (const input of [time, offset]) listen(input, 'input', showTime)
-  listen(roller, 'wheel', (event) => {
+  listen(roller, 'wheel', (event: WheelEvent) => {
     if (doc.activeElement !== roller || event.ctrlKey) return
     event.preventDefault()
     if (event.deltaY > 0) roller.stepUp()
     else if (event.deltaY < 0) roller.stepDown()
     roller.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  for (const button of stars) listen(button, 'click', () => setWanted(wanted === +button.dataset.star ? 0 : +button.dataset.star))
+  for (const button of stars) listen(button, 'click', () => setWanted(wanted === +button.dataset.star! ? 0 : +button.dataset.star!))
   for (const input of [throttle, roller]) listen(input, 'input', () => {
     if (input === throttle) target = throttle.valueAsNumber / 100
     else city.style.setProperty('--scene-scroll', String(roller.valueAsNumber / 100))
@@ -239,7 +254,8 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   actions.set('Escape', exit)
   listen(start, 'click', () => { drive = true; setRevs(36); runSweep() })
   listen(exit, 'click', () => { drive = false; sweepUntil = 0; demoStart = null; syncAnimation(); setRevs(0) })
-  listen(win, 'keydown', (event) => {
+  // A key's target is an element, or the window or document, which have neither of the two that are asked for.
+  listen(win, 'keydown', (event: KeyboardEvent & { target: Partial<HTMLElement> }) => {
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
     if (key === 'k' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       event.preventDefault()
@@ -257,7 +273,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     }
   })
 
-  const menu = find('[data-demo-menu]')
+  const menu = find<HTMLDialogElement>('[data-demo-menu]')
   listen(find('[data-open-menu]'), 'click', () => menu.showModal())
   listen(find('[data-sweep]'), 'click', () => { showView('components'); runSweep() })
   function syncAnimation() {
@@ -285,8 +301,8 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   }
   const touchButtons = all('[data-touch]')
   for (const button of touchButtons) {
-    const id = button.dataset.touch
-    listen(button, 'pointerdown', (event) => {
+    const id = button.dataset.touch!
+    listen(button, 'pointerdown', (event: PointerEvent) => {
       if (event.button !== 0 || !event.isPrimary) return
       button.setPointerCapture(event.pointerId)
       touch(id)
@@ -294,7 +310,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'keyup', 'blur']) {
       listen(button, event, () => { if (held === id) touch(null) })
     }
-    listen(button, 'keydown', (event: { key: string }) => { if (event.key === ' ' || event.key === 'Enter') touch(id) })
+    listen(button, 'keydown', (event: KeyboardEvent) => { if (event.key === ' ' || event.key === 'Enter') touch(id) })
     listen(button, 'click', () => {
       if (id === 'boost') { boost = Math.max(0, boost - .17); if (!drive) setRevs(72) }
       if (id === 'gas') setRevs(Math.min(100, throttle.valueAsNumber + 12))
@@ -305,9 +321,10 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     })
   }
   const paintCard = find('[data-card="paint"]')
-  const chips = [...paintCard.querySelectorAll('.paint-swatch')]
+  const chips = [...paintCard.querySelectorAll<HTMLElement>('.paint-swatch')]
   function paintFinish(finish: number | null) {
-    for (const chip of chips) chip.dataset.vxPaintFinish = FINISH_SLUGS[finish] ?? 'gloss'
+    // No finish finds no slug, as any number not listed does.
+    for (const chip of chips) chip.dataset.vxPaintFinish = FINISH_SLUGS[finish as number] ?? 'gloss'
   }
   const paint = paintPicker(paintCard, 'workbench', change => {
     if (change.finish !== undefined) paintFinish(change.finish)
@@ -334,7 +351,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     opening = true
     gpu.disabled = true
     try {
-      const instance = await openGpu(find('[data-workbench-gpu]'), () => {
+      const instance = await openGpu(find<HTMLCanvasElement>('[data-workbench-gpu]'), () => {
         if (signal?.aborted) return
         stopGpu()
         gpuWanted = false
@@ -370,10 +387,10 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   }
   // The light on a hovered key is drawn, so a resting page needs a frame to show it.
   for (const event of ['pointerover', 'pointerout']) {
-    body.addEventListener(event, (e) => { if (e.target.closest('.vx-craft-key, .vx-hw-key')) schedule(320) }, { passive: true, signal })
+    body.addEventListener(event, (e) => { if ((e.target as Element).closest('.vx-craft-key, .vx-hw-key')) schedule(320) }, { passive: true, signal })
   }
   // a toggle's words click its input too: the cue is for the input, once
-  listen(body, 'click', (event) => { if (event.target.closest('button, a, input[type="checkbox"]')) cue() })
+  listen(body, 'click', (event) => { if ((event.target as Element).closest('button, a, input[type="checkbox"]')) cue() })
   listen(win, 'scroll', () => schedule(50))
   listen(win, 'resize', () => schedule())
 
@@ -392,7 +409,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
           animatedStep = step
           body.dataset.animationStep = String(step)
           segments.forEach((item, i) => item.setAttribute('data-vx-led', i < 5 + step ? 'on' : 'off'))
-          for (const star of stars) setBoolean(star, 'aria-pressed', +star.dataset.star <= step)
+          for (const star of stars) setBoolean(star, 'aria-pressed', +star.dataset.star! <= step)
         }
       }
     } else if (held === 'boost' || held === 'gas') rpm = .92

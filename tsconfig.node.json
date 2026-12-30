@@ -30,7 +30,7 @@
     "engine/sf/street-frame.ts", "engine/sf/street-shots.ts", "kits/characters/check.ts",
     "kits/characters/face-portraits.ts", "scripts/frame-ledger.ts", "scripts/frame-pace.ts", "scripts/shader-weather.ts", "scripts/stream-bench.ts",
     "scripts/surface-screenshots.ts", "scripts/ui-compare.ts", "scripts/ui-gpu-budget.ts", "services/deploy/parts-bench.ts",
-    "services/deploy/play-server/smoke.ts", "services/deploy/studio-optics.ts", "services/deploy/studio-render.ts",
+    "services/deploy/play-server/smoke.ts", "services/deploy/studio-optics.ts", "services/deploy/studio-render.ts", "services/deploy/studio.ts",
     "services/site/designs/support-button/site-check.ts", "services/site/writing/bench.ts",
     "services/site/writing/e2e-passkey.ts", "services/deploy/cloudflare.config.ts", "services/deploy/wrangler.config.ts",
     "services/site/cloudflare.config.ts", "services/site/wrangler.config.ts", "services/site/writing/worker/cloudflare.config.ts"
