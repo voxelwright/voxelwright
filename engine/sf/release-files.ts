@@ -1,4 +1,3 @@
-// @ts-nocheck
 // How the realm's build puts the city's files and their Brotli copies in its output without writing them again (#2423).
 //
 // They are immutable and named by their content, and they lie in ~/.village. Each goes to the output the cheapest way
@@ -8,21 +7,23 @@
 // So nothing may write in place to a file of the output that this placed. The build writes inside the release's folder
 // with `writeApart`, which gives the name a new file, and ends with `changed()`, which looks at every original that
 // was hard-linked: one written since the build began fails it.
-import { constants, copyFileSync, linkSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type PathLike } from 'node:fs'
+import { constants, copyFileSync, linkSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 
-export const WAYS = ['reflink', 'link', 'copy']
-const PLACE = {
-  reflink: (from: PathLike, to: PathLike) => copyFileSync(from, to, constants.COPYFILE_FICLONE_FORCE),
+/** A way to put a file in the output. */
+export type Way = 'reflink' | 'link' | 'copy'
+export const WAYS: readonly Way[] = ['reflink', 'link', 'copy']
+const PLACE: Record<Way, (from: string, to: string) => void> = {
+  reflink: (from, to) => copyFileSync(from, to, constants.COPYFILE_FICLONE_FORCE),
   // link(2) would link a symbolic link itself: a staged release shares folders and files between generations by them.
-  link: (from: PathLike, to: PathLike) => linkSync(realpathSync(from), to),
-  copy: (from: PathLike, to: PathLike) => copyFileSync(from, to),
+  link: (from, to) => linkSync(realpathSync(from), to),
+  copy: (from, to) => copyFileSync(from, to),
 }
 
 /** A placer of immutable files. `ways` is tried in order; one the disk refuses is not tried again for that disk. */
 export function releaseFiles(ways = WAYS) {
-  const refused = new Set<string>(), linked = new Map<string, { size: bigint; mtime: bigint }>(), counts = Object.fromEntries(WAYS.map((w) => [w, 0]))
+  const refused = new Set<string>(), linked = new Map<string, { size: bigint; mtime: bigint }>(), counts = Object.fromEntries(WAYS.map((w) => [w, 0])) as Record<Way, number>
   const made = new Set<string>()
   const place = (from: string, to: string) => {
     const dir = dirname(to)
@@ -30,13 +31,13 @@ export function releaseFiles(ways = WAYS) {
     const was = statSync(from, { bigint: true })
     // Never through an existing name: a copy onto a linked file would write its original.
     rmSync(to, { force: true })
-    let last
+    let last: unknown
     for (const way of ways) {
       if (refused.has(`${way} ${was.dev}`)) continue
       try { PLACE[way](from, to) } catch (error) {
         last = error
         // One file with too many links says nothing of the next.
-        if (error.code !== 'EMLINK') refused.add(`${way} ${was.dev}`)
+        if ((error as NodeJS.ErrnoException).code !== 'EMLINK') refused.add(`${way} ${was.dev}`)
         rmSync(to, { force: true })
         continue
       }
@@ -65,15 +66,15 @@ export function releaseFiles(ways = WAYS) {
 }
 
 /** Writes `path` as a file of its own, never into the file that has the name now (which may be a hard link). */
-export function writeApart(path: string, body: Buffer<ArrayBuffer> | string) {
+export function writeApart(path: string, body: Uint8Array | string) {
   mkdirSync(dirname(path), { recursive: true })
   rmSync(path, { force: true })
   writeFileSync(path, body, { flag: 'wx' })
 }
 
 /** The SHA-256 of each file's bytes followed by `tail`, in the order given, read by `workers` threads. */
-export async function sumFiles(files, tail: string, workers: number) {
-  const sums = new Array(files.length), batch = 16
+export async function sumFiles(files: readonly string[], tail: string, workers: number): Promise<string[]> {
+  const sums = new Array<string>(files.length), batch = 16
   const code = `
     const { parentPort, workerData: { tail } } = require('node:worker_threads')
     const { createHash } = require('node:crypto'), { readFileSync } = require('node:fs')
@@ -88,7 +89,7 @@ export async function sumFiles(files, tail: string, workers: number) {
       at = next; next += batch
       worker.postMessage(files.slice(at, at + batch))
     }
-    worker.on('message', (got) => { got.forEach((sum, i: number) => { sums[at + i] = sum }); more() })
+    worker.on('message', (got: string[]) => { got.forEach((sum, i) => { sums[at + i] = sum }); more() })
     worker.on('error', (error) => { next = files.length; void worker.terminate(); failed(error) })
     more()
   })

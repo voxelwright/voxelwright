@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A meme egg from a YouTube link (#450, page/eggs.ts): fetched, its black bars found, encoded for the window screen
 // and written into sf/memes.json, which the page reads. Then build (sf/build.ts), give it a window in the first view
 // (sf/lockers.ts), and commit sf/memes.json and sf/lockers.json. Media stays in the private overlay.
@@ -17,7 +16,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'n
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { phrases, words } from '../page/eggs-said.ts'
+import { phrases, words, type Meme } from '../page/eggs-said.ts'
 
 const EGGS = join(homedir(), '.village', 'engine', 'sf', 'eggs')
 const SRC = join(EGGS, 'src', 'memes'), OUT = eggOverlay ?? join(EGGS, 'media')
@@ -26,8 +25,8 @@ const LIMIT = 25 * 1024 * 1024 // Cloudflare static assets, per file.
 const LOUD = 'I=-16:TP=-1.5:LRA=11'
 
 /** The memes as the page reads them. */
-export const memes = () => JSON.parse(readFileSync(LIST, 'utf8'))
-const save = (list) => writeFileSync(LIST, '[\n' + list.map((m) => '  ' + JSON.stringify(m)).join(',\n') + '\n]\n')
+export const memes = (): Meme[] => JSON.parse(readFileSync(LIST, 'utf8'))
+const save = (list: readonly Meme[]) => writeFileSync(LIST, '[\n' + list.map((m) => '  ' + JSON.stringify(m)).join(',\n') + '\n]\n')
 
 const run = (cmd: string, args: string[]) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26 })
@@ -54,11 +53,12 @@ const sourceOf = (youtube: string) => {
 }
 
 /** The clip for the windows, and its loudness and size. */
-export function encode(m) {
+export function encode(m: Pick<Meme, 'id' | 'youtube' | 'crop'>) {
   const source = sourceOf(m.youtube), target = join(OUT, `${m.id}.mp4`)
   mkdirSync(OUT, { recursive: true })
   const said = ff(['-i', source, '-map', '0:a:0', '-af', `loudnorm=${LOUD}:print_format=json`, '-f', 'null', '-'])
-  const l = JSON.parse(said.slice(said.lastIndexOf('{'), said.lastIndexOf('}') + 1))
+  // What ffmpeg's loudnorm prints of its first pass: every number as text.
+  const l: Record<'input_i' | 'input_tp' | 'input_lra' | 'input_thresh' | 'target_offset', string> = JSON.parse(said.slice(said.lastIndexOf('{'), said.lastIndexOf('}') + 1))
   const loud = `loudnorm=${LOUD}:measured_I=${l.input_i}:measured_TP=${l.input_tp}:measured_LRA=${l.input_lra}:measured_thresh=${l.input_thresh}:offset=${l.target_offset}:linear=true`
   // (Every source so far is at 30 fps or under: its own rate is kept.)
   const vf = [m.crop && `crop=${m.crop}`, 'scale=-2:120:flags=area'].filter(Boolean).join(',')
@@ -87,7 +87,7 @@ if (import.meta.main) {
   const link = positionals[0]
   const youtube = link && (link.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/)?.[1] ?? (/^[\w-]{11}$/.test(link) ? link : null))
   if (!youtube) { console.error('Usage: node sf/add-egg.ts <youtube link> [--says "a, b"] [--title T] [--id x]'); process.exit(1) }
-  const had = list.find((m: { youtube: string }) => m.youtube === youtube)
+  const had = list.find((m) => m.youtube === youtube)
   if (had) { console.error(`${youtube} is already the meme “${had.id}” (says ${had.says.join(', ')})`); process.exit(1) }
 
   // Fetched as yt-dlp gives it, 480p at most, with its title and channel.
@@ -99,8 +99,8 @@ if (import.meta.main) {
   const says = [...new Set((values.says ?? title).split(',').map(words).filter(Boolean))]
   let id = values.id ?? (words(title).split(' ').slice(0, 3).join('-') || youtube.toLowerCase())
   if (!/^[a-z0-9-]+$/.test(id)) throw Error(`the id “${id}” is not lower-case letters, digits and dashes`)
-  if (!values.id) for (let n = 2; list.some((m: { id: string }) => m.id === id); n++) id = `${id.replace(/-\d+$/, '')}-${n}`
-  else if (list.some((m: { id: string }) => m.id === id)) throw Error(`there is a meme “${id}” already`)
+  if (!values.id) for (let n = 2; list.some((m) => m.id === id); n++) id = `${id.replace(/-\d+$/, '')}-${n}`
+  else if (list.some((m) => m.id === id)) throw Error(`there is a meme “${id}” already`)
   const crop = bars(sourceOf(youtube))
   const m = { id, title, says, youtube, source, by, ...(crop ? { crop } : {}) }
   const { wrong } = phrases([...list, m])

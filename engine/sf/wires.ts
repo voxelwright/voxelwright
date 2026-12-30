@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Compact pole-to-pole overhead catenary wire metadata (`bay/wires.bin`, #836) built from a release's L0 `.bay`
 // `SFST` trailers so the page draws thin anti-aliased analytic catenary curves (`page/catenary-wires.ts`) instead of
 // chunky 10 cm voxel wire rods, while leaving existing poles, crossarms, lamps, signs, and hydrants untouched.
@@ -15,6 +14,10 @@
 //     uint16 flags       (bits 0..3: kind 0=trolley 1=utility 2=span; bits 4..11: radius in mm)
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { ReleaseLevel } from './place-rules.ts'
+
+/** One overhead wire: its two ends in cells, how far it sags in the middle (mm) and its flags (WIRE_KIND_* and its radius). */
+export type Wire = [ax: number, ay: number, az: number, bx: number, by: number, bz: number, sagMm: number, flags: number]
 
 export const WIRE_MAGIC = 0x52574653 // 'SFWR'
 export const WIRE_VERSION = 1
@@ -27,7 +30,7 @@ export const WIRE_KIND_UTILITY = 1
 export const WIRE_KIND_SPAN = 2
 
 /** Extract deduplicated overhead wire spans (collapsing lidar V-midpoint pairs) from one `.bay` tile buffer. */
-export function extractBayTileWires(buf: NonSharedBuffer, out) {
+export function extractBayTileWires(buf: Uint8Array | ArrayBuffer, out: Map<string, Wire>) {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
   if (bytes.byteLength < 72) return 0
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -69,7 +72,8 @@ export function extractBayTileWires(buf: NonSharedBuffer, out) {
   }
   if (!raw.length) return 0
 
-  const adj = new Map()
+  // By an end of a wire: each wire that has it, and where that wire's other end is.
+  const adj = new Map<string, [wire: number, x: number, y: number, z: number][]>()
   const ptKey = (x: number, y: number, z: number) => `${x},${y},${z}`
   for (let i = 0; i < raw.length; i++) {
     const [ax, ay, az, bx, by, bz] = raw[i]
@@ -128,8 +132,8 @@ export function extractBayTileWires(buf: NonSharedBuffer, out) {
 }
 
 /** Encode an iterable of `[ax, ay, az, bx, by, bz, sagMm, flags]` spans into an `SFWR` Buffer. */
-export function encodeWiresBin(spans) {
-  const list = Array.isArray(spans) ? spans : [...spans]
+export function encodeWiresBin(spans: Iterable<Wire>) {
+  const list: readonly Wire[] = Array.isArray(spans) ? spans : [...spans]
   const buf = Buffer.allocUnsafe(12 + list.length * WIRE_RECORD_BYTES)
   buf.writeUInt32LE(WIRE_MAGIC, 0)
   buf.writeUInt32LE(WIRE_VERSION, 4)
@@ -149,9 +153,9 @@ export function encodeWiresBin(spans) {
 }
 
 /** Scan all L0 `.bay` tiles in a release directory and return compact `SFWR` bytes and summary counts. */
-export function wiresForRelease(relDir: string, manifest: { levels: { tiles: {} }[] }) {
+export function wiresForRelease(relDir: string, manifest: { levels: readonly Pick<ReleaseLevel, 'tiles'>[] }) {
   const l0 = manifest?.levels?.[0]?.tiles ?? {}
-  const spans = new Map()
+  const spans = new Map<string, Wire>()
   let tilesScanned = 0
   let tilesWithWires = 0
   for (const rec of Object.values(l0)) {
@@ -165,7 +169,7 @@ export function wiresForRelease(relDir: string, manifest: { levels: { tiles: {} 
   return { bytes, count: sorted.length, tilesScanned, tilesWithWires }
 }
 
-export function said(bytes) {
+export function said(bytes: Buffer) {
   const n = bytes.length >= 12 ? bytes.readUInt32LE(8) : 0
   return `${n.toLocaleString()} catenary spans (${(bytes.length / 1024).toFixed(0)} KB)`
 }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The SF realm's billboards as data (#450): sf/boards.json says where each board stands, what it is and what it shows
 // (page/boards.ts `SignsFile`), and sf/build.ts puts it in the page's record. This is the tool that file is made with.
 //
@@ -24,10 +23,60 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Board } from '../page/boards.ts'
+
+/**
+ * A board as a file holds it, before `wrong` has looked at it: any field may be missing or of another kind. A field that
+ * is compared at once is typed as what it is compared with; the rest are asked what they are first.
+ */
+export interface BoardRecord {
+  /** The seat it stands on, and its seats by name: what each says is in SEAT. */
+  on?: string
+  roofs?: Record<string, object>
+  id: string
+  name: string
+  type: string
+  building: unknown
+  at: unknown
+  facing: number
+  turn?: unknown
+  mount?: string
+  search?: number
+  logo?: unknown
+  /** One number, but for a digital board's [wide, high]. */
+  size: number
+  letters?: string
+  content?: { text?: unknown; image?: unknown }
+  colors?: { ground?: unknown; ink?: unknown }
+  to?: unknown
+  does?: unknown
+  stand?: unknown
+  upright?: { at?: unknown; size?: number; turn?: unknown }
+  [field: string]: unknown
+}
+/** A banner's plane as a file holds it, before `wrong` has looked at it. */
+export interface BannerRecord {
+  id?: string
+  content?: { text?: unknown; image?: unknown }
+  around: unknown
+  /** One number, or [half its length, half its breadth]. */
+  radius: number
+  height: number
+  speed: number
+  size: unknown
+  dir?: unknown
+  accent?: number
+  upright?: object
+}
+/** sf/boards.json as it is on the disk, or as the page saved it, before `wrong` has looked at it. */
+export interface SignsRecord { version: number; banner?: BannerRecord; banners?: BannerRecord[]; boards: BoardRecord[] }
+/** A logo's board: it always has a mark, and one number for its size (`wrong`). */
+type LogoBoard = Board & { logo: string; size: number }
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const FILE = join(root, 'sf', 'boards.json')
-const arg = (name: string, fallback?: string | null) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = <F extends string | null | undefined = undefined>(name: string, fallback?: F): string | F => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback as F }
 const has = (name: string) => process.argv.includes(`--${name}`)
 
 /** What says where a board stands: a board with seats of its own (`roofs`) takes these from the one it is `on`. */
@@ -37,25 +86,26 @@ const SEAT = ['building', 'at', 'facing', 'turn', 'size', 'letters', 'lift', 'st
  * at, facing, … } }`) standing on the one it is on, and nothing of the others. Moving such a board back to a roof it
  * stood on before is one line: its `on`.
  */
-export function seated(file) {
+export function seated<F extends { boards: { id: string; on?: string; roofs?: Record<string, object> }[] }>(file: F): F {
   if (!Array.isArray(file?.boards)) return file
   return { ...file, boards: file.boards.map((b) => { if (b?.on === undefined) return b; const { on, roofs, ...own } = b; return { ...own, ...(roofs?.[on] ?? {}) } }) }
 }
 /** A file the page saved (seated), put back as the file on disk has it: a board with seats keeps them, and what was changed of where it stands goes to the seat it is on. */
-export function unseated(saved: { boards: (ArrayLike<unknown> | { [s: string]: unknown })[] }, disk) {
-  return { ...saved, boards: saved.boards.map((b: ArrayLike<unknown> | { [s: string]: unknown }) => {
+export function unseated(saved: SignsRecord, disk: SignsRecord | null): SignsRecord {
+  return { ...saved, boards: saved.boards.map((b) => {
     // (By its id, or where it was given a new one in the editor, by what it does: a seated board whose id is gone and
     // that does the same. A board added where another was removed does nothing, and is not the one that was there.)
     const was = disk?.boards?.find((d) => d.id === b.id && d.on !== undefined) ?? (disk?.boards?.some((d) => d.id === b.id) || b.does === undefined ? undefined : disk?.boards?.find((d) => d.on !== undefined && d.does === b.does && d.type === b.type && !saved.boards.some((s) => s.id === d.id)))
     if (!was) return b
     const own = Object.fromEntries(Object.entries(b).filter(([k]) => !SEAT.includes(k))), seat = Object.fromEntries(SEAT.filter((k) => b[k] !== undefined).map((k) => [k, b[k]]))
-    return { ...own, on: was.on, roofs: { ...was.roofs, [was.on]: seat } }
+    // (What was found has an `on`, and `own` is all of the board but its seat.)
+    return { ...own, on: was.on, roofs: { ...was.roofs, [was.on!]: seat } } as BoardRecord
   }) }
 }
 
 /** What is wrong with a signs file, one line each: none if it can be laid. */
-export function wrong(raw) {
-  const out: string[] = [], whole = (v) => Array.isArray(v) && v.every(Number.isFinite)
+export function wrong(raw: SignsRecord): string[] {
+  const out: string[] = [], whole = (v: unknown): v is number[] => Array.isArray(v) && v.every(Number.isFinite)
   if (raw?.version !== 1 || !Array.isArray(raw.boards)) return ['not a signs file: { "version": 1, "boards": [] }']
   for (const [i, b] of raw.boards.entries()) if (b?.on !== undefined && !(typeof b.on === 'string' && b.roofs?.[b.on] && typeof b.roofs[b.on] === 'object' && Object.values(b.roofs).every((r) => r && typeof r === 'object' && Object.keys(r).every((k) => SEAT.includes(k))))) out.push(`board ${i} (${b?.id ?? 'no id'}): it is on one of its own roofs, which say only ${SEAT.join(', ')}`)
   const file = seated(raw)
@@ -91,7 +141,7 @@ export function wrong(raw) {
       if (up !== undefined && !(up && typeof up === 'object' && Object.keys(up).every((k) => ['at', 'size', 'turn'].includes(k)) && (up.at === undefined || (whole(up.at) && up.at.length === 3)) && (up.size === undefined || (up.size > 0 && up.size <= 240)) && (up.turn === undefined || Number.isFinite(up.turn)))) say('a neon sign\'s upright says where it stands in an upright picture: any of at [x, y, z] in cells, size in metres (240 at most) and turn in degrees')
       continue
     }
-    if (b.type === 'lettering' ? !(b.size > 0 && b.size <= 12) : !(whole(b.size) && b.size.length === 2 && b.size.every((v: number) => v >= 1.6 && v <= 40))) say('its size is a letter\'s height in metres (lettering) or [wide, high] in metres (digital)')
+    if (b.type === 'lettering' ? !(b.size > 0 && b.size <= 12) : !(whole(b.size) && b.size.length === 2 && b.size.every((v) => v >= 1.6 && v <= 40))) say('its size is a letter\'s height in metres (lettering) or [wide, high] in metres (digital)')
     if (b.type === 'lettering' ? typeof b.content?.text !== 'string' : typeof b.content?.text !== 'string' && typeof b.content?.image !== 'string') say('lettering shows { text }; a digital board { text } or { image }')
     if (b.colors !== undefined && !(b.type === 'digital' && typeof b.colors?.ink === 'string' && (typeof b.colors.ground === 'string' || (Array.isArray(b.colors.ground) && b.colors.ground.length === 2)))) say('colors are a digital board\'s: { ground: a colour or two, ink: a colour }')
     if (b.to !== undefined && (typeof b.to !== 'string' || !b.to.startsWith('/'))) say('it leads to a path of the site, from /')
@@ -100,12 +150,12 @@ export function wrong(raw) {
     if (b.stand !== undefined && !(whole(b.stand) && b.stand.length === 3 && b.does)) say('a board that does something may say where its visitor stands: [x, z] in cells and which way they look, degrees clockwise from north')
   }
   const t = file.banner
-  const checkBanner = (b, label: string, needsContent: boolean) => {
+  const checkBanner = (b: BannerRecord, label: string, needsContent: boolean) => {
     if (b?.upright !== undefined && (typeof b.upright !== 'object' || 'content' in b.upright)) out.push(`${label}'s upright is the round flown where the picture is taller than wide: any of around, radius, bearing, height, rise, speed, size, start`)
     if (b?.dir !== undefined && b.dir !== 1 && b.dir !== -1) out.push(`${label}'s dir is 1 or -1`)
     if (b?.accent !== undefined && (!Number.isInteger(b.accent) || b.accent < 1 || b.accent > 255)) out.push(`${label}'s accent is a palette colour index (1..255)`)
     const hasContent = !needsContent || typeof b.content?.text === 'string' || typeof b.content?.image === 'string'
-    if (!(whole(b.around) && (b.radius > 0 || (whole(b.radius) && b.radius.length === 2 && b.radius.every((v: number) => v > 0))) && b.height > 0 && b.speed > 0 && whole(b.size) && hasContent)) out.push(`${label} needs ${needsContent ? 'content, ' : ''}around [x, z], radius (one, or [half its length, half its breadth] with a bearing), height, speed and size [long, high]`)
+    if (!(whole(b.around) && (b.radius > 0 || (whole(b.radius) && b.radius.length === 2 && b.radius.every((v) => v > 0))) && b.height > 0 && b.speed > 0 && whole(b.size) && hasContent)) out.push(`${label} needs ${needsContent ? 'content, ' : ''}around [x, z], radius (one, or [half its length, half its breadth] with a bearing), height, speed and size [long, high]`)
   }
   if (t) checkBanner(t, 'the banner', true)
   if (file.banners !== undefined) {
@@ -122,10 +172,10 @@ export function wrong(raw) {
 }
 
 /** The realm's record in a built page, with these signs in it. Its Brotli copy would be the old page: taken away. */
-function into(dist: string, file) {
+function into(dist: string, file: SignsRecord) {
   const page = join(dist, 'sf', 'index.html'), html = readFileSync(page, 'utf8'), tag = /(<script type="application\/json" id="realm">)([\s\S]*?)(<\/script>)/
   if (!tag.test(html)) throw new Error(`${page} has no realm record: build it (node sf/build.ts)`)
-  writeFileSync(page, html.replace(tag, (_, a, json, c) => a + JSON.stringify({ ...JSON.parse(json), signs: file }).replace(/</g, '\\u003c') + c))
+  writeFileSync(page, html.replace(tag, (_, a: string, json: string, c: string) => a + JSON.stringify({ ...JSON.parse(json), signs: file }).replace(/</g, '\\u003c') + c))
   rmSync(`${page}.br`, { force: true })
 }
 
@@ -137,11 +187,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(said.length ? 1 : 0)
   }
   if (what === 'seat') {
-    const id = process.argv[3], file = JSON.parse(readFileSync(FILE, 'utf8')), b = file.boards.find((b: { id: string; type: string }) => b.id === id && b.type === 'logo')
+    const id = process.argv[3], file: { boards: Board[] } = JSON.parse(readFileSync(FILE, 'utf8')) /* `check` and the page's save see that it is one */, b = file.boards.find((b): b is LogoBoard => b.id === id && b.type === 'logo')
     if (!b || !arg('pixel', null)) { console.error('node sf/boards.ts seat <logo\'s id> --pixel x,y [--along metres] [--under 1.5]'); process.exit(1) }
     const { striker, seat, stand } = await import('./far/strike.ts'), { MARKS } = await import('../page/logos.ts')
     const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')), realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
-    const [px, py] = arg('pixel').split(',').map(Number)
+    const [px, py] = arg('pixel')!.split(',').map(Number)
     if (has('roof')) {
       const s = stand(striker(join(dist, 'sf', dirname(pointer.manifest))), realm, px, py, b.size * MARKS[b.logo].wide, { back: Number(arg('back', '5')), along: Number(arg('along', '0')) })
       if (!s) { console.error('no tower is seen at that pixel'); process.exit(1) }
@@ -155,7 +205,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (!s?.at) { console.error(s ? `the wall there is level for ${s.short} m under a top at ${s.top} m: too short for a sign ${b.size * MARKS[b.logo].wide} m wide` : 'no wall is seen at that pixel'); process.exit(1) }
     Object.assign(b, { building: [s.at[0], s.at[2]], at: s.at, turn: s.turn })
     writeFileSync(FILE, JSON.stringify(file, null, 2) + '\n')
-    console.log(`${id}: seated at ${s.at} looking ${s.turn} degrees, under a top at ${Math.round(s.top)} m on a run of ${s.run} m; the wall is ${(s.lies.least / 10).toFixed(2)} to ${(s.lies.most / 10).toFixed(2)} m behind it (the middle point ${(s.lies.middle / 10).toFixed(2)} m)`)
+    console.log(`${id}: seated at ${s.at} looking ${s.turn} degrees, under a top at ${Math.round(s.top)} m on a run of ${s.run} m; the wall is ${(s.lies.least! / 10).toFixed(2)} to ${(s.lies.most! / 10).toFixed(2)} m behind it (the middle point ${(s.lies.middle! / 10).toFixed(2)} m)`) // (The wall runs the sign's whole width, so there is wall behind it.)
     process.exit(0)
   }
   if (what !== 'edit' && what !== 'propose') { console.error('node sf/boards.ts edit | propose | seat | check'); process.exit(1) }
@@ -166,8 +216,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const { plain } = await import('../player/serve.mjs')
   if (what === 'edit') {
     // The page's save: PUT /sf/boards.json.
-    const extra = (req: { method: string; url: string | URL; on: (arg0: string, arg1: { (c: string): void; (): void }) => void }, res: { writeHead: (arg0: number, arg1: { "Content-Type": string } | undefined) => void; end: (arg0: string | undefined) => void }) => {
-      if (req.method !== 'PUT' || new URL(req.url, 'http://x').pathname !== '/sf/boards.json') return false
+    const extra = (req: IncomingMessage, res: ServerResponse) => {
+      // (A request to a server always has an address.)
+      if (req.method !== 'PUT' || new URL(req.url!, 'http://x').pathname !== '/sf/boards.json') return false
       let body = ''
       req.on('data', (c: string) => { body += c })
       req.on('end', () => {
@@ -178,10 +229,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
           into(dist, seated(file))
           console.log(`saved: ${file.boards.length} boards (${file.boards.map((b) => b.id).join(', ')})`)
           res.writeHead(204); res.end()
-        } catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain' }); res.end(String(e.message)) }
+        } catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain' }); res.end(String((e as Error).message)) }
       })
       return true
     }
+    // @ts-expect-error -- player/serve.mjs is JavaScript, and its default (`extra = null`) reads as the only thing it takes
     const site = await plain(dist, '127.0.0.1', Number(arg('port', '5935')), { extra })
     console.log(`edit the billboards at ${site.url}/sf/index.html?boards=edit   (^C to stop)`)
   } else {
@@ -192,7 +244,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       await page.goto(`${site.url}/sf/index.html`)
       await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.boards, null, { timeout: 300_000 })
       await page.waitForTimeout(3000)
-      console.log(JSON.stringify(await page.evaluate((n) => globalThis.engine.boards.propose(n), Number(arg('count', '6'))), null, 1))
+      console.log(JSON.stringify(await page.evaluate((n) => globalThis.engine.boards!.propose(n) /* waited for above */, Number(arg('count', '6'))), null, 1))
     } finally { await browser.close(); site.stop(); back() }
   }
 }

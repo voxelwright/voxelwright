@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { lstatSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -8,7 +7,7 @@ export function createFreshSfOutput(out: string) {
   try {
     mkdirSync(out)
   } catch (error) {
-    if (error.code === 'EEXIST') return false
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
     throw error
   }
   const created = lstatSync(out)

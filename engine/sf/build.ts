@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The San Francisco realm as a static folder (#450, stage 1): the engine's own page (page/main.ts) run alone, with
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
@@ -75,11 +74,46 @@ import { meshFleet } from '../page/valet-models.ts'
 import { PROTO } from '../page/wire.ts'
 import { adPictures } from './ad-pictures.ts'
 import { inspectCore } from '../perf/dist-guard.mjs'
+import type { Locker } from '../page/eggs-lockers.ts'
+import type { Local } from '../page/local.ts'
+import type { WireSizes } from '../page/offline.ts'
+import type { PackConfig } from '../page/pack.ts'
+import type { Fail, LandingScripts } from './bundle.ts'
+import type { SculptedFiles, ShippedRecord } from './factory-car.ts'
+import type { CityLandmark } from './landmark-tiles.ts'
+import type { ReleasePointer } from './place-rules.ts'
+import type { PlacedThing } from './placed-things.ts'
+import type { Way } from './release-files.ts'
+import type { ReleaseLibrary, WholeManifest } from './shapes.ts'
+import type { WheelPackInfo } from './wheel-pack.ts'
+
+/**
+ * The realm's record as the build fills it: sf/realm.json, then what page/local.ts reads, and what others read of the
+ * same record: the protocol its pages speak and the wheel packs beside it.
+ */
+interface RealmRecord extends Local {
+  arrive: { at: [number, number, number]; yaw: number; pitch: number }
+  proto?: typeof PROTO
+  wheels?: string[]
+  bay?: NonNullable<Local['bay']> & { heroes: CityLandmark[] }
+}
+/** The release's pointer as this build writes it. `trial`: its rules are not the release's own. */
+interface BuildPointer extends ReleasePointer { version: number; buildings?: 1; trial?: 1; rulesSha256?: string }
+/** `cars/index.json` of a release: what this build reads of a car's row. */
+interface CarIndex { cars: { id: string; path: string; [more: string]: unknown }[] }
+/** A car's record. What this build only passes on, it does not look into. */
+interface CarRecord extends Partial<ShippedRecord> { [more: string]: unknown }
+/** A wheel pack the release's own cars name (factory-car.ts `factoryAssets`). */
+type WheelAsset = ReturnType<typeof factoryAssets>[number]
+/** A sculpted car as the realm's record lists it. */
+type SculptedEntry = NonNullable<Local['sculpted']>[number]
+/** What JSON holds. */
+type Json = { [key: string]: Json } | Json[] | string | number | boolean | null | undefined
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const arg = (name: string, fallback?: string | null) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = <F extends string | null | undefined = undefined>(name: string, fallback?: F): string | F => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback as F }
 // (A relative --out is taken from where the command is run, as --reuse and --from are.)
-const out = arg('out', null) ? resolve(arg('out')) : join(root, 'dist-sf')
+const out = arg('out', null) ? resolve(arg('out')!) : join(root, 'dist-sf')
 // A linked worktree's dist-sf is the main checkout's own build (scripts/worktree-link.mjs): writing through the link replaces it (#2872).
 if (lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink()) { console.error(`refusing to build into linked symlink ${out}; pass --out <dir> (e.g. node engine/sf/build.ts --fast --out /tmp/sf-qa)`); process.exit(1) }
 const VILLAGE = join(homedir(), '.village', 'engine')
@@ -92,15 +126,16 @@ const PYTHON = join(VILLAGE, 'bay', 'venv', 'bin', 'python')
 const quality = Number(arg('quality', '11'))
 const fast = process.argv.includes('--fast')
 const browserCore = process.argv.includes('--browser-core') || (!fast && !process.argv.includes('--full-core'))
-const placeWays = arg('place', WAYS.join(',')).split(',')
+const placeWays = arg('place', WAYS.join(',')).split(',') as Way[] // (The next line refuses anything else.)
 if (placeWays.some((way) => !WAYS.includes(way))) { console.error(`--place takes ${WAYS.join(', ')}`); process.exit(1) }
-const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
+const reuse = arg('reuse', null) ? resolve(arg('reuse', null)!) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
 const sculptedDirs = process.argv.flatMap((a, i) => (a === '--sculpted-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const localSculptedPackages = []
 for (const dir of sculptedDirs) {
+  // @ts-expect-error -- `fail` is made further down: a folder that is not there ends the build with that error, not with this line
   if (!existsSync(dir)) fail(`--sculpted-dir ${dir} does not exist`)
   const seenLocal = new Set<string>()
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -116,8 +151,9 @@ const pinnedSculptedPackages = []
 const wheelPackArgs = process.argv.flatMap((a, i) => (a === '--wheel' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const wheelDirs = process.argv.flatMap((a, i) => (a === '--wheels-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const defaultWheelsDir = join(root, 'page', 'wheels')
-const wheelPacks = [...wheelPackArgs]
+const wheelPacks: (string | WheelAsset)[] = [...wheelPackArgs]
 for (const dir of [...(existsSync(defaultWheelsDir) ? [defaultWheelsDir] : []), ...wheelDirs]) {
+  // @ts-expect-error -- `fail` is made further down, as above
   if (!existsSync(dir)) fail(`--wheels-dir ${dir} does not exist`)
   for (const name of readdirSync(dir).sort()) {
     if (/\.bin$/i.test(name)) wheelPacks.push(join(dir, name))
@@ -128,7 +164,7 @@ if (process.argv.includes('--buildings') || process.env.SF_BUILDINGS) { console.
 // deploy/assemble.ts ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.ts ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
-const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
+const realm: RealmRecord = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
 const roadMaterial = arg('road-material', null)
 if (roadMaterial) {
   // The binding is trusted build input. Reject a source document or a stale entry point here.
@@ -150,20 +186,20 @@ realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'u
 // maker, page/maker.ts), beside a little JavaScript: both are written `.js`, which every host sends as a script.
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
 const js = (text: string) => text.replace(NAMED, '$1$2$3.js')
-const files = (dir: string) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
-const put = (path: string, body: string | NonSharedBuffer | NodeJS.ArrayBufferView<ArrayBufferLike>) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
-const fail = (why: string) => { console.error(why); process.exit(1) }
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+const put = (path: string, body: string | Uint8Array) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
+const fail: Fail = (why) => { console.error(why); process.exit(1) }
 // Where the build's time goes (#2423): each stage named as it ends, and one line of them at the end.
 const stages: string[] = []
 let stageFrom = performance.now()
 const stage = (name: string) => { const now = performance.now(); stages.push(`${name} ${((now - stageFrom) / 1000).toFixed(1)}`); stageFrom = now }
 const saidStages = () => `  seconds: ${stages.join(', ')}; ${(performance.now() / 1000).toFixed(1)} in all`
 // What stands in the place at a height of its own, from the module the caller names. A build that names none asks nothing.
-let placedThings = null
+let placedThings: PlacedThing[] | null = null
 if (process.argv.includes('--placed-things')) {
   const module = arg('placed-things', null)
   if (!module) fail('--placed-things takes a module: what the place holds at a height of its own (guide/sf-release.md)')
-  try { placedThings = await loadPlacedThings(module) } catch (e) { fail(e.message) }
+  try { placedThings = await loadPlacedThings(module) } catch (e) { fail((e as Error).message) }
 }
 if (process.argv.includes('--fresh-out')) {
   if (!createFreshSfOutput(out)) {
@@ -177,10 +213,11 @@ if (process.argv.includes('--fresh-out')) {
 const streetManifest = arg('street-manifest', '')
 if (streetManifest) {
   const source = resolve(streetManifest), bytes = readFileSync(source)
-  const hash = (b: NonSharedBuffer) => createHash('sha256').update(b).digest('hex')
-  const pin = hash(bytes), manifest = JSON.parse(bytes)
+  const hash = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
+  // (A manifest of its own, with at least the two libraries. JSON.parse reads the bytes as text by itself.)
+  const pin = hash(bytes), manifest: Partial<Record<'life' | 'cars', ReleaseLibrary>> = JSON.parse(bytes as Buffer & string)
   if (basename(dirname(source)) !== pin) throw new Error('street manifest differs from its pin')
-  for (const kind of ['life', 'cars']) {
+  for (const kind of ['life', 'cars'] as const) {
     const lib = manifest[kind]
     if (!lib || lib.index.path !== kind + '/index.json') throw new Error('missing ' + kind + ' index')
     for (const obj of [lib.index, ...Object.values(lib.objects)]) {
@@ -189,7 +226,8 @@ if (streetManifest) {
       if (body.length !== obj.bytes || hash(body) !== obj.sha256) throw new Error('changed object ' + obj.path)
       put('sf/releases/' + pin + '/' + obj.path, body)
     }
-    realm.street[kind] = 'releases/' + pin + '/' + kind + '/'
+    // (sf/realm.json has a street.)
+    realm.street![kind] = 'releases/' + pin + '/' + kind + '/'
   }
 }
 
@@ -231,12 +269,12 @@ const acquireCoreSwapLock = () => {
       holdsCoreSwapLock = true
       return
     } catch (err) {
-      if (err?.code !== 'EEXIST') throw err
+      if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw err
       try {
         const ownerPid = Number(readFileSync(join(coreSwapLockDir, 'pid'), 'utf8').trim())
         if (Number.isInteger(ownerPid) && ownerPid > 0) {
           try { process.kill(ownerPid, 0) } catch (pidErr) {
-            if (pidErr?.code === 'ESRCH') {
+            if ((pidErr as NodeJS.ErrnoException | null)?.code === 'ESRCH') {
               rmSync(coreSwapLockDir, { recursive: true, force: true })
               continue
             }
@@ -297,7 +335,7 @@ const sheet = assembleGameCss(join(root, 'kit'))
 let mainScriptHref = '../games/voxels-world/places/sf/client.js'
 let coreAssetHref = '../page/core.wasm'
 /** The landing's bundle under assets/ (#708): written only where the page is bundled. */
-let landingScript = null
+let landingScript: LandingScripts | null = null
 let bundleCount = 0
 
 try {
@@ -316,7 +354,7 @@ if (esbuild) {
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
   // `landing` adds the landing's bundle (#2288, places/sf/landing/view.ts, sf/landing.ts) beside the realm's.
   let coreAsset = ''
-  const failClean = (why: string) => { restoreCore(); fail(why) }
+  const failClean: Fail = (why) => { restoreCore(); fail(why) }
   ;({ mainScriptHref, coreAsset, bundleCount, moduleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true, extra: { offline: 'page/offline.ts', join: '../games/voxels-world/places/sf/join.ts' } }))
   if (browserCore) {
     const wantHash = createHash('sha256').update(coreWasmBytes).digest('hex').slice(0, 8)
@@ -325,11 +363,11 @@ if (esbuild) {
   coreAssetHref = `../assets/${coreAsset}`
 } else {
   const modules = new Set<string>(), todo: string[] = []
-  const reachOf = (from: string | undefined, text: string) => { for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
+  const reachOf = (from: string, text: string) => { for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
   const entry = '../games/voxels-world/places/sf/client.ts'
   modules.add(entry); todo.push(entry)
   while (todo.length) {
-    const path = todo.pop(), source = readFileSync(join(root, path), 'utf8'), text = path.endsWith('.ts') ? stripTypeScriptTypes(source) : source
+    const path = todo.pop()!, source = readFileSync(join(root, path), 'utf8'), text = path.endsWith('.ts') ? stripTypeScriptTypes(source) : source
     reachOf(path, text)
     // Never write an engine-relative ../kits or ../games source outside the output tree.
     const repoModule = path.startsWith('..' + sep)
@@ -349,7 +387,7 @@ if (esbuild) {
   // reaches), its stylesheet, and every font it names: IBM Plex for text, and the kit's own faces (page/typeface.ts picks
   // which of them sets the legends on the keys and the lettering on the boards).
   const kitTodo: string[] = []
-  for (const file of files(join(root, 'kit/src')).map((f: string) => relative(root, f))) {
+  for (const file of files(join(root, 'kit/src')).map((f) => relative(root, f))) {
     // (A module of the kit renamed to TypeScript, #2877, is stripped and written .js like the rest.)
     if (!/(?<!\.d)\.(js|ts)$/.test(file)) continue
     const source = readFileSync(join(root, file), 'utf8'), text = file.endsWith('.ts') ? stripTypeScriptTypes(source) : source
@@ -357,7 +395,7 @@ if (esbuild) {
     put(file.replace(/\.ts$/, '.js'), js(text))
   }
   while (kitTodo.length) {
-    const path = kitTodo.pop(), text = stripTypeScriptTypes(readFileSync(join(root, path), 'utf8'))
+    const path = kitTodo.pop()!, text = stripTypeScriptTypes(readFileSync(join(root, path), 'utf8'))
     for (const [, , , to, ext] of text.matchAll(NAMED)) { const next = relative(root, resolve(root, dirname(path), `${to}.${ext}`)); if (!modules.has(next)) { modules.add(next); kitTodo.push(next) } }
     put(path.replace(/\.ts$/, '.js'), js(text))
   }
@@ -424,7 +462,7 @@ if (staged) {
   // every other checkout's build as it was. Another staged folder: the release its own pointer names.
   const pointerAt = staged === STAGED ? join(root, 'sf', 'pilot', 'current.json') : join(staged, 'current.json')
   if (!existsSync(pointerAt)) fail(`${pointerAt} is missing`)
-  const named = JSON.parse(readFileSync(pointerAt, 'utf8'))
+  const named: ReleasePointer = JSON.parse(readFileSync(pointerAt, 'utf8'))
   const relManifest = join(staged, named.manifest)
   if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node services/deploy/data.ts fetch' to restore the pinned release, or stage it (sf/release.md)`)
   const relSrc = dirname(relManifest), relDst = join(out, 'sf', dirname(named.manifest))
@@ -463,10 +501,10 @@ if (staged) {
   if (!existsSync(join(out, 'sf', 'current.json')) && candidate) writeFileSync(join(out, 'sf', 'current.json'), JSON.stringify({ version: 1, release: candidate, manifest: `releases/${candidate}/manifest.json` }, null, 2) + '\n')
 }
 stage('release files')
-const pointer = JSON.parse(readFileSync(join(out, 'sf', 'current.json'), 'utf8'))
-const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
+const pointer: BuildPointer = JSON.parse(readFileSync(join(out, 'sf', 'current.json'), 'utf8'))
+const pinned: ReleasePointer = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
 if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} names release ${pointer.release}, not the pinned ${pinned.release} (sf/pilot/current.json)`)
-const manifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
+const manifest: WholeManifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
 if (manifest.buildings || pointer.buildings) fail('this release was made with rebuilt buildings of its own, which no build carries any more: take the pinned one')
 const release = join(out, 'sf', dirname(pointer.manifest))
 // The release's generated buildings (#2844, release.py `--houses`) are an object of its own, which a page and its server put
@@ -484,16 +522,16 @@ const placeRules = Buffer.concat([
 if (housesAt >= 0 || traitsFile) pointer.trial = 1
 const housedRules = manifest.houses && housesAt < 0 ? releaseRules(manifest, (path: string) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path))) : null
 if (housedRules) {
-  // The core this page ships takes them, or there is no build.
+  // (The rules are housed where the manifest has houses.) The core this page ships takes them, or there is no build.
   const core = openCore(coreWasmBytes)
   give(core, housedRules, core.world_rules_load, 'the release and its generated buildings')
-  console.log(`  generated buildings: ${manifest.houses.houses} houses for ${manifest.houses.buildings} buildings, ${manifest.houses.bytes} bytes, baked from ${manifest.houses.survey.slice(0, 12)}`)
+  console.log(`  generated buildings: ${manifest.houses!.houses} houses for ${manifest.houses!.buildings} buildings, ${manifest.houses!.bytes} bytes, baked from ${manifest.houses!.survey.slice(0, 12)}`)
 }
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 const landmarksPack = landmarksBin()
 const tunnelsPack = tunnelsBin()
 pointer.rulesSha256 = createHash('sha256').update(placeRules).digest('hex')
-const tiles = manifest.levels.reduce((n: number, l: { tiles: {} }) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
+const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
 // The far model: in the release where it has one (main.ts gives far.ts the pinned manifest), else beside the page as
 // sf/far/pack.ts wrote it.
 const farFrom = arg('far-folder', join(VILLAGE, 'sf', 'far', 'release'))
@@ -546,7 +584,7 @@ writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 writeFileSync(join(out, 'bay/places.json'), placesMade.bytes)
 console.log(`  neighborhoods: ${placesMade.summary}`)
 // Street life and its vehicles from the release where it has them (page/street.ts reads their indexes).
-if (realm.street && manifest.life && manifest.cars && !streetManifest) for (const kind of ['life', 'cars']) realm.street[kind] = `${dirname(pointer.manifest)}/${kind}/`
+if (realm.street && manifest.life && manifest.cars && !streetManifest) for (const kind of ['life', 'cars'] as const) realm.street[kind] = `${dirname(pointer.manifest)}/${kind}/`
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.
 writeFileSync(join(out, 'bay', rulesFile(pointer)), placeRules)
@@ -554,15 +592,15 @@ writeFileSync(join(out, 'bay/rules.bin'), placeRulesBin())
 const cleared = reviewedLots(manifest.levels[0].tiles)
 console.log(`  Mission Bay open lots: ${cleared.length} applied, ${3 - cleared.length} withdrawn after tile changes`)
 console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${placeRules.length}B`)
-const wiresBytes = reusedWires ? readFileSync(reusedWires) : (await asides.wires).bytes
+const wiresBytes = reusedWires ? readFileSync(reusedWires) : (await asides.wires)!.bytes
 writeFileSync(join(out, 'bay/wires.bin'), wiresBytes)
 console.log(`  catenary wires: ${wiresSaid(wiresBytes)}${reusedWires ? ' (reused)' : ''}`)
 // The city's junction graph (#704, sf/junctions.ts), folded from this release's own street graphs: races route their
 // rivals and police on it, and the page asks for it only when a race starts. A realm with street life and no graph
 // would race alone, so a build without one fails.
 if (realm.street) {
-  let made: { bytes: NonSharedBuffer; squares: number; folded: boolean }
-  try { made = junctionsFor(join(out, 'sf', dirname(pointer.manifest))) } catch (e) { fail(`no junction graph for races: ${e.message}`) }
+  let made: { bytes: Buffer; squares: number; folded: boolean }
+  try { made = junctionsFor(join(out, 'sf', dirname(pointer.manifest))) } catch (e) { fail(`no junction graph for races: ${(e as Error).message}`) }
   writeFileSync(join(out, 'bay', JUNCTIONS_FILE), made.bytes)
   realm.street.junctions = JUNCTIONS_FILE
   console.log(`  junction graph: ${made.squares} squares, ${made.bytes.length} bytes${made.folded ? ' (folded now)' : ''}`)
@@ -581,12 +619,12 @@ function addExtraCars(relDst: string, linkFrom: string) {
     mkdirSync(carsDst)
     for (const entry of readdirSync(carsSrc)) symlinkSync(join(carsSrc, entry), join(carsDst, entry))
   }
-  const index = JSON.parse(readFileSync(join(carsSrc, 'index.json'), 'utf8'))
+  const index: CarIndex = JSON.parse(readFileSync(join(carsSrc, 'index.json'), 'utf8'))
   for (const file of extraCars) {
-    const record = JSON.parse(readFileSync(file, 'utf8')), id = basename(file, '.json')
+    const record: CarRecord = JSON.parse(readFileSync(file, 'utf8')), id = basename(file, '.json')
     if (!/^[a-z0-9_-]{1,64}$/i.test(id) || !record.body?.runs || !record.motor) fail(`--extra-car ${file} is not a baked car record`)
     if (record.heroMesh || record.heroSubMeshes || record.heroLod1 || record.heroSurfaceMask) fail(`--extra-car ${file} has sidecars, which this does not copy`)
-    if (index.cars.some((c: { id: string }) => c.id === id)) fail(`--extra-car ${id}: the release already has a car of that id`)
+    if (index.cars.some((c) => c.id === id)) fail(`--extra-car ${id}: the release already has a car of that id`)
     rmSync(join(carsDst, `${id}.json`), { force: true })
     copyFileSync(file, join(carsDst, `${id}.json`))
     index.cars.push({ id, name: record.name ?? id, kind: record.kind ?? 'car', size: record.size, front: record.motor.front ?? 0, path: `${id}.json` })
@@ -597,13 +635,13 @@ function addExtraCars(relDst: string, linkFrom: string) {
 }
 
 /** Files whose name in the Brotli cache (sha256 of the bytes and `q<quality>`) is known already. */
-const brSums = new Map()
+const brSums = new Map<string, string>()
 // ── Release packs (#82): bundle tiny release objects into VXPK packs under releases/<pin>/packs/ without touching manifest.json ──
 if (!noPacks) {
   const relDir = join(out, 'sf', dirname(pointer.manifest))
   const packsDir = join(relDir, 'packs')
-  const writePack = (name: string, paths) => {
-    const entries = [...paths].sort().map((p) => [p, readFileSync(join(relDir, p))])
+  const writePack = (name: string, paths: Iterable<string>) => {
+    const entries = [...paths].sort().map((p): [string, Buffer] => [p, readFileSync(join(relDir, p))])
     const pack = makePack(entries), at = join(packsDir, name), hash = createHash('sha256').update(pack)
     // The name of its Brotli copy too, while its bytes are here: the Brotli pass need not read it back.
     brSums.set(at, hash.copy().update(`q${quality}`).digest('hex'))
@@ -611,7 +649,7 @@ if (!noPacks) {
     writeApart(at, pack)
     return entries.length
   }
-  const packsMeta = { dir: 'packs/', hashes: {} as Record<string, string> }
+  const packsMeta: PackConfig & { hashes: Record<string, string> } = { dir: 'packs/', hashes: {} }
   let packedFiles = 0, packCount = 0
   // 1. Landing cut: all landing .far tiles in one pack.
   const landingPaths = Object.values(manifest.far?.landing?.tiles ?? {}).map((r) => r.path)
@@ -624,7 +662,8 @@ if (!noPacks) {
   for (const [name, paths] of groups) {
     packedFiles += writePack(name, paths)
     packCount++
-    const kind = name.startsWith('horizon-') ? 'far0' : name.split('-')[0]
+    // (A pack's name begins with its kind, page/stream-packs.ts `streamPackName`.)
+    const kind = name.startsWith('horizon-') ? 'far0' : name.split('-')[0] as keyof typeof streamGroups
     packsMeta[kind] = streamGroups[kind]
   }
   // 3. Keep large mesh streams out of the index pack. Legacy hero meshes and masks still travel with the records.
@@ -640,14 +679,14 @@ if (!noPacks) {
   // 4. Street life: index + transit in life-meta.pack, and squares in 4 km UTM packs.
   if (manifest.life?.index && manifest.life?.objects && !streetManifest) {
     const metaPaths = [manifest.life.index.path]
-    const lifeSets = new Map()
+    const lifeSets = new Map<string, string[]>()
     for (const [key, rec] of Object.entries(manifest.life.objects)) {
       if (key === 'transit') { metaPaths.push(rec.path); continue }
       const [e, n] = key.split('_').map(Number)
       if (!Number.isFinite(e) || !Number.isFinite(n)) continue
       const name = `life-${Math.floor(e / 4)}_${Math.floor(n / 4)}.pack`
       if (!lifeSets.has(name)) lifeSets.set(name, [])
-      lifeSets.get(name).push(rec.path)
+      lifeSets.get(name)!.push(rec.path)
     }
     packedFiles += writePack('life-meta.pack', metaPaths); packCount++
     packsMeta.lifeMeta = 'packs/life-meta.pack'
@@ -655,13 +694,13 @@ if (!noPacks) {
     if (lifeSets.size) packsMeta.life = 4
   }
   // 5. Street names: 4 km UTM packs.
-  const nameSets = new Map()
+  const nameSets = new Map<string, string[]>()
   for (const [sq, rec] of Object.entries(manifest.names ?? {})) {
     const [e, n] = sq.split('_').map(Number)
     if (!Number.isFinite(e) || !Number.isFinite(n)) continue
     const name = `names-${Math.floor(e / 4)}_${Math.floor(n / 4)}.pack`
     if (!nameSets.has(name)) nameSets.set(name, [])
-    nameSets.get(name).push(rec.path)
+    nameSets.get(name)!.push(rec.path)
   }
   if (nameSets.size) {
     for (const [name, paths] of nameSets) { packedFiles += writePack(name, paths); packCount++ }
@@ -694,7 +733,7 @@ const preloads = [
 // The pin carries the wheel packs and sculpted packages with their core. Leave the large streams out of cars.pack.
 if (manifest.cars?.index && !streetManifest) {
   const lib = join(out, 'sf', dirname(pointer.manifest), 'cars')
-  for (const { id, path } of JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')).cars) {
+  for (const { id, path } of (JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')) as CarIndex).cars) {
     const record = JSON.parse(readFileSync(join(lib, path), 'utf8'))
     for (const asset of factoryAssets(lib, id, record)) {
       if (manifest.cars.objects[asset.sha256 + '.bin']?.sha256 !== asset.sha256) fail(`missing pinned asset ${asset.name}`)
@@ -702,8 +741,8 @@ if (manifest.cars?.index && !streetManifest) {
     }
     const sc = sculptedAssets(lib, id, record)
     if (sc) {
-      for (const part of [sc.base, sc.hi, ...(sc.lods ?? []), sc.understructure].filter(Boolean)) {
-        if (manifest.cars.objects[part.url]?.sha256 !== part.sha256) fail(`missing pinned sculpted asset ${part.name}`)
+      for (const part of [sc.base, sc.hi, ...(sc.lods ?? []), sc.understructure].filter(Boolean) as (typeof sc.base)[]) {
+        if (manifest.cars.objects[part.url!]?.sha256 !== part.sha256) fail(`missing pinned sculpted asset ${part.name}`) // (`sculptedAssets` gives each its url.)
       }
       pinnedSculptedPackages.push({ ...sc, source: 'pinned' })
     }
@@ -711,14 +750,15 @@ if (manifest.cars?.index && !streetManifest) {
 }
 // ── Reusable WHL1 bespoke wheel asset library (#1094): copied to `sf/wheels/<id>.bin` and recorded in `realm.wheels` ──
 if (wheelPacks.length) {
-  const seenWheels = new Map()
+  const seenWheels = new Map<string, WheelPackInfo>()
   mkdirSync(join(out, 'sf', 'wheels'), { recursive: true })
   for (const input of wheelPacks) {
-    const file = input.file ?? input
+    // (A path from the command line or a folder has no file or name of its own.)
+    const file = (input as Partial<WheelAsset>).file ?? input as string
     if (!existsSync(file)) fail(`--wheel ${file} does not exist`)
     const bytes = readFileSync(file)
-    let info
-    try { info = inspectWheelPackFile(input.name ?? basename(file), bytes) } catch (e) { fail(`--wheel ${file}: ${e.message}`) }
+    let info: WheelPackInfo
+    try { info = inspectWheelPackFile((input as Partial<WheelAsset>).name ?? basename(file), bytes) } catch (e) { fail(`--wheel ${file}: ${(e as Error).message}`) }
     if (seenWheels.has(info.id)) continue
     seenWheels.set(info.id, info)
     copyFileSync(file, join(out, 'sf', 'wheels', info.fileName))
@@ -731,12 +771,12 @@ if (wheelPacks.length) {
 // while conflicting duplicates across multiple `--sculpted-dir` flags fail loudly.
 const sculptedPackages = [...pinnedSculptedPackages, ...localSculptedPackages]
 if (sculptedPackages.length) {
-  const shippedSculpted = new Map()
+  const shippedSculpted = new Map<string, { entry: SculptedEntry; names: string[]; localFile: string | null }>()
   const dir = join(out, 'sf', 'sculpted')
   mkdirSync(dir, { recursive: true })
   for (const pkg of sculptedPackages) {
-    const { files, sculpted } = prepareSculptedAssets(pkg, { realm: true, release: !fast })
-    const entry = { id: pkg.id, ...sculpted }
+    const { files, sculpted } = prepareSculptedAssets(pkg as SculptedFiles /* (its `source` is only asked whether it is 'local') */, { realm: true, release: !fast })
+    const entry = { id: pkg.id, ...sculpted } as SculptedEntry // (Its format is 'vlod1', the only one there is.)
     const prev = shippedSculpted.get(pkg.id)
     if (prev?.localFile && JSON.stringify(prev.entry) !== JSON.stringify(entry)) {
       fail(`duplicate --sculpted-dir package for ${pkg.id}: ${prev.localFile} and ${pkg.base.file}`)
@@ -765,10 +805,10 @@ put('sf/index.html', assembleSfPage(page, { title: realm.name, mainScriptHref, p
 // Only the private build installs media and gives its clips lockers.
 const MEMES = eggOverlay ? memes() : []
 const EGG_VIDEOS = eggOverlay ? [...landingVideos, 'matrix.m4a', ...MEMES.map((m) => `${m.id}.mp4`)] : []
-const lockers = JSON.parse(readFileSync(join(root, 'sf/lockers.json'), 'utf8'))
-put('sf/eggs/lockers.json', JSON.stringify(eggOverlay ? lockers : lockers.filter((l: { egg: string }) => ['matrix', 'roll', 'lives', 'pdoom'].includes(l.egg))))
+const lockers: Locker[] = JSON.parse(readFileSync(join(root, 'sf/lockers.json'), 'utf8'))
+put('sf/eggs/lockers.json', JSON.stringify(eggOverlay ? lockers : lockers.filter((l) => ['matrix', 'roll', 'lives', 'pdoom'].includes(l.egg))))
 put('sf/eggs/memes.json', JSON.stringify(MEMES))
-for (const file of EGG_VIDEOS) copyFileSync(join(eggOverlay, file), join(out, 'sf/eggs', file))
+for (const file of EGG_VIDEOS) copyFileSync(join(eggOverlay!, file) /* (there are none without it) */, join(out, 'sf/eggs', file))
 // The AI billboards' real pictures come with the same private media (#2475); without them the page sets the ads in type.
 const billboards = adPictures(eggOverlay)
 put('sf/eggs/ads.json', JSON.stringify(billboards.index))
@@ -781,12 +821,12 @@ for (const k of realm.kept ?? []) {
   mkdirSync(dirname(join(out, 'sf', k.file)), { recursive: true })
   const releaseCar = !arg('car', null) ? join(out, 'sf', dirname(pointer.manifest), 'cars', basename(k.file)) : ''
   if (releaseCar && existsSync(releaseCar)) {
-    const c = JSON.parse(readFileSync(releaseCar, 'utf8'))
+    const c: CarRecord = JSON.parse(readFileSync(releaseCar, 'utf8'))
     const isHero = Boolean(c.heroMesh)
     const fine = isHero ? [] : wornLooks(c.looks ?? [])
     if (isHero) {
-      const sidecar = c.heroMesh.url
-      if (sidecar !== `${c.heroMesh.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)
+      const sidecar = c.heroMesh!.url
+      if (sidecar !== `${c.heroMesh!.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)
       copyFileSync(join(dirname(releaseCar), sidecar), join(out, 'sf', dirname(k.file), sidecar))
       if (c.heroLod1) {
         const url = c.heroLod1.url
@@ -799,8 +839,8 @@ for (const k of realm.kept ?? []) {
         copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
       }
       for (const sub of c.heroSubMeshes ?? []) {
-        const url = sub?.descriptor?.url
-        if (url !== `${sub.descriptor.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(url)) fail(`Invalid hero sub-mesh sidecar for ${k.file}`)
+        const url = sub?.descriptor?.url // (One without a file ends the build at the next line.)
+        if (url !== `${sub!.descriptor!.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(url)) fail(`Invalid hero sub-mesh sidecar for ${k.file}`)
         copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
       }
     }
@@ -896,7 +936,7 @@ stage('landing')
 // A release's raw graph/ is build input, omitted by deploy. Players use the folded junction
 // graph, GPS map and survey packs. Bind these and loose fleet/resident assets to this build's
 // pointer without changing the immutable city manifest. Paths are relative to the deployed root.
-function writeOfflinePointer({ manifest, ...pin }) {
+function writeOfflinePointer({ manifest, ...pin }: BuildPointer) {
   const objects: { path: string; bytes: number; sha256: string; wire: number }[] = []
   for (const folder of ['bay', 'characters', 'page/valet', 'sf/races', 'sf/kept', 'sf/sculpted', 'sf/wheels']) {
     const dir = join(out, folder)
@@ -946,14 +986,14 @@ mkdirSync(CACHE, { recursive: true })
 // a deploy keeps no other .br (deploy/assemble.ts drops them), so compressing the rest is wasted work.
 const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
 const wantsBr = (f: string) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
-const allFiles = files(out).filter((f: string) => f !== join(out, 'sf/current.json') && !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
+const allFiles = files(out).filter((f) => f !== join(out, 'sf/current.json') && !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
 stage('list')
 const uncached = []
 const entries = []
 // Reading and hashing what is not hashed yet (6 GB of city) is most of a warm build's Brotli pass: in threads.
 const unsummed = allFiles.filter((f) => !brSums.has(f))
 const sums = await sumFiles(unsummed, `q${quality}`, Math.min(8, availableParallelism()))
-unsummed.forEach((f, i: string | number) => brSums.set(f, sums[i]))
+unsummed.forEach((f, i) => brSums.set(f, sums[i]))
 for (const file of allFiles) {
   const cached = join(CACHE, `${brSums.get(file)}.br`), media = /\.(mp4|m4a)$/.test(file)
   entries.push({ file, size: statSync(file).size, cached, media })
@@ -1001,7 +1041,7 @@ if (uniqueUncached.length >= 4) {
         if (next < uniqueUncached.length) w.postMessage(uniqueUncached[next++])
         else w.postMessage(null)
       }
-      w.on('message', (msg) => {
+      w.on('message', (msg: { ok: true } | { ok: false; error: string }) => {
         if (!msg.ok) return finish(new Error(msg.error))
         doneCount++
         if (doneCount === uniqueUncached.length) {
@@ -1024,7 +1064,7 @@ if (uniqueUncached.length >= 4) {
 }
 stage('compress')
 let raw = 0, br = 0, code = 0, codeBr = 0, compressed = uniqueUncached.length
-const sentOf = new Map()
+const sentOf = new Map<string, number>()
 for (const { file, size, cached, media } of entries) {
   const brSize = !media && existsSync(cached) ? statSync(cached).size : size
   // Worth it only where it is smaller, and never for video or music (H.264 and AAC are squeezed already; the eggs').
@@ -1039,8 +1079,8 @@ writeOfflinePointer(pointer)
 // What each release object costs on the wire, by its sha256 (#1623): the page's offline download shows the exact size
 // for a device's tier (page/offline.ts). Written after the Brotli copies, beside the manifest, which it leaves alone.
 {
-  const relDir = join(out, 'sf', dirname(pointer.manifest)), sizes = {}
-  const walk = (o) => {
+  const relDir = join(out, 'sf', dirname(pointer.manifest)), sizes: WireSizes['sizes'] = {}
+  const walk = (o: Json): void => {
     if (Array.isArray(o)) { for (const v of o) walk(v); return }
     if (!o || typeof o !== 'object') return
     if (typeof o.path === 'string' && typeof o.sha256 === 'string') {
@@ -1049,7 +1089,7 @@ writeOfflinePointer(pointer)
       if (sent !== undefined) sizes[o.sha256] = sent
     } else for (const v of Object.values(o)) walk(v)
   }
-  walk(manifest)
+  walk(manifest as unknown as Json) // the file as it is: every record in it that has a path, whatever it is of
   writeApart(join(relDir, 'wire.json'), JSON.stringify({ version: 1, sizes }))
   console.log(`  wire sizes: ${Object.keys(sizes).length} release objects in wire.json`)
 }

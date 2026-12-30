@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Places the eggs' lockers (#450, page/eggs-lockers.ts): gives every egg that has no window one of the city's
 // windows the landing's eye sees, and writes sf/lockers.json, which the page reads (as eggs/lockers.json).
 //
@@ -23,28 +22,50 @@ import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from '../test/kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { memes } from './add-egg.ts'
+import type { Locker } from '../page/eggs-lockers.ts'
+import type { Key } from '../page/lockers.ts'
+
+/** A window of the first view as the page measures it (places/sf/main/tools-api.ts `lockerWindows`). `glass` and `bay` are how many pixels each shows, `box` is the bay's on the picture (left, top, right, bottom), `at` where it is, cells. */
+interface LockerWindow {
+  key: Key
+  style: number
+  bay: number
+  glass: number
+  box: [number, number, number, number]
+  at: [number, number, number]
+}
+/** The page's own function: the windows a picture of this size shows, with at least `least` pixels of glass. The page's globals do not say its type yet. */
+type LockerWindows = (size: [number, number], least?: number) => Promise<LockerWindow[]>
+/** A picture that is measured; `VIEWS` says what each part is. */
+interface View {
+  size: [wide: number, high: number]
+  touch: boolean
+  glass: number
+  margin: [left: number, top: number, right: number, bottom: number]
+  clear: [x0: number, y0: number, x1: number, y1: number][]
+}
 
 const LIST = join(import.meta.dirname, 'lockers.json')
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'lockers'))
 /** The landing's own eggs that show something in the first view (page/eggs.ts `act`), before the memes. */
 export const OWN = ['matrix', 'rickroll', 'apple', 'roll', 'lives', 'pdoom']
 /** How a locker is written: one a line. */
-const save = (list) => writeFileSync(LIST, '[\n' + list.map((l) => '  ' + JSON.stringify(l)).join(',\n') + '\n]\n')
-export const lockers = () => (existsSync(LIST) ? JSON.parse(readFileSync(LIST, 'utf8')) : [])
+const save = (list: readonly Locker[]) => writeFileSync(LIST, '[\n' + list.map((l) => '  ' + JSON.stringify(l)).join(',\n') + '\n]\n')
+export const lockers = (): Locker[] => (existsSync(LIST) ? JSON.parse(readFileSync(LIST, 'utf8')) : [])
 
 /**
  * The two pictures measured: size (CSS px), whether by touch, the least glass a window must show (px), and the parts of
  * the picture kept clear (fractions of its width and height: the keys' corners, and a margin all round).
  */
-const VIEWS = {
+const VIEWS: Record<'desk' | 'upright', View> = {
   desk: { size: [1200, 900], touch: false, glass: 12, margin: [0.05, 0.1, 0.05, 0.1], clear: [[0, 0.86, 0.3, 1], [0.86, 0, 1, 0.14]] },
   upright: { size: [390, 844], touch: true, glass: 3, margin: [0.06, 0.15, 0.06, 0.14], clear: [] },
 }
 /** Two lockers' windows are at least this far apart on the desk's picture (px), where there is room. */
 const APART = 40
 
-const name = (key) => key.join()
-const usable = (w: { box: number[]; glass: number; bay: number }, v) => {
+const name = (key: Key) => key.join()
+const usable = (w: LockerWindow, v: View) => {
   const [W, H] = v.size, cx = (w.box[0] + w.box[2]) / 2 / W, cy = (w.box[1] + w.box[3]) / 2 / H
   const [l, t, r, b] = v.margin
   if (cx < l || cx > 1 - r || cy < t || cy > 1 - b) return false
@@ -62,7 +83,7 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(join(here, 'dist-sf'), '127.0.0.1')
 const back = await turn()
 const browser = await chromium.launch(CHROME)
-const seen: Record<string, Map<unknown, unknown>> = {}
+const seen: Record<string, Map<string, LockerWindow>> = {}
 for (const [which, v] of Object.entries(VIEWS)) {
   const context = await browser.newContext({ viewport: { width: v.size[0], height: v.size[1] }, deviceScaleFactor: v.touch ? 3 : 1, isMobile: v.touch, hasTouch: v.touch })
   const page = await context.newPage()
@@ -74,17 +95,18 @@ for (const [which, v] of Object.entries(VIEWS)) {
   await page.waitForFunction(() => globalThis.engine.far.whole && globalThis.engine.eggs, null, { timeout: 120_000 }).catch(() => console.log(`  ${which}: the far model was not whole after 2 minutes; measured as it was`))
   await page.waitForTimeout(4000)
   // Measured twice, a few seconds apart: a window is kept only where both saw it.
-  const once = await page.evaluate((size) => globalThis.engine.lockerWindows(size, 1), v.size)
+  const once = await page.evaluate((size) => (globalThis.engine.lockerWindows as LockerWindows)(size, 1), v.size)
   await page.waitForTimeout(3000)
-  const again = new Set((await page.evaluate((size) => globalThis.engine.lockerWindows(size, 1), v.size)).map((w) => name(w.key)))
+  const again = new Set((await page.evaluate((size) => (globalThis.engine.lockerWindows as LockerWindows)(size, 1), v.size)).map((w) => name(w.key)))
   const windows = once.filter((w) => again.has(name(w.key)))
-  seen[which] = new Map(windows.filter((w: { box: number[]; glass: number; bay: number }) => usable(w, v)).map((w) => [name(w.key), w]))
+  seen[which] = new Map(windows.filter((w) => usable(w, v)).map((w): [string, LockerWindow] => [name(w.key), w]))
   console.log(`${which}: ${once.length} windows seen, ${windows.length} both times, ${seen[which].size} usable`)
   await page.screenshot({ path: join(shots, `${which}.png`) })
   await context.close()
 }
 await browser.close()
 back()
+// @ts-expect-error -- what `plain` gives has `stop`, not `close`: nothing is closed here, and the exit below ends the server
 site.close?.()
 
 // ── Candidates: seen whole by both, one locker a building ──
@@ -92,17 +114,18 @@ const candidates = [...seen.desk.values()].filter((w) => seen.upright.has(name(w
 console.log(`${candidates.length} windows usable on both`)
 const eggs = [...OWN, ...memes().map((m) => m.id)]
 /** What each egg's locker said by hand (find, hint): kept whether its window is kept or placed anew. */
-const written = new Map(lockers().map((l) => [l.egg, l]))
+const written = new Map(lockers().map((l): [string, Locker] => [l.egg, l]))
 const was = has('again') ? [] : lockers()
 const kept = was.filter((l) => eggs.includes(l.egg) && candidates.some((w) => name(w.key) === name(l.key)))
 for (const l of was) if (!kept.includes(l) && eggs.includes(l.egg)) console.log(`  ${l.egg}: its window ${name(l.key)} is no longer seen whole; placed anew`)
-const taken = kept.map((l) => seen.desk.get(name(l.key)))
+// (Every kept locker's window is a candidate, and those are the desk's.)
+const taken = kept.map((l) => seen.desk.get(name(l.key))!)
 const buildings = new Set(kept.map((l) => l.key[0]))
-const middle = (w) => [(w.box[0] + w.box[2]) / 2, (w.box[1] + w.box[3]) / 2]
+const middle = (w: LockerWindow) => [(w.box[0] + w.box[2]) / 2, (w.box[1] + w.box[3]) / 2]
 const out = [...kept]
 for (const egg of eggs) {
   if (out.some((l) => l.egg === egg)) continue
-  let best = null, score = -Infinity
+  let best: LockerWindow | null = null, score = -Infinity
   for (const w of candidates) {
     if (buildings.has(w.key[0])) continue
     const [x, y] = middle(w)
@@ -117,8 +140,8 @@ for (const egg of eggs) {
   out.push({ egg, key: best.key, at: best.at })
 }
 // What was written by hand of a locker (find, hint) stays, wherever its window is now.
-const order = (l) => eggs.indexOf(l.egg)
+const order = (l: Locker) => eggs.indexOf(l.egg)
 out.sort((a, b) => order(a) - order(b))
-save(out.map((l) => { const w = written.get(l.egg) ?? {}; return { egg: l.egg, key: l.key, at: l.at, ...(w.find ? { find: w.find } : {}), ...(w.hint ? { hint: w.hint } : {}) } }))
+save(out.map((l) => { const w: Partial<Locker> = written.get(l.egg) ?? {}; return { egg: l.egg, key: l.key, at: l.at, ...(w.find ? { find: w.find } : {}), ...(w.hint ? { hint: w.hint } : {}) } }))
 console.log(`${out.length} lockers in sf/lockers.json (${out.length - kept.length} placed now)`)
 process.exit(0)

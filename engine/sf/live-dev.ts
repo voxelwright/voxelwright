@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Fast live San Francisco dev server (#2580): skips `sf/build.ts` completely by overlaying live TypeScript,
 // `engine/page/core.wasm`, and dynamically packed `WRL1 + HSE1 + ARC1` place rules onto any built SF dist.
 //
@@ -18,7 +17,7 @@
 //     [--no-watch-ts] \
 //     [--watch-baker --bake-cmd "python3 ..."]
 import { spawn } from 'node:child_process'
-import { existsSync, statSync, watch, type WatchListener } from 'node:fs'
+import { existsSync, statSync, watch, type FSWatcher, type WatchListener } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,7 +29,7 @@ const REPO_DIR = resolve(ENGINE_DIR, '..')
 
 const argv = process.argv.slice(2)
 const has = (flag: string) => argv.includes(flag)
-const arg = (name: string, fallback = null) => {
+const arg = <Fallback extends string | null = null>(name: string, fallback = null as Fallback): string | Fallback => {
   const i = argv.indexOf(`--${name}`)
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback
 }
@@ -50,7 +49,7 @@ if (has('--help') || has('-h')) {
   process.exit(0)
 }
 
-const distDir = expandHome(arg('dist', process.env.ENGINE_SF_DIST ?? join(ENGINE_DIR, 'dist-sf')))
+const distDir = expandHome(arg('dist', process.env.ENGINE_SF_DIST ?? join(ENGINE_DIR, 'dist-sf')))! // (It is given a path, so it gives one.)
 const housesPath = expandHome(arg('houses', null))
 const traitsPath = expandHome(arg('traits', null))
 const port = Number(arg('port', '5745'))
@@ -92,28 +91,28 @@ if (traitsPath) console.log(`  traits: ${traitsPath}`)
 console.log(`  rules:  ${(initial.bytes.length / 1024).toFixed(1)} KB packed in ${initial.ms} ms`)
 console.log(`  watch:  rules+wasm=on, ts=${watchTs ? 'on' : 'off'}, rust=${watchRust ? 'on (--dev)' : 'off'}, baker=${watchBaker && bakeCmd ? 'on' : 'off'}`)
 
-const watchers: import('node:fs').FSWatcher[] = []
-const safeWatch = (target: string, opts: { recursive?: boolean }, handler: WatchListener<string> | undefined) => {
+const watchers: FSWatcher[] = []
+const safeWatch = (target: string, opts: { recursive?: boolean }, handler: WatchListener<string>) => {
   if (!target || !existsSync(target)) return
   try {
     const w = watch(target, opts, handler)
     w.on('error', (err) => console.warn(`live-dev: watch error on ${target}: ${err.message}`))
     watchers.push(w)
   } catch (err) {
-    console.warn(`live-dev: could not watch ${target}: ${err.message}`)
+    console.warn(`live-dev: could not watch ${target}: ${(err as Error).message}`)
   }
 }
 
-const debounce = (ms: number, fn: (() => void) | ((label: string | undefined) => void)) => {
+const debounce = <Args extends unknown[]>(ms: number, fn: (...args: Args) => void) => {
   let timer: NodeJS.Timeout | null = null
-  return (...args) => {
-    clearTimeout(timer)
+  return (...args: Args) => {
+    clearTimeout(timer as NodeJS.Timeout) // (Null clears nothing.)
     timer = setTimeout(() => { timer = null; fn(...args) }, ms)
   }
 }
 
 // Watch exact target file via its parent directory so atomic rename swaps (`write_atomic` / `place`) always fire.
-const watchFileAtomic = (filePath: string | null, onChange: ((label: string | undefined) => void) | (() => void)) => {
+const watchFileAtomic = (filePath: string | null, onChange: (label: string) => void) => {
   if (!filePath) return
   const dir = dirname(filePath), name = basename(filePath)
   // A replacement can keep both the old timestamp and size while changing the shop order.
@@ -130,16 +129,16 @@ const watchFileAtomic = (filePath: string | null, onChange: ((label: string | un
     lastKey = key
     onChange(name)
   })
-  safeWatch(dir, {}, (_ev, changed: string) => {
+  safeWatch(dir, {}, (_ev, changed) => {
     if (!changed || changed === name || String(changed).startsWith(`${name}.`)) check()
   })
 }
 
 // 1. Live rules files (`--houses`, `--traits`): < 0.5 s in-place reload!
-const triggerRules = (label: string | undefined) => {
+const triggerRules = (label: string) => {
   let packed
   try { packed = site.rebuildRules() } catch (err) {
-    console.warn(`live-dev: rules reload failed for ${label}: ${err.message}`)
+    console.warn(`live-dev: rules reload failed for ${label}: ${(err as Error).message}`)
     return
   }
   const v = site.notify('rules', label)
@@ -179,7 +178,7 @@ if (watchRust) {
 
 // 4. Optional `--watch-ts` (default on): warm reload preserving exact camera pose
 if (watchTs) {
-  const triggerTs = debounce(250, (label: string | undefined) => {
+  const triggerTs = debounce(250, (label: string) => {
     const v = site.notify('code', label)
     console.log(`live-dev: [code #${v}] ${label} -> reloading connected tabs (preserving pose)`)
   })

@@ -1,13 +1,31 @@
-// @ts-nocheck
 // San Francisco streamed twin-bore road tunnel pack (`TUN1`, #1505).
 // Moved out of `engine/core/src/bay/` so `core.wasm` carries zero hardcoded SF
 // coordinates. Loaded at runtime via `world_tunnel_load`.
 
+import type { CoreSubset } from '../page/core-abi.d.ts'
+
 const MAGIC_TUN1 = 0x314e5554 // 'TUN1'
 const TUN1_VERSION = 1
 
+/** A road tunnel of two bores, as the core has it. Lengths and heights are cells (10 cm). */
+export interface Tunnel {
+  name: string
+  /** Where it begins: whole cells, and the part of a cell past them. */
+  px_i: number; pz_i: number; px_f: number; pz_f: number
+  /** The way it runs, and the way across it. */
+  ux: number; uz: number; vx: number; vz: number
+  len: number
+  crown: number
+  entry_portal_h: number; exit_portal_h: number
+  entry_bore_off: number; exit_bore_off: number
+  entry_bore_half: number; exit_bore_half: number
+  approach_entry: number; approach_exit: number
+  /** The road's height and slope at distances along it. */
+  knots: { d: number; y: number; slope: number }[]
+}
+
 /** San Francisco Robert C. Levy Broadway Tunnel specification (10 cm cells in SF Bay UTM frame). */
-export const SF_TUNNELS = [
+export const SF_TUNNELS: readonly Tunnel[] = [
   {
     name: 'Broadway Tunnel',
     px_i: 518304,
@@ -92,7 +110,7 @@ export function tunnelsBin() {
 }
 
 /** Stages and loads SF's streamed `TUN1` tunnels into a Wasm core instance. */
-export function loadTunnelsInto(core) {
+export function loadTunnelsInto(core: CoreSubset<'bay_room', 'world_tunnel_load'>): number {
   if (typeof core.world_tunnel_load !== 'function') return 0
   const bytes = tunnelsBin()
   const ptr = core.bay_room(bytes.length)

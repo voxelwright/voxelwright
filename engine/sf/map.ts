@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Builds the San Francisco map binary (`bay/map.bin`, MAP1) for the 3D minimap, fullscreen map and GPS router.
 // Reads the pinned release's `.bay` tiles (terrain, water/coastline, parks, 3D building footprints + lidar roof
 // heights) and the city street graphs (`packs/graph/*.json` + `sf/street-tags.json` + `sf/heroes.json`).
@@ -8,12 +7,46 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
+import type { CityLandmark } from './landmark-tiles.ts'
+import type { StreetTags } from './marks.ts'
+import type { ReleaseLevel, TileList } from './place-rules.ts'
+import type { StreetGraph } from './street-core.ts'
+
+export type PlaceKind = 'park' | 'landmark' | 'hospital' | 'hood' | 'shop' | 'police'
+/** A place the map names, in cells. `featured`: the map shows a pin for it, not only the search. */
+export interface MapPlace { name: string; x: number; z: number; kind: PlaceKind; featured?: boolean }
+/** A place of the lists below. Not said whether it is featured: a landmark or a park is. */
+type ListedPlace = readonly [name: string, lat: number, lon: number, kind: PlaceKind, featured?: boolean]
+
+/** What buildMap reads: a release's folder, the folder of its street graphs, and places to add to the map's own. */
+export interface MapSources {
+  releaseDir: string
+  graphDir: string
+  tagsPath?: string
+  heroesPath?: string
+  extraPlaces?: readonly MapPlace[]
+}
+
+/** A building on the map: its outline over the map's own square (0 to 65535 each way), its look, and its size in metres. `cx`, `cz` is its middle, in cells. */
+interface MapBuilding {
+  verts: [x: number, z: number][]
+  colorIdx: number
+  /** 1: glass, 2: a landmark or a tower. */
+  flags: number
+  baseM: number
+  heightM: number
+  areaM2: number
+  cx: number
+  cz: number
+}
+/** A road between two nodes, `a` the lower. `dirMask`: 1 from a to b, 2 from b to a. */
+interface MapRoad { a: number; b: number; dirMask: number; cls: number; lanes: number; nameIdx: number; extra: number }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const MAGIC = 0x3150414d // 'MAP1'
 
 /** Lat/lon -> UTM 10N frame 10n4250 in 10 cm cells (matches page/bay.ts `place`). */
-function place(lat: string | number | boolean, lon: string | number | boolean) {
+function place(lat: number, lon: number): [x: number, z: number] {
   const zone = 10, a = 6378137, f = 1 / 298.257223563, n = f / (2 - f), rad = Math.PI / 180
   const A = (a / (1 + n)) * (1 + n ** 2 / 4 + n ** 4 / 64)
   const alpha = [n / 2 - (2 * n ** 2) / 3 + (5 * n ** 3) / 16, (13 * n ** 2) / 48 - (3 * n ** 3) / 5, (61 * n ** 3) / 240]
@@ -35,7 +68,7 @@ function place(lat: string | number | boolean, lon: string | number | boolean) {
  * They ride in the map as kind 'police' so an arrest finds its destination the way a death finds a hospital.
  * They are never featured, so neither the map pins nor the search list them.
  */
-export const POLICE_STATIONS = [
+export const POLICE_STATIONS: readonly (readonly [name: string, lat: number, lon: number])[] = [
   ['Bayview Station', 37.729642, -122.398087],
   ['Central Station', 37.798645, -122.409863],
   ['Ingleside Station', 37.724770, -122.446251],
@@ -49,8 +82,8 @@ export const POLICE_STATIONS = [
 ]
 
 /** Curated San Francisco neighborhoods, parks & iconic landmarks (auto-clipped to release bounds). */
-const PLACES = [
-  ...POLICE_STATIONS.map(([name, lat, lon]) => [name, lat, lon, 'police', false]),
+const PLACES: readonly ListedPlace[] = [
+  ...POLICE_STATIONS.map(([name, lat, lon]): ListedPlace => [name, lat, lon, 'police', false]),
   // Parks & scenic overlooks
   ['Ina Coolbrith Park', 37.79828, -122.41335, 'park'],
   ['Washington Square', 37.80072, -122.41008, 'park'],
@@ -66,7 +99,7 @@ const PLACES = [
   ['Coit Tower', 37.80241, -122.40582, 'landmark'],
   ['Lombard Street', 37.80214, -122.41874, 'landmark'],
   ['Pier 39', 37.80867, -122.40982, 'landmark'],
-  ...ROBOTAXI_SERVICES.map((s) => [s.station.name, s.station.lat, s.station.lon, 'landmark', false]),
+  ...ROBOTAXI_SERVICES.map((s): ListedPlace => [s.station.name, s.station.lat, s.station.lon, 'landmark', false]),
   ['Golden Gate Bridge', 37.8078, -122.4748, 'landmark'],
   ['Fort Point', 37.8101, -122.4765, 'landmark'],
   ['Palace of Fine Arts', 37.8029, -122.4484, 'landmark'],
@@ -165,7 +198,7 @@ function simplifyRing(pts: number[][], tol: number) {
   const dp = (a: number, b: number) => {
     const stack = [[a, b]]
     while (stack.length) {
-      const [i0, i1] = stack.pop()
+      const [i0, i1] = stack.pop()!
       const p0 = pts[i0], p1 = pts[i1 % pts.length]
       const dx = p1[0] - p0[0], dz = p1[1] - p0[1], l2 = dx * dx + dz * dz
       let best = -1, maxD2 = tol2
@@ -211,7 +244,7 @@ function polyArea(pts: number[][]) {
 }
 
 /** Parses the header + arrays of a `.bay` pack buffer (engine/core/src/bay.rs). */
-function readBay(buf: NonSharedBuffer) {
+function readBay(buf: Buffer) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
   if (buf.byteLength < 64 || dv.getInt32(0, true) !== 0x31594142) return null
   const gstep = dv.getInt32(16, true), gw = dv.getInt32(20, true), gx0 = dv.getInt32(24, true), gz0 = dv.getInt32(28, true)
@@ -242,12 +275,15 @@ function readBay(buf: NonSharedBuffer) {
   return { gstep, gw, gx0, gz0, tstep, tw, tx0, tz0, nb, nv, ground, top, cls, rows, verts }
 }
 
+type BayPack = NonNullable<ReturnType<typeof readBay>>
+
 /**
  * Compiles the San Francisco map binary (MAP1) from a release directory (`manifest.json` + `tiles/`),
  * the city street graphs (`packs/graph/`), `sf/street-tags.json` and `sf/heroes.json`.
  */
-export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-tags.json'), heroesPath = join(HERE, 'heroes.json'), extraPlaces = [] }) {
-  const manifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
+export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-tags.json'), heroesPath = join(HERE, 'heroes.json'), extraPlaces = [] }: MapSources): { bytes: Buffer<ArrayBuffer>; summary: string } {
+  // The release's own manifest: `names` has a file for each survey square.
+  const manifest: { levels: ReleaseLevel[]; names?: TileList } = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
   const levels = [...manifest.levels].sort((a, b) => a.level - b.level)
   // Determine map extent: on full-city SF releases (>= 20 squares in manifest.names, where L2 spans 88x64 km out to
   // the Farallones/East Bay), frame tightly around the SF squares + 1.5 km coastal margin at 1024 px resolution!
@@ -292,7 +328,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
   const rasterCanopy = new Uint8Array(rw * rh)
   const rasterBuilt = new Uint8Array(rw * rh)
 
-  const paintPack = (pack, detail: number) => {
+  const paintPack = (pack: BayPack, detail: number) => {
     const { gx0, gz0, gstep, gw, tx0, tz0, tstep, tw, ground, top, cls } = pack
     const rx0 = clamp(Math.floor(((gx0 - x0) / spanX) * rw), 0, rw - 1)
     const rx1 = clamp(Math.ceil(((gx0 + (gw - 1) * gstep - x0) / spanX) * rw), 0, rw)
@@ -387,7 +423,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
   const quantX = (x: number) => clamp(Math.round(((x - x0) / spanX) * 65535), 0, 65535)
   const quantZ = (z: number) => clamp(Math.round(((z - z0) / spanZ) * 65535), 0, 65535)
   const bldgSeen = new Set<string>()
-  const bldgs = [] // { verts: [[qx, qz]], colorIdx, flags, baseM, heightM }
+  const bldgs: MapBuilding[] = []
   const l0 = levels[0]
   for (const rec of Object.values(l0.tiles)) {
     const p = join(releaseDir, rec.path)
@@ -453,7 +489,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
       const isGlass = mat === 11 || heightM > 45 || special === 3 ? 1 : 0
       const isHero = special === 1 || special === 2 || heightM > 140 ? 2 : 0
       bldgs.push({
-        verts: simp.map(([vx, vz]) => [quantX(vx), quantZ(vz)]),
+        verts: simp.map(([vx, vz]): [number, number] => [quantX(vx), quantZ(vz)]),
         colorIdx,
         flags: isGlass | isHero,
         baseM: Math.max(-5, base * 0.1),
@@ -471,23 +507,23 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
   // neighborhood has crisp 3D massing while bay/map.bin stays fast and lightweight!
   const MAX_FULL_CITY_BLDGS = 45_000
   if (bldgs.length > MAX_FULL_CITY_BLDGS) {
-    const must: { verts: number[][]; colorIdx: number; flags: number; baseM: number; heightM: number; areaM2: number; cx: number; cz: number }[] = [], rest: { verts: number[][]; colorIdx: number; flags: number; baseM: number; heightM: number; areaM2: number; cx: number; cz: number }[] = []
+    const must: MapBuilding[] = [], rest: MapBuilding[] = []
     for (const b of bldgs) {
       if (b.heightM >= 14 || b.areaM2 >= 260 || (b.flags & 2)) must.push(b)
       else rest.push(b)
     }
     const spare = Math.max(0, MAX_FULL_CITY_BLDGS - must.length)
     // Bucket smaller residential footprints into 120 m cells and pick largest/tallest per cell first for even city coverage!
-    const byCell = new Map()
+    const byCell = new Map<string, MapBuilding[]>()
     for (const b of rest) {
       const k = `${Math.floor(b.cx / 1200)}_${Math.floor(b.cz / 1200)}`
       let arr = byCell.get(k)
       if (!arr) byCell.set(k, (arr = []))
       arr.push(b)
     }
-    const ranked = []
+    const ranked: { b: MapBuilding; rank: number; score: number }[] = []
     for (const arr of byCell.values()) {
-      arr.sort((a: { heightM: number; areaM2: number }, b: { heightM: number; areaM2: number }) => (b.heightM * 8 + b.areaM2) - (a.heightM * 8 + a.areaM2))
+      arr.sort((a, b) => (b.heightM * 8 + b.areaM2) - (a.heightM * 8 + a.areaM2))
       for (let r = 0; r < arr.length; r++) ranked.push({ b: arr[r], rank: r, score: arr[r].heightM * 8 + arr[r].areaM2 })
     }
     ranked.sort((a, b) => (a.rank - b.rank) || (b.score - a.score))
@@ -498,7 +534,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
 
   // Add iconic hero landmarks from sf/heroes.json; water-spanning bridges map to their SF shore viewpoints so GPS
   // routing and Visit fast-travel land on dry ground beside the span instead of mid-water.
-  const HERO_SHORE = {
+  const HERO_SHORE: Record<string, [lat: number, lon: number]> = {
     'Golden Gate Bridge': [37.8078, -122.4748],
     'Bay Bridge, western span': [37.7913, -122.3889],
     'Fort Point': [37.8101, -122.4765],
@@ -514,8 +550,8 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
     'Anthropic HQ': [37.807214, -122.438229], // the promenade before its arch
     'The Spark': [37.808728, -122.438093], // the plaza, between the reading room and the water
   }
-  const heroes = existsSync(heroesPath) ? JSON.parse(readFileSync(heroesPath, 'utf8')) : []
-  const landmarks = []
+  const heroes: CityLandmark[] = existsSync(heroesPath) ? JSON.parse(readFileSync(heroesPath, 'utf8')) : []
+  const landmarks: MapPlace[] = []
   const hasSquare = (px: number, pz: number) => {
     const names = manifest.names ? Object.keys(manifest.names) : []
     if (names.length < 20) return true
@@ -550,13 +586,13 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
   }
 
   // ── Road Graph from packs/graph/*.json ──
-  const tags = existsSync(tagsPath) ? JSON.parse(readFileSync(tagsPath, 'utf8')) : { grid: [], apart: [] }
+  const tags: Pick<StreetTags, 'grid' | 'apart'> = existsSync(tagsPath) ? JSON.parse(readFileSync(tagsPath, 'utf8')) : { grid: [], apart: [] }
   const gridWays = new Set(tags.grid ?? [])
   const apartWays = new Set(tags.apart ?? [])
-  const nodeMap = new Map() // osmNodeId -> index
-  const nodeRaw = [] // flat [xCells, zCells, ...]
-  const edgeMap = new Map() // "minIdx_maxIdx" -> { a, b, dirMask, cls, lanes, nameIdx, extra }
-  const nameMap = new Map() // streetName -> index
+  const nodeMap = new Map<number, number>() // osmNodeId -> index
+  const nodeRaw: number[] = [] // flat [xCells, zCells, ...]
+  const edgeMap = new Map<string, MapRoad>() // "minIdx_maxIdx" -> { a, b, dirMask, cls, lanes, nameIdx, extra }
+  const nameMap = new Map<string, number>() // streetName -> index
   const nameList: string[] = []
 
   const getNameIdx = (name: string) => {
@@ -565,7 +601,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
     if (idx === undefined) { idx = nameList.length; nameMap.set(name, idx); nameList.push(name) }
     return idx
   }
-  const getNodeIdx = (osmId, x, z) => {
+  const getNodeIdx = (osmId: number, x: number, z: number) => {
     let idx = nodeMap.get(osmId)
     if (idx !== undefined) return idx
     idx = nodeRaw.length / 2
@@ -583,7 +619,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
       const sx1 = sx0 + 10000, sz0 = sz1 - 10000
       if (sx1 < x0 || sx0 > x1 || sz1 < z0 || sz0 > z1) continue
     }
-    const g = JSON.parse(readFileSync(join(graphDir, file), 'utf8'))
+    const g: StreetGraph = JSON.parse(readFileSync(join(graphDir, file), 'utf8'))
     for (const r of g.roads ?? []) {
       const [p0, p1] = r.line ?? []
       if (!p0 || !p1) continue
@@ -665,13 +701,13 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
   // cuts full-city 155-square node count by ~45% with zero visible loss and makes A* routing nearly 2x faster!
   const rawEdges = [...edgeMap.values()]
   const rawN = nodeRaw.length / 2
-  const inc = Array.from({ length: rawN }, () => [])
+  const inc = Array.from({ length: rawN }, (): number[] => [])
   for (let i = 0; i < rawEdges.length; i++) {
     inc[rawEdges[i].a].push(i)
     inc[rawEdges[i].b].push(i)
   }
   const aliveEdge = new Uint8Array(rawEdges.length).fill(1)
-  const dirFrom = (e: { a: number; dirMask: number }, u: number) => (e.a === u ? e.dirMask : ((e.dirMask & 1) << 1) | ((e.dirMask & 2) >> 1))
+  const dirFrom = (e: MapRoad, u: number) => (e.a === u ? e.dirMask : ((e.dirMask & 1) << 1) | ((e.dirMask & 2) >> 1))
   for (let u = 0; u < rawN; u++) {
     if (inc[u].length !== 2) continue
     const i0 = inc[u][0], i1 = inc[u][1]
@@ -707,7 +743,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
   // Compact surviving nodes & edges (uint32 node indices -> unlimited full-city scale!).
   const remap = new Int32Array(rawN).fill(-1)
   const nodeCoords: number[] = []
-  const edges = []
+  const edges: MapRoad[] = []
   const dedup = new Set<string>()
   const takeNode = (u: number) => {
     let id = remap[u]
@@ -807,7 +843,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
+if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()!)) {
   const [releaseDir, graphDir, outFile] = process.argv.slice(2)
   if (!releaseDir || !graphDir || !outFile) {
     console.error('usage: node sf/map.ts <releaseDir> <graphDir> <out.bin>')

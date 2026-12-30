@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The landing's folder (#708, #2288): what zahynailo.dev's live view (places/sf/landing/view.ts) needs to draw the
 // realm's first view, and nothing else, laid out as at that site's root, where deploy/landing.ts puts it beside the
 // site's own page. The page is the site's (services/site/generator/home.ts) and whole without any of this.
@@ -18,7 +17,7 @@
 //   plain static asset there too, and page/stored.ts asks for it and decodes it on the page and in every worker alike.
 //   A .bay, .far, .bin or .pack with a copy goes only as the copy (#2288: the landing's own `.gz` copies, read through
 //   a `fetch` patched on the page's thread alone, were never asked for once the far tiles came from a worker, #974).
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, type PathLike } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -30,6 +29,32 @@ import { buildSubsetHse, parseHousePack } from './far/houses-tile.ts'
 import { marksBytes, marksIn, squaresBytes } from './marks.ts'
 import { unseen } from '../page/landing-view.ts'
 import { place } from '../runtime/utm.ts'
+import type { LandingScripts } from './bundle.ts'
+import type { CityLandmark } from './landmark-tiles.ts'
+import type { Box, ReleasePointer } from './place-rules.ts'
+import type { WholeManifest } from './shapes.ts'
+
+/** What of the realm's record (sf/build.ts makes it, page/local.ts reads it) the landing reads or changes. All of it goes through here, for VIEW_READS to pick from. */
+export interface LandingRealm {
+  arrive: { at: readonly [x: number, y: number, z: number] }
+  pinned?: object
+  bay?: object
+  /** The packs' names, and the path of the landing's own. */
+  packs?: { landing?: string }
+}
+/** What writeLanding is given; its comment says what each is. */
+export interface LandingSources {
+  out: string
+  realm: LandingRealm
+  scripts: LandingScripts
+  pointer: ReleasePointer
+  manifest: WholeManifest
+  graphs: string
+  brCache?: string | null
+  quality?: number
+}
+/** page/sound/ai/manifest.json, of which the radio's stations are read. */
+interface SoundManifest { stations: { id: string; name: string; tracks: { title: string; file: string }[] }[] }
 
 /** The world's boxes (world.ts, main.ts `levels` and `grid` on a desk): how many, the sectors a side of each, their cells. */
 const LEVELS = 9, GRID = 16, SIDE = 64
@@ -44,7 +69,7 @@ export const GRAPH_REACH = 10400
  */
 const LANDMARK_REACH = { near: 12000, far: 20000 }
 /** Whether the landmark `hero` (bay/heroes.json), `away` cells from the arrival, is drawn from its own model. */
-export const landmarkShown = (hero: { landing: string }, away: number) => away < (hero.landing === 'far' ? LANDMARK_REACH.far : LANDMARK_REACH.near)
+export const landmarkShown = (hero: Pick<CityLandmark, 'landing'>, away: number) => away < (hero.landing === 'far' ? LANDMARK_REACH.far : LANDMARK_REACH.near)
 /** The folders whose files page/stored.ts asks for as their stored Brotli copy first (its `STORED`). */
 const STORED = /^(?:releases|bay)\//
 /** The binary files kept only as their Brotli copy when they have one (deploy/assemble.ts `BROTLI_ONLY_BINARY`). */
@@ -53,22 +78,22 @@ const BINARY = /\.(bay|far|bin|pack)$/
 const VIEW_READS = new Set(['id', 'name', 'world', 'release', 'pinned', 'arrive', 'upright', 'fov', 'roll', 'air', 'far', 'signs', 'bay', 'packs', 'rules', 'commit', 'proto'])
 
 /** A 1 km square's key (`542.7_4173.5`, UTM km) to its box in cells, as bay.ts `squareBox`. */
-const squareBox = (square: string) => {
+const squareBox = (square: string): Box => {
   const [e, n] = square.split('_').map(Number)
   const x0 = Math.round((e * 1000 - 500000) * 10), z1 = Math.round((4250000 - n * 1000) * 10)
   return [x0, z1 - 10000, x0 + 10000, z1]
 }
-const within = (box: number[], x: number, z: number, reach: number) => x + reach >= box[0] && x - reach <= box[2] && z + reach >= box[1] && z - reach <= box[3]
+const within = (box: Box, x: number, z: number, reach: number) => x + reach >= box[0] && x - reach <= box[2] && z + reach >= box[1] && z - reach <= box[3]
 
 /**
  * Every asset a bundled file names as `./<file>` beside it (its chunks, the workers it starts, the core, the brotli
  * decoder, its stylesheets: #2288, the page's CSS left the bundle in #1500 and the landing went without it), and
  * theirs, from `start`. A name that is not in `assetDir` is not an asset (a word in a string); `.js` files are followed.
  */
-export function reached(assetDir: string, start) {
+export function reached(assetDir: string, start: string) {
   const seen = new Set([start]), todo = [start]
   while (todo.length) {
-    const file = todo.pop(), text = readFileSync(join(assetDir, file), 'utf8')
+    const file = todo.pop()!, text = readFileSync(join(assetDir, file), 'utf8')
     for (const [, name] of text.matchAll(/["'`(]\.\/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)(?![A-Za-z0-9_.-])/g)) {
       if (seen.has(name) || !existsSync(join(assetDir, name))) continue
       seen.add(name)
@@ -79,9 +104,9 @@ export function reached(assetDir: string, start) {
 }
 
 /** A bundle of landmarks (core/src/landmarks.rs `LNDB`) with only those whose id is in `ids`. */
-export function landmarksOf(bundle: NonSharedBuffer, ids: Set<unknown>) {
+export function landmarksOf(bundle: Buffer, ids: ReadonlySet<number>) {
   if (bundle.readUInt32LE(0) !== 0x42444e4c) throw new Error('landmarks.bin is not a bundle of landmarks')
-  const kept: Buffer<ArrayBuffer>[] = []
+  const kept: Buffer[] = []
   let at = 16
   for (let i = 0; i < bundle.readUInt32LE(8); i++) {
     const end = at + 4 + bundle.readUInt32LE(at)
@@ -99,7 +124,7 @@ export function landmarksOf(bundle: NonSharedBuffer, ids: Set<unknown>) {
  * (page/stored.ts reads either). `brCache` is the build's folder of copies by content (sf/build.ts `CACHE`), so a tile
  * the realm compresses too is compressed once; `quality` is the build's.
  */
-export function putLandingFile(dest: string, path: string, body: string | NonSharedBuffer | Buffer<ArrayBuffer>, { brCache = null, quality = 11 } = {}) {
+export function putLandingFile(dest: string, path: string, body: string | Uint8Array, { brCache = null, quality = 11 }: Pick<LandingSources, 'brCache' | 'quality'> = {}) {
   const to = join(dest, path)
   mkdirSync(dirname(to), { recursive: true })
   const copy = STORED.test(path) ? brotliCopy(body, brCache, quality) : null
@@ -112,13 +137,13 @@ export function putLandingFile(dest: string, path: string, body: string | NonSha
 
 /** How far past its ground (cells) a generated building's cornices, stairs and shadow are still its own. */
 const HOUSE_REACH = 100
-const sha256 = (bytes: Buffer<ArrayBuffer> | NonSharedBuffer) => createHash('sha256').update(bytes).digest('hex')
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 /**
  * A place's rules with those of a release's generated buildings (`city`, its pack) behind them whose ground `sees`
  * ([x0, z0, x1, z1] in cells) has some of, each as it is there. Returns {rules, houses}: the file, and what its page
  * holds the end of it to (page/bay/packs.ts), with the pack they are `of`.
  */
-export function rulesSeen(rules: NonSharedBuffer, city: NonSharedBuffer, sees: (box: number[]) => boolean) {
+export function rulesSeen(rules: Uint8Array, city: Uint8Array, sees: (box: Box) => boolean) {
   const pack = parseHousePack(city), kept: number[] = []
   for (let i = 0; i < pack.count; i++) {
     const [x0, z0, x1, z1] = pack.spans.subarray(i * 4, i * 4 + 4)
@@ -129,12 +154,12 @@ export function rulesSeen(rules: NonSharedBuffer, city: NonSharedBuffer, sees: (
   return { rules: Buffer.concat([rules, cut]), houses: { bytes: cut.length, sha256: sha256(cut), of: sha256(city) }, count: kept.length }
 }
 
-function brotliCopy(body: string | Buffer<ArrayBuffer> | NonSharedBuffer, brCache: PathLike | null, quality: number) {
+function brotliCopy(body: string | Uint8Array, brCache: string | null, quality: number) {
   const cached = brCache && join(brCache, `${createHash('sha256').update(body).update(`q${quality}`).digest('hex')}.br`)
   if (cached && existsSync(cached)) return readFileSync(cached)
   const copy = brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUALITY]: quality, [constants.BROTLI_PARAM_LGWIN]: 24, [constants.BROTLI_PARAM_SIZE_HINT]: body.length } })
   if (cached) {
-    mkdirSync(brCache, { recursive: true })
+    mkdirSync(brCache!, { recursive: true })
     const part = `${cached}.${process.pid}.part`
     writeFileSync(part, copy)
     renameSync(part, cached)
@@ -147,20 +172,20 @@ function brotliCopy(body: string | Buffer<ArrayBuffer> | NonSharedBuffer, brCach
  * `scripts` the file names under assets/ of the view and of what is found in it, `pointer` and `manifest` the release's, `graphs` the city run's
  * street graphs. Says what it wrote.
  */
-export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, brCache = null, quality = 11 }) {
+export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, brCache = null, quality = 11 }: LandingSources) {
   const dest = join(out, 'landing')
   rmSync(dest, { recursive: true, force: true })
   // (What it keeps of the files rebuilt buildings are bound to, by digest: its page takes these and no others, page/bay/packs.ts.)
   const cut: Record<string, string> = {}
-  const put = (path: string, body: NonSharedBuffer | Buffer<ArrayBuffer> | string) => {
-    if (path.startsWith('bay/') && BUILDING_INPUTS.includes(path.slice(4))) cut[path.slice(4)] = createHash('sha256').update(body).digest('hex')
+  const put = (path: string, body: string | Uint8Array) => {
+    if (path.startsWith('bay/') && (BUILDING_INPUTS as readonly string[]).includes(path.slice(4))) cut[path.slice(4)] = createHash('sha256').update(body).digest('hex')
     putLandingFile(dest, path, body, { brCache, quality })
   }
   const copy = (from: string, path: string) => put(path, readFileSync(from))
   const [ax, , az] = realm.arrive.at
   // What the view sees (page/landing-view.ts), from the far model's wedge; without one, all round.
   const wedge = manifest.far?.wedge
-  const sees = (box: number[]) => !wedge || !unseen(wedge, box[0], box[1], box[2], box[3])
+  const sees = (box: Box) => !wedge || !unseen(wedge, box[0], box[1], box[2], box[3])
 
   // ── The code ──
   const assetDir = join(out, 'assets'), code = [...new Set(Object.values(scripts).flatMap((file) => reached(assetDir, file)))].sort()
@@ -198,7 +223,7 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
     console.log(`  the landing's buildings: ${seen.count} of ${manifest.houses.houses}, ${seen.houses.bytes} bytes`)
   }
   put(`bay/${rulesFile(pointer)}`, rules)
-  const heroes = JSON.parse(readFileSync(join(out, 'bay/heroes.json'), 'utf8'))
+  const heroes: CityLandmark[] = JSON.parse(readFileSync(join(out, 'bay/heroes.json'), 'utf8'))
   const shown = heroes.filter((h) => { const p = place(...h.at); return landmarkShown(h, Math.hypot(p.x - ax, p.z - az)) })
   put('bay/landmarks.bin', landmarksOf(readFileSync(join(out, 'bay/landmarks.bin')), new Set(shown.map((h) => h.sort))))
 
@@ -251,7 +276,7 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
   // ── The radio: its stations' tracks and their list, played by the page itself (services/site/static/home/home.js) ──
   const sounds = join(out, 'page/sound/ai')
   if (existsSync(join(sounds, 'manifest.json'))) {
-    const { stations } = JSON.parse(readFileSync(join(sounds, 'manifest.json'), 'utf8'))
+    const { stations }: SoundManifest = JSON.parse(readFileSync(join(sounds, 'manifest.json'), 'utf8'))
     for (const s of stations) for (const t of s.tracks) copy(join(sounds, t.file), t.file)
     put('radio.json', JSON.stringify(stations.map((s) => ({ id: s.id, name: s.name, tracks: s.tracks.map((t) => ({ title: t.title, file: `/${t.file}` })) }))))
   }

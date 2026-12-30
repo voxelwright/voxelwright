@@ -6,7 +6,7 @@ import type { FootProfile } from '../page/wheel-carve.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
 import type { StrobePhase } from '../page/workbench-camera.ts'
 import type { FairFilter } from './fair-native.ts'
-import type { ReleaseManifest, TileList } from './place-rules.ts'
+import type { ReleaseFile, ReleaseManifest, TileList } from './place-rules.ts'
 
 /** Along, up and across. */
 export type Vec3 = [number, number, number]
@@ -22,6 +22,25 @@ export type FiniteOnly = (value: number | undefined) => value is number
 
 /** What `turn` and `quiet` of test/kit.mjs take, for a tool that says how long it holds the GPU. That file is JavaScript, and what is read off it leaves `maxMs` out. */
 export interface TurnOptions { mine?: boolean; /** Milliseconds. */ maxMs?: number }
+
+// ── The city's release ──
+
+/** A library of a release: its index and the files that names, each by its id. */
+export interface ReleaseLibrary { index: ReleaseFile; objects: TileList }
+/** A city release's `manifest.json` whole, as sf/release.py writes it. What the tiles' own readers need of it is place-rules.ts `ReleaseManifest`; the street checks' is `CityManifest` below. */
+export interface WholeManifest extends ReleaseManifest {
+  version: number
+  frame: string
+  /** By survey square: its streets' names, and its street graph (a release may be made without). */
+  names: TileList
+  graph?: TileList
+  life?: ReleaseLibrary
+  cars?: ReleaseLibrary
+  credits: string[]
+  attribution?: ReleaseFile
+  /** Only an old release with rebuilt buildings of its own has this, and no build takes one. */
+  buildings?: unknown
+}
 
 // ── Pictures ──
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Compiles San Francisco's neighborhood storefronts & civic plazas (`bay/places.json`) and
 // map POIs (`bay/map.bin` additions) from:
 //   1. `sf/places-raw.json.br` (open-data extract: Overture Maps Places + OpenStreetMap + DataSF)
@@ -15,6 +14,126 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
+import type { PlacesPayload, RawPlaza, RawShop } from '../page/places-data.ts'
+import type { SignStyle } from '../page/storefront-signs.ts'
+import type { CityLandmark } from './landmark-tiles.ts'
+import type { MapPlace } from './map.ts'
+import type { Box } from './place-rules.ts'
+
+/** What a shop's front has besides its name: its blade sign and what stands before it. */
+interface Fittings { blade?: boolean; prop?: string }
+/** A trade in brands.json: the look its shops have where nothing else says, and the small line under their names. */
+export interface TradeRule extends Fittings, Partial<SignStyle> { label?: string }
+/** What a rule of brands.json puts on a shop it finds. */
+interface Rebrand extends Fittings { short?: string; tagline?: string; category?: string; style?: Partial<SignStyle> }
+/** A chain in brands.json: the names it is known by and the parody that stands in for it. */
+export interface BrandRule extends Rebrand { id: string; match?: string[]; parody: string }
+/** One place in brands.json: found by its name, its address or where it is, whichever are given. */
+export interface PlaceOverride extends Rebrand {
+  id?: string
+  match?: string
+  address?: string
+  lat?: number
+  lon?: number
+  radiusM?: number
+  name?: string
+  parody?: string
+}
+/** sf/brands.json. */
+export interface BrandsConfig {
+  policy?: { parodyBigChains?: boolean; keepIndependentNames?: boolean }
+  brands?: BrandRule[]
+  overrides?: PlaceOverride[]
+  categories?: Record<string, TradeRule>
+}
+/** A place to find a rule for, by the extract's short names or by long ones. */
+export interface Poi { n?: string; name?: string; b?: string; brand?: string; a?: string; addr?: string; c?: string; cat?: string; x?: number; z?: number }
+/** What the rules make of a place. `parodyOf` is its real name where the sign has another. */
+export interface ResolvedPlace {
+  name: string
+  short: string
+  tagline: string
+  category: string
+  brandId: string | null
+  parodyOf: string | null
+  style: SignStyle
+  blade: boolean
+  prop: string
+}
+
+/** What stands in a plaza, by plazas.json. */
+export interface PlazaKit {
+  pavilion?: boolean
+  archway?: boolean
+  stringLights?: boolean
+  deckPaving?: boolean
+  marketStalls?: number
+  picnicTables?: number
+  planters?: number
+  bollards?: boolean
+  littleLibrary?: boolean
+  fountain?: boolean
+  crowd?: number
+  performer?: boolean
+  accent?: string
+  signBg?: string
+  signInk?: string
+}
+/** A plaza plazas.json tells of by name: its kit is its archetype's but for what it says itself. */
+export interface HeroPlaza extends PlazaKit {
+  id: string
+  match?: string
+  title: string
+  subtitle?: string
+  neighborhood?: string
+  archetype?: string
+  lat: number
+  lon: number
+  mapFeatured?: boolean
+}
+/** sf/plazas.json. */
+export interface PlazasConfig { archetypes?: Record<string, PlazaKit>; heroes?: HeroPlaza[] }
+/** A named plaza where it is in the world (metres), and whether one of the extract's was found for it. */
+type PlacedHero = HeroPlaza & { norm: string; hx: number; hz: number; matched: boolean }
+
+/** A shop in the extract: its name, trade, where its front is and which way it looks (metres), how wide the front and its wall are, and its street. */
+export interface ShopExtract {
+  n: string; c: string
+  x: number; z: number; nx: number; nz: number
+  w: number; sw: number; h: number
+  /** Its brand, its address, and its street where it has no address. */
+  b?: string; a?: string; st?: string
+  /** It has tables outside. */
+  out?: number
+}
+/** A plaza in the extract. The fields are those of the page's own record (page/places-data.ts); `st` and `h` are its street and its neighbourhood. */
+export interface PlazaExtract extends Pick<RawPlaza, 'n' | 'x' | 'z' | 'ex' | 'ez' | 'nx' | 'nz' | 'lu' | 'lv' | 'a' | 'p' | 'k' | 'bn' | 'bk' | 'fn' | 'wt' | 'mk'> { t?: string; st?: string; h?: string }
+/** sf/places-raw.json.br. */
+export interface PlacesExtract { version: number; frame: string; sources: Record<string, unknown>; shops: ShopExtract[]; plazas: PlazaExtract[] }
+
+/** The ground a landmark takes: its middle, the way it looks (a unit vector) and its box in its own axes, metres. */
+export interface HeroBox { name: string; sort: number; hx: number; hz: number; ax: number; az: number; r: Box }
+
+/** The files buildPlaces reads: the committed ones where not said. */
+export interface PlacesSources { rawPath?: string; brandsPath?: string; plazasPath?: string; heroesPath?: string }
+/** `bay/places.json` as an object and as bytes, what of it goes on the map, and how much there is of each. */
+export interface BuiltPlaces {
+  data: PlacesPayload & { sources: Record<string, unknown>; plazas: (RawPlaza & { mapFeatured: number })[] }
+  bytes: Buffer<ArrayBuffer>
+  mapPlaces: MapPlace[]
+  stats: {
+    shops: number
+    parodyShops: number
+    parodyBrandsMatched: number
+    plazas: number
+    benches: number
+    mapPlaces: number
+    skippedHeroShops: number
+    skippedHeroPlazas: number
+    bytes: number
+  }
+  summary: string
+}
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
@@ -25,7 +144,7 @@ export const DEFAULT_HEROES = join(HERE, 'heroes.json')
 
 /** Horizontal footprints [u0, w0, u1, w1] in metres matching non-bridge landmarks in `engine/core/src/heroes.rs`.
  * Elevated bridge spans (2 Golden Gate, 4 Bay Bridge) are omitted so real waterfront shops below them stay intact. */
-const HERO_FOOTPRINTS = {
+const HERO_FOOTPRINTS: Record<number, Box> = {
   1: [-34, -34, 34, 34],       // Salesforce Tower
   3: [-29, -29, 29, 29],       // Transamerica Pyramid
   5: [-104, -29, 103, 33],     // Ferry Building
@@ -48,10 +167,10 @@ const HERO_FOOTPRINTS = {
 }
 
 /** Loads oriented horizontal exclusion boxes for authored ground-level landmarks from `heroes.json` (#60 x #93). */
-export function loadHeroExclusions(heroesPath = DEFAULT_HEROES) {
+export function loadHeroExclusions(heroesPath = DEFAULT_HEROES): HeroBox[] {
   if (!heroesPath || !existsSync(heroesPath)) return []
-  const list = JSON.parse(readFileSync(heroesPath, 'utf8'))
-  const boxes = []
+  const list: CityLandmark[] = JSON.parse(readFileSync(heroesPath, 'utf8'))
+  const boxes: HeroBox[] = []
   for (const h of list) {
     const r = HERO_FOOTPRINTS[h.sort]
     if (!r || !Array.isArray(h.at) || !Array.isArray(h.toward)) continue
@@ -64,7 +183,7 @@ export function loadHeroExclusions(heroesPath = DEFAULT_HEROES) {
 }
 
 /** True when world-metre point `(x, z)` lies inside any authored ground-level landmark footprint (padded by `pad` m). */
-export function insideHero(boxes, x: number, z: number, pad = 0) {
+export function insideHero(boxes: readonly HeroBox[], x: number, z: number, pad = 0): HeroBox | null {
   for (const h of boxes) {
     const dx = x - h.hx, dz = z - h.hz
     const u = dx * h.ax + dz * h.az
@@ -76,7 +195,7 @@ export function insideHero(boxes, x: number, z: number, pad = 0) {
 }
 
 /** Lat/lon -> UTM 10N frame 10n4250 in world metres (matches page/bay.ts `place` / 10). */
-export function latLonToWorldM(lat: number, lon: number) {
+export function latLonToWorldM(lat: number, lon: number): [x: number, z: number] {
   const zone = 10, a = 6378137, f = 1 / 298.257223563, n = f / (2 - f), rad = Math.PI / 180
   const A = (a / (1 + n)) * (1 + n ** 2 / 4 + n ** 4 / 64)
   const alpha = [n / 2 - (2 * n ** 2) / 3 + (5 * n ** 3) / 16, (13 * n ** 2) / 48 - (3 * n ** 3) / 5, (61 * n ** 3) / 240]
@@ -116,16 +235,16 @@ function matchesPattern(haystack: string, pattern: string) {
  *   - `brands`:    GTA-style parody replacement for trademarked big chains
  *   - `categories`: default sign palettes & sidewalk prop kits
  */
-export function compileBrandRules(config) {
+export function compileBrandRules(config: BrandsConfig) {
   const policy = {
     parodyBigChains: config?.policy?.parodyBigChains !== false,
     keepIndependentNames: config?.policy?.keepIndependentNames !== false,
   }
-  const brands = (config?.brands ?? []).map((b: string) => ({
+  const brands = (config?.brands ?? []).map((b) => ({
     ...b,
     patterns: (b.match ?? []).map(normalizeName).filter(Boolean),
   }))
-  const overrides = (config?.overrides ?? []).map((o: { match: string; address: string }) => ({
+  const overrides = (config?.overrides ?? []).map((o) => ({
     ...o,
     matchNorm: o.match ? normalizeName(o.match) : '',
     addrNorm: o.address ? normalizeName(o.address) : '',
@@ -133,9 +252,9 @@ export function compileBrandRules(config) {
   const categories = config?.categories ?? {}
 
   // The small line under a name is its trade's, as its window and its Chinese word are: no "CORNER MARKET" under a bakery's name.
-  const lineOf = (short: string, cat: string, catDef) => (categories[tradeOf(short, cat)] ?? catDef).label ?? ''
+  const lineOf = (short: string, cat: string, catDef: TradeRule) => (categories[tradeOf(short, cat)] ?? catDef).label ?? ''
 
-  function resolve(poi) {
+  function resolve(poi: Poi): ResolvedPlace {
     const rawName = String(poi.n ?? poi.name ?? '').trim()
     const rawBrand = String(poi.b ?? poi.brand ?? '').trim()
     const rawAddr = String(poi.a ?? poi.addr ?? '').trim()
@@ -157,7 +276,7 @@ export function compileBrandRules(config) {
       }
       if ((ov.matchNorm || ov.addrNorm) && nameHit && addrHit && nearHit) {
         const cat = ov.category ?? rawCat
-        const catDef = categories[cat] ?? categories.boutique ?? {}
+        const catDef: TradeRule = categories[cat] ?? categories.boutique ?? {}
         const name = ov.name ?? ov.parody ?? rawName
         const short = ov.short ?? shortLabel(name)
         return {
@@ -184,12 +303,12 @@ export function compileBrandRules(config) {
     // 2. Configurable GTA-style big-chain parody rules
     if (policy.parodyBigChains) {
       for (const br of brands) {
-        const hit = br.patterns.some((p: string) =>
+        const hit = br.patterns.some((p) =>
           (brandNorm && matchesPattern(brandNorm, p)) || matchesPattern(nameNorm, p),
         )
         if (!hit) continue
         const cat = br.category ?? rawCat
-        const catDef = categories[cat] ?? categories.boutique ?? {}
+        const catDef: TradeRule = categories[cat] ?? categories.boutique ?? {}
         const short = br.short ?? shortLabel(br.parody)
         return {
           name: br.parody,
@@ -213,7 +332,7 @@ export function compileBrandRules(config) {
     }
 
     // 3. Independent local neighborhood business (authentic name + category craft palette)
-    const catDef = categories[rawCat] ?? categories.boutique ?? {}
+    const catDef: TradeRule = categories[rawCat] ?? categories.boutique ?? {}
     const displayName = policy.keepIndependentNames ? rawName : (catDef.label ?? 'LOCAL SHOP')
     const short = shortLabel(displayName)
     return {
@@ -239,7 +358,7 @@ export function compileBrandRules(config) {
   return { resolve, policy, brands, overrides, categories }
 }
 
-function shortLabel(name) {
+function shortLabel(name: string) {
   let clean = String(name ?? '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim()
   if (clean.length <= 22) return clean
   // Trim trailing corporate/city/generic suffixes gracefully so real shop names read crisply on signboards
@@ -255,7 +374,7 @@ function shortLabel(name) {
   return (sp >= 12 ? cut.slice(0, sp) : cut).trimEnd()
 }
 
-export function loadRawPlaces(rawPath = DEFAULT_RAW) {
+export function loadRawPlaces(rawPath = DEFAULT_RAW): PlacesExtract {
   if (!existsSync(rawPath)) return { version: 1, frame: '10n4250', sources: {}, shops: [], plazas: [] }
   const bytes = readFileSync(rawPath)
   const text = rawPath.endsWith('.br') ? brotliDecompressSync(bytes).toString('utf8') : bytes.toString('utf8')
@@ -266,17 +385,17 @@ export function loadRawPlaces(rawPath = DEFAULT_RAW) {
  * Compiles raw open-data POIs + plazas with `brands.json` and `plazas.json`.
  * Returns `{ data, bytes, mapPlaces, stats, summary }`.
  */
-export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS, plazasPath = DEFAULT_PLAZAS, heroesPath = DEFAULT_HEROES } = {}) {
+export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS, plazasPath = DEFAULT_PLAZAS, heroesPath = DEFAULT_HEROES }: PlacesSources = {}): BuiltPlaces {
   const raw = loadRawPlaces(rawPath)
-  const brandsCfg = existsSync(brandsPath) ? JSON.parse(readFileSync(brandsPath, 'utf8')) : { brands: [], overrides: [], categories: {} }
-  const plazasCfg = existsSync(plazasPath) ? JSON.parse(readFileSync(plazasPath, 'utf8')) : { archetypes: {}, heroes: [] }
+  const brandsCfg: BrandsConfig = existsSync(brandsPath) ? JSON.parse(readFileSync(brandsPath, 'utf8')) : { brands: [], overrides: [], categories: {} }
+  const plazasCfg: PlazasConfig = existsSync(plazasPath) ? JSON.parse(readFileSync(plazasPath, 'utf8')) : { archetypes: {}, heroes: [] }
   const heroBoxes = loadHeroExclusions(heroesPath)
   const rules = compileBrandRules(brandsCfg)
 
   // Deduplicated style palette table so bay/places.json stays super compact.
-  const styles = []
-  const styleIdx = new Map()
-  const internStyle = (s) => {
+  const styles: PlacesPayload['styles'] = []
+  const styleIdx = new Map<string, number>()
+  const internStyle = (s: SignStyle) => {
     const key = `${s.bg}|${s.ink}|${s.accent}|${s.trim}|${s.font}|${s.glow ? 1 : 0}`
     let i = styleIdx.get(key)
     if (i === undefined) {
@@ -288,8 +407,8 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
   }
 
   let parodyCount = 0, skippedHeroShops = 0
-  const brandHits = new Map()
-  const shops = []
+  const brandHits = new Map<string, number>()
+  const shops: RawShop[] = []
   for (const r of raw.shops ?? []) {
     if (insideHero(heroBoxes, r.x, r.z, 2)) {
       skippedHeroShops++
@@ -301,7 +420,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
       if (res.brandId) brandHits.set(res.brandId, (brandHits.get(res.brandId) ?? 0) + 1)
     }
     const prop = r.out && (res.prop === 'none' || res.prop === 'aframe' || res.prop === 'planter') ? 'patio' : res.prop
-    const item = {
+    const item: RawShop = {
       n: res.short,
       c: res.category,
       t: res.tagline,
@@ -330,17 +449,17 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
 
   // Merge plazas with configurable archetypes + hero plaza profiles
   const archetypes = plazasCfg.archetypes ?? {}
-  const heroes = (plazasCfg.heroes ?? []).map((h) => {
+  const heroes = (plazasCfg.heroes ?? []).map((h): PlacedHero => {
     const [hx, hz] = latLonToWorldM(h.lat, h.lon)
     return { ...h, norm: normalizeName(h.match ?? h.title), hx, hz, matched: false }
   })
 
-  const plazas = []
+  const plazas: BuiltPlaces['data']['plazas'] = []
   let benchCount = 0
-  const makePlazaRecord = (rawP, hero) => {
+  const makePlazaRecord = (rawP: PlazaExtract, hero: PlacedHero | null): BuiltPlaces['data']['plazas'][number] => {
     const archKey = hero?.archetype ?? rawP.t ?? 'neighborhood_park'
-    const arch = archetypes[archKey] ?? archetypes.neighborhood_park ?? {}
-    const cfg = { ...arch, ...(hero ?? {}) }
+    const arch: PlazaKit = archetypes[archKey] ?? archetypes.neighborhood_park ?? {}
+    const cfg: PlazaKit = { ...arch, ...(hero ?? {}) }
     const benches = rawP.bn ?? []
     benchCount += benches.length
     return {
@@ -388,7 +507,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
   }
 
   let skippedHeroPlazas = 0
-  const overlapsLandmarkPlaza = (rp) => {
+  const overlapsLandmarkPlaza = (rp: PlazaExtract) => {
     if (insideHero(heroBoxes, rp.x, rp.z, 4)) return true
     if (rp.ex != null && rp.ez != null && insideHero(heroBoxes, rp.ex, rp.ez, 4)) return true
     // Skip raw plazas whose OSM polygon or benches fall inside an authored landscape/building landmark
@@ -404,7 +523,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
 
   for (const rp of raw.plazas ?? []) {
     const rn = normalizeName(rp.n)
-    let hit = null
+    let hit: PlacedHero | null = null
     for (const h of heroes) {
       if (h.matched) continue
       const d = Math.hypot(rp.x - h.hx, rp.z - h.hz)
@@ -436,7 +555,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
   for (const h of heroes) {
     if (h.matched) continue
     const halfU = 16, halfV = 12
-    const synth = {
+    const synth: PlazaExtract = {
       n: h.match ?? h.title,
       t: h.archetype ?? 'town_square',
       x: h.hx,
@@ -460,7 +579,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
   }
 
   // Build map POI additions for bay/map.bin (featured neighborhood plazas + major parody anchors)
-  const mapPlaces = []
+  const mapPlaces: MapPlace[] = []
   const seenMap = new Set<string>()
   for (const pl of plazas) {
     if (pl.mapFeatured || pl.t === 'town_square' || pl.t === 'civic_plaza') {
@@ -473,7 +592,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
   }
   // Surface flagship parody grocery/retail/urgent-care anchors in map search & GPS (e.g. Whole Moods Market, Bullseye Mart, Carbonic Health)
   const MAP_BRAND_ANCHORS = new Set(['whole-foods', 'target', 'trader-joes', 'apple-store', 'ikea', 'costco', 'carbon-health', 'gohealth'])
-  const brandSeenNear = []
+  const brandSeenNear: { br: string; x: number; z: number }[] = []
   for (const sh of shops) {
     if (!sh.br || !MAP_BRAND_ANCHORS.has(sh.br)) continue
     if (brandSeenNear.some((b) => b.br === sh.br && Math.hypot(b.x - sh.x, b.z - sh.z) < 400)) continue
@@ -481,7 +600,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
     mapPlaces.push({ name: sh.n, x: Math.round(sh.x * 10), z: Math.round(sh.z * 10), kind: 'shop' })
   }
 
-  const data = {
+  const data: BuiltPlaces['data'] = {
     version: 1,
     frame: raw.frame ?? '10n4250',
     sources: raw.sources ?? {},
@@ -506,7 +625,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
   return { data, bytes, mapPlaces, stats, summary }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
+if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()!)) {
   const outIdx = process.argv.indexOf('--out')
   const outFile = outIdx > 0 ? process.argv[outIdx + 1] : null
   const built = buildPlaces()
