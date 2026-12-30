@@ -9,7 +9,7 @@ import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { MARK_NAME } from '../test/play-trace.mjs'
 import { loadCapture, parseArgs, runAutopsy } from './autopsy.mjs'
-import { alignClocks, assertReport, autopsy, drillProfile, resolveBundleSnippet, sayAutopsy, summarizeProfile } from './autopsy-lib.mjs'
+import { alignClocks, assertReport, autopsy, DEFAULT_SNIPPET_CHARS, drillProfile, resolveBundleSnippet, sayAutopsy, summarizeProfile } from './autopsy-lib.mjs'
 import { demangle, extractSymbols, leb128, parseWasm, shortName, verifyAgainstProfile, verifySymbols } from './wasm-symbols.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'vw-autopsy-'))
@@ -372,7 +372,7 @@ test('resolveBundleSnippet extracts minified JS context, refuses traversal, and 
 
   const prefix = 'a'.repeat(120)
   const targetExpr = 'function Ve(e,t){for(let r=0;r<e.length;r++)t[r]=e[r]*2;return t}'
-  const suffix = 'b'.repeat(120)
+  const suffix = 'b'.repeat(300)
   const minifiedLine = `${prefix};${targetExpr};${suffix}`
   const colOfVe = prefix.length + 1 + 'function '.length
   const chunkFile = join(assetsDir, 'c-chunk-869f9fc7.js')
@@ -390,7 +390,7 @@ test('resolveBundleSnippet extracts minified JS context, refuses traversal, and 
     assert.ok(snip, `expected snippet for ${url}`)
     assert.ok(snip.includes('function ▸Ve(e,t)'), `marker at exact site: ${snip}`)
     assert.ok(snip.startsWith('…') && snip.endsWith('…'), `windowed with ellipses: ${snip}`)
-    assert.ok(snip.length <= 150, `compact length: ${snip.length}`)
+    assert.equal(snip.length, DEFAULT_SNIPPET_CHARS + '…▸…'.length)
   }
 
   // Second line collapses tabs to single spaces.
@@ -422,6 +422,57 @@ test('resolveBundleSnippet extracts minified JS context, refuses traversal, and 
   assert.equal(resolveBundleSnippet(distDir, 'assets/c-chunk-869f9fc7.js', 99, 0), null)
   assert.equal(resolveBundleSnippet(distDir, 'assets/c-chunk-869f9fc7.js', -1, 0), null)
   assert.equal(resolveBundleSnippet(join(dir, 'no-such-dist'), 'assets/c-chunk-869f9fc7.js', 0, 0), null)
+})
+
+test('a snippet shows the body after the function\'s start, and --snippet-chars widens it (#2883)', () => {
+  const distDir = join(dir, 'dist-forward'), trace = join(dir, 'dist-forward.trace'), url = 'assets/c-forward-869f9fc7.js'
+  mkdirSync(join(distDir, 'assets'), { recursive: true }); mkdirSync(trace)
+  // The function V8 names starts at `col`, with one word 150 characters into its body and another 320 in.
+  const col = 400, put = (line, at, word) => line.slice(0, at) + word + line.slice(at + word.length)
+  const line = [[col, 'Uc(e,r){'], [col + 150, 'bodyNear'], [col + 320, 'bodyFar']].reduce((l, [at, word]) => put(l, at, word), 'x'.repeat(1200))
+  writeFileSync(join(distDir, url), line)
+  const at = (width, c = col) => resolveBundleSnippet(distDir, url, 0, c, null, width)
+  assert.equal(DEFAULT_SNIPPET_CHARS, 240)
+  assert.equal(resolveBundleSnippet(distDir, url, 0, col), `…${line.slice(col - 60, col)}▸${line.slice(col, col + 180)}…`)
+  assert.match(at(), /▸Uc\(e,r\)\{x+bodyNear/); assert.doesNotMatch(at(), /bodyFar/)
+  assert.equal(at(500), `…${line.slice(col - 125, col)}▸${line.slice(col, col + 375)}…`); assert.match(at(500), /▸Uc.*bodyNear.*bodyFar/)
+  // Near either end of the line the whole width is still used, and a short line is shown whole.
+  assert.equal(at(240, 10), `${line.slice(0, 10)}▸${line.slice(10, 240)}…`)
+  assert.equal(at(240, 1190), `…${line.slice(960, 1190)}▸${line.slice(1190)}`)
+  assert.equal(at(2000), `${line.slice(0, col)}▸${line.slice(col)}`)
+  for (const width of [40, 2000]) assert.ok(at(width))
+  for (const width of [39, 2001, 100.5, NaN, null, '240']) assert.throws(() => at(width), /snippetChars should be a whole number from 40 to 2000/)
+
+  // The library's options and the command line reach every table that has snippets.
+  const made = makeRun({ extra: (n) => ({ on: [[['frame', 'Uc'], SPIKES.has(n) ? 20 : 1]] }) })
+  for (const { callFrame: cf } of made.profile.nodes) if (cf.functionName === 'Uc') Object.assign(cf, { url: `http://127.0.0.1/${url}`, lineNumber: 0, columnNumber: col })
+  writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(made.profile))
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks: made.ticks, marks: made.marks }))
+  const snippets = (r) => {
+    const { culprits } = r.diagnosis
+    return [...culprits, ...culprits.map((c) => c.hotspot), ...r.profileSummary.topInclusive, ...r.profileSummary.topSelf, ...r.drill.targets, ...r.drill.targets.flatMap((t) => t.children)].map((x) => x?.snippet).filter(Boolean)
+  }
+  const options = { inclusive: true, drill: '^(Uc|frame)$' }
+  const cli = run('autopsy.mjs', trace, '--dist', distDir, '--inclusive', '--drill', options.drill, '--snippet-chars', '500', '--json')
+  assert.equal(cli.status, 0, cli.stderr)
+  for (const r of [autopsy({ ...made, dist: distDir, options, snippetChars: 500 }), autopsy({ ...made, dist: distDir, options: { ...options, snippetChars: 500 } }), runAutopsy({ input: trace, dist: distDir, ...options, snippetChars: 500 }), JSON.parse(cli.stdout)]) {
+    const found = snippets(assertReport(r))
+    assert.ok(found.length >= 5, `${found.length} snippets`)
+    for (const s of found) assert.equal(s, at(500))
+  }
+  for (const s of snippets(autopsy({ ...made, dist: distDir, options }))) assert.equal(s, at(240))
+  assert.equal(summarizeProfile(made.profile, { dist: distDir, snippetChars: 500 }).topInclusive.find((r) => r.name === 'Uc').snippet, at(500))
+  // --drill searches the text that is shown.
+  assert.equal(drillProfile(made.profile, 'bodyFar', { dist: distDir }).matched, 0); assert.equal(drillProfile(made.profile, 'bodyFar', { dist: distDir, snippetChars: 500 }).matched, 1)
+  // A bad width is refused with no --dist too.
+  assert.throws(() => autopsy({ ...made, snippetChars: 10 }), /snippetChars should be/); assert.throws(() => drillProfile(made.profile, 'Uc', { snippetChars: 5000 }), /snippetChars should be/)
+
+  assert.deepEqual(parseArgs(['x', '--snippet-chars', '500']), { json: false, snippetChars: 500, input: 'x' })
+  assert.equal(parseArgs(['x', '--snippet-chars=40']).snippetChars, 40); assert.equal(parseArgs(['x', '--snippet-chars=2000']).snippetChars, 2000)
+  for (const bad of ['10', '5000', 'abc', '100.5', '-1']) assert.throws(() => parseArgs(['x', '--snippet-chars', bad]), new RegExp(`--snippet-chars should be a whole number from 40 to 2000, not ${bad}`))
+  assert.throws(() => parseArgs(['x', '--snippet-chars']), /--snippet-chars needs a value/)
+  const refused = run('autopsy.mjs', trace, '--snippet-chars', '10')
+  assert.equal(refused.status, 1); assert.equal(refused.stdout, ''); assert.match(refused.stderr, /^autopsy: --snippet-chars should be/)
 })
 
 test('autopsy --dist attributes minified JS culprits and renders snippets in sayAutopsy', () => {
@@ -635,6 +686,42 @@ test('repeatable --drill combines patterns safely, preserves precedence, and rej
   assert.equal(badSecond.status, 1)
   assert.equal(badSecond.stdout, '')
   assert.match(badSecond.stderr, /^autopsy: --drill \[ is not a regular expression/)
+})
+
+test('--drill-only prints the drill and the warnings, leaves the JSON whole, and needs --drill (#2883)', () => {
+  const trace = join(dir, 'drill-only.trace')
+  mkdirSync(trace)
+  const made = wasmSpikes()
+  writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(made.profile))
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks: made.ticks, marks: made.marks }))
+  const drill = ['--drill', 'walkers'], other = /by owner|by wasm call site|by function alone|diagnosis:|autopsy:|GPU:|whole run:|Top /
+
+  const full = run('autopsy.mjs', trace, ...drill), only = run('autopsy.mjs', trace, ...drill, '--drill-only', '--inclusive')
+  assert.equal(only.status, 0, only.stderr)
+  assert.match(only.stdout, /^drill walkers: 1 function matches; ms of the whole run\n\nwalkers  engine\/page\/people\.ts:10\n  inclusive [^]*Callers, ms:\n +[\d.]+  frame [^]*Direct Children, ms \(inclusive, self\):\n +[\d.]+ +[\d.]+  /)
+  assert.match(only.stdout, /\nwarning: wasm functions are shown by number/)
+  assert.doesNotMatch(only.stdout, other); assert.match(full.stdout, /diagnosis:[^]*by owner[^]*by wasm call site[^]*by function alone/)
+  // It is the end of the full report, word for word.
+  assert.ok(full.stdout.endsWith(`\n\n${only.stdout}`))
+
+  const json = run('autopsy.mjs', trace, ...drill, '--json'), onlyJson = run('autopsy.mjs', trace, ...drill, '--drill-only', '--json')
+  assert.equal(onlyJson.status, 0, onlyJson.stderr); assertReport(JSON.parse(onlyJson.stdout)); assert.equal(onlyJson.stdout, json.stdout)
+
+  const symbols = join(dir, 'drill-only.symbols.json')
+  writeFileSync(symbols, JSON.stringify(extractSymbols(unstripped)))
+  const named = run('autopsy.mjs', trace, ...drill, '--drill-only', '--symbols', symbols)
+  assert.equal(named.status, 0, named.stderr); assert.match(named.stdout, /^drill walkers[^]*world_los[^]*\nnames: \d+ \/ \d+ profiled wasm functions fit/)
+
+  const none = run('autopsy.mjs', trace, '--drill=nosuch', '--drill-only')
+  assert.match(none.stdout, /^drill nosuch: no function matches\n[^]*warning: --drill nosuch matches no function/); assert.doesNotMatch(none.stdout, other)
+  // A report with no drill in it is said whole.
+  const plain = autopsy(made)
+  assert.equal(sayAutopsy(plain, { drillOnly: true }), sayAutopsy(plain))
+
+  assert.deepEqual(parseArgs(['x', '--drill', 'a', '--drill-only']), { json: false, drillOnly: true, drill: 'a', input: 'x' })
+  assert.throws(() => parseArgs(['x', '--drill-only']), /--drill-only requires --drill <pattern>/); assert.throws(() => parseArgs(['x', '--drill=a', '--drill-only=1']), /--drill-only takes no value/)
+  const alone = run('autopsy.mjs', trace, '--drill-only')
+  assert.equal(alone.status, 1); assert.equal(alone.stdout, ''); assert.match(alone.stderr, /^autopsy: --drill-only requires --drill/)
 })
 
 test('--dist gives snippets to the whole-run tables, finds functions by them, and warns only when none resolved', () => {

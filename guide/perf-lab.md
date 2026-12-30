@@ -109,7 +109,7 @@ node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dis
 
 It compares what ran before each late frame (the onset) with what ran in a smooth stretch nearby (the control), and blames the difference. The diagnosis is one of `cpu-on-frame`, `cpu-prev-carryover`, `off-tick-async`, `gc-stall`, `gpu-bound`, `unattributed` or `no-misses`.
 
-Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and names from a different build are refused. Pass `--release` with it for a timed profile: `--symbols` alone builds the local `fast-wasm` profile. For an unstripped module you already have, use `node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <file> --verify engine/page/core.wasm`. Pass `--dist <dir>` when profiling a built bundle so minified JS culprits carry a compact snippet around the offending line and column (and sourcemap location when a `.map` sidecar exists beside the chunk).
+Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and names from a different build are refused. Pass `--release` with it for a timed profile: `--symbols` alone builds the local `fast-wasm` profile. For an unstripped module you already have, use `node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <file> --verify engine/page/core.wasm`. Pass `--dist <dir>` when profiling a built bundle so minified JS culprits carry a snippet of the bundle (and sourcemap location when a `.map` sidecar exists beside the chunk). V8 gives the place where a function starts, marked `▸`, so a quarter of the snippet is the text before it and the rest is the function's own body. `--snippet-chars <N>` sets its length, from 40 to 2000 characters (default `240`); try `500` to read further into a function.
 
 The diagnosis compares late frames with smooth ones, so work that every frame does cancels out. For a steady cost, look at the whole run:
 
@@ -118,7 +118,8 @@ node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dis
 ```
 
 - `--inclusive` adds the `Top Inclusive` and `Top Self` tables (`profileSummary` in the JSON). Inclusive time is all the time a function was on the stack, counted once even when it calls itself; self time is when it was the innermost. Idle time is reported apart, and percentages are of active time.
-- `--drill <pattern>` adds the callers and direct children of each function it finds (`drill` in the JSON). The pattern is a regular expression, in any case, tried on the name, the file and line, and the `--dist` snippet. It shows the 5 largest matches, or as many as `--top` says. Repeatable: multiple `--drill` flags combine with `|` (or join patterns in one flag with `|`), and name one minified function in one file as `"^m .*c-recorder"`.
+- `--drill <pattern>` adds the callers and direct children of each function it finds (`drill` in the JSON). The pattern is a regular expression, in any case, tried on the name, the file and line, and the `--dist` snippet. It shows the 5 largest matches, or as many as `--top` says. Repeatable: multiple `--drill` flags combine with `|` (or join patterns in one flag with `|`), and name one minified function in one file as `"^m .*c-recorder"`. A longer `--snippet-chars` gives it more text to search, neighbouring functions included.
+- `--drill-only` prints the drill and any warnings and leaves out the diagnosis and the tables, for a second look at a trace you have already read. It needs `--drill`, and `--json` still holds the whole report.
 
 Both count the whole profile, less the recorder's clock marks. A sample lasts until the next one, so a stretch where the profiler was held goes to the function sampled before it.
 
