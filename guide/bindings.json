@@ -1410,7 +1410,7 @@
     "engine/perf/cli.mjs": "lines:^(name|script): '",
     "engine/studio/perf.mjs": "lines:^tool\\('|timeout: ",
     "engine/perf/ab.mjs": "lines:^const (EXIT|USAGE_EXIT) =",
-    "engine/perf/ab-lib.mjs": "lines:^(lateGaps|excessMs|gpuMedianMs|peakMiB): |^export const (GUARDRAILS|SIGN_P_MAX) =",
+    "engine/perf/ab-lib.mjs": "lines:^(lateGaps|excessMs|gpuMedianMs|peakMiB): \\{ label:|^export const (GUARDRAILS|SIGN_P_MAX) =",
     "engine/perf/autopsy-lib.mjs": "lines:^export const DIAGNOSES =",
     "engine/test/all.mjs": "lines:^\\['perf-"
   },

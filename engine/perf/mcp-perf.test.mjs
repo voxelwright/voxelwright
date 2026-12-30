@@ -1,4 +1,5 @@
-// node engine/perf/mcp-perf.test.mjs — offline fixtures plus marchVis when Vulkan and naga are available.
+// node engine/perf/mcp-perf.test.mjs [--unit] — offline fixtures, plus marchVis when Vulkan and naga are available.
+// --unit leaves out the live Vulkan test.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -204,6 +205,13 @@ test('default Wasm and symbols come from the provider checkout, independent of t
     err => err.message.includes('does not exist') && !err.message.includes('symbols: false'))
   const verified = await callPerf('game_perf_tape', { action: 'verify', tape: await makeTape() })
   assert.ok(verified.ok)
+  // Only this checkout's tiny core exports what the tape calls, so a successful replay proves the default.
+  const out = join(root, 'ceilings')
+  const scanned = await callPerf('game_perf_ceilings', { action: 'scan', tape: await makeTape(), out })
+  assert.deepEqual(scanned.domainsAnalyzed, ['worker-tape'])
+  const replay = JSON.parse(readFileSync(join(out, 'raw-tape.json'), 'utf8'))
+  assert.equal(replay.ok, true)
+  assert.equal(replay.wasm.build.bytes, wasm.length)
 })
 
 test('memory ledger attributes a transient spike and judges the phone budget', async () => {
@@ -228,6 +236,11 @@ test('ceilings fuses saved reports and scans an offline source, with targets and
   assert.deepEqual(fused.domainsAnalyzed, ['worker-tape'])
   assert.equal(fused.leaderboards.workerTape[0].target, 'bodies_blast')
   assert.deepEqual(JSON.parse(readFileSync(join(out, 'ceilings.json'), 'utf8')), fused)
+  const frame = json('frame-report.json', { frame: { view: 'clay-wide', width: 1280, height: 720, scale: 1, passes: [{ label: 'march-shade' }] },
+    rows: [{ name: 'no-USE_GTAO', baseMs: 9.2, candMs: 6.9, medianSavedMs: 2.3, savedPct: 25, minSavedMs: 2.1, maxSavedMs: 2.5, bitExact: false, differingPixels: 8, totalPixels: 921600 }] })
+  const ablated = await call('ceilings', { action: 'fuse', frame: [frame] })
+  assert.deepEqual(ablated.domainsAnalyzed, ['gpu-ablation'])
+  assert.equal(ablated.leaderboards.gpuAblation[0].target, 'march-shade/no-USE_GTAO')
   const samples = [100, 1900, 100].map((mib, tS) => {
     const liveBytes = mib * 1024 ** 2
     return { tS, totalBytes: liveBytes, ledger: { totalLiveBytes: liveBytes, categories: {},
@@ -257,6 +270,9 @@ test('ceilings rejects options that do not apply and reports bad inputs', async 
   await refuse({ action: 'scan', frameVis: 'yes' }, /frameVis must be true or false/)
   await refuse({ action: 'scan', mem: 'a.json', view: 'tower' }, /view needs frameVis or frameShade/)
   await refuse({ action: 'scan', mem: 'a.json', wasm: 'core.wasm' }, /wasm needs tape/)
+  await refuse({ action: 'scan', mem: 'a.json', isaPass: 'all' }, /isaPass needs isa: true/)
+  await refuse({ action: 'scan', mem: 'a.json', iters: 4 }, /iters needs frameVis or frameShade/)
+  await refuse({ action: 'scan', mem: 'a.json', symbols: 'core.symbols.json' }, /symbols needs autopsy/)
 })
 
 test('invalid arguments return actionable MCP errors and leave the server usable', async () => {
@@ -273,7 +289,7 @@ test('invalid arguments return actionable MCP errors and leave the server usable
   assert.equal((await call('ab', { action: 'presets' })).presets.length, 9)
 })
 
-test('live ISA inspects marchVis, a material and WGSL files including a diff when supported', async t => {
+test('live ISA inspects marchVis, a material and WGSL files including a diff when supported', { skip: process.argv.includes('--unit') && '--unit' }, async t => {
   const { findNaga, listDevices } = await import('./shader-isa.mjs')
   try {
     findNaga()

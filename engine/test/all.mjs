@@ -51,7 +51,7 @@ let checks = [
   ['perf-ab', 'node', ['perf/ab.test.mjs'], false, here, { noCore: true }],
   ['perf-autopsy', 'node', ['perf/autopsy.test.mjs'], false, here, { noCore: true }],
   ['perf-tape', 'node', ['perf/tape.test.mjs'], false],
-  ['perf-mcp', 'node', ['perf/mcp-perf.test.mjs'], false, here, { noCore: true }],
+  ['perf-mcp', 'node', ['perf/mcp-perf.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-frame-unit', 'node', ['perf/frame-lab.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-mem-unit', 'node', ['perf/mem-ledger.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-isa-unit', 'node', ['perf/shader-isa.test.mjs', '--unit'], false, here, { noCore: true }],
