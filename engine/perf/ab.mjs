@@ -222,7 +222,10 @@ export function main(argv) {
   if (opts.help) { console.log(USAGE); return 0 }
   if (command === 'presets') {
     const selected = args.length
-      ? args.map((name) => { try { return getPreset(name) } catch (error) { throw new UsageError(error.message) } })
+      ? args.map((name) => {
+          if (name.startsWith('-')) throw new UsageError(`unknown flag "${name}"`)
+          try { return getPreset(name) } catch (error) { throw new UsageError(error.message) }
+        })
       : Object.values(PRESETS)
     if (opts.json) console.log(JSON.stringify(selected, null, 2))
     else if (opts.verbose) for (const p of selected) console.log(formatPresetVerbose(p))

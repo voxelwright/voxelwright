@@ -395,8 +395,34 @@ test('presets --verbose / -v prints full runner flags and validity, plain preset
   assert.equal(oneJson.status, 0, oneJson.stderr)
   assert.deepEqual(JSON.parse(oneJson.stdout).map((p) => p.name), ['phone-shops'])
 
-  // Bad preset name, --verbose value, -v on run/judge, and run --pairs 1 all exit 64.
+  // Parity across ALL 10 presets: `presets --verbose` runner line must match the exact command
+  // after `--` in `ab.mjs run --dry-run --json` (normalizing execPath, --dist, and --json).
+  for (const p of Object.values(PRESETS)) {
+    const vRes = ab('presets', '--verbose', p.name)
+    assert.equal(vRes.status, 0, `${p.name}: ${vRes.stderr}`)
+    const runnerLine = vRes.stdout.split('\n').find((line) => /^\s*runner:\s+/.test(line))
+    assert.ok(runnerLine, `missing runner line for ${p.name}:\n${vRes.stdout}`)
+    const runnerCmd = runnerLine.replace(/^\s*runner:\s+/, '').trim()
+
+    const dryRes = ab('run', '--base', '/tmp/a', '--cand', '/tmp/b', '--preset', p.name, '--pairs', '3', '--out', join(tmp, `parity-${p.name}`), '--dry-run', '--json')
+    assert.equal(dryRes.status, 0, `${p.name}: ${dryRes.stderr}`)
+    const dryRun = JSON.parse(dryRes.stdout).attempts[0].runs[0]
+    const sep = dryRun.command.indexOf('--')
+    assert.ok(sep >= 0, `expected -- separator in heavyCommand for ${p.name}`)
+    const afterSep = dryRun.command.slice(sep + 1).map((tok, i) => {
+      if (i === 0 && tok === process.execPath) return 'node'
+      if (tok === '/tmp/a') return '<dist>'
+      if (tok === dryRun.file) return '<out.json>'
+      return tok
+    })
+    assert.equal(runnerCmd, afterSep.join(' '), `runner parity mismatch for ${p.name}`)
+  }
+
+  // Bad preset name, unknown short flag, --verbose value, -v on run/judge, and run --pairs 1 all exit 64.
   assert.equal(ab('presets', 'nope').status, 64)
+  const badShort = ab('presets', '-x')
+  assert.equal(badShort.status, 64)
+  assert.match(badShort.stderr, /unknown flag "-x"/)
   assert.equal(ab('presets', '--verbose=yes').status, 64)
   assert.equal(ab('run', '-v').status, 64)
   assert.equal(ab('judge', '-v').status, 64)

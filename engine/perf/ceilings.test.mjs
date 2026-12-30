@@ -735,24 +735,27 @@ await test('cli.mjs unknown subcommand exits 2 with actual value, valid list, an
   assert.match(res.stderr, /--help/)
 })
 
-await test('[Blocker #6 & #2883] cli.mjs preserves existing INIT_CWD directory and resolves repo-relative autopsy/symbols paths under npm --prefix engine run -s perf', async () => {
+await test('[Blocker #6 & #2883] cli.mjs gates INIT_CWD on npm perf + absolute existing directory and resolves repo-relative autopsy/symbols paths under npm --prefix engine run -s perf', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-init-cwd-'))
   try {
     const fileInDir = join(dir, 'not-a-dir.txt')
     writeFileSync(fileInDir, 'hi')
 
-    // Unit checks for resolveChildCwd: existing directory accepted (both under npm perf and direct INIT_CWD),
-    // missing/empty/file paths and foreign npm_lifecycle_event fall back safely.
+    // Unit checks for resolveChildCwd: only npm_lifecycle_event === 'perf' + absolute existing directory
+    // overrides fallbackCwd; direct calls (no lifecycle event), foreign lifecycle events, relative paths,
+    // missing/empty/file paths all preserve fallbackCwd.
     assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: dir }, '/repo/engine'), dir)
-    assert.equal(resolveChildCwd({ INIT_CWD: dir }, '/repo/engine'), dir)
+    assert.equal(resolveChildCwd({ INIT_CWD: dir }, '/repo/engine'), '/repo/engine')
     assert.equal(resolveChildCwd({ npm_lifecycle_event: 'check', INIT_CWD: dir }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: '.' }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: 'engine' }, '/repo/engine'), '/repo/engine')
     assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: join(dir, 'does-not-exist') }, '/repo/engine'), '/repo/engine')
     assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: fileInDir }, '/repo/engine'), '/repo/engine')
     assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: '   ' }, '/repo/engine'), '/repo/engine')
     assert.equal(resolveChildCwd({}, '/repo/engine'), '/repo/engine')
 
-    // End-to-end 1: invoke cli.mjs directly from engine/ cwd with INIT_CWD=dir (no npm_lifecycle_event),
-    // passing a relative --isa path that exists ONLY under dir.
+    // End-to-end 1: direct cli.mjs call with leftover INIT_CWD (no npm_lifecycle_event) keeps its own cwd,
+    // while npm_lifecycle_event=perf + absolute existing INIT_CWD overrides engine/ cwd.
     mkdirSync(join(dir, 'sub'), { recursive: true })
     writeFileSync(join(dir, 'sub', 'isa.json'), JSON.stringify(makeIsaFixture()))
     const cleanEnv = { ...process.env }
@@ -761,13 +764,27 @@ await test('[Blocker #6 & #2883] cli.mjs preserves existing INIT_CWD directory a
       process.execPath,
       [CLI, 'ceilings', 'fuse', '--isa', 'sub/isa.json', '--json'],
       {
-        cwd: join(REPO_ROOT, 'engine'),
-        env: { ...cleanEnv, INIT_CWD: dir },
+        cwd: dir,
+        env: { ...cleanEnv, INIT_CWD: join(REPO_ROOT, 'engine') },
         encoding: 'utf8',
       },
     )
     assert.equal(directRes.status, 0, directRes.stderr)
-    const parsedIsa = JSON.parse(directRes.stdout)
+    const parsedDirect = JSON.parse(directRes.stdout)
+    assert.equal(parsedDirect.schema, CEILINGS_SCHEMA)
+    assert.deepEqual(parsedDirect.domainsAnalyzed, ['gpu-isa'])
+
+    const perfEnvRes = spawnSync(
+      process.execPath,
+      [CLI, 'ceilings', 'fuse', '--isa', 'sub/isa.json', '--json'],
+      {
+        cwd: join(REPO_ROOT, 'engine'),
+        env: { ...cleanEnv, npm_lifecycle_event: 'perf', INIT_CWD: dir },
+        encoding: 'utf8',
+      },
+    )
+    assert.equal(perfEnvRes.status, 0, perfEnvRes.stderr)
+    const parsedIsa = JSON.parse(perfEnvRes.stdout)
     assert.equal(parsedIsa.schema, CEILINGS_SCHEMA)
     assert.deepEqual(parsedIsa.domainsAnalyzed, ['gpu-isa'])
 

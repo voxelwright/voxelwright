@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -35,6 +35,7 @@ import {
   combineSampleBytes,
   formatReport,
   resolveCaptureOptions,
+  resolveDistDir,
   runLedgerCapture,
   sanitizeUrlForMeta,
 } from './mem-ledger.mjs'
@@ -116,6 +117,68 @@ await test('demolition routes (tower/shops) default to 50 rockets and 30s recove
   assert.match(shortText, /\[INCOMPLETE\]/)
   assert.match(shortText, /fired 4\/50 rockets/)
   assert.doesNotMatch(shortText, /\[PASS\]/)
+})
+
+await test('mem-ledger and demolition-memory resolve explicit --dist against caller cwd and fail closed when sf/index.html is missing (#2883)', async () => {
+  const callerDir = mkdtempSync(join(tmpdir(), 'vw-dist-cwd-'))
+  try {
+    const builtDist = join(callerDir, 'engine', 'dist-sf')
+    mkdirSync(join(builtDist, 'sf'), { recursive: true })
+    writeFileSync(join(builtDist, 'sf', 'index.html'), '<!doctype html>')
+
+    // Repo-root-relative `--dist engine/dist-sf` resolves against caller cwd, NOT engine/engine/dist-sf.
+    const fakeEngineDir = join(callerDir, 'engine')
+    assert.equal(resolveDistDir('engine/dist-sf', { cwd: callerDir, engineDir: fakeEngineDir }), builtDist)
+    assert.equal(resolveDistDir(undefined, { cwd: callerDir, engineDir: fakeEngineDir }), join(fakeEngineDir, 'dist-sf'))
+
+    // Explicit --dist lacking sf/index.html fails closed (never falls back to /city) before creating --out.
+    const emptyDir = join(callerDir, 'empty-dist')
+    mkdirSync(emptyDir, { recursive: true })
+    assert.throws(
+      () => resolveDistDir('empty-dist', { cwd: callerDir, engineDir: fakeEngineDir }),
+      new RegExp(`--dist "empty-dist" is not a built SF folder \\(expected ${join(emptyDir, 'sf', 'index.html').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`),
+    )
+    assert.throws(() => resolveDistDir('   ', { cwd: callerDir }), /--dist requires a built SF folder/)
+
+    const outDir = join(callerDir, 'should-not-create')
+    await assert.rejects(
+      () => runLedgerCapture({ dist: emptyDir, out: outDir }),
+      /--dist .* is not a built SF folder/,
+    )
+    assert.equal(existsSync(outDir), false)
+
+    // CLI fail-closed check for mem-ledger.mjs run --dist <missing> (resolves relative to callerDir).
+    const memBad = spawnSync(
+      process.execPath,
+      [join(hereDir, 'mem-ledger.mjs'), 'run', '--dist', 'empty-dist', '--out', outDir],
+      { cwd: callerDir, encoding: 'utf8' },
+    )
+    assert.equal(memBad.status, 2, memBad.stderr)
+    assert.match(memBad.stderr, /--dist "empty-dist" is not a built SF folder/)
+    assert.ok(memBad.stderr.includes(join(emptyDir, 'sf', 'index.html')), memBad.stderr)
+    assert.equal(existsSync(outDir), false)
+
+    // CLI fail-closed check for demolition-memory.mjs --dist <missing> and empty --dist=.
+    const demoScript = resolve(hereDir, '..', 'test', 'demolition-memory.mjs')
+    const demoBad = spawnSync(
+      process.execPath,
+      [demoScript, '--scene', 'tower', '--dist', 'empty-dist'],
+      { cwd: callerDir, encoding: 'utf8' },
+    )
+    assert.equal(demoBad.status, 2, demoBad.stderr)
+    assert.match(demoBad.stderr, /--dist "empty-dist" is not a built SF folder/)
+    assert.ok(demoBad.stderr.includes(join(emptyDir, 'sf', 'index.html')), demoBad.stderr)
+
+    const demoEmpty = spawnSync(
+      process.execPath,
+      [demoScript, '--scene', 'tower', '--dist='],
+      { cwd: callerDir, encoding: 'utf8' },
+    )
+    assert.equal(demoEmpty.status, 2, demoEmpty.stderr)
+    assert.match(demoEmpty.stderr, /--dist requires a built SF folder/)
+  } finally {
+    rmSync(callerDir, { recursive: true, force: true })
+  }
 })
 
 await test('tag normalization maps semantic SF owners cleanly', () => {

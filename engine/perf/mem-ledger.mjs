@@ -358,6 +358,28 @@ export function resolveCaptureOptions(options = {}) {
 }
 
 /**
+ * Resolves the SF dist folder for `runLedgerCapture`. An explicit `dist` resolves against
+ * the caller's working directory (`cwd`) and must contain `sf/index.html` (fail-closed;
+ * never silently falling back to `/city`). Omitting `dist` defaults to `engine/dist-sf`.
+ */
+export function resolveDistDir(dist, { cwd = process.cwd(), engineDir = here } = {}) {
+  if (dist !== undefined && dist !== null) {
+    if (typeof dist !== 'string' || !dist.trim()) {
+      throw new Error('--dist requires a built SF folder path (e.g. --dist engine/dist-sf)')
+    }
+    const dir = resolve(cwd, dist)
+    const indexFile = join(dir, 'sf', 'index.html')
+    if (!existsSync(indexFile)) {
+      throw new Error(
+        `--dist "${dist}" is not a built SF folder (expected ${indexFile}): build one with \`node engine/sf/build.mjs --fast --out <dir>\``,
+      )
+    }
+    return dir
+  }
+  return resolve(engineDir, 'dist-sf')
+}
+
+/**
  * Runs a live Playwright capture with the injected tagged allocation ledger probe and a raw
  * flattened WebSocket CDP client (capturing both main-thread and Web Worker JS/Wasm memory),
  * sampling at 1 Hz from before `goto` (`boot`) through `active`, `recovery`, and `settled`.
@@ -365,7 +387,7 @@ export function resolveCaptureOptions(options = {}) {
 export async function runLedgerCapture(options = {}) {
   const { profile, route, seconds, recovery, rockets, thresholdBytes } = resolveCaptureOptions(options)
   const sampleIntervalMs = Math.max(200, Number(options.sampleIntervalMs ?? 1000))
-  const distDir = options.dist ? resolve(here, options.dist) : resolve(here, 'dist-sf')
+  const distDir = resolveDistDir(options.dist)
   const outDir = options.out ? resolve(options.out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })
 
@@ -984,6 +1006,7 @@ async function main() {
         ...(v.rockets !== undefined ? { rockets: Number(v.rockets) } : {}),
         thresholdBytes: v.threshold,
       })
+      resolveDistDir(v.dist)
     } catch (err) {
       console.error(err.message)
       process.exit(2)
