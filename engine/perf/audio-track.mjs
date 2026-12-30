@@ -69,20 +69,39 @@ export function compareAudioTracks(base, cand, bounds) {
   }
 }
 
+function formatMetaValue(key, value) {
+  if (value === undefined) return null
+  if (value === null) return key === 'demolition' ? 'none' : null
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
 function formatMeta(label, meta) {
   const known = ['route', 'seconds', 'demolition', 'fired', 'reachedM', 'recordedAt']
   const parts = []
   for (const key of known) {
-    if (meta[key] === undefined) continue
-    if (key === 'demolition') parts.push(`demolition=${meta[key] ?? 'none'}`)
-    else if (key === 'reachedM' && meta[key] === null) continue
-    else parts.push(`${key}=${meta[key]}`)
+    const formatted = formatMetaValue(key, meta[key])
+    if (formatted !== null) parts.push(`${key}=${formatted}`)
   }
   for (const [key, value] of Object.entries(meta)) {
-    if (known.includes(key) || value === undefined) continue
-    parts.push(`${key}=${value}`)
+    if (known.includes(key)) continue
+    const formatted = formatMetaValue(key, value)
+    if (formatted !== null) parts.push(`${key}=${formatted}`)
   }
   return parts.length ? `${label} meta: ${parts.join(' ')}` : null
+}
+
+function metaMismatchWarning(baseMeta, candMeta) {
+  if (!baseMeta || !candMeta) return null
+  const diffs = []
+  for (const key of ['route', 'demolition', 'seconds']) {
+    const a = baseMeta[key], b = candMeta[key]
+    if (a === undefined && b === undefined) continue
+    const av = a ?? (key === 'demolition' ? 'none' : 'unset')
+    const bv = b ?? (key === 'demolition' ? 'none' : 'unset')
+    if (av !== bv) diffs.push(`${key}: ${av} vs ${bv}`)
+  }
+  return diffs.length ? `warning: metadata mismatch (${diffs.join(', ')})` : null
 }
 
 function formatIds(label, ids, limit = 10) {
@@ -97,20 +116,27 @@ export function formatAudioCompare(result) {
   const droppedCount = result.droppedEvents ?? result.dropped?.length ?? 0
   const addedCount = result.added?.length ?? 0
   const invalidTiming = droppedCount > 0 || addedCount > 0
+  const fmtMs = v => Number.isFinite(v) ? v.toFixed(2) : 'n/a'
+  const maxLimit = Number.isFinite(result.bounds?.maxShiftMs) ? ` (limit ${result.bounds.maxShiftMs})` : ''
+  const p99Limit = Number.isFinite(result.bounds?.maxP99Ms) ? ` (limit ${result.bounds.maxP99Ms})` : ''
+  const overParts = []
+  if (Number.isFinite(result.shiftedOver10ms)) overParts.push(`>10ms=${result.shiftedOver10ms}`)
+  if (Number.isFinite(result.shiftedOver25ms)) overParts.push(`>25ms=${result.shiftedOver25ms}`)
+  const overText = overParts.length ? `, ${overParts.join(', ')}` : ''
   const lines = [
     `audio-track compare: ${result.verdict}  base=${result.baseCount} cand=${result.candCount} matched=${result.matched} dropped=${droppedCount} added=${addedCount}`,
-    `timing: maxShift=${result.maxShiftMs.toFixed(2)} ms, p99Shift=${result.p99Ms.toFixed(2)} ms${invalidTiming ? ' (timing shifts invalid while dropped/added > 0)' : ''}`,
+    `timing: maxShift=${fmtMs(result.maxShiftMs)} ms${maxLimit}, p99Shift=${fmtMs(result.p99Ms)} ms${p99Limit}${overText}${invalidTiming ? ' (timing shifts invalid while dropped/added > 0)' : ''}`,
   ]
   const baseLine = result.baseMeta ? formatMeta('base', result.baseMeta) : null
   const candLine = result.candMeta ? formatMeta('cand', result.candMeta) : null
   if (baseLine) lines.push(baseLine)
   if (candLine) lines.push(candLine)
-  const byKind = result.byKind ?? []
-  const diffs = byKind.filter(row => row.delta !== 0)
-  const rows = diffs.length ? diffs : (result.verdict === 'FAIL' ? byKind : [])
-  if (rows.length) {
+  const mismatch = metaMismatchWarning(result.baseMeta, result.candMeta)
+  if (mismatch) lines.push(mismatch)
+  const diffs = (result.byKind ?? []).filter(row => row.delta !== 0)
+  if (diffs.length) {
     lines.push('By kind (top deltas):')
-    const shown = rows.slice(0, 15)
+    const shown = diffs.slice(0, 15)
     const kw = Math.max(4, ...shown.map(r => r.kind.length))
     const bw = Math.max(4, ...shown.map(r => String(r.base).length))
     const cw = Math.max(4, ...shown.map(r => String(r.cand).length))
@@ -120,7 +146,7 @@ export function formatAudioCompare(result) {
     for (const row of shown) {
       lines.push(`  ${row.kind.padEnd(kw)}  ${String(row.base).padStart(bw)}  ${String(row.cand).padStart(cw)}  ${fmtDelta(row.delta).padStart(dw)}`)
     }
-    if (rows.length > 15) lines.push(`  ... and ${rows.length - 15} more kinds`)
+    if (diffs.length > 15) lines.push(`  ... and ${diffs.length - 15} more kinds`)
   }
   const droppedLine = formatIds('dropped', result.dropped, 10)
   const addedLine = formatIds('added', result.added, 10)

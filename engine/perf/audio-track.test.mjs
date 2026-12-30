@@ -275,3 +275,35 @@ test('CLI compare prints formatted summary without --json and valid full JSON wi
   assert.deepEqual(parsed.byKind[0], { kind: 'blast', base: 2, cand: 1, delta: -1 })
   assert.deepEqual(parsed.baseMeta, baseTrack.meta)
 })
+
+test('formatAudioCompare explains timing-only FAIL without all-zero By kind table and guards missing fields', () => {
+  const cand = {
+    ...base,
+    events: base.events.map((e, i) => ({ ...e, travelMs: e.travelMs + (i === 0 ? 30 : i === 1 ? 15 : 0) })),
+  }
+  const result = compareAudioTracks(base, cand)
+  assert.equal(result.verdict, 'FAIL')
+  const out = formatAudioCompare(result)
+  assert.match(out, /audio-track compare: FAIL\s+base=3 cand=3 matched=3 dropped=0 added=0/)
+  assert.match(out, /timing: maxShift=30\.00 ms \(limit 10\), p99Shift=30\.00 ms \(limit 10\), >10ms=2, >25ms=1/)
+  assert.equal(out.includes('invalid'), false)
+  assert.equal(out.includes('By kind'), false)
+
+  // Direct caller with missing or non-finite timing fields does not throw.
+  const minimal = formatAudioCompare({ verdict: 'PASS', baseCount: 1, candCount: 1, matched: 1, maxShiftMs: NaN })
+  assert.match(minimal, /timing: maxShift=n\/a ms, p99Shift=n\/a ms/)
+})
+
+test('formatAudioCompare warns on scene/duration metadata mismatch and safely formats unusual meta values', () => {
+  const a = normalizeAudioTrack(base.events, {
+    route: 'clay', demolition: 'drive', seconds: 30, recordedAt: null, extra: { tag: 'v1' },
+  })
+  const b = normalizeAudioTrack(base.events, {
+    route: 'columbus', demolition: null, seconds: 15,
+  })
+  const out = formatAudioCompare(compareAudioTracks(a, b))
+  assert.match(out, /warning: metadata mismatch \(route: clay vs columbus, demolition: drive vs none, seconds: 30 vs 15\)/)
+  assert.equal(out.includes('recordedAt=null'), false)
+  assert.equal(out.includes('[object Object]'), false)
+  assert.match(out, /extra=\{"tag":"v1"\}/)
+})

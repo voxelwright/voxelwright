@@ -120,6 +120,11 @@ function print(result) {
   console.log(result.ok ? 'PASS' : 'FAIL')
 }
 
+function fmtSignedMs(ms) {
+  const rounded = Math.abs(ms) < 0.005 ? 0 : ms
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(2)}`
+}
+
 function printQuiet(command, result) {
   if (result.stem) {
     return console.log(`tape record: ${result.calls} calls, ${result.hashes ?? 0} hashes -> ${result.stem}.{json,bin}`)
@@ -127,16 +132,18 @@ function printQuiet(command, result) {
   if (!result.ok) return print(result)
   const audioNote = result.audio ? `, audio ${result.audio.matched} matched` : ''
   if (result.paired) {
-    const calls = result.cand.calls.count
-    const hashes = result.cand.runs.reduce((n, r) => n + r.checks, 0)
-    const delta = result.paired.delta.p50Ms
-    const sign = delta > 0 ? '+' : ''
-    return console.log(`tape ${command}: PASS (${calls} calls, ${hashes} hashes, paired delta p50=${sign}${delta.toFixed(2)} ms, ${result.paired.faster}/${result.paired.deltaMs.length} faster${audioNote})`)
+    const calls = result.cand.runs[0]?.calls ?? result.cand.calls.count
+    const hashes = result.cand.runs[0]?.checks ?? 0
+    const reps = result.reps ?? result.cand.runs.length
+    const repNote = reps > 1 ? ` x${reps} reps` : ''
+    return console.log(`tape ${command}: PASS (${calls} calls, ${hashes} hashes${repNote}, paired delta mean=${fmtSignedMs(result.paired.delta.meanMs)} ms, ${result.paired.faster}/${result.paired.deltaMs.length} faster${audioNote})`)
   }
   const side = result.wasm
-  const calls = side.calls.count
-  const hashes = side.runs.reduce((n, r) => n + r.checks, 0)
-  return console.log(`tape ${command}: PASS (${calls} calls, ${hashes} hashes, ${side.totalCpuMs.toFixed(1)} ms${audioNote})`)
+  const calls = side.runs[0]?.calls ?? side.calls.count
+  const hashes = side.runs[0]?.checks ?? 0
+  const reps = result.reps ?? side.runs.length
+  const repNote = reps > 1 ? ` x${reps} reps` : ''
+  return console.log(`tape ${command}: PASS (${calls} calls, ${hashes} hashes${repNote}, ${side.totalCpuMs.toFixed(1)} ms${audioNote})`)
 }
 
 async function main() {

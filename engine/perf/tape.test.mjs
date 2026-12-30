@@ -353,11 +353,12 @@ test('CLI --quiet and -q print a concise 1-line PASS summary, keep failure diagn
     assert.ok(out.length < verbose.stdout.length, 'quiet output should be shorter than default table output')
   }
 
-  const quietDiff = runRaw('diff', stem, '--base', wasm, '--cand', wasm, '--quiet', '--warmup', '0', '--reps', '1')
+  const quietDiff = runRaw('diff', stem, '--base', wasm, '--cand', wasm, '--quiet', '--warmup', '0', '--reps', '2')
   assert.equal(quietDiff.status, 0, quietDiff.stderr)
   const diffLines = quietDiff.stdout.trim().split('\n')
   assert.equal(diffLines.length, 1, quietDiff.stdout)
-  assert.match(diffLines[0], /^tape diff: PASS \(\d+ calls, \d+ hashes, paired delta p50=[+-]?[\d.]+ ms, \d+\/\d+ faster\)$/)
+  assert.match(diffLines[0], new RegExp(`^tape diff: PASS \\(${fixture.calls.length} calls, \\d+ hashes x2 reps, paired delta mean=[+-]?\\d+\\.\\d{2} ms, \\d+/2 faster\\)$`))
+  assert.equal(diffLines[0].includes('-0.00'), false)
 
   // Failure under --quiet still prints full divergence diagnostics.
   const badTape = await readTape(stem)
