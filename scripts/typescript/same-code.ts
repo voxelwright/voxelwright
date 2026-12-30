@@ -29,11 +29,11 @@ import { baseCommit, esbuild, git, isTestFile, Refusal, ROOT, run, trackedFiles 
 export const EXCEPTIONS = 'scripts/typescript/same-code-exceptions.json'
 const TYPESCRIPT = ['.ts', '.mts', '.cts', '.tsx']
 
-/** Files that were JavaScript in `before` and are TypeScript in `now`. */
+/** Files that were JavaScript in `before` and are TypeScript in `now`, also where a file under the old name stays to run the new one. */
 export function convertedFiles(before: ReadonlySet<string>, now: ReadonlySet<string>): Map<string, string> {
   const renames = new Map<string, string>()
   for (const from of before) {
-    if (!isJavaScript(from) || now.has(from)) continue
+    if (!isJavaScript(from)) continue
     const stem = from.slice(0, -posix.extname(from).length)
     const to = TYPESCRIPT.map((ext) => stem + ext).find((path) => now.has(path) && !before.has(path))
     if (to) renames.set(from, to)
