@@ -43,6 +43,7 @@ export function parseArgs(argv) {
   if (!Object.hasOwn(FLAGS, command ?? '')) throw new UsageError(command ? `unknown command "${command}"` : 'no command')
   const opts = {}, args = []
   for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '-h') { opts.help = true; continue }
     if (!rest[i].startsWith('--')) { args.push(rest[i]); continue }
     const [, name, given] = /^--([^=]*)(?:=([\s\S]*))?$/.exec(rest[i])
     if (name === 'help') { opts.help = true; continue }
@@ -183,7 +184,7 @@ function printResult(result, json) {
 const summaryOf = ({ judgement, board }, out) => ({ preset: board.json.preset, verdict: judgement.verdict, metric: judgement.metric, reasons: judgement.reasons, recommendedNextAction: judgement.recommendedNextAction, validPairs: judgement.validPairs, excludedPairs: board.json.excludedPairs, rows: board.json.rows, out: out ?? null })
 
 export function main(argv) {
-  if (!argv.length || argv[0] === '--help' || argv[0] === 'help') { console.log(USAGE); return 0 }
+  if (!argv.length || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') { console.log(USAGE); return 0 }
   const { command, opts, args } = parseArgs(argv)
   if (opts.help) { console.log(USAGE); return 0 }
   if (command === 'presets') {

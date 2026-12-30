@@ -225,7 +225,7 @@ export async function main(args) {
   const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
     view: string, at: string, look: string, size: string, scale: string, dist: string, pass: string, iters: string,
     matrix: string, preset: string, patch: string, wgsl: string, replace: repeated, const: repeated, 'diff-png': string,
-    help: { type: 'boolean' }, json: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
   } })
   if (opts.help) return usage
   const [command] = positionals

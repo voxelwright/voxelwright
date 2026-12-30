@@ -713,15 +713,13 @@ await test('cli.mjs --help / -h / help exits 0, lists all 11 subcommands, and do
   assert.match(formatHelp(), /npm --prefix engine run -s perf --/)
 })
 
-await test('cli.mjs <subcommand> --help prints that script usage and exits 0 for every subcommand (#2872)', () => {
+await test('cli.mjs <subcommand> --help and -h print that script usage and exits 0 for every subcommand (#2872)', () => {
   for (const { name, script } of SUBCOMMANDS) {
-    const res = spawnSync(process.execPath, [CLI, name, '--help'], { cwd: REPO_ROOT, encoding: 'utf8' })
-    assert.equal(res.status, 0, `${name} --help exited ${res.status}: ${res.stderr}`)
-    assert.ok(res.stdout.includes(`engine/perf/${script}`), `${name} --help does not show ${script} usage:\n${res.stdout}`)
-  }
-  for (const name of ['damage', 'audio-track', 'readiness']) {
-    const res = spawnSync(process.execPath, [CLI, name, '-h'], { cwd: REPO_ROOT, encoding: 'utf8' })
-    assert.equal(res.status, 0, `${name} -h exited ${res.status}: ${res.stderr}`)
+    for (const flag of ['--help', '-h']) {
+      const res = spawnSync(process.execPath, [CLI, name, flag], { cwd: REPO_ROOT, encoding: 'utf8' })
+      assert.equal(res.status, 0, `${name} ${flag} exited ${res.status}: ${res.stderr}`)
+      assert.ok(res.stdout.includes(`engine/perf/${script}`), `${name} ${flag} does not show ${script} usage:\n${res.stdout}`)
+    }
   }
 })
 

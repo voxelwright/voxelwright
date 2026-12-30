@@ -191,4 +191,4 @@ A call that runs longer than 11 minutes is stopped. Run long captures from the c
 npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit,perf-damage-unit,perf-audio-unit,perf-readiness-unit
 ```
 
-`perf-mcp` and the `-unit` checks leave out the live proofs. Run those on a machine with the GPU by calling the same test file without `--unit`, for example `node engine/perf/frame-lab.test.mjs`.
+`perf-mcp` and the `-unit` checks leave out the live proofs. On a machine with the GPU, `frame-lab.test.mjs`, `mem-ledger.test.mjs`, `shader-isa.test.mjs`, `ceilings.test.mjs` and `mcp-perf.test.mjs` run theirs when called without `--unit`, for example `node engine/perf/frame-lab.test.mjs`. The `perf-damage-unit`, `perf-audio-unit` and `perf-readiness-unit` suites are offline only: for a live GPU run of those, use `damage`, `audio-track` or `readiness` itself.

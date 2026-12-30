@@ -129,7 +129,7 @@ async function main() {
   }[args.find(arg => !arg.startsWith('-'))] ?? []
   const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
     ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),
-    json: { type: 'boolean' }, help: { type: 'boolean' },
+    json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   for (const key of strings) {
