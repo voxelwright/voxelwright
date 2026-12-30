@@ -4,8 +4,8 @@
 // The HTML is built from Voxelmorphism, the Village kit installed as an npm dependency. The blog's
 // pages are its hardware rack (generator/rack.ts): a bolted header, a side rail and modules, in the
 // finish the reader chose, and an article is the kit's prose. static/site.css lays these out and
-// holds no colours of its own; static/rack.js works the keys. The landing (base: "/") keeps the
-// kit's navbar and static/site.js, which starts its voxels.
+// holds no colours of its own; static/rack.ts works the keys. The landing (base: "/") keeps the
+// kit's navbar and static/site.ts, which starts its voxels.
 import { escapeHtml as e } from "../lib/html.ts";
 import { BUILD_ATTRS, WEAR, cardDate, hero, key, minutesOf, moduleHtml, noteCards, sectionPath, shell, tagLinks } from "./rack.ts";
 import { markdownTwin, postPath, tagPath, sitePath, blogPath, isMounted, HOME } from "../lib/paths.ts";
@@ -160,13 +160,13 @@ const EARLY = `<script>
   try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); p = localStorage.getItem("vx-plain"); } catch {}
   if (t === "dark" || t === "light") r.dataset.theme = t;
   // The home page is always the full-screen city; only its plain address (?view=2d) is plain.
-  // Reduced motion, forced colours and Save-Data get the city's still (static/landing/home.js).
+  // Reduced motion, forced colours and Save-Data get the city's still (static/landing/home.ts).
   if (location.pathname === "/") {
     if (q === "2d") r.setAttribute("data-vx-plain", "");
     else r.dataset.city = "";
   } else {
     // every other page: the saved choice, then the address, then reduced motion, forced colours
-    // or Save-Data (static/site.js)
+    // or Save-Data (static/site.ts)
     const calm = ["(prefers-reduced-motion: reduce)", "(forced-colors: active)"].some((m) => matchMedia(m).matches) || navigator.connection?.saveData;
     if (p === "1" || q === "2d" || (q !== "3d" && calm)) r.setAttribute("data-vx-plain", "");
   }
@@ -430,7 +430,7 @@ ${rendered.html}
 
 // Lost in the fog: the city's poster swallowed by the marine layer, and a park sign with the
 // ways out. The fog is CSS and stands still on its own (no script, reduced motion); with motion
-// allowed, static/lost/fog.js drifts it on a 2D canvas and lets the pointer clear it. It is
+// allowed, static/lost/fog.ts drifts it on a 2D canvas and lets the pointer clear it. It is
 // served for every unknown address, at any depth, so every URL here is absolute.
 export function notFoundPage(site: Site): LayoutPage {
   const at = (p: string) => sitePath(site.base, p);

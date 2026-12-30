@@ -54,7 +54,7 @@ kit (Village branch `feature/site-dogfood`), not worked around here.
   part of the navbar, they belong in `navbar.css`; if not, the demo should not suggest them.
 - **The showcase parts still use `parts.css`** for their ground and plate instead of `page.css`.
 - **The city's own controls are painted, not kit parts.** The landing's Night, Pause, Sound and
-  View controls are drawn onto the park sign by `static/landing/sign-paint.js` in a 2D canvas,
+  View controls are drawn onto the park sign by `static/landing/sign-paint.ts` in a 2D canvas,
   with invisible native controls laid over the painted faces. They now share the site's faces
   (IBM Plex Sans, Source Serif 4) and its choices (night, sound, plain), but not the kit's keys.
   Handing the kit the city's renderer (`use(worldRenderer)`, the `draw(frame, target)` contract)

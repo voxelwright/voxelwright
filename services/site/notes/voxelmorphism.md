@@ -9,14 +9,14 @@ the build.
 ## Runtime contract
 
 This is the contract of the standalone home page (`base: "/"`), the one page that draws voxels. The
-blog's pages are rack hardware in the kit's CSS, worked by `static/rack.js` ([the guide](../../../guide/site.md)).
+blog's pages are rack hardware in the kit's CSS, worked by `static/rack.ts` ([the guide](../../../guide/site.md)).
 
 - `/vendor/village/kit/src/index.js` exports `adopt`, `use`, `release`, `ready`, `live`, `refresh`,
   `getStage`, `fitInstrument`, `toast`, `LIGHTS` and `sound`. One module instance per document.
 - Each page's `<html>` names its fitting (`data-vx-look="lit" data-shell="walnut" data-caps="field"
   data-profile="high" data-rail="steady"`); the kit's `css/fittings.css` colours the page from it,
   by day and at night, before any script runs, and the first `adopt()` fits the voxels the same way.
-- `static/site.js` calls `use(renderer())` (or `use(null)` when the page stays plain) before the
+- `static/site.ts` calls `use(renderer())` (or `use(null)` when the page stays plain) before the
   first `adopt()`, so the kit never opens a second WebGPU device. A page with its own setup sets
   `script` on its page object; that script imports `boot` from `/site.js` and passes `before`.
 - Plain or voxels: `?view=2d`/`?view=3d`, then the saved choice (`vx-plain` in localStorage, the

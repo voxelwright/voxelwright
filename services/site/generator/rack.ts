@@ -61,7 +61,7 @@ export const BUILD_ATTRS = Object.entries(standard).map(([k, v]) => ` data-vx-${
   + ` data-vx-mat="${matFor[standard.enclosure]}" style="--vx-craft-led:${standard.lightingColor};--vx-craft-brightness:${standard.lightingBrightness}"`;
 
 // What each finish changes in the default build, for one that came on a link from the game (`linkWithFinish`): it is
-// worn from the first paint here, and kept by static/rack.js (`takeFinish`).
+// worn from the first paint here, and kept by static/rack.ts (`takeFinish`).
 const changes = Object.fromEntries(Object.entries(HARDWARE_PRESETS).map(([id, { build }]) => [id, Object.fromEntries(Object.entries(build).filter(([k, v]) => v !== standard[k as keyof typeof standard]))]));
 
 // Also run again when the page comes back from the back/forward cache, when one prepared ahead is
@@ -99,7 +99,7 @@ export const WEAR = `<script>
 
 /**
  * A keycap: a link with href, else a button. `corner` is the shortcut etched on it; what it does
- * is static/rack.js's (data-press), or the bench's for Space. A key with neither is a picture of one, for a card that is
+ * is static/rack.ts's (data-press), or the bench's for Space. A key with neither is a picture of one, for a card that is
  * itself the link.
  */
 export function key(label: string, { href, corner, main = false, attrs = "", className = "", plain = false, off = false }: KeyOptions = {}): string {
@@ -307,7 +307,7 @@ ${moduleHtml("Links & feeds", `<ul class="about-links">${links.map(([name, url, 
 
 // ---------------------------------------------------------------------------
 // Finish & Fittings: the studio's bench (services/deploy/finish-page.ts) as a page of the blog.
-// static/fittings.js tries a build on; Apply saves it for every page.
+// static/fittings.ts tries a build on; Apply saves it for every page.
 
 const ENCLOSURES: Record<string, string> = { "walnut-bronze": "Walnut", "graphite-walnut": "Graphite", "forged-carbon": "Carbon", "glazed-ceramic": "Ceramic", "jade-poly": "Atomic Jade", "purple-poly": "Atomic Purple" };
 const CAPS: Record<string, string> = { "sculpted-pbt": "Opaque PBT", "ridgeline-pbt": "Ridgeline PBT", "clear-poly": "Clear Poly", "frosted-purple": "Frosted Color" };
@@ -371,7 +371,7 @@ ${key("Apply to workspace", { main: true, attrs: 'id="apply"' })}
 
 // ---------------------------------------------------------------------------
 
-/** What the palette searches (static/rack/palette.js): every note's words, asked for on first use. */
+/** What the palette searches (static/rack/palette.ts): every note's words, asked for on first use. */
 export function notesJson(site: Site, posts: Post[]): string {
   const words = (body: string) => body
     .replace(/<!--[\s\S]*?-->|<script[\s\S]*?<\/script>|<[^>]+>/g, " ")

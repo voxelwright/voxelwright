@@ -1,5 +1,5 @@
 // Takes the front page's stills (#2288): the live view's own picture of San Francisco from Ina Coolbrith Park, at the
-// hours static/home/sky.js names, wide and upright, and where each sign stands in them (stills/signs.json).
+// hours static/home/sky.ts names, wide and upright, and where each sign stands in them (stills/signs.json).
 //
 //   node ../../engine/heavy.mjs gpu --label stills -- node scripts/stills.ts <engine's landing folder> [night day ...]
 //
@@ -14,7 +14,7 @@ import path from "node:path";
 import { launchChrome, CHROME, shotBuffer } from "../../../engine/test/kit.mjs";
 import { mirrorPage } from "../../../engine/test/lib/mirror.ts";
 import { SIZES, STILLS, stillFile } from "../generator/home.ts";
-import { HOURS } from "../static/home/sky.js";
+import { HOURS } from "../static/home/sky.ts";
 import { startServer } from "./serve.ts";
 
 interface LiveSignBox {

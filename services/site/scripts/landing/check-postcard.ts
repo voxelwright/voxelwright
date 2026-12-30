@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import type { Page } from "playwright";
 import { serveLanding, type LandingServer } from "./serve-landing.ts";
-import { cardLayout } from "../../static/landing/postcard.js";
+import { cardLayout } from "../../static/landing/postcard.ts";
 
 declare global {
   interface Window {

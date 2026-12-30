@@ -3,7 +3,7 @@
 // The page version reads like a code block: a gutter of exchange numbers that are links (as line
 // numbers are), the person's prompts in the author's face, the agents' words in the look's
 // model face, and the machinery (tool calls, subagents) folded away. It is complete without
-// JavaScript; static/ai-session.js only adds "expand all", hiding tool activity and opening the
+// JavaScript; static/ai-session.ts only adds "expand all", hiding tool activity and opening the
 // right fold when someone follows a link to a turn.
 //
 // Turn text is Markdown rendered with its own parser: no raw HTML, no headings (they would land
@@ -82,7 +82,7 @@ function minutes(a: string | null, b: string | null) {
   if (m < 1) return null;
   return m < 90 ? `${m} min` : `${Math.round(m / 6) / 10} h`.replace(".0 h", " h");
 }
-/** A keycap that stays lit while what it names is on (static/ai-session.js works it). */
+/** A keycap that stays lit while what it names is on (static/ai-session.ts works it). */
 const latch = (label: string, attr: string, on: boolean) => `<button type="button" class="vx-craft-key" ${attr} aria-pressed="${on}"><span class="vx-craft-cap"><span class="vx-craft-legend">${label}</span></span><i class="vx-craft-led"></i></button>`;
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 

@@ -2,7 +2,7 @@
 // links on its signs, the controls (site/generator/home.ts). The engine's build writes the city's view as a folder laid
 // out as at the origin's root (engine/sf/landing.ts: `engine/dist-sf/landing/`): its code, the release's tiles, the
 // radio, the eggs, and `view-<hash>.json`, which names all of it. This puts the two together: the folder's files beside
-// the site's, and the record's address on the page's <html>, where site/static/home/home.js looks for it once the still
+// the site's, and the record's address on the page's <html>, where site/static/home/home.ts looks for it once the still
 // is up. Without a folder the page is the still.
 //
 // Used by assemble.ts for deploy/dist and by site/scripts/dev.ts. Node's own modules only, so the deploy's checks can

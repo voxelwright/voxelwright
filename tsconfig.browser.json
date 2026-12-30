@@ -4,6 +4,8 @@
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["@webgpu/types"],
+    // The build puts the kit beside the site's page scripts, which name it there (services/site/types).
+    "rootDirs": ["./services/site/static", "./services/site/types"],
     // The addresses these files are served at.
     "paths": {
       "/kit/*": ["./engine/kit/*"],

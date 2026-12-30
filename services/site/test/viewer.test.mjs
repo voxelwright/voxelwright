@@ -1,4 +1,4 @@
-// The picture viewer (static/viewer.js) and the posts that use it: the sums behind zoom and the
+// The picture viewer (static/viewer.ts) and the posts that use it: the sums behind zoom and the
 // divider, every picture a reader can choose, and the words the posts tell them to press.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { heldTo, levelDown, levelUp, splitAt, stepFrom, zoomAbout } from "../static/viewer.js";
+import { heldTo, levelDown, levelUp, splitAt, stepFrom, zoomAbout } from "../static/viewer.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");

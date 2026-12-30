@@ -1,4 +1,4 @@
-// Browser check for video on the window screen (static/landing/video.js) and its two
+// Browser check for video on the window screen (static/landing/video.ts) and its two
 // eggs, the Rickroll and Bad Apple!!, on the production build. Like check-matrix it
 // counts passes by pipeline label and compares pixels only under Pause. It also
 // counts picture uploads, watches the network for the egg files and reads the hidden
@@ -139,7 +139,7 @@ try {
   // it is in view (on a phone the plane spends a while beyond the edges).
   const banner = async (page: Page) => {
     await page.evaluate(async () => {
-      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.js
+      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.ts
       window.__project ??= ((await import("/landing/survey.js")) as { project: SurveyProject }).project;
     });
     return page.waitForFunction(() => {

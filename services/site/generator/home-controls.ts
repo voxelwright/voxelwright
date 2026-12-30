@@ -1,4 +1,4 @@
-// The front page's controls as markup (static/home/controls.js makes them work, controls.css places them), and the one
+// The front page's controls as markup (static/home/controls.ts makes them work, controls.css places them), and the one
 // sheet they need. Two pieces of hardware in the blog's default finish: a settings unit behind a gear, top right, and
 // a small radio, bottom left. Every `data-home`, `data-picture`, `data-glow`, `data-live` and `data-needs` is what
 // controls.js looks for.

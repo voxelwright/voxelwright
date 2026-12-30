@@ -1,7 +1,7 @@
 // zahynailo.dev's front page at "/" (#708, #2288): San Francisco from Ina Coolbrith Park, its signs the page's links.
 //
 // The page is whole as it leaves here: a still of the city, the links laid over the signs in it, the words a reader or
-// a crawler needs, the controls and the fog, with every rule inlined and one picture to fetch. static/home/home.js then
+// a crawler needs, the controls and the fog, with every rule inlined and one picture to fetch. static/home/home.ts then
 // brings the live city in behind the still where the deploy found one (services/deploy/landing.ts writes `data-view`).
 // /lite/ (front.ts) is the same links as a plain page, for quick loads and agents.
 //

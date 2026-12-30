@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { city, cloud } from "../static/landing/shaders.js";
-import { windowsShader } from "../static/landing/life.js";
-import { screenShader, pictureSize, testCard, ROWS } from "../static/landing/screen.js";
-import { moody, moodSky, MOOD } from "../static/landing/mood.js";
-import { codeRain, DARK } from "../static/landing/matrix.js";
+import { city, cloud } from "../static/landing/shaders.ts";
+import { windowsShader } from "../static/landing/life.ts";
+import { screenShader, pictureSize, testCard, ROWS } from "../static/landing/screen.ts";
+import { moody, moodSky, MOOD } from "../static/landing/mood.ts";
+import { codeRain, DARK } from "../static/landing/matrix.ts";
 
 // The Globals block as place.js fills it: 56 floats, each its own index.
 const globals = () => Float32Array.from({ length: 56 }, (_, i) => i / 100 + 0.01);

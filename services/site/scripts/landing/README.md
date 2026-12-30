@@ -80,7 +80,7 @@ Every other egg's art and sound is original to this site: no downloaded sprites 
 "Lost in the fog" (`notFoundPage` in `generator/pages.ts`, with `static/lost/`) puts the skyline poster under the
 marine layer. It is served for every unknown address at any depth (`notFoundHandling: "404-page"`), so every URL on it
 is absolute. Without a script, or under reduced motion, CSS draws the fog still. With motion, `fog.js` paints it on a 2D
-canvas (`static/lost/fog.js`, no WebGPU), and a pointer or tap clears a little of it. It follows the system's dark setting and the Night key.
+canvas (`static/lost/fog.ts`, no WebGPU), and a pointer or tap clears a little of it. It follows the system's dark setting and the Night key.
 It has no Markdown twin.
 
 ## Sources and refresh

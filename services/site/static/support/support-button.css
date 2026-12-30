@@ -1,4 +1,4 @@
-/* The tsundere support button. Loaded into the element's shadow root by support-button.js.
+/* The tsundere support button. Loaded into the element's shadow root by support-button.ts.
    Two versions, [data-version="unbiased"] (flat ink, a speech bubble that came alive) and
    [data-version="skeuomorphic"] (an arcade button with googly eyes and label-maker tape),
    each for [data-theme="light"] and [data-theme="dark"].
@@ -381,7 +381,7 @@
 .root[data-version="skeuomorphic"] .note .strip { font-size: 0.68rem; }
 .root[data-version="skeuomorphic"] .note button { right: 0; top: 2px; color: #1c1d22; background: radial-gradient(circle at 36% 28%, #fdfdfd, #c9ccd3 58%, #878b95); box-shadow: 0 0 0 1px rgba(20, 22, 30, 0.6), 0 2px 3px rgba(0, 0, 0, 0.45); }
 
-/* ── The standoff (elements are made by standoff.js, and only for its ten seconds) ── */
+/* ── The standoff (elements are made by standoff.ts, and only for its ten seconds) ── */
 .scene { position: fixed; inset: 0; overflow: hidden; pointer-events: none; contain: strict; }
 .scene > * { position: absolute; left: 0; top: 0; }
 .veil { inset: 0; width: 100%; height: 100%; background: radial-gradient(ellipse at var(--vx, 70%) var(--vy, 20%), transparent 0 18%, var(--veil) 70%); opacity: 0; transition: opacity 420ms ease; }

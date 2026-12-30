@@ -1,4 +1,4 @@
-// The landing's easter eggs in the San Francisco realm (#450), from the site's (static/landing/eggs.js, November 19).
+// The landing's easter eggs in the San Francisco realm (#450), from the site's (static/landing/eggs.ts, November 19).
 // The realm is the landing now, so they are its own: the city's lit windows are the screen (march.ts and far.ts
 // SCREEN, the realm's own window lighting), the hour and the weather are the realm's controls (realm-ui.ts, weather.ts),
 // and what the city says it says on the banner its plane tows (signs.ts, boards.ts), which comes into the picture to say it.

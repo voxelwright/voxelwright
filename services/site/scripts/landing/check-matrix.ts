@@ -1,4 +1,4 @@
-// Browser check for the window screen (static/landing/screen.js) and the Matrix egg
+// Browser check for the window screen (static/landing/screen.ts) and the Matrix egg
 // on the production build. It counts the egg's own passes by pipeline label, so it
 // does not depend on pixel noise, and compares pixels only where the scene is held
 // still by Pause. The check exposes the live world to the page (world.beacons and
@@ -110,7 +110,7 @@ try {
   // A red tower light on screen, in CSS pixels.
   const beacon = (page: Page) =>
     page.evaluate(async () => {
-      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.js
+      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.ts
       const { project } = (await import("/landing/survey.js")) as { project: SurveyProject };
       const world = window.__world!();
       const box = document.querySelector(".park-canvas")!.getBoundingClientRect();
@@ -256,7 +256,7 @@ try {
     await page.waitForTimeout(3000);
     // No red light's reach covers the moon, which a night tap resizes.
     const clash = await page.evaluate(async () => {
-      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.js
+      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.ts
       const { project } = (await import("/landing/survey.js")) as { project: SurveyProject };
       const world = window.__world!();
       const { width, height } = document.querySelector(".park-canvas")!.getBoundingClientRect();

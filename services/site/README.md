@@ -116,7 +116,7 @@ lib/flags.ts           feature flags (features/README.md)
 lib/session/            the ai-session/1 format, importers, redaction and rendering
 src/worker.mjs          the Markdown negotiation Worker (dev only)
 static/home/            the front page's scripts and sheets, and its stills (scripts/stills.ts takes them)
-static/rack.js          works the rack: finishes, the Light knob, shortcuts, reading progress
+static/rack.ts          works the rack: finishes, the Light knob, shortcuts, reading progress
 static/rack/            the search and export windows, the list's contour map and its hero picture (hero.webp, when there is one)
 static/                 site.css and a sheet a page (post, about, fittings), site.js, fonts, the landing, the 404 page, share cards, the support button
 features/               features behind flags

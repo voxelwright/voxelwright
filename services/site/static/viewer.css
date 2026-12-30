@@ -1,4 +1,4 @@
-/* A picture viewer on the rack (static/viewer.js): banks of keys over a picture set in a machined
+/* A picture viewer on the rack (static/viewer.ts): banks of keys over a picture set in a machined
    bezel, a divider that runs across it, a readout under it. The parts are the kit's
    (engine/kit/css/hardware-*.css), lit by its one light; this sheet places them. */
 @scope (.vx-rack) {

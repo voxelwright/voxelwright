@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { build } from "../generator/build.ts";
 import { notFoundPage } from "../generator/pages.ts";
-import { BANDS, MARGIN, field, place } from "../static/lost/fog.js";
+import { BANDS, MARGIN, field, place } from "../static/lost/fog.ts";
 
 const SITE = (await import("../site.config.mjs")).default;
 const ROOT = path.resolve(import.meta.dirname, "..");

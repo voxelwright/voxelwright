@@ -605,7 +605,7 @@
     "engine/blocks/world.ts": "lines:^export async function stand|more than one lot holds",
     "engine/kit/src/core/stage.js": "lines:surfaceBytes",
     "engine/kit/src/index.js": "lines:^function auto\\(|navigator\\?\\.gpu",
-    "services/site/static/site.js": "lines:use\\(renderer\\(\\)\\)|use\\(null\\)",
+    "services/site/static/site.ts": "lines:use\\(renderer\\(\\)\\)|use\\(null\\)",
     "engine/kit/tools/vox-text-build.py": "lines:sys.argv|^U =|FontBuilder\\(",
     "engine/kit/css/_kit.css": "lines:font-family: \"Vox",
     "engine/kit/fonts/vox-text/OFL.txt": "lines:^Copyright",
@@ -1691,7 +1691,7 @@
     "services/site/site.config.mjs": "lines:base:|negotiateMarkdown:"
   },
   "services/site/designs/support-button/README.md": {
-    "services/site/static/support/support-button.js": "lines:getAttribute\\(|observedAttributes|^const VERSIONS|customElements.define",
+    "services/site/static/support/support-button.ts": "lines:getAttribute\\(|observedAttributes|^const VERSIONS|customElements.define",
     "services/site/generator/pages.ts": "lines:home \\? support|^const support"
   },
   "services/site/features/README.md": {
@@ -1708,8 +1708,8 @@
     ],
     "services/site/lib/egg-overlay.ts": "lines:^export const",
     "services/site/scripts/landing/encode-eggs.ts": "lines:^const out =|parseArgs\\(\\{|^(rick|apple):",
-    "services/site/static/landing/eggs.js": "lines:^\\[(code|\"wake up\"|\"rickroll\")|>= 540|time - t < 4000",
-    "services/site/static/landing/beacons.js": "lines:^const (TALL|MOST|REACH) =",
+    "services/site/static/landing/eggs.ts": "lines:^\\[(code|\"wake up\"|\"rickroll\")|>= 540|time - t < 4000",
+    "services/site/static/landing/beacons.ts": "lines:^const (TALL|MOST|REACH) =",
     "services/site/generator/build.ts": "lines:if \\(!mounted\\) pages"
   },
   "tools/animation-colab/README.md": {
