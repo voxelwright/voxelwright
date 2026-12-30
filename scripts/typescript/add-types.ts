@@ -24,6 +24,8 @@ export interface Typed {
   needsName: Place[]
   /** JSDoc types that name nothing TypeScript can find, such as `@returns {close}`: not written either. */
   unknownNames: Place[]
+  /** Errors that TypeScript itself fails to fix, so nothing was written. */
+  unfixed: Place[]
   /** How many errors each converted file still has; a file with none is not in it. */
   left: ReadonlyMap<string, number>
 }
@@ -146,7 +148,7 @@ export function addTypes(root: string, files: string[], alsoRead: string[]): Typ
 
   const before = errors().counts
   let written = 0, rounds = 0, onlyAny: Place[] = [], needsName: Place[] = [], undecided: Place[] = []
-  const unknownNames: Place[] = [], refused = new Set<string>()
+  const unknownNames: Place[] = [], refused = new Set<string>(), unfixed = new Map<string, Place>()
   const place = (path: string, source: string, at: number, type: string): Place => {
     const name = /[\w$.]*[?)]?$/.exec(source.slice(0, at))?.[0] || source.slice(source.lastIndexOf('\n', at - 1) + 1).split('\n', 1)[0]!.trim().slice(0, 60)
     return { file: relative(root, path), line: lineAt(source, at), text: `${name}${type.trim().replace(/\s+/g, ' ').slice(0, 120)}` }
@@ -185,8 +187,28 @@ export function addTypes(root: string, files: string[], alsoRead: string[]): Typ
     written += known.filter((c) => /\w/.test(c.add)).length
     return true
   }
+  /** What a fix would change in a file. TypeScript's formatter fails on some types it makes itself (a record that JSDoc
+   *  spreads over lines): each error is then fixed alone, and the ones it fails on are left to a person. */
+  const changesOf = (path: string, name: string): readonly import('typescript').FileTextChanges[] => {
+    try { return service.getCombinedCodeFix({ type: 'file', fileName: path }, name, format, preferences).changes } catch { /* one at a time, below */ }
+    const all: import('typescript').FileTextChanges[] = [], taken = new Set<number>()
+    for (const { start, length, code } of [...service.getSemanticDiagnostics(path), ...service.getSuggestionDiagnostics(path)]) {
+      if (start === undefined || length === undefined) continue
+      try {
+        for (const { fixName, changes } of service.getCodeFixesAtPosition(path, start, start + length, [code], format, preferences)) {
+          if (fixName !== name) continue
+          // Two errors can ask for the same change: a parameter's type is one, wherever it is missed.
+          const fresh = changes.map((file) => ({ ...file, textChanges: file.textChanges.filter((c) => !taken.has(c.span.start)) }))
+          for (const file of fresh) for (const c of file.textChanges) if (file.fileName === path) taken.add(c.span.start)
+          all.push(...fresh)
+          break
+        }
+      } catch { const text = texts.get(path)!.text; unfixed.set(`${path}:${lineAt(text, start)}`, place(path, text, start, '')) }
+    }
+    return all
+  }
   const fix = (path: string, name: string): boolean => {
-    const source = texts.get(path)!.text, tree = service.getProgram()?.getSourceFile(path), { changes } = service.getCombinedCodeFix({ type: 'file', fileName: path }, name, format, preferences)
+    const source = texts.get(path)!.text, tree = service.getProgram()?.getSourceFile(path), changes = changesOf(path, name)
     // A fix may ask to change a file that is not being converted. That is not this tool's to do.
     const asked = changes.filter((c) => c.fileName === path).flatMap((c) => c.textChanges)
       // JSDoc exports every @typedef; TypeScript exports only what says so, and nothing inside a function.
@@ -229,5 +251,5 @@ export function addTypes(root: string, files: string[], alsoRead: string[]): Typ
   }
   for (const [path, { text, version }] of texts) if (version && text !== readFileSync(path, 'utf8')) writeFileSync(path, text)
   const { counts: after, left } = errors()
-  return { written, rounds, before, after, onlyAny, undecided, needsName, unknownNames, left }
+  return { written, rounds, before, after, onlyAny, undecided, needsName, unknownNames, unfixed: [...unfixed.values()], left }
 }
