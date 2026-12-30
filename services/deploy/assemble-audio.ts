@@ -119,8 +119,7 @@ export async function assembleAudio(out: string, { includeWaveforms = true }: { 
     outDir: copiedAudio,
     stagingDir: join(out, 'staging'),
   }).exportPublicSnapshot({ includeWaveforms })
-  // copyAudioBank gives back what its reader gives, or false where there is no bank.
-  const snapshot = (copyAudioBank as <Read>(source: string, destination: string, readSnapshot: () => Read) => Read | false)(audioPackDir, copiedAudio, exportSnapshot) || exportSnapshot()
+  const snapshot = copyAudioBank(audioPackDir, copiedAudio, exportSnapshot) || exportSnapshot()
   writeFileSync(join(out, '_static', 'catalog.json'), JSON.stringify(snapshot))
 
   const hashes = [...new Set(inlineScriptHashes(html))].sort()

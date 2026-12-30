@@ -13,6 +13,7 @@ import {
   verifyAccessJwt,
   type AccessOptions,
 } from './access.ts'
+import type { PublicSnapshot } from '../../engine/sound/workbench/library.ts'
 import type { Fetch, StudioEnv } from './bindings.ts'
 import { AUDIO_PREFIX } from './public-routes.ts'
 
@@ -24,14 +25,6 @@ export type SessionVerdict = { ok: true; email: string; /** Seconds since 1970. 
 type Owner = { ok: true; email: string; exp?: number; kind: 'session' | 'user' | 'service-token' | 'mcp-bearer' } | { ok: false; email: null }
 /** What this Worker's own cookie holds once its signature is checked. */
 interface SessionClaims { v?: unknown; sub?: unknown; exp?: unknown }
-/**
- * `_static/catalog.json`, which assemble-audio.ts writes from the workbench's `exportPublicSnapshot`
- * (engine/sound/workbench/library.ts): the parts of it read here.
- */
-interface AudioCatalog {
-  status: object; stations?: object[]; /** Each item in full, by its id. */ details?: Record<string, object>
-  items?: { id: string; kind: string; cue?: string; title?: string; category?: string; provider?: string; stationId?: string | null; prompt?: string | null }[]
-}
 
 const SESSION_COOKIE = '__Host-vw_audio_session'
 const SESSION_MAX_AGE_SEC = 24 * 60 * 60
@@ -204,7 +197,7 @@ async function serveStaticFallback(request: Request, env: StudioEnv, url: URL, p
   if (!snapRes.ok) {
     return jsonResponse({ error: 'Audio catalog snapshot unavailable' }, 503)
   }
-  const snap = await snapRes.json() as AudioCatalog // the build's own file
+  const snap = await snapRes.json() as PublicSnapshot // assemble-audio.ts wrote it
   const auth = buildAuthPayload(owner)
 
   if (path === '/api/status') {

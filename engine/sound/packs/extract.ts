@@ -19,21 +19,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PACK_SFX_CUES } from '../ai-catalog.ts'
+import { PACK_SFX_CUES, type PackSfxCue } from '../ai-catalog.ts'
 import { DEFAULT_DOWNLOADS_DIR } from './inventory.ts'
 
 /** A file of a zip, by name, or by what stays the same when its name may not be written down. */
 export type ZipLocator = string | { crc: string; bytes: number }
 /** What a bank's manifest holds for one cue, bed or track. */
 export type BankClips = BankTrack | BankSfx
-/** `manifest.json` of a sound bank. A build keeps the keys it does not know. */
-export type SoundManifest = AudioManifest
-/** A cue cut out of the recorded packs, as ai-catalog.ts lists it. */
-export interface PackCue {
-  cue: string; pack: string; source: string; targetRmsDb?: number; bitrate?: string
-  slices: { archive: string; entry: string; startSec?: number; minDurSec?: number; maxDurSec?: number; filter?: string }[]
-}
-export interface ExtractOptions { cues?: PackCue[]; downloadsDir?: string; outDir?: string; onlyCue?: string | null; dryRun?: boolean; verifyOnly?: boolean }
+export interface ExtractOptions { cues?: PackSfxCue[]; downloadsDir?: string; outDir?: string; onlyCue?: string | null; dryRun?: boolean; verifyOnly?: boolean }
 export type AudioMetrics = ReturnType<typeof inspectDecodedAudio>
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -266,13 +259,13 @@ export function encodeAndVerifyMp3(pcm: Float32Array<ArrayBuffer>, outPath: stri
 }
 
 /** Reads `manifest.json` preserving every existing top-level key (music, radio, stations, beds, engines, sfx). */
-export function readFullManifest(outDir: string): SoundManifest {
+export function readFullManifest(outDir: string): AudioManifest {
   const path = join(outDir, 'manifest.json')
   if (!existsSync(path)) {
     return { version: 1, generatedAt: new Date().toISOString(), music: {}, radio: {}, beds: {}, sfx: {} }
   }
   // The builders here write this file: it is taken to be a manifest, and each group may be missing.
-  const parsed: Partial<SoundManifest> & { generatedAt: string } = JSON.parse(readFileSync(path, 'utf8'))
+  const parsed: Partial<AudioManifest> & { generatedAt: string } = JSON.parse(readFileSync(path, 'utf8'))
   return {
     ...parsed,
     version: 1,

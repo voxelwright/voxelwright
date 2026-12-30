@@ -5,20 +5,15 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE, stereoPcmArgs, type BankClips, type SoundManifest } from './extract.ts'
-import { replaceAudioManifest, withAudioBankWrite } from '../bank-write.ts'
+import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE, stereoPcmArgs, type BankClips } from './extract.ts'
+import { replaceAudioManifest, withAudioBankWrite, type AudioManifest, type RecordedBank } from '../bank-write.ts'
 import { DEFAULT_CATALOG_PATH, DEFAULT_DOWNLOADS_DIR, type PackEntry } from './inventory.ts'
 import { overlayClip, overlayDir, readRecordedOverlay, withRecordedOverlay } from './overlay.ts'
-import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from './world-cues.ts'
+import { WORLD_PACK_BEDS, WORLD_PACK_SFX, type WorldRecipe } from './world-cues.ts'
 
 /** Which transients or swells of a take to cut. */
 export interface HitOptions { count?: number; duration: number; lead?: number; gap?: number; swell?: boolean }
 export interface Sustain { from: number; to: number; seconds: number; fade?: number }
-/** How one cue or bed of world-cues.ts is made: which take, and how it is cut. */
-export interface WorldRecipe extends HitOptions {
-  take: { pack: string; crc: string; name?: undefined } | { pack: string; name: RegExp; crc?: undefined }
-  level?: number; filter?: string | undefined; sustain?: Sustain | undefined; hits?: boolean; start?: number
-}
 export interface WorldRow { cue: string; recipe: WorldRecipe; kind: 'sfx' | 'beds'; key: string }
 interface WorldClip { path: string; rel: string; duration: number; crc: string }
 /** What publishWorldBank() puts in a bank for one row. */
@@ -300,7 +295,7 @@ export function publishWorldBank(root: string, batch: WorldBuilt[], { local = fa
     const stage = mkdtempSync(join(root, '.world-clips-'))
     try {
       // The overlay's manifest is one that this function wrote.
-      const bank: Pick<SoundManifest, 'sfx' | 'beds'> = local ? readRecordedOverlay(root) : readFullManifest(root)
+      const bank: RecordedBank = local ? readRecordedOverlay(root) : readFullManifest(root)
       const replaced = new Set<string>()
       for (const { cue, kind, clips, entry } of batch) {
         for (const rel of filesOf(bank[kind][cue])) replaced.add(rel)
@@ -336,7 +331,7 @@ async function main() {
   if (keys.some((key) => !selected.some((row) => row.key === key))) throw new Error('Sonniss cues require --local')
   if (check) {
     const manifest = readFullManifest(DEFAULT_AI_OUT_DIR)
-    const bank: SoundManifest = local ? withRecordedOverlay(manifest) : manifest
+    const bank: AudioManifest = local ? withRecordedOverlay(manifest) : manifest
     let clips = 0
     for (const { cue, kind, recipe } of selected) {
       const entry = bank[kind][cue]

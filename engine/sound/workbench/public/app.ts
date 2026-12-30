@@ -22,6 +22,9 @@ import {
   sound,
   toast as vxToast,
 } from '/kit/src/index.js'
+import type {
+  AudioFileDetail, DraftDetail, LibraryEvent, LibraryStatus, ListedStation, SoundDetail, SoundDraft, SoundItem, SoundKind,
+} from '../library.ts'
 
 // The kit is JavaScript, so its types come from its defaults, and these two seem to take a Document only. They take any part of the page.
 // (Each has a type parameter because the compiler refuses a plain overload that the JavaScript does not seem to answer.)
@@ -30,127 +33,11 @@ declare module '/kit/src/index.js' {
   export function release<Part extends Element>(root: Part): void
 }
 
-// ── What the server answers (library.ts and server.mjs make these) ──────────
+// ── What the server answers ─────────────────────────────────────────────────
 
-type Kind = 'sfx' | 'bed' | 'music' | 'radio'
-
-/** One audio file, saved or staged. The measurements are missing where the server has no ffmpeg. */
-interface AudioFile {
-  index: number
-  file: string
-  url: string
-  duration?: number
-  sizeBytes?: number
-  peakDb?: number
-  rmsDb?: number
-  peaks?: number[]
-}
-
-/** The settings a draft was made with. An upload or an import has no more than its processing. */
-interface DraftConfig {
-  provider?: string
-  model?: string
-  prompt?: string
-  loop?: boolean
-}
-
-/** A take that waits to be saved into the game, or thrown away. */
-interface Draft {
-  draftId: string
-  /** The id of the sound it is for. */
-  targetId: string
-  action: 'regenerate' | 'upload' | 'url' | 'add-track'
-  /** The one variation it replaces; null for all of them. */
-  variationIndex?: number | null
-  trackId: string | null
-  trackTitle: string | null
-  config?: DraftConfig
-  files: string[]
-  duration: number
-}
-
-/** A sound as the library lists it: an effect, a bed, a place's music or one radio track. */
-interface Sound {
-  id: string
-  cue: string
-  kind: Kind
-  title: string
-  category: string
-  provider: string
-  model?: string
-  prompt: string
-  defaultPrompt: string
-  durationSec: number
-  promptInfluence: number | null
-  variations: number
-  loop: boolean
-  lufs: number
-  bitrate: string
-  crossfadeSec: number
-  bpm: number | null
-  sourceUrl: string | null
-  originalFilename: string | null
-  source: string
-  duration: number
-  files: string[]
-  exists: boolean
-  draftCount: number
-  /** Only a radio track has one. */
-  stationName?: string
-}
-
-interface DraftDetail extends Draft { fileDetails: AudioFile[] }
-
-/** One sound with its files measured, and its drafts, newest first. */
-interface SoundDetail extends Sound {
-  fileDetails: AudioFile[]
-  drafts: DraftDetail[]
-}
-
-interface Track {
-  id: string
-  /** The track's id in the library: radio/<station>/<track>. */
-  itemId: string
-  title: string
-  artist: string
-  file?: string
-  /** Null until its file is there. */
-  url: string | null
-  duration: number
-  bpm: number
-  source?: string
-  config?: DraftConfig
-  drafts?: Draft[]
-}
-
-interface Station {
-  id: string
-  name: string
-  freq: string
-  accent: string
-  subtitle: string
-  bpm: number
-  builtin: boolean
-  totalDuration: number
-  tracks: Track[]
-  /** Drafts of tracks the playlist does not have yet. */
-  pendingNewTracks?: Draft[]
-}
-
-interface Status {
-  counts: { total: number; sfx: number; beds: number; music: number; radioTracks: number; radioStations: number; drafts: number }
-  providers: { falKeyPresent: boolean; geminiKeyPresent: boolean }
-  tools?: { ffmpeg: boolean; ffprobe: boolean; ytDlp: boolean }
-  /** 'access' is the hosted workbench, where only the owner edits. */
-  auth?: { mode: 'local' | 'access'; canEdit: boolean; email: string | null }
-}
-
-interface LibraryAnswer { status: Status; items: Sound[]; stations: Station[]; drafts: Draft[] }
+interface LibraryAnswer { status: LibraryStatus; items: SoundItem[]; stations: ListedStation[]; drafts: SoundDraft[] }
 /** For a new take: saved at once, or left as a draft. */
-interface TakeAnswer { saved: boolean; draft?: Draft }
-
-/** What the event stream sends when another tab or an agent changed something. */
-interface LiveEvent { type: string; id?: string; action?: string }
+interface TakeAnswer { saved: boolean; draft?: SoundDraft }
 
 // ── What the page itself keeps ──────────────────────────────────────────────
 
@@ -160,12 +47,12 @@ type RadioAddTab = 'generate' | 'upload' | 'url' | 'existing'
 type MobileView = 'list' | 'detail'
 
 interface PageState {
-  tab: Kind
-  status: Status | null
+  tab: SoundKind
+  status: LibraryStatus | null
   eventsConnected: boolean
-  items: Sound[]
-  stations: Station[]
-  drafts: Draft[]
+  items: SoundItem[]
+  stations: ListedStation[]
+  drafts: SoundDraft[]
   search: string
   category: string
   providerFilter: string
@@ -343,7 +230,7 @@ const previewNames: Record<string, string | undefined> = {
   'sfx/world_body_bump': 'Дощ на лобовому склі — запис з салону, ранковий Сан-Франциско',
   'sfx/world_car_horn': 'Вечірній гудок на набережній Сан-Франциско · close mic alternate take 12',
 }
-const displayTitle = (item: Sound) => (worstData && previewNames[item.id]) || item.title
+const displayTitle = (item: SoundItem) => (worstData && previewNames[item.id]) || item.title
 
 const state: PageState = {
   tab: 'sfx', // 'sfx' | 'bed' | 'music' | 'radio'
@@ -1265,7 +1152,7 @@ function redrawWaveforms() {
 new ResizeObserver(() => redrawWaveforms()).observe(document.body)
 
 interface ScopeOptions {
-  fileDetail: AudioFile
+  fileDetail: AudioFileDetail
   label: string
   sub: string
   tone: Tone
@@ -1424,7 +1311,7 @@ async function loadItemDetail(id: string, { auditionSource }: { auditionSource?:
 function updateTopBar() {
   const c = state.status?.counts
   if (!c) return
-  const setCount = (id: `#count-${Kind}`, n: number) => {
+  const setCount = (id: `#count-${SoundKind}`, n: number) => {
     const node = $(id)
     const text = countFormat.format(n)
     if (node && node.textContent !== text) node.textContent = text
@@ -1707,7 +1594,7 @@ function renderItemDetail() {
     ),
   )
 
-  const makeVarBank = (name: string, label: string, details: AudioFile[], currentIndex: number, onPick: (i: number) => void) => details.length > 1
+  const makeVarBank = (name: string, label: string, details: AudioFileDetail[], currentIndex: number, onPick: (i: number) => void) => details.length > 1
     ? radioKeys(el('div', { class: 'vx-craft-tabs craft-bank var-bank', role: 'radiogroup', 'aria-label': label, dataset: { bankName: name } },
         ...details.map((_, i: number) => el('button', {
           type: 'button',
@@ -2124,7 +2011,7 @@ function renderRadioSidebarHead() {
         kind: 'main',
         onClick: async () => {
           try {
-            const res = await api<{ station: Station }>('/api/radio/stations', json('POST', {
+            const res = await api<{ station: ListedStation }>('/api/radio/stations', json('POST', {
               name: nameIn.value,
               freq: freqIn.value,
               subtitle: subIn.value,
@@ -2397,7 +2284,7 @@ function renderRadioDetail() {
   mount($('#detail'), head, settings, pending, playlist, el('div', { class: 'console-seam', role: 'separator' }), add)
 }
 
-function buildAddRadioTrackForm(st: Station) {
+function buildAddRadioTrackForm(st: ListedStation) {
   const editable = canEdit()
   const lockTip = 'Owner sign-in required'
   const titleIn = el('input', { type: 'text', placeholder: 'Embarcadero Midnight' })
@@ -2629,7 +2516,7 @@ async function runDiscardDraft(draftId: string) {
 
 // ── Mode keys, drafts, MCP dialog, keyboard and live sync ───────────────────
 
-function switchTab(tab: Kind) {
+function switchTab(tab: SoundKind) {
   if (!tab || tab === state.tab) return
   state.tab = tab
   state.category = 'all'
@@ -2653,7 +2540,7 @@ function switchTab(tab: Kind) {
 
 $('.mode-bank').addEventListener('vx-change', (e) => {
   const tabBtns = [...document.querySelectorAll<HTMLElement>('.mode-bank .mode-tab')]
-  const tab = tabBtns[(e as TabPicked).detail?.index]?.dataset.tab as Kind | undefined // index.html names the four kinds
+  const tab = tabBtns[(e as TabPicked).detail?.index]?.dataset.tab as SoundKind | undefined // index.html names the four kinds
   if (tab) switchTab(tab)
 })
 
@@ -2775,7 +2662,7 @@ function connectEvents() {
   const es = new EventSource(workbenchPath('/api/events'))
   es.onmessage = (ev) => {
     try {
-      const msg: LiveEvent | null = JSON.parse(ev.data) // server.mjs sends nothing else
+      const msg: LibraryEvent | { type: 'connected' } | null = JSON.parse(ev.data) // server.mjs sends nothing else
       if (!msg?.type || msg.type === 'connected') return
       if (msg.type === 'draft-created') toast(`Draft created for ${msg.id}`, 'ok')
       else if (msg.type === 'draft-saved') toast(`Saved ${msg.id} to the game pack`, 'ok')

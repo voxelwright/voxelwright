@@ -13,7 +13,7 @@
 //   2. GEMINI_API_KEY or GOOGLE_API_KEY env var
 //   3. OS keyring service `village-gemini` (macOS Keychain, or Linux Secret Service via `secret-tool`)
 
-import { pruneAudioVariations, publishAudioImports, readAudioManifest, replaceAudioManifest, withAudioBankWrite } from './bank-write.ts'
+import { pruneAudioVariations, publishAudioImports, readAudioManifest, replaceAudioManifest, withAudioBankWrite, type AudioImports, type AudioManifest } from './bank-write.ts'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -31,21 +31,16 @@ import {
   RADIO_ITEMS,
   SFX_SOURCES,
   estimateCostUsd,
+  type BedItem,
+  type CatalogItem,
+  type MusicItem,
+  type SfxSlice,
 } from './ai-catalog.ts'
-import type { SoundManifest } from './packs/extract.ts'
 
-/** A cue sliced out of one generated clip. */
-export interface CatalogSlice { cue: string; dur: number; variations?: number }
-interface ItemSettings {
-  id: string; prompt: string; model: string; provider?: string; lufs?: number; bitrate?: string; trimSec?: number
-  crossfadeSec?: number; bpm?: number; loop?: boolean; durationSec?: number; variations?: number; promptInfluence?: number
-}
-/** An item of ai-catalog.ts: a cue of its own kind, or a clip that several SFX cues are sliced from. */
-export type CatalogItem = ItemSettings & ({ kind: string; cue: string; slices?: undefined } | { kind?: undefined; cue?: undefined; slices: CatalogSlice[] })
-type LoopItem = CatalogItem & { kind: 'music' | 'radio' | 'bed'; cue: string; lufs: number; bitrate: string }
+type LoopItem = MusicItem | BedItem
 export type ImportMatch =
   | { type: LoopItem['kind']; item: LoopItem }
-  | { type: 'sfx'; cue: string; slice: CatalogSlice; variationIndex: number }
+  | { type: 'sfx'; cue: string; slice: SfxSlice; variationIndex: number }
 
 /** An audio part of an answer of the Interactions API, in either spelling. */
 interface AudioBlock { type?: string; mime_type?: string; mimeType?: string; data?: string; content?: AudioBlock[] }
@@ -547,7 +542,7 @@ export function matchImportFile(relPath: string): ImportMatch | null {
 }
 
 /** Loads existing manifest or returns an empty v1 manifest structure. */
-export function loadManifest(outDir: string): SoundManifest {
+export function loadManifest(outDir: string): AudioManifest {
   const parsed = readAudioManifest(outDir)
   return {
     ...parsed,
@@ -573,7 +568,7 @@ function walkFiles(dir: string): string[] {
 
 /** Imports local Flow Music exports (or any user-supplied audio folder) into the Voxelwright AI audio pack. */
 export function importLocalAudio(importDir: string, outDir = DEFAULT_OUT, { sourceLabel = 'flow-music' } = {}) {
-  const changes: Pick<SoundManifest, 'music' | 'radio' | 'beds' | 'sfx'> = { music: {}, radio: {}, beds: {}, sfx: {} }
+  const changes: AudioImports = { music: {}, radio: {}, beds: {}, sfx: {} }
   const files = walkFiles(importDir)
   let imported = 0
   const skipped: string[] = []
@@ -686,8 +681,7 @@ export async function generateCatalog({
   const toFetchSlots = plan.flatMap((p) => p.slots.filter((s) => !s.cached).map((s) => ({ ...p, slot: s })))
   const needsGemini = toFetchSlots.some((x) => !x.useFal)
   const needsFal = toFetchSlots.some((x) => x.useFal)
-  // ai-catalog.ts is not typed yet (#2877): its own types take no model to override.
-  const estUsd = (estimateCostUsd as (items: CatalogItem[], model: string | null) => number)(
+  const estUsd = estimateCostUsd(
     plan.filter((p) => !p.cached).map((p) => ({
       ...p.item,
       variations: p.slots.filter((s) => !s.cached).length,
