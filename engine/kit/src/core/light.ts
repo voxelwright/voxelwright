@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Depth and light: what the lit look's parts are drawn with. A part of your own uses the same.
 //
 // The look has four tools, each for one job:
@@ -10,6 +9,8 @@
 //            what you read as set apart.
 // Most of what a page holds is none of these: it is words on the surface.
 import { ridgeline } from '../looks/fittings.ts';
+import type { Model, Part } from './model.ts';
+import type { Live } from './stage.ts';
 
 // The renderer takes a glowing cube 36% of the way to its own colour for each unit of the
 // light's glow. This much makes it wholly its own colour, in shadow and in a hole alike. The
@@ -17,23 +18,23 @@ import { ridgeline } from '../looks/fittings.ts';
 export const FULL = 1 / 0.36;
 
 /** A halo's strength, given as if the light's glow were 1. Use for glowStrength. */
-export const halo = (s: number) => s / FULL;
+export const halo = (s: number): number => s / FULL;
 
 // Walls round a hole sit a hair under the surface: the surface hides their tops, so no rim is
 // drawn, and what is seen is their inner faces through the hole and their light on the surface.
 export const UNDER = -0.02;
 
 /** By day a halo has a bright surface to show on, and needs this much more to be seen at all. */
-export const byTheme = (live) => (live.theme === 'day' ? 2.6 : 1);
+export const byTheme = (live: Pick<Live, 'theme'>): number => (live.theme === 'day' ? 2.6 : 1);
 
 /** The room's own warm light (grooves, wells at rest) is quieter by day and carries further at night. */
-export const warmth = (live) => (live.theme === 'day' ? 1.5 : 2.1);
+export const warmth = (live: Pick<Live, 'theme'>): number => (live.theme === 'day' ? 1.5 : 2.1);
 
 /**
  * The light an element asks for with data-vx-light ("accent", "warm", "go", "stop"), as a
  * material's name; or the fallback.
  */
-export function lightName(el: HTMLTableCellElement, fallback = 'light') {
+export function lightName(el: HTMLElement, fallback = 'light'): string {
   const k = el.dataset.vxLight;
   return k === 'go' ? 'light-go' : k === 'stop' ? 'light-stop' : k === 'warm' ? 'light-warm' : k === 'accent' ? 'light' : fallback;
 }
@@ -43,7 +44,7 @@ export function lightName(el: HTMLTableCellElement, fallback = 'light') {
  * or "danger" (it destroys something); anything else is ordinary. The older data-vx-material
  * words still read: enamel is main, brick is danger.
  */
-export function kindOf(el) {
+export function kindOf(el: HTMLElement): 'main' | 'danger' | 'plain' {
   const k = el.dataset.vxKind, m = el.dataset.vxMaterial;
   return k === 'main' || m === 'enamel' ? 'main' : k === 'danger' || m === 'brick' ? 'danger' : 'plain';
 }
@@ -54,7 +55,7 @@ export function kindOf(el) {
  * its foot (left and top, in this projection) and as light on the surface round it. One voxel in
  * from that edge it is hidden, and only its light on the surface shows.
  */
-export function ring(part, x: number, y: number, z: number, w: number, h: number, mat: string, r = 0) {
+export function ring(part: Part, x: number, y: number, z: number, w: number, h: number, mat: string, r = 0): Part {
   part.slab(x, y, z, w, h, 1, mat, r).carve(x + 1, y + 1, z, w - 2, h - 2, 1);
   return part;
 }
@@ -64,7 +65,7 @@ export function ring(part, x: number, y: number, z: number, w: number, h: number
  * big enough, its top is one voxel smaller all round, as a keycap's is. Every part that stands a
  * cap up draws it with this, so that all of them are the same object.
  */
-export function cap(part: { slab: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: string, arg7: number) => void }, x: number, y: number, z: number, w: number, h: number, d: number, mat: string, r = 1) {
+export function cap(part: Part, x: number, y: number, z: number, w: number, h: number, d: number, mat: string, r = 1): Part {
   if (d >= 2 && w >= 5 && h >= 5) {
     part.slab(x, y, z, w, h, d - 1, mat, r);
     // A narrow key has a full-width reading face and a one-course front bevel.
@@ -74,8 +75,11 @@ export function cap(part: { slab: (arg0: number, arg1: number, arg2: number, arg
   return part;
 }
 
-/** The slit stays fixed. The linked sheet-metal tongue slides back under the cap. */
-export function seatIndicator(live, id: number | string, x: number, y: number, w: number, h: number, light = 'light', z = -1) {
+/**
+ * The slit stays fixed. The linked sheet-metal tongue slides back under the cap. Returns what sets how far it is open,
+ * 0 to 1. `id` ends the names of its three parts, for a bank with several.
+ */
+export function seatIndicator(live: Live, id: number | string, x: number, y: number, w: number, h: number, light = 'light', z = -1): (amount: number) => void {
   const m = live.model;
   const width = Math.max(1, Math.min(w - 2, Math.max(3, Math.round(w / 2))));
   const left = x + Math.floor((w - width) / 2);
@@ -91,7 +95,7 @@ export function seatIndicator(live, id: number | string, x: number, y: number, w
   const tongue = m.part('tongue' + id);
   // One cell of overlap on each side covers the light at this projection.
   tongue.slab(left - 1, row - 1, z + 1, width + 2, 2, 1, 'slate', 1);
-  let lastTravel: number, lastTint;
+  let lastTravel: number, lastTint: number;
   return (amount: number) => {
     const travel = Math.max(0, Math.min(1, amount));
     if (travel === lastTravel && live.tintRevision === lastTint) return;
@@ -109,8 +113,11 @@ export function seatIndicator(live, id: number | string, x: number, y: number, w
   };
 }
 
-/** The same moulded cap, socket and travel for momentary and latching keys. */
-export function seatedKey(live, m, disabled, material: string, lamp: string) {
+/** What seatedKey leaves in `live.state`: how high the top of its cap stands, in voxels. */
+export interface SeatedKeyState { top?: number }
+
+/** The same moulded cap, socket and travel for momentary and latching keys. Sets live.faceZ and m.keyTravel. */
+export function seatedKey(live: Live<HTMLElement, SeatedKeyState>, m: Model, disabled: boolean, material: string, lamp: string): Part {
   const { W, H, look } = live;
   const small = Math.min(W, H) < 9;
   const depth = disabled || small ? 1 : look.rise + (material === 'enamel' ? 2 : 0);
@@ -169,7 +176,7 @@ export function seatedKey(live, m, disabled, material: string, lamp: string) {
 }
 
 /** Light stays close to the socket. A latched key keeps its lens lit after release. */
-export function keyLight(live: { glowStrength: number; glowRadius: number }, hover: number, flare: number, held = 0) {
+export function keyLight<L extends Live>(live: L, hover: number, flare: number, held = 0): asserts live is L & { glowStrength: number; glowRadius: number } {
   live.glowStrength = halo(0.026) * byTheme(live) * (1 + hover * 1.2 + flare * 2.6 + held * 1.3);
   live.glowRadius = 2.3 + flare * 0.8;
 }
@@ -179,13 +186,13 @@ export function keyLight(live: { glowStrength: number; glowRadius: number }, hov
  * glass catches the light. Every row of a list carries one, so the choice moving is a lens going
  * dark and another lighting, and nothing appears from nowhere. `on` lights it with `light`.
  */
-export function rowLens(part: { box: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: string) => void }, x: number, y: number, w: number, h: number, on: boolean, light = 'light') {
+export function rowLens(part: Part, x: number, y: number, w: number, h: number, on: boolean, light = 'light'): Part {
   part.box(x, y, 0, w, h, 1, on ? light : 'lens');
   return part;
 }
 
 /** A pilot lamp has a steel socket, a raised lens and one pale facet facing the light. */
-export function pilot(m, w: number, h: number, material: string) {
+export function pilot(m: Model, w: number, h: number, material: string): void {
   m.part('collar').slab(-1, -1, 0, w + 2, h + 2, 2, 'steel', 1).carve(0, 0, 0, w, h, 2);
   const lens = m.part('lamp');
   lens.box(0, 0, 0, w, h, 3, material);
@@ -197,11 +204,22 @@ export function pilot(m, w: number, h: number, material: string) {
  * wide. For what slides in a slot: a switch, a fader. It reaches `by` voxels past the element's
  * box, into the part's pad.
  */
-export function bezel(m, x: number, y: number, w: number, h: number, { by = h <= 8 || w <= 8 ? 1 : 2, mat = 'steel', name = 'bezel' }: { by?: number; mat?: string; name?: string } = {}) {
+export function bezel(m: Model, x: number, y: number, w: number, h: number, { by = h <= 8 || w <= 8 ? 1 : 2, mat = 'steel', name = 'bezel' }: { by?: number; mat?: string; name?: string } = {}): Part {
   const b = m.part(name);
   b.slab(x - by, y - by, 0, w + by * 2, h + by * 2, 2, mat, 1).carve(x, y, 0, w, h, 2);
   ring(b, x - 1, y - 1, 1, w + 2, h + 2, 'slate');
   return b;
+}
+
+/** A hole's place and size in voxels, all of the element if left out, and the materials of its walls and floor. */
+export interface HoleOptions {
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  depth?: number;
+  wall?: string;
+  floor?: string;
 }
 
 /**
@@ -210,7 +228,7 @@ export function bezel(m, x: number, y: number, w: number, h: number, { by = h <=
  * shows is the middle of a face, and stays plain. Sets live.well and live.faceZ. Anything else
  * you put in the hole must be a part with sunk = true (and grounded = false if it moves).
  */
-export function hole(live, m, { x = 0, y = 0, w = live.W, h = live.H, depth = live.look.well, wall = 'slate', floor = 'floor' } = {}) {
+export function hole(live: Live, m: Model, { x = 0, y = 0, w = live.W, h = live.H, depth = live.look.well, wall = 'slate', floor = 'floor' }: HoleOptions = {}): { walls: Part; floor: Part } {
   const walls = m.part('walls');
   walls.sunk = true;
   // An idle well reflects the room along a cast wall. Thin lit grooves and active rims

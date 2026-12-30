@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Voxelmorphism. Plain HTML and CSS carry the interface; this turns each control into voxels
 // where a renderer is available. Without one, or with data-vx-plain on <html>, the CSS stands alone.
 
@@ -73,7 +72,17 @@ import { codeInput } from './components/code-input.ts';
 import { behave, unbehave, plainPart, wireTabs } from './plain.ts';
 import { hardwareSwitchSound } from './core/hardware-theme.js';
 import { cue } from './core/sound.ts';
+import type { AccentTheme } from './core/look.ts';
+import type { AnyPart, KitRenderer, Live, PartDefinition } from './core/stage.ts';
+import type { Root } from './plain.ts';
 
+export type { AnyPart, Binding, KitRenderer, Label, Live, PartDefinition, Stage } from './core/stage.ts';
+export type { AccentTheme, Look, LookChanges, PartDrawing } from './core/look.ts';
+export type { Material, MaterialOptions, Theme } from './core/materials.ts';
+export type { EffectName, PlayOptions, SpringShape } from './core/motion.ts';
+export type { On } from './components/util.ts';
+export type { Font, FontSource } from './core/fonts/index.ts';
+export type { Root } from './plain.ts';
 export { Model, Part } from './core/model.ts';
 export { MATERIALS, LIGHTS, defineMaterial } from './core/materials.ts';
 export { LOOKS, defineLook } from './core/look.ts';
@@ -92,20 +101,21 @@ export { HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_OPTIONS, HARDWARE_PRE
   resolveHardwareBuild, loadHardwareBuild, saveHardwareBuild, applyHardwareBuild, linkWithFinish, takeFinish } from './core/hardware-theme.js';
 export { bindHardwareRange, mountStereoVu } from './core/hardware-controls.ts';
 
-const hardwareStroke = {
+const hardwareStroke: PartDefinition<HTMLButtonElement | HTMLInputElement> = {
   name: 'hardware-stroke',
   selector: '.vx-craft-key, .vx-craft-toggle > input',
-  plain(el: { type: string }, on) {
+  plain(el, on) {
     if (!hardwareSwitchSound(el)) return;
     return button.plain(el, on, {
       momentary: true,
       keys: el.type === 'checkbox' ? [' '] : [' ', 'Enter'],
       play: (name) => cue(name, { target: el }),
-    });
+    } as Parameters<typeof button.plain>[2]); // button.ts takes `momentary` too, which its type does not say yet
   },
 };
 
-export const components = [
+/** Every part that adopt() looks for. define() adds one. */
+export const components: AnyPart[] = [
   button, lampKey, toggle, slider, rotary, backplane, field, card, list, tabs, meter, menu, dialog, toastDef, lettering, block, groove, recess, lamp, pointer,
   accordion, avatar, callout, checkbox, collapsible, hoverCard, kbd, listGroup, pagination, popover, prose, radio, scrollArea, scrollSpy, select, skeleton, spinner, stepper, table, toggleButton, toggleGroup, tooltip, validation,
   bubble, messageScroller, attachment, questionnaire, trace, sheet, drawer, contextMenu, dataTable, chart, themePicker,
@@ -121,21 +131,21 @@ let stage: Stage | null = null;
 // The renderer. By default it is the Voxelwright engine's (WebGPU, src/engine.ts). use() hands the
 // kit another. Where there is no WebGPU the kit's own WebGL2 renderer (core/gl.ts) still stands
 // in; it goes once the plain version looks right, and such a browser then gets the plain page.
-let given: Renderer | import('../../blocks/renderer.ts').Renderer | null;          // undefined: the default; null: none, the page stays plain; else a renderer
+let given: KitRenderer | null | undefined;          // undefined: the default; null: none, the page stays plain; else a renderer
 let pending: Promise<Stage | null> | null = null; // a promise while a renderer is still on its way
-let waiting: ((Document | ((root?: Document) => Stage | null))[] | (Document | ((root?: Document) => void))[])[] = [];   // what adopt() and release() were asked for meanwhile, in order
+let waiting: [act: (root: Root) => unknown, root: Root][] = [];   // what adopt() and release() were asked for meanwhile, in order
 
 // Ask for the default renderer, once, the first time the page wants voxels. A WebGPU device
 // takes a moment, so the page is plain until it arrives, exactly as with use(). A page that is
 // plain by choice asks for nothing, and neither does one that was handed a renderer (or null).
-function auto() {
+function auto(): void {
   if (given !== undefined || pending || stage || typeof document === 'undefined') return;
   if (document.documentElement.hasAttribute('data-vx-plain')) return;
   if (!globalThis.navigator?.gpu) return; // no WebGPU: given stays undefined, and WebGL2 stands in
   use(engine().then((r) => r ?? own(), own));
 }
 // The stand-in, or null where there is no WebGL2 either.
-function own() {
+function own(): KitRenderer | null {
   try { return Renderer.supported() ? new Renderer() : null; } catch { return null; }
 }
 
@@ -150,9 +160,9 @@ function own() {
  * adopt() remembers what it was asked for; if it settles on nothing, the page stays plain.
  * Returns a promise for the stage, or null.
  */
-export function use(renderer: Promise<Renderer | import('../../blocks/renderer.ts').Renderer | null>) {
+export function use(renderer: KitRenderer | null | Promise<KitRenderer | null>): Promise<Stage | null> {
   if (stage) throw new Error('voxelmorphism: use() must come before the first adopt()');
-  const mine = (pending = Promise.resolve(renderer).catch(() => null).then((r) => {
+  const mine: Promise<Stage | null> = (pending = Promise.resolve(renderer).catch(() => null).then((r) => {
     if (pending !== mine) return stage; // a later use() replaced this one
     given = r && typeof r.draw === 'function' ? r : null;
     pending = null;
@@ -165,8 +175,8 @@ export function use(renderer: Promise<Renderer | import('../../blocks/renderer.t
 
 // The fonts for the words on keys. A menu's items are not drawn until it first opens, so without
 // this their font would arrive mid-build, resize the menu and cut its assembly short.
-let keyFonts: Promise<void> | Promise<(void | FontFace[])[]> | null = null;
-function loadKeyFonts() {
+let keyFonts: Promise<unknown> | null = null;
+function loadKeyFonts(): Promise<unknown> {
   if (keyFonts || typeof document === 'undefined' || !document.fonts?.load) return keyFonts ?? Promise.resolve();
   const family = getComputedStyle(document.documentElement).getPropertyValue('--vx-key-font').trim();
   keyFonts = family ? Promise.all([400, 700].map((w) => document.fonts.load(`${w} 20px ${family}`).catch(() => {}))) : Promise.resolve();
@@ -177,21 +187,21 @@ function loadKeyFonts() {
  * Resolves once it is known whether the page is live, and the fonts for key labels are in:
  * to the stage, or to null if the page is plain.
  */
-export function ready() {
+export function ready(): Promise<Stage | null> {
   auto();
   if (pending) return pending.then(() => ready());
   return loadKeyFonts().then(() => getStage());
 }
 
 /** True while the CSS stands alone: by choice, for want of a renderer, or while one is on its way. */
-export function plain() {
+export function plain(): boolean {
   auto();
   if (document.documentElement.hasAttribute('data-vx-plain') || pending) return true;
   return given === undefined ? !Renderer.supported() : given === null;
 }
 
 /** The stage, made on first use. Null when the page is plain. */
-export function getStage() {
+export function getStage(): Stage | null {
   if (stage || plain()) return stage;
   try { stage = new Stage(given ?? new Renderer()); } catch { stage = null; }
   if (stage) stage.onfail = fail;
@@ -200,7 +210,7 @@ export function getStage() {
 
 // The renderer can never draw again (a device lost, and no other to be had). Every part goes
 // back to plain CSS with its behaviour, and the page stays plain from here on.
-function fail() {
+function fail(): void {
   const st = stage;
   if (!st) return;
   release(document);
@@ -214,7 +224,7 @@ function fail() {
  * Returns the stage, or null if the page is plain (if a renderer is on its way, the call is kept
  * and made when it arrives).
  */
-export function adopt(root = document) {
+export function adopt(root: Root = document): Stage | null {
   auto();
   if (pending && !document.documentElement.hasAttribute('data-vx-plain')) {
     waiting.push([adopt, root]);
@@ -226,15 +236,15 @@ export function adopt(root = document) {
   // plain: no voxels, but tabs, dialogs and menus still get their behaviour
   if (!st) { behave(root); return null; }
   for (const def of components) {
-    const found = root.querySelectorAll ? [...root.querySelectorAll(def.selector)] : [];
-    if (root.matches?.(def.selector)) found.unshift(root);
+    const found = root.querySelectorAll ? [...root.querySelectorAll<HTMLElement>(def.selector)] : [];
+    if (root.matches?.(def.selector)) found.unshift(root as HTMLElement); // only an element has matches()
     for (const el of found) { unbehave(el); st.add(el, def); }
   }
   return st;
 }
 
 /** Give an element, and everything under it, back to plain CSS. */
-export function release(root = document) {
+export function release(root: Root = document): void {
   if (pending) { waiting.push([release, root]); return; }
   if (!stage) return;
   const bound = stage.boundUnder(root);
@@ -247,13 +257,13 @@ export function release(root = document) {
  * switch's checked from code is heard by itself; call this after changing anything else that a
  * part is drawn from (its text, its attributes, its children). It rebuilds the part.
  */
-export function refresh(el) {
+export function refresh(el: Element): void {
   stage?.lives.get(el)?.rebuild();
   for (const binding of stage?.bindings.get(el)?.values() ?? []) binding.def.refresh?.(binding);
 }
 
 /** The live model behind an element, or null when the element only has behavior. */
-export function live(el) {
+export function live(el: Element): Live | null {
   return stage?.lives.get(el) ?? null;
 }
 
@@ -261,24 +271,24 @@ export function live(el) {
  * Set the lit look's theme: 'bay', 'rose', 'dusk', or an object shaped like one of THEMES. Every
  * part that is drawn is recoloured, and the stylesheet's tokens follow.
  */
-export function theme(t: string | undefined) {
-  const th = applyTheme(t);
+export function theme(t?: string | AccentTheme): AccentTheme {
+  const th = applyTheme(t as string); // it takes the object too (looks/lit.ts)
   if (stage) for (const l of stage.lives.values()) l.recolor();
   return th;
 }
 
-let fittedNow = null;
+let fittedNow: ReturnType<typeof settings> | null = null;
 // A page that names its fittings in its HTML (<html data-shell="walnut" data-caps="field">) is
 // fitted by its first adopt(): the stylesheet has its colours already, by day and at night, and
 // this gives the voxels the same. fitInstrument() called earlier wins.
-function fitFromMarkup() {
+function fitFromMarkup(): void {
   const d = document.documentElement.dataset;
   if (fittedNow || !d.shell) return;
   fitInstrument({ shell: d.shell, caps: d.caps, profile: d.profile, rail: d.rail });
 }
 
 /** Fit an enclosure, cap set, profile and backlight to the lit kit. May be called before adopt(). */
-export function fitInstrument(choice: { shell: string; caps: string | undefined; profile: string | undefined; rail: string | undefined }) {
+export function fitInstrument(choice: { shell?: string; caps?: string; profile?: string; rail?: string }): ReturnType<typeof settings> {
   const fitted = settings(choice);
   fittedNow = fitted;
   instrument(fitted, document.documentElement, stage);
@@ -286,7 +296,7 @@ export function fitInstrument(choice: { shell: string; caps: string | undefined;
 }
 
 /** Omit build for behavior only. A mixed definition can select its drawn variant with draws(el). */
-export function define(def) {
+export function define<E extends HTMLElement, S extends object>(def: PartDefinition<E, S>): void {
   if (components.includes(def)) return;
   components.push(def);
   // what it must do with no voxels at all (keys, opening, closing): def.plain(el, on)
@@ -294,11 +304,12 @@ export function define(def) {
 }
 
 /** Show a toast: toast('Watered.', { kind: 'done' | 'failed' | 'note', duration }). Works plain too. */
-export const toast = makeToast((el: Document | undefined) => adopt(el), (el) => live(el));
+export const toast = makeToast((el?: Root) => adopt(el), (el: Element) => live(el));
 
 /** Close a dialog the way its own buttons do: it lowers, then closes. */
-export function closeDialog(el, value) {
-  const l = live(el);
+export function closeDialog(el: HTMLDialogElement, value?: string): void {
+  // a dialog that is drawn keeps its own way to close there (components/dialog.ts)
+  const l = live(el) as Live<HTMLDialogElement, { leave?(value?: string): void }> | null;
   if (l?.state.leave) return l.state.leave(value);
   el.close(value);
 }

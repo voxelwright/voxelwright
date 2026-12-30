@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Vox Zakon. Zakon, Ukraine's national typeface, redrawn as voxels: a display set of capitals
 // eleven cells tall, the same height as Vox Block, so one can be swapped for the other.
 //
@@ -57,6 +56,7 @@
 // Spacing is Zakon's own, not tuned by hand: see spaceLikeZakon below.
 
 import { makeFont, registerFont } from './index.ts';
+import type { Font } from './index.ts';
 import SPACING from './zakon-spacing.ts';
 
 export const CAPS = `
@@ -1004,7 +1004,9 @@ export const ZAKON_SHARED = { А: 'A', В: 'B', Е: 'E', І: 'I', К: 'K', М: '
 // the looseness come to 5.5, drawn as 6 (space: 4 and a gap on each side).
 const INF = 99;
 export const LOOSE = 0.4;
-export function spaceLikeZakon(font, data = SPACING, loose = LOOSE) {
+/** Cells between letters: [left, right] bearings by character, and kerning by pair. What it does not list is not there. */
+export interface Spacing { bearings: Record<string, number[]>; kern: Record<string, number> }
+export function spaceLikeZakon(font: Font, data: Spacing = SPACING, loose = LOOSE): Font {
   // Compute each pair lazily on first lookup (cached in font.pairs) instead of eagerly evaluating all ~6,400 pairs at import time (#255).
   font.kernPair = (a: string, b: string) => {
     if (a === ' ' || b === ' ') return 0;

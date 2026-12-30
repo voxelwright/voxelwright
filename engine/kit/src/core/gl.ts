@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The renderer. One WebGL2 context for the whole page, however many components there are.
 // Each component is drawn into a corner of this context's canvas and copied to the
 // component's own 2D canvas, so components need no context of their own and cost nothing at rest.
@@ -6,6 +5,8 @@
 // The view is a cabinet projection, not a camera: the front face of every voxel lands on the
 // pixel grid, and depth shows as a shift down and to the right (the viewer is up and to the left).
 // Shadows come from a depth map drawn from the light, so they follow anything that moves.
+
+import type { Frame } from '../../../blocks/pass.ts';
 
 const Z_RANGE = 512;
 const SHADOW_SIZE = 2048;
@@ -173,23 +174,25 @@ void main() {
   o = vec4(vColor.rgb * g, g * 0.35);
 }`;
 
-function compile(gl, type, src: string) {
-  const s = gl.createShader(type);
+function compile(gl: WebGL2RenderingContext, type: GLenum, src: string) {
+  const s = gl.createShader(type)!; // null only for a wrong type
   gl.shaderSource(s, src);
   gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) + '\n' + src);
   return s;
 }
-function program(gl, vs: string, fs: string) {
+/** A shader program, and where each of its uniforms is, by name. */
+interface Program { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> }
+function program(gl: WebGL2RenderingContext, vs: string, fs: string): Program {
   const p = gl.createProgram();
   gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
   gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
   gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-  const u = {};
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)!); // null only for what is not a program
+  const u: Program['u'] = {};
   const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
   for (let i = 0; i < n; i++) {
-    const info = gl.getActiveUniform(p, i);
+    const info = gl.getActiveUniform(p, i)!; // i is under their count
     u[info.name] = gl.getUniformLocation(p, info.name);
   }
   return { p, u };
@@ -220,7 +223,29 @@ function cubeGeometry() {
 }
 
 export class Renderer {
-  static supported() {
+  declare canvas: HTMLCanvasElement;
+  declare gl: WebGL2RenderingContext;
+  /** The context is gone, until the browser gives it back. */
+  declare lost: boolean;
+  declare main: Program;
+  declare shadow: Program;
+  declare ground: Program;
+  declare glow: Program;
+  declare bufPos: WebGLBuffer;
+  declare bufCol: WebGLBuffer;
+  declare bufNormals: WebGLBuffer;
+  declare bufAo: WebGLBuffer;
+  declare capacity: number;
+  declare vaoCube: WebGLVertexArrayObject;
+  declare vaoGround: WebGLVertexArrayObject;
+  declare vaoGlow: WebGLVertexArrayObject;
+  declare shadowTex: WebGLTexture;
+  declare shadowFbo: WebGLFramebuffer;
+  /** Set by the stage: see index.ts use(). */
+  declare onrestore?: () => void;
+  declare onfail?: () => void;
+
+  static supported(): boolean {
     try {
       const c = document.createElement('canvas');
       return !!c.getContext('webgl2');
@@ -234,12 +259,12 @@ export class Renderer {
     if (!gl) throw new Error('WebGL2 is not available');
     this.gl = gl;
     this.lost = false;
-    this.canvas.addEventListener('webglcontextlost', (e: { preventDefault: () => void }) => { e.preventDefault(); this.lost = true; });
+    this.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; });
     this.canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.init(); this.onrestore?.(); });
     this.init();
   }
 
-  init() {
+  init(): void {
     const gl = this.gl;
     this.main = program(gl, VS, FS);
     this.shadow = program(gl, SHADOW_VS, SHADOW_FS);
@@ -300,7 +325,7 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  bindInstances() {
+  bindInstances(): void {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.bufPos);
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(4, 1);
@@ -317,7 +342,7 @@ export class Renderer {
    *          wpx, hpx (device px), ox, oy (device px of voxel 0,0), s (device px per voxel),
    *          bounds: [x0, y0, x1, y1] in voxels (the canvas area), light, shear: [kx, ky] }
    */
-  draw(frame, ctx2d) {
+  draw(frame: Frame, ctx2d: CanvasRenderingContext2D): boolean {
     if (this.lost) return false;
     const gl = this.gl;
     const { wpx, hpx, count, light } = frame;

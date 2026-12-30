@@ -1,26 +1,128 @@
-// @ts-nocheck
 // Motion. Springs for anything a hand can touch; per-voxel effects for building and breaking.
 // Curves and durations follow the site-craft rules: no ease-in, press feedback 100 to 160 ms,
 // exits shorter than entrances, stagger that never blocks input.
 
 import { hash3 } from './materials.ts';
+import type { Part } from './model.ts';
 
-export const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** How hard a spring pulls (k) and how much it is held back (c). */
+export interface SpringShape { k: number; c: number }
+
+/** Where an effect writes: eight numbers a voxel, its place, its size and its turn as a quaternion. */
+export type Poses = Float32Array<ArrayBuffer>;
+
+/** What every per-voxel effect has. The stage adds to `t`, and calls `write` at each drawing until it returns true. */
+interface Effect {
+  /** Seconds since it began, and how many it takes. */
+  t: number;
+  end: number;
+  /** Write the pose of each of the part's voxels from index o on. True once it is done. */
+  write(pos: Poses, o: number, part: Part): boolean;
+}
+/** A build or a break, brick by brick. A part that crumbled is hidden afterwards. */
+export interface BrickEffect extends Effect { kind: 'assemble' | 'crumble' }
+
+/** 'rim' builds only the border and leaves the middle there from the first frame; 'courses' builds all of it. */
+export type SurfaceKind = 'rim' | 'courses';
+
+/** A surface that is built or taken apart in courses, and can turn round halfway (surfaceCourses). */
+export interface SurfaceEffect extends BrickEffect {
+  from: readonly number[];
+  /** Under reduced motion: it fades, and nothing travels. */
+  still: boolean;
+  rim: boolean;
+  /** It is retracing a break, not a build. */
+  release: boolean;
+  /** How much of it stands, 0 to 1. */
+  readonly progress: number;
+  /** How strong its words were when a tap broke it, 0 to 1. */
+  contactInk?: number;
+}
+
+/** Letters that fall and are pushed about (components/lettering.ts). It runs until the part drops it. */
+export interface PhysicsEffect extends Effect {
+  kind: 'physics';
+  last: number;
+  busy: boolean;
+}
+
+/** What `part.fx` can be; its `kind` tells which. */
+export type PartEffect = BrickEffect | SurfaceEffect | PhysicsEffect;
+
+/** What `live.play` can be asked for. 'lower' takes a surface away, as 'crumble' breaks a thing. */
+export type EffectName = 'assemble' | 'crumble' | 'lower';
+
+/** A build's or a break's own options; `live.play` fills in W, H and top. */
+export interface BrickOptions {
+  /** Seconds, all of it. */
+  duration?: number;
+  /** Seconds, one brick. Only for a build. */
+  each?: number;
+  /** [x, y] in voxels: where it starts. */
+  from?: readonly number[];
+  /** The model's size in voxels, so several parts build as one. */
+  W?: number;
+  H?: number;
+  top?: number;
+  /** Voxels along a brick's side. */
+  brick?: number;
+  /** Seconds before a build starts. */
+  delay?: number;
+  /** Which way the pieces of a break go. */
+  seed?: number;
+}
+
+/** What `live.play` takes. */
+export interface PlayOptions extends BrickOptions {
+  /** Build it as a surface. Left out: as the part's definition says. */
+  surface?: SurfaceKind;
+  /** The surface that `live.rebuild()` returned: go on from where it was. */
+  resume?: SurfaceEffect | null;
+  /** A break that starts under the finger: each block waits where it is until the wave from `from`, which it needs, reaches it. */
+  contact?: boolean;
+}
+
+/** What surfaceCourses is told. */
+export interface CourseOptions {
+  W: number;
+  H: number;
+  top: number;
+  duration: number;
+  from: readonly number[];
+  rim: boolean;
+  still: boolean;
+  out: boolean;
+  /** How much of the surface stands as it begins, 0 to 1. */
+  start: number;
+  /** Whether the run that this one interrupts was a release. */
+  previousRelease?: boolean;
+  /** Each voxel's pose as a tap broke the surface. */
+  contactPose?: Poses;
+}
+
+export const reducedMotion = (): boolean => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** A damped spring. k = 170, c = 26 is the calm settle; lower c for bounce. */
 export class Spring {
+  /** Where it is, and how fast it moves. */
+  declare x: number;
+  declare v: number;
+  declare target: number;
+  declare k: number;
+  declare c: number;
+
   constructor(x = 0, k = 170, c = 26) {
     this.x = x; this.v = 0; this.target = x; this.k = k; this.c = c;
   }
-  to(target: number, k, c) {
+  to(target: number, k?: number, c?: number): this {
     this.target = target;
     if (k !== undefined) this.k = k;
     if (c !== undefined) this.c = c;
     return this;
   }
-  snap(x) { this.x = x; this.target = x; this.v = 0; return this; }
+  snap(x: number): this { this.x = x; this.target = x; this.v = 0; return this; }
   /** Advance by dt seconds. Returns true while still moving. */
-  step(dt: number) {
+  step(dt: number): boolean {
     let left = Math.min(dt, 0.064);
     while (left > 0) {
       const h = Math.min(left, 0.004);
@@ -32,28 +134,28 @@ export class Spring {
     if (Math.abs(this.x - this.target) < 0.002 && Math.abs(this.v) < 0.02) { this.x = this.target; this.v = 0; return false; }
     return true;
   }
-  get moving() { return this.x !== this.target || this.v !== 0; }
+  get moving(): boolean { return this.x !== this.target || this.v !== 0; }
 }
 
 // Press: quick and firm on the way down, a small overshoot on the way back.
-export const PRESS = { k: 1500, c: 76 };   // settles in about 110 ms
+export const PRESS: SpringShape = { k: 1500, c: 76 };   // settles in about 110 ms
 const RETURN_DAMPING = 0.51;
-export const RELEASE = { k: 1000, c: 2 * Math.sqrt(1000) * RETURN_DAMPING };
-export const SLIDE = { k: 420, c: 30 };    // toggles, tabs: about 220 ms with a little carry
-export const CALM = { k: 170, c: 26 };
+export const RELEASE: SpringShape = { k: 1000, c: 2 * Math.sqrt(1000) * RETURN_DAMPING };
+export const SLIDE: SpringShape = { k: 420, c: 30 };    // toggles, tabs: about 220 ms with a little carry
+export const CALM: SpringShape = { k: 170, c: 26 };
 // Large panels, consoles and sheets: critically damped (damping ratio 1.0, zero overshoot, ~298 ms).
-export const PANEL = { k: 520, c: 2 * Math.sqrt(520) };
+export const PANEL: SpringShape = { k: 520, c: 2 * Math.sqrt(520) };
 
 /** Exponential deceleration constant used by Apple-style flick momentum projection. */
 export const MOMENTUM_DECAY = 0.998;
 
 /** Project a drag release position forward from velocity (px/ms) for flick dismissal & snap points. */
-export function projectMomentum(position: number, velocityPxPerMs: number, decay = MOMENTUM_DECAY) {
+export function projectMomentum(position: number, velocityPxPerMs: number, decay = MOMENTUM_DECAY): number {
   return position + velocityPxPerMs * decay / (1 - decay);
 }
 
 /** Rubber-band an overshoot distance past a drag boundary (1:1 inside bounds, asymptotic outside). */
-export function rubberBand(overshoot: number, dimension: number, coeff = 0.55) {
+export function rubberBand(overshoot: number, dimension: number, coeff = 0.55): number {
   const abs = Math.abs(overshoot);
   if (abs === 0 || dimension <= 0) return 0;
   return Math.sign(overshoot) * ((abs * dimension * coeff) / (dimension + coeff * abs));
@@ -65,7 +167,7 @@ export function rubberBand(overshoot: number, dimension: number, coeff = 0.55) {
  * to 1. The kit's stylesheet carries PRESS, RELEASE and SLIDE this way (--vx-press-*, and so on);
  * tools/feel.mjs checks that they still match.
  */
-export function springCurve({ k, c }: string | { k: number; c: number }, points = 24) {
+export function springCurve({ k, c }: SpringShape, points = 24): { time: number; easing: string } {
   const s = new Spring(0, k, c).to(1), dt = 1 / 480, xs = [0];
   while (s.step(dt) && xs.length < 960) xs.push(s.x);
   xs.push(1);
@@ -88,9 +190,9 @@ function quat(out: number[], o: number, ax: number, ay: number, az: number, angl
 // Things are built and broken in bricks, not in dust: voxels are grouped into bricks laid in a
 // running bond, and every voxel of a brick moves as one piece. Returns the brick of each voxel
 // and each brick's centre.
-function bricks(part, size: number) {
+function bricks(part: Part, size: number) {
   const n = part.count, rest = part.rest;
-  const of = new Int32Array(n), index = new Map();
+  const of = new Int32Array(n), index = new Map<number, number>();
   const sum: number[][] = [];
   for (let i = 0; i < n; i++) {
     const row = Math.floor(rest[i * 3 + 1] / size);
@@ -117,9 +219,9 @@ const brickSize = (w: number, h: number) => Math.max(2, Math.min(7, Math.round(M
  *         (default: the bottom-left corner, so courses are laid upward), W, H, top (the model's
  *         size in voxels, so several parts build as one), brick (voxels), delay (s) }
  */
-export function assemble(part, opts = {}) {
+export function assemble(part: Part, opts: BrickOptions = {}): BrickEffect {
   const n = part.count, rest = part.rest;
-  let w = opts.W, h = opts.H, top = opts.top;
+  let w = opts.W, h = opts.H!, top = opts.top; // W and H come together
   if (w === undefined || top === undefined) {
     w = 1; h = 1; top = 1;
     for (let i = 0; i < n; i++) { w = Math.max(w, rest[i * 3] + 0.5); h = Math.max(h, rest[i * 3 + 1] + 0.5); top = Math.max(top, rest[i * 3 + 2] + 0.5); }
@@ -145,7 +247,7 @@ export function assemble(part, opts = {}) {
   const rise = top + 0.5;
   return {
     kind: 'assemble', t: 0, end: (opts.delay ?? 0) + total,
-    write(pos: { [x: string]: number }, o: number, part) {
+    write(pos, o, part) {
       const t = this.t;
       for (let i = 0; i < n; i++, o += 8) {
         const p = clamp01((t - delay[B.of[i]]) / each);
@@ -165,9 +267,9 @@ export function assemble(part, opts = {}) {
  * Exits are shorter than entrances.
  * opts: { duration (s), from: [x, y] where the break starts, W, H, brick, seed }
  */
-export function crumble(part, opts = {}) {
+export function crumble(part: Part, opts: BrickOptions = {}): BrickEffect {
   const n = part.count, rest = part.rest;
-  let w = opts.W, h = opts.H;
+  let w = opts.W, h = opts.H!; // W and H come together
   if (w === undefined) { w = 1; h = 1; for (let i = 0; i < n; i++) { w = Math.max(w, rest[i * 3] + 0.5); h = Math.max(h, rest[i * 3 + 1] + 0.5); } }
   const B = bricks(part, opts.brick ?? brickSize(w, h));
   const total = opts.duration ?? 0.34;
@@ -192,7 +294,7 @@ export function crumble(part, opts = {}) {
   const q = [0, 0, 0, 1];
   return {
     kind: 'crumble', t: 0, end: total + 0.1,
-    write(pos: { [x: string]: number }, o: number, part: { tx: number; ty: number; tz: number }) {
+    write(pos, o, part) {
       const t = this.t;
       for (let i = 0; i < n; i++, o += 8) {
         const b = B.of[i];
@@ -216,7 +318,7 @@ export function crumble(part, opts = {}) {
 
 // A transient is assembled on one grid shared by its body, light and inlays. Run the
 // same course backwards on dismissal so an interrupted build releases exactly where it is.
-export function surfaceCourses(part: { count: number; rest: number[]; tx: number; ty: number; tz: number; scales: number[] }, { W, H, top, duration, from, rim, still, out, start, previousRelease, contactPose }) {
+export function surfaceCourses(part: Part, { W, H, top, duration, from, rim, still, out, start, previousRelease, contactPose }: CourseOptions): SurfaceEffect {
   // A reversal retraces the same trajectory, including each block's tilt.
   const release = !!contactPose || (start > 0 && start < 1 ? previousRelease ?? false : out && start === 1);
   const end = Math.max(0.001, (still ? 0.12 : duration) * Math.abs((out ? 0 : 1) - start));
@@ -232,7 +334,7 @@ export function surfaceCourses(part: { count: number; rest: number[]; tx: number
   const [x, y] = from;
   const far = Math.hypot(Math.max(x, W - x), Math.max(y, H - y)) || 1;
   for (let b = 0; b < count; b++) {
-    const col = grid.cell[b * 2], row = grid.cell[b * 2 + 1];
+    const col = grid!.cell[b * 2], row = grid!.cell[b * 2 + 1]; // without a grid the count is 0
     const cx = (col + 0.5) * size - (row & 1) * size / 2, cy = (row + 0.5) * size;
     const grain = hash3(col, row, 19);
     const distance = Math.min(1, Math.hypot(cx - x, cy - y) / far);
@@ -245,35 +347,36 @@ export function surfaceCourses(part: { count: number; rest: number[]; tx: number
   return {
     kind: out ? 'crumble' : 'assemble', t: 0, end, from, still, rim, release,
     get progress() { return start + ((out ? 0 : 1) - start) * clamp01(this.t / end); },
-    write(pos: { [x: string]: number }, o: number) {
+    write(pos, o) {
       const progress = contactPose ? 1 - clamp01(this.t / end) : this.progress;
       for (let b = 0; b < count; b++) {
         const t = clamp01(((release ? 1 - progress : progress) - delay[b]) / (1 - delay[b]));
         phase[b] = depth[b] ? (release ? t : (1 - t) ** 2) : 0;
-        if (tipping) {
+        if (tipping) { // `rotation` is there while it tips
           const angle = shift[b] * 0.22 * t;
-          rotation[b * 4] = Math.cos(angle);
-          rotation[b * 4 + 1] = Math.sin(angle);
-          rotation[b * 4 + 2] = Math.sin(angle / 2);
-          rotation[b * 4 + 3] = Math.cos(angle / 2);
+          rotation![b * 4] = Math.cos(angle);
+          rotation![b * 4 + 1] = Math.sin(angle);
+          rotation![b * 4 + 2] = Math.sin(angle / 2);
+          rotation![b * 4 + 3] = Math.cos(angle / 2);
         }
       }
       for (let i = 0; i < part.count; i++, o += 8) {
-        const b = grid?.of[i], loose = still ? 0 : phase[b];
+        // Without a grid it is still, and nothing below reads b.
+        const b = grid?.of[i]!, loose = still ? 0 : phase[b];
         pos[o] = part.rest[i * 3] + part.tx + (still ? 0 : shift[b] * loose);
         pos[o + 1] = part.rest[i * 3 + 1] + part.ty;
         pos[o + 2] = part.rest[i * 3 + 2] + part.tz - (still ? 0 : depth[b] * loose);
         pos[o + 3] = part.scales?.[i] ?? 1;
         pos[o + 4] = pos[o + 5] = pos[o + 6] = 0;
         pos[o + 7] = 1;
-        if (tipping) {
-          const dy = part.rest[i * 3 + 1] - (grid.cell[b * 2 + 1] + 0.5) * size;
+        if (tipping) { // so it is not still: there are a grid and a rotation
+          const dy = part.rest[i * 3 + 1] - (grid!.cell[b * 2 + 1] + 0.5) * size;
           const dz = part.rest[i * 3 + 2] - top / 2;
-          const c = rotation[b * 4] - 1, s = rotation[b * 4 + 1];
+          const c = rotation![b * 4] - 1, s = rotation![b * 4 + 1];
           pos[o + 1] += c * dy - s * dz + 3 * loose;
           pos[o + 2] += s * dy + c * dz;
-          pos[o + 4] = rotation[b * 4 + 2];
-          pos[o + 7] = rotation[b * 4 + 3];
+          pos[o + 4] = rotation![b * 4 + 2];
+          pos[o + 7] = rotation![b * 4 + 3];
         }
         if (contactPose) {
           // Each block waits at its interrupted pose until the wave from the tap reaches it.
@@ -300,11 +403,11 @@ export function surfaceCourses(part: { count: number; rest: number[]; tx: number
 }
 
 /** Under reduced motion a build or a break is a short fade of scale only: nothing travels. */
-export function settle(part, opts: { out?: boolean } = {}) {
+export function settle(part: Part, opts: { out?: boolean; duration?: number } = {}): BrickEffect {
   const n = part.count, rest = part.rest, total = opts.duration ?? 0.16, out = !!opts.out;
   return {
     kind: out ? 'crumble' : 'assemble', t: 0, end: total,
-    write(pos: { [x: string]: number }, o: number, part) {
+    write(pos, o, part) {
       const p = clamp01(this.t / total), s = out ? 1 - p : p;
       for (let i = 0; i < n; i++, o += 8) {
         pos[o] = rest[i * 3] + part.tx; pos[o + 1] = rest[i * 3 + 1] + part.ty; pos[o + 2] = rest[i * 3 + 2] + part.tz;
