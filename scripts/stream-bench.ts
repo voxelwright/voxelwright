@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // The streaming bench (#704): one command that carries the eye along a race course at a fixed speed and says what the
 // stream did in every frame's interval and what kept each late frame waiting. No pilot and no luck: the eye is on a
 // rail (the racer's route through every gate, features/racing.ts `racingLine`), at car height, where it is by the
@@ -41,12 +40,84 @@ import { loadavg } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { Browser } from 'playwright'
+import type { RaceState } from '../engine/page/features/racing.ts'
+import type { PaceDump, PaceReport } from '../engine/page/pace-probe.ts'
+import type { PerfMode } from '../engine/page/perf-mode.ts'
+import type { LateFrame, Stall, StreamDump, StreamReport } from '../engine/page/stream-probe.ts'
+import type { StudioEngineHandle } from '../engine/page/studio/types.ts'
+import type { PageEngine } from './typescript/page-globals.ts'
+import type { GpuKit, MacDisplays, PilotPage, PilotStatus, ServeFolder } from './frame-pace.ts'
+
+/** A CPU profile as the browser's `Profiler.stop` gives it, as far as it is read. (The protocol marks the samples and their times optional; a profile that was started and stopped has both.) */
+export interface CpuProfile {
+  nodes: { id: number; callFrame: { functionName: string; url: string; lineNumber: number }; children?: number[] }[]
+  /** The node each sample was in, and the microseconds since the one before. */
+  samples: number[]
+  timeDeltas: number[]
+}
+
+/** Which way a paired switch is set: the old, the new, or no switch. */
+type Arm = 'A' | 'B' | null
+type LoadAverage = number[]
+/** The page's engine with the tunnel floor's height under a point, all in cells (the game's main/telemetry.ts; page-globals.ts does not name it). */
+type TunnelEngine = PageEngine & { tunnelY?(x: number, z: number): number }
+/** What a paired arm is judged by (`pagePaired`). */
+type PairedFigures = ReturnType<typeof pagePaired>
+/** Where the rail is, and what it met. */
+interface RailStatus { alongM: number; done: boolean; buried: number; samples: number; carsMean: number | null; carsMax: number }
+interface StreamRail {
+  lineM: number
+  stand(fromM: number): void
+  start(speed: number, fromM: number, toM: number): void
+  status(): RailStatus
+  stop(): void
+}
+declare global {
+  /** The rail, once `installRail` has run in the page. */
+  var __streamRail: StreamRail
+}
+
+/** A stream report with its late frames placed on the line. */
+interface PlacedReport extends StreamReport { lates: (LateFrame & { courseM?: number })[] }
+/** A run of the rail or of the race: its stream report, and how it was made. A run judged again (--judge) has only what its folder kept. */
+interface BenchRun extends PlacedReport {
+  /** Metres a second along the rail (`?`: a folder that does not say). */
+  speed: number | 'race' | '?'
+  repeat: number
+  /** The rings' rows line up. */
+  aligned?: boolean
+  contended?: boolean
+  load?: [before: LoadAverage, after: LoadAverage]
+  wallS?: number
+  /** From the last drawn frame's start to the dump. */
+  sinceFrameMs?: number | null
+  gpuFaults?: string[]
+  pace?: Pick<PaceReport, 'lockPct' | 'hitchesMissed' | 'hitches25x' | 'longestFreezeMs' | 'periodMs' | 'targetMs'>
+  rail?: RailStatus
+  /** Sectors made in the run by each box's makers, and their ms a sector. */
+  boxes?: { made: number; msEach: number | null }[]
+  makers?: number
+}
+interface RaceRun extends BenchRun { finished: boolean; beside: string[]; pilot: PilotStatus | null }
+interface RailRun extends BenchRun {
+  arm: Arm
+  paired: string | null
+  shared: boolean
+  held: PairedFigures
+  settled: boolean
+  /** Seconds of the run that are in no row: the page was not drawing. */
+  stalledS: number
+  stalls?: { budgetMs: number; count: number; worst: Stall[] }
+}
+/** What --compare and --judge read of a stream-bench.json. */
+interface BenchDoc { label: string | null; mode: string; contended: boolean; load?: LoadAverage; chrome: string; line?: number[]; runs: BenchRun[] }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
-const { analysePace, CPU_BUCKETS, PACE_SCHEMA } = await import(join(engine, 'page', 'pace-probe.ts'))
-const { analyseStream, stallsOver, STREAM_SCHEMA } = await import(join(engine, 'page', 'stream-probe.ts'))
-const { courseDistanceM, installRacePilot } = await import(join(root, 'scripts', 'race-pilot.ts'))
+const { analysePace, CPU_BUCKETS, PACE_SCHEMA }: typeof import('../engine/page/pace-probe.ts') = await import(join(engine, 'page', 'pace-probe.ts'))
+const { analyseStream, stallsOver, STREAM_SCHEMA }: typeof import('../engine/page/stream-probe.ts') = await import(join(engine, 'page', 'stream-probe.ts'))
+const { courseDistanceM, installRacePilot }: typeof import('./race-pilot.ts') = await import(join(root, 'scripts', 'race-pilot.ts'))
 
 const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
@@ -83,17 +154,17 @@ if (opt.help) {
   process.exit(0)
 }
 
-const f = (v: string | null | undefined, w = 8) => String(v === null || v === undefined ? '-' : v).padStart(w)
+const f = (v: string | number | null | undefined, w = 8) => String(v === null || v === undefined ? '-' : v).padStart(w)
 /** One line a run: what the table and --compare print. */
-const row = (r) => `${f(`${r.speed} m/s${r.repeat ? ` #${r.repeat + 1}` : ''}`, 11)}${f(r.frames, 7)}${f(r.seconds, 7)}${f(r.dtMs.p50, 7)}${f(r.dtMs.p99, 7)}${f(r.dtMs.max, 7)}${f(r.late, 6)}${f(r.late25, 6)}${f(r.latePerMin, 8)}${f(r.stream.takesPerS, 8)}${f(r.stream.makersBusy, 7)}${f(r.stream.takeMB, 8)}${f(r.stream.farTiles, 6)}${f(r.stream.takeMs.max, 8)}${f(r.stream.farMs.max, 7)}${f(r.stream.wantedPct, 8)}${f(r.gpuDoneMs.p50, 7)}${f(r.gpuDoneMs.p99, 7)}${f(r.rafLateMs.max, 8)}  ${Object.entries(r.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join('; ') || 'none late'}`
+const row = (r: BenchRun) => `${f(`${r.speed} m/s${r.repeat ? ` #${r.repeat + 1}` : ''}`, 11)}${f(r.frames, 7)}${f(r.seconds, 7)}${f(r.dtMs.p50, 7)}${f(r.dtMs.p99, 7)}${f(r.dtMs.max, 7)}${f(r.late, 6)}${f(r.late25, 6)}${f(r.latePerMin, 8)}${f(r.stream.takesPerS, 8)}${f(r.stream.makersBusy, 7)}${f(r.stream.takeMB, 8)}${f(r.stream.farTiles, 6)}${f(r.stream.takeMs.max, 8)}${f(r.stream.farMs.max, 7)}${f(r.stream.wantedPct, 8)}${f(r.gpuDoneMs.p50, 7)}${f(r.gpuDoneMs.p99, 7)}${f(r.rafLateMs.max, 8)}  ${Object.entries(r.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join('; ') || 'none late'}`
 const HEAD = `${f('speed', 11)}${f('frames', 7)}${f('s', 7)}${f('dt p50', 7)}${f('p99', 7)}${f('max', 7)}${f('late', 6)}${f('2.5x', 6)}${f('late/min', 8)}${f('takes/s', 8)}${f('makers', 7)}${f('take MB', 8)}${f('far', 6)}${f('take ms^', 8)}${f('far ms^', 7)}${f('wanted%', 8)}${f('gpu p50', 7)}${f('p99', 7)}${f('rafLate^', 8)}  late frames by cause`
 
 // ── --compare ──
 if (opt.compare) {
   if (positionals.length !== 2) { console.error('--compare wants two paths: before/stream-bench.json after/stream-bench.json'); process.exit(2) }
-  const [a, b] = positionals.map((p) => JSON.parse(readFileSync(resolve(p), 'utf8')))
+  const [a, b]: BenchDoc[] = positionals.map((p) => JSON.parse(readFileSync(resolve(p), 'utf8')))
   console.log(HEAD)
-  for (const [name, doc] of [['before', a], ['after', b]]) {
+  for (const [name, doc] of [['before', a], ['after', b]] as const) {
     console.log(`${name}: ${doc.label ?? ''} ${doc.mode}${doc.contended ? ' CONTENDED' : ''}, load ${doc.load?.join(' ')}, ${doc.chrome}`)
     for (const r of doc.runs) console.log(row(r))
   }
@@ -104,16 +175,17 @@ if (opt.compare) {
  * Judges a run's two rings (read in one task, so their rows line up): the pace report, and the stream report with
  * each late frame placed on the line. One copy for a run and for --judge.
  */
-const judge = (pace, stream, line: Iterable<number>) => {
+const judge = (pace: PaceDump, stream: StreamDump, line: readonly number[] | null) => {
   const paceReport = analysePace(pace)
   const aligned = pace.frames === stream.frames
-  const work = pace.presentDtMs.map((_, i: string | number) => CPU_BUCKETS.reduce((a, b: string) => (b === 'gapMs' ? a : a + (pace.cpu[b][i] ?? 0)), 0))
-  const report = analyseStream(stream, { targetMs: paceReport.targetMs, periodMs: paceReport.periodMs, workMs: aligned ? work : undefined, top: 60 })
+  const work = pace.presentDtMs.map((_, i) => CPU_BUCKETS.reduce((a, b) => (b === 'gapMs' ? a : a + (pace.cpu[b][i] ?? 0)), 0))
+  // (A ring too short to measure a period from has null for it, which analyseStream takes as not given.)
+  const report: PlacedReport = analyseStream(stream, { targetMs: paceReport.targetMs, periodMs: paceReport.periodMs!, workMs: aligned ? work : undefined, top: 60 })
   if (line) { const l = Float64Array.from(line); for (const h of report.lates) h.courseM = courseDistanceM(l, h.at[0], h.at[2]).alongM }
   return { paceReport, report, aligned }
 }
 /** What a run says beside its row. */
-const tell = (run) => {
+const tell = (run: BenchRun) => {
   console.log(HEAD); console.log(row(run))
   if (run.boxes) say(`  sectors made by box (makers' ms each): ${run.boxes.map((b, i) => `${i}: ${b.made} (${b.msEach ?? '-'})`).join(', ')}`)
   say(`  GPU done before late frames: median ${run.gpuDoneBeforeLate.p50} ms over ${run.gpuDoneBeforeLate.frames}, the run's median ${run.gpuDoneMs.p50}, p95 ${run.gpuDoneMs.p95}${run.makers ? `; ${run.makers} makers` : ''}`)
@@ -131,8 +203,8 @@ const tell = (run) => {
  * frame: the mean, the 99th percentile and the most), merging alone (`tidy`, the most), and the holds over 8 ms by
  * anything the probe names (stream-probe.ts `stallsOver`).
  */
-function pagePaired(d) {
-  const n = d.frames, up = new Array(n).fill(0)
+function pagePaired(d: StreamDump) {
+  const n = d.frames, up = new Array<number>(n).fill(0)
   for (const name of ['move', 'plan', 'send', 'flush']) for (let i = 0; i < n; i++) up[i] += d.update?.[name]?.[i] ?? 0
   const s = [...up].sort((a, b) => a - b), r2 = (v: number) => Math.round(v * 100) / 100
   return {
@@ -142,48 +214,48 @@ function pagePaired(d) {
 }
 
 /** A CDP CPU profile as ms a second by function (`name file:line`), self and with its callees, the 60 heaviest of each. */
-function profileByFunction(p) {
-  const byId = new Map(p.nodes.map((n) => [n.id, n])), up = new Map()
+function profileByFunction(p: CpuProfile) {
+  const byId = new Map(p.nodes.map((n) => [n.id, n])), up = new Map<number, number>()
   for (const n of p.nodes) for (const c of n.children ?? []) up.set(c, n.id)
-  const name = (n) => `${n.callFrame.functionName || '(anonymous)'} ${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`
-  const self = new Map(), total = new Map()
+  const name = (n: CpuProfile['nodes'][number]) => `${n.callFrame.functionName || '(anonymous)'} ${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`
+  const self = new Map<string, number>(), total = new Map<string, number>()
   let ms = 0
   for (let i = 0; i < p.samples.length; i++) {
-    const dt = (p.timeDeltas[i] ?? 0) / 1000, leaf = byId.get(p.samples[i])
+    const dt = (p.timeDeltas[i] ?? 0) / 1000, leaf = byId.get(p.samples[i])!
     ms += dt
     self.set(name(leaf), (self.get(name(leaf)) ?? 0) + dt)
     const seen = new Set<string>()
-    for (let id = leaf.id; id !== undefined; id = up.get(id)) { const k = name(byId.get(id)); if (!seen.has(k)) { seen.add(k); total.set(k, (total.get(k) ?? 0) + dt) } }
+    for (let id: number | undefined = leaf.id; id !== undefined; id = up.get(id)) { const k = name(byId.get(id)!); if (!seen.has(k)) { seen.add(k); total.set(k, (total.get(k) ?? 0) + dt) } }
   }
-  const s = ms / 1000, top = (m) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => [k, Math.round((v / s) * 100) / 100])
+  const s = ms / 1000, top = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => [k, Math.round((v / s) * 100) / 100])
   return { seconds: Math.round(s * 10) / 10, self: top(self), total: top(total) }
 }
 
 // ── --judge ──
 if (opt.judge) {
   const dir = resolve(opt.judge)
-  const pace = JSON.parse(readFileSync(join(dir, 'ring.json'), 'utf8')), stream = JSON.parse(readFileSync(join(dir, 'stream.json'), 'utf8'))
-  let was = {}, bench = {}
+  const pace: PaceDump = JSON.parse(readFileSync(join(dir, 'ring.json'), 'utf8')), stream: StreamDump = JSON.parse(readFileSync(join(dir, 'stream.json'), 'utf8'))
+  let was: Partial<BenchRun> = {}, bench: Partial<BenchDoc> = {}
   try { was = JSON.parse(readFileSync(join(dir, 'stream-report.json'), 'utf8')) } catch { /* rings alone */ }
   try { bench = JSON.parse(readFileSync(join(dir, '..', 'stream-bench.json'), 'utf8')) } catch { /* no table beside it */ }
   const { report } = judge(pace, stream, bench.line ?? null)
-  const run = { speed: was.speed ?? '?', repeat: was.repeat ?? 0, rail: was.rail, boxes: was.boxes, ...report }
+  const run: BenchRun = { speed: was.speed ?? '?', repeat: was.repeat ?? 0, rail: was.rail, boxes: was.boxes, ...report }
   tell(run)
   if (opt.out !== 'stream-bench-out') { mkdirSync(resolve(opt.out), { recursive: true }); writeFileSync(join(resolve(opt.out), 'stream-report.json'), `${JSON.stringify({ ...was, ...report }, null, 1)}\n`) }
   process.exit(0)
 }
 
 /** Page side: the racing line of a course, x, z cells, without starting its race (null: no router, or a gate off the graph). */
-async function courseLine(id) {
+async function courseLine(id: string): Promise<{ line: number[]; error?: undefined } | { error: `no ${string}` }> {
   const e = globalThis.engine
   // The junction graph is asked for by the first race (street.ts `macro.load`); the bench asks as a race would.
   const loaded = e.street?.macro ? await e.street.macro.load() : 'off'
   const router = e.street?.macro?.router
   if (!router) return { error: `no junction router (engine.street.macro.load said ${loaded})` }
   // The page's own modules, beside its main one (sf/index.html: `../page/main.js`).
-  const base = [...document.querySelectorAll('script[type=module]')].map((s) => s.src).find((s) => /page\/main\.js/.test(s)) ?? new URL('../page/main.js', location.href).href
-  const racing = await import(new URL('./features/racing.js', base).href)
-  const courses = await import(new URL('./racing/courses.js', base).href)
+  const base = [...document.querySelectorAll<HTMLScriptElement>('script[type=module]')].map((s) => s.src).find((s) => /page\/main\.js/.test(s)) ?? new URL('../page/main.js', location.href).href
+  const racing: typeof import('../engine/page/features/racing.ts') = await import(new URL('./features/racing.js', base).href)
+  const courses: typeof import('../engine/page/racing/courses.ts') = await import(new URL('./racing/courses.js', base).href)
   const doc = courses.parseCourses(await (await fetch(new URL('races/sf-courses.json', location.href))).json())
   const course = courses.courseById(doc, id)
   if (!course) return { error: `no course ${id} in sf-courses.json` }
@@ -192,8 +264,8 @@ async function courseLine(id) {
 }
 
 /** Page side: the rail. `start(speed, fromM, toM)` puts the eye on the line and moves it by the clock; `status()` says where it is. */
-function installRail({ line, eyeM }) {
-  const e = globalThis.engine
+function installRail({ line, eyeM }: { line: number[]; eyeM: number }) {
+  const e = globalThis.engine as TunnelEngine
   globalThis.__streamRail?.stop()
   const n = line.length / 2, cum = new Float64Array(n)
   for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(line[2 * i] - line[2 * i - 2], line[2 * i + 1] - line[2 * i - 1])
@@ -246,32 +318,32 @@ function installRail({ line, eyeM }) {
 const displays = () => {
   if (process.platform !== 'darwin') return null
   try {
-    const doc = JSON.parse(execFileSync('system_profiler', ['SPDisplaysDataType', '-json'], { encoding: 'utf8', timeout: 20_000 }))
+    const doc: MacDisplays = JSON.parse(execFileSync('system_profiler', ['SPDisplaysDataType', '-json'], { encoding: 'utf8', timeout: 20_000 }))
     return doc.SPDisplaysDataType.flatMap((g) => (g.spdisplays_ndrvs ?? []).map((d) => ({ name: d._name, resolution: d._spdisplays_resolution ?? null })))
   } catch { return null }
 }
 const load = () => loadavg().map((v) => Math.round(v * 10) / 10)
 
-const kit = await import(join(engine, 'test', 'kit.mjs'))
+const kit: GpuKit = await import(join(engine, 'test', 'kit.mjs'))
 const speeds = opt.speeds.split(',').map(Number).filter((v) => Number.isFinite(v) && v >= 0)
 const repeats = Math.max(1, Number(opt.repeat) || 1)
 if (opt.mode !== 'quality' && opt.mode !== 'performance') { console.error('--mode is quality or performance'); process.exit(2) }
 const [vw, vh] = opt.size.split('x').map(Number)
 const out = resolve(opt.out)
 const queries = opt.query?.length ? opt.query : ['']
-let back = () => {}, stopServer = () => {}, browser = null
+let back = () => {}, stopServer = () => {}, browser: Browser | null = null
 try {
   back = await kit.turn({ maxMs: 3600_000 })
   // Every turn on the GPU, so that no other lane's check draws beside the measurement (kit.mjs `quiet`): waited for
   // --quiet-wait seconds, and a run made without it is CONTENDED and says who held the other turn.
   const alone = opt.shared ? null : await kit.quiet({ within: Number(opt['quiet-wait']) * 1000, maxMs: 3600_000 })
-  const others = alone ? [] : kit.holders().filter((h: { pid: number }) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${String(h.what).slice(0, 120)})`)
+  const others = alone ? [] : kit.holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${String(h.what).slice(0, 120)})`)
   const giveTurn = back
   back = () => { alone?.(); giveTurn() }
   if (opt.shared) say(`shared: one GPU turn, beside ${others.join('; ') || 'nothing that holds a turn'}, load ${load().join(' ')}`)
   else say(alone ? 'every GPU turn is held: nothing else draws beside this run' : `CONTENDED: the GPU was not had alone in ${opt['quiet-wait']} s; beside this run: ${others.join('; ') || 'unknown'}`)
-  const { resolveSfDist, studioModuleHandler } = await import(join(engine, 'studio', 'game-hub.ts'))
-  const { plain } = await import(join(engine, 'player', 'serve.mjs'))
+  const { resolveSfDist, studioModuleHandler }: typeof import('../engine/studio/game-hub.ts') = await import(join(engine, 'studio', 'game-hub.ts'))
+  const { plain }: { plain: ServeFolder } = await import(join(engine, 'player', 'serve.mjs'))
   const dist = await resolveSfDist(opt.dist, engine)
   const site = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engine) })
   stopServer = site.stop
@@ -292,30 +364,32 @@ try {
   say('the page is up; waiting for the first whole view')
   await page.evaluate(async () => {
     if (globalThis.engine.studio) return
-    const studio = await import('/__vw-studio/page/studio/index.ts')
-    await studio.bootStudio({ engine: globalThis.engine, canvas: document.querySelector('body > canvas') ?? document.querySelector('canvas') })
+    // (`engine` has all that Studio asks of it; page-globals.ts does not name `flowing`, `place` and `cut`.)
+    // @ts-expect-error -- the address `studioModuleHandler` gives Studio at, not a path on disk; its type is said here
+    const studio: typeof import('../engine/page/studio/index.ts') = await import('/__vw-studio/page/studio/index.ts')
+    await studio.bootStudio({ engine: globalThis.engine as typeof globalThis.engine & StudioEngineHandle, canvas: (document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas'))! })
   })
   // Both probes must be in what the build serves: a dist made before the stream probe has no `stream` extension.
   const probes = await page.waitForFunction(() => { const ids = globalThis.engine?.studio?.registry?.list?.().map((x) => x.id) ?? []; return ids.includes('pace') && ids.includes('stream') }, null, { timeout: 60_000 }).then(() => true, () => false)
   if (!probes) throw new Error(`${dist} serves no stream probe (Studio extensions pace and stream): build it from this checkout (node engine/sf/build.ts --fast --out DIR)`)
   // In the realm, as a player is: street life and people are only there.
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
-  if (await page.evaluate(() => globalThis.engine.explore.state !== 'in')) await page.evaluate(() => globalThis.engine.explore.go())
+  if (await page.evaluate(() => globalThis.engine.explore!.state !== 'in')) await page.evaluate(() => globalThis.engine.explore!.go())
   await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 })
   say('in the realm')
-  await page.evaluate((m) => { globalThis.engine.perf.mode = m }, opt.mode)
+  await page.evaluate((m) => { globalThis.engine.perf.mode = m }, opt.mode as PerfMode)
   /** Both rings emptied in one task. */
-  const resetRings = () => page.evaluate(() => { const st = globalThis.engine.studio, t = (ext: string) => st.registry.list().find((x: { id: string }) => x.id === ext).gameTools.find((g: { name: string }) => g.name === 'reset').run(st.ctx, {}); t('pace'); t('stream') })
+  const resetRings = () => page.evaluate(() => { const st = globalThis.engine.studio!, t = (ext: string) => st.registry.list().find((x) => x.id === ext)!.gameTools!.find((g) => g.name === 'reset')!.run(st.ctx, {}); t('pace'); t('stream') })
   /** Both rings read in one task, so no frame is drawn between the two dumps and their rows line up. */
   const dumpRings = () => page.evaluate(() => {
-    const st = globalThis.engine.studio, dump = (ext: string) => st.registry.list().find((x: { id: string }) => x.id === ext).gameTools.find((g: { name: string }) => g.name === 'dump').run(st.ctx, {})
-    const pace = dump('pace'), stream = dump('stream')
+    const st = globalThis.engine.studio!, dump = (ext: string) => st.registry.list().find((x) => x.id === ext)!.gameTools!.find((g) => g.name === 'dump')!.run(st.ctx, {})
+    const pace = dump('pace') as PaceDump, stream = dump('stream') as StreamDump
     return { pace, stream, sinceFrameMs: stream.frames ? performance.now() - stream.startMs[stream.frames - 1] : null }
   })
   mkdirSync(outV, { recursive: true })
   if (opt.race) {
     // As scripts/frame-pace.ts --race: the menu's own picks stand, the pilot drives, the rings run countdown to finish.
-    const racing = (fn, arg?: string) => page.evaluate(fn, arg)
+    const racing = <R>(fn: (arg: string | undefined) => R, arg?: string) => page.evaluate(fn, arg)
     await page.bringToFront()
     let opened = false
     for (let tries = 0; tries < 3 && !opened; tries++) {
@@ -325,7 +399,7 @@ try {
       }, null, { timeout: 15_000 }).then(() => true, () => false)
     }
     if (!opened) throw new Error('F6 did not open the Quick Race menu')
-    const picked = await racing((id) => { const m = globalThis.engine.features.get('racing').menu; m.select({ course: id }); return m.selection.course }, opt.course)
+    const picked = await racing((id) => { const m = globalThis.engine.features.get('racing').menu!; m.select({ course: id }); return m.selection.course }, opt.course)
     if (picked !== opt.course) throw new Error(`the menu has no course ${opt.course}`)
     await page.keyboard.press('Enter')
     const counting = await page.waitForFunction(() => { const s = globalThis.engine.features.get('racing').state; return s === 'countdown' || s === 'racing' }, null, { timeout: 180_000, polling: 16 }).then(() => true, () => false)
@@ -336,17 +410,17 @@ try {
     const began = Date.now(), before = load()
     const pilotError = await page.evaluate(installRacePilot)
     if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
-    const line = await page.evaluate(() => Array.from(globalThis.__racePilot.line))
+    const line = await page.evaluate(() => Array.from((globalThis as PilotPage).__racePilot!.line))
     say(`racing ${opt.course} with both probes on, time out ${opt.timeout} s, load ${before.join(' ')}`)
-    let state = 'countdown', pilot = null, last = 0
+    let state: RaceState = 'countdown', pilot: PilotStatus | null = null, last = 0
     while (Date.now() - began < Number(opt.timeout) * 1000) {
       await page.waitForTimeout(1000)
-      ;({ state, pilot } = await racing(() => ({ state: globalThis.engine.features.get('racing').state, pilot: globalThis.__racePilot?.status() ?? null })))
+      ;({ state, pilot } = await racing(() => ({ state: globalThis.engine.features.get('racing').state, pilot: (globalThis as PilotPage).__racePilot?.status() ?? null })))
       if (state === 'finished' || state === 'idle' || pilot?.error) break
       if (Date.now() - last > 20_000) { last = Date.now(); say(`  ${Math.round((Date.now() - began) / 1000)} s: ${state}, ${pilot?.alongM}/${pilot?.lineM} m, ${pilot?.recoveries} recoveries`) }
     }
-    pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
-    const profile = cdp ? (await cdp.send('Profiler.stop')).profile : null
+    pilot = await page.evaluate(() => (globalThis as PilotPage).__racePilot?.stop() ?? null)
+    const profile = cdp ? (await cdp.send('Profiler.stop')).profile as CpuProfile : null
     if (cdp) await cdp.detach().catch(() => {})
     const { pace, stream, sinceFrameMs } = await dumpRings()
     const wallS = (Date.now() - began) / 1000
@@ -357,9 +431,9 @@ try {
     if (profile) { writeFileSync(join(dir, 'main.cpuprofile'), JSON.stringify(profile)); writeFileSync(join(dir, 'profile.json'), `${JSON.stringify(profileByFunction(profile), null, 1)}\n`) }
     const { paceReport, report, aligned } = judge(pace, stream, line)
     writeFileSync(join(dir, 'pace-report.json'), `${JSON.stringify({ ...paceReport, run: { address, label: opt.label ?? null, race: opt.course, probe: pace.meta } }, null, 1)}\n`)
-    const run = { speed: 'race', repeat: 0, finished: state === 'finished', aligned, contended: !alone, beside: others, load: [before, load()], wallS: Math.round(wallS * 10) / 10, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), pilot, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
+    const run: RaceRun = { speed: 'race', repeat: 0, finished: state === 'finished', aligned, contended: !alone, beside: others, load: [before, load()], wallS: Math.round(wallS * 10) / 10, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), pilot, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
     writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
-    writeFileSync(join(outV, 'stream-bench.json'), `${JSON.stringify({ schema: 'voxelwright.stream-bench/1', line: line.map((v: number) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: [{ ...run, lates: run.lates.slice(0, 12) }] }, null, 1)}\n`)
+    writeFileSync(join(outV, 'stream-bench.json'), `${JSON.stringify({ schema: 'voxelwright.stream-bench/1', line: line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: [{ ...run, lates: run.lates.slice(0, 12) }] }, null, 1)}\n`)
     say(`race ${state === 'finished' ? 'finished' : `NOT finished (${state})`} in ${run.wallS} s; pilot ${JSON.stringify({ maxKmh: pilot?.maxKmh, avgKmh: pilot?.avgKmh, recoveries: pilot?.recoveries })}`)
     tell(run)
     if (gpuFaults.length) say(`  GPU faults: ${gpuFaults.join(' | ')}`)
@@ -373,8 +447,8 @@ try {
   const settle = async () => {
     await page.evaluate((m) => globalThis.__streamRail.stand(m), fromM)
     await page.waitForTimeout(500)
-    return page.evaluate(async (limitMs: number) => {
-      const whole = () => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }
+    return page.evaluate(async (limitMs) => {
+      const whole = () => { const s = globalThis.engine.world!.stats; return s.wanted === 0 && s.stale === 0 }
       const t0 = performance.now()
       let since = whole() ? t0 : 0
       while (performance.now() - t0 < limitMs) {
@@ -386,21 +460,21 @@ try {
       return false
     }, Number(opt.settle) * 1000)
   }
-  const runs = []
+  const runs: RailRun[] = []
   // --paired: A (the old way) and B (the new) one after the other at each speed, --repeat pairs, in this one page.
   // No switch is left: `world.tidyOnMakers` went with the legacy slab path (#1876), and setting a property the World no longer has
   // would run two identical arms and report their noise as a result. A new switch is a function of the arm that sets one the page reads.
-  const SWITCHES = {}
+  const SWITCHES: Record<string, (arm: Arm) => void> = {}
   if (opt.paired && !SWITCHES[opt.paired]) throw new Error(`--paired: no switch ${opt.paired} (${Object.keys(SWITCHES).join(', ') || 'none are left: World.tidyOnMakers was retired in #1876'})`)
-  const plan: { k: number; speed: number; arm: string | null }[] = []
-  for (let k = 0; k < repeats; k++) for (const speed of speeds) for (const arm of opt.paired ? ['A', 'B'] : [null]) plan.push({ k, speed, arm })
+  const plan: { k: number; speed: number; arm: Arm }[] = []
+  for (let k = 0; k < repeats; k++) for (const speed of speeds) for (const arm of opt.paired ? ['A', 'B'] as const : [null]) plan.push({ k, speed, arm })
   for (const { k, speed, arm } of plan) {
-    if (arm) await page.evaluate(SWITCHES[opt.paired], arm)
+    if (arm) await page.evaluate(SWITCHES[opt.paired!], arm)
     const settled = await settle()
     const before = load()
     /** What each box's makers have made so far (world.ts `stats.boxes`): the run's share is the difference. */
-    const boxesNow = () => page.evaluate(() => globalThis.engine.world.stats.boxes.map((b) => ({ made: b.made, ms: b.ms })))
-    const makers = await page.evaluate(() => globalThis.engine.world.options.workers)
+    const boxesNow = () => page.evaluate(() => globalThis.engine.world!.stats.boxes.map((b) => ({ made: b.made, ms: b.ms })))
+    const makers = await page.evaluate(() => globalThis.engine.world!.options.workers)
     const boxes0 = await boxesNow()
     await resetRings()
     const cdp = opt.profile ? await context.newCDPSession(page) : null
@@ -414,10 +488,10 @@ try {
       if (speed > 0 ? (await page.evaluate(() => globalThis.__streamRail.status())).done : Date.now() - began >= seconds * 1000) break
     }
     const rail = await page.evaluate(() => globalThis.__streamRail.status())
-    const profile = cdp ? (await cdp.send('Profiler.stop')).profile : null
+    const profile = cdp ? (await cdp.send('Profiler.stop')).profile as CpuProfile : null
     if (cdp) await cdp.detach().catch(() => {})
     // Per box: sectors made in the run and the makers' ms a sector (what scripts and the stream simulator take as given).
-    const boxes = (await boxesNow()).map((b: { made: number; ms: number }, i: string | number) => { const made = b.made - boxes0[i].made, ms = b.ms - boxes0[i].ms; return { made, msEach: made ? Math.round((ms / made) * 100) / 100 : null } })
+    const boxes = (await boxesNow()).map((b, i) => { const made = b.made - boxes0[i].made, ms = b.ms - boxes0[i].ms; return { made, msEach: made ? Math.round((ms / made) * 100) / 100 : null } })
     const { pace, stream, sinceFrameMs } = await dumpRings()
     const wallS = (Date.now() - began) / 1000
     const gpuFaults = await page.evaluate(() => (globalThis.engine.gpu?.faults ?? []).slice(0, 20))
@@ -432,7 +506,7 @@ try {
     // The two rings are reset together and take one row a drawn frame: they must line up, or the join below lies.
     // A page that stopped drawing leaves no row to say so: the wall clock against the ring's own seconds does.
     const stalledS = Math.max(0, Math.round((wallS - report.seconds) * 10) / 10)
-    const run = { speed, repeat: repeats > 1 ? k : 0, arm, paired: opt.paired ?? null, shared: !!opt.shared, held: pagePaired(stream), settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, boxes, makers, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
+    const run: RailRun = { speed, repeat: repeats > 1 ? k : 0, arm, paired: opt.paired ?? null, shared: !!opt.shared, held: pagePaired(stream), settled, aligned, contended: !alone, load: [before, load()], wallS: Math.round(wallS * 10) / 10, stalledS, sinceFrameMs: sinceFrameMs === null ? null : Math.round(sinceFrameMs), rail, boxes, makers, gpuFaults, pace: { lockPct: paceReport.lockPct, hitchesMissed: paceReport.hitchesMissed, hitches25x: paceReport.hitches25x, longestFreezeMs: paceReport.longestFreezeMs, periodMs: paceReport.periodMs, targetMs: paceReport.targetMs }, ...report }
     writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
     runs.push(run)
     if (!aligned) say(`  the rings do not line up (${pace.frames} pace rows, ${stream.frames} stream rows): frame work was left out of the classes`)
@@ -442,24 +516,24 @@ try {
     tell(run)
     if (opt['stall-budget']) {
       const budget = Number(opt['stall-budget']), stalls = stallsOver(stream, budget)
-      run.stalls = { budgetMs: budget, count: stalls.length, worst: stalls.sort((a: { ms: number }, b: { ms: number }) => b.ms - a.ms).slice(0, 12) }
+      run.stalls = { budgetMs: budget, count: stalls.length, worst: stalls.sort((a, b) => b.ms - a.ms).slice(0, 12) }
       writeFileSync(join(dir, 'stream-report.json'), `${JSON.stringify(run, null, 1)}\n`)
-      const by = {}
+      const by: Record<string, number> = {}
       for (const x of stalls) by[x.by] = Math.max(by[x.by] ?? 0, x.ms)
       say(stalls.length ? `  STALLS over ${budget} ms: ${stalls.length} (${Object.entries(by).map(([k, v]) => `${k} up to ${Math.round(v * 10) / 10}`).join(', ')})` : `  no hold of the page's thread over ${budget} ms`)
       if (stalls.length) process.exitCode = 1
     }
   }
   if (opt.paired) for (const speed of speeds) {
-    const of = (arm: string) => runs.filter((r) => r.speed === speed && r.arm === arm)
-    const A = of('A'), B = of('B'), med = (v) => { const s = [...v].sort((x, y) => x - y); return s.length ? Math.round(s[(s.length - 1) >> 1] * 100) / 100 : null }
+    const of = (arm: Arm) => runs.filter((r) => r.speed === speed && r.arm === arm)
+    const A = of('A'), B = of('B'), med = (v: number[]) => { const s = [...v].sort((x, y) => x - y); return s.length ? Math.round(s[(s.length - 1) >> 1] * 100) / 100 : null }
     say(`paired ${opt.paired} at ${speed} m/s, ${Math.min(A.length, B.length)} pairs (A old, B new): median A / median B / median of B - A [least, most]`)
-    for (const key of Object.keys(A[0]?.held ?? {})) {
+    for (const key of Object.keys(A[0]?.held ?? {}) as (keyof PairedFigures)[]) {
       const d = A.slice(0, B.length).map((a, i) => B[i].held[key] - a.held[key])
       say(`  ${key.padEnd(22)} ${med(A.map((r) => r.held[key]))} / ${med(B.map((r) => r.held[key]))} / ${med(d)} [${Math.min(...d).toFixed(2)}, ${Math.max(...d).toFixed(2)}]`)
     }
   }
-  const doc = { schema: 'voxelwright.stream-bench/1', line: got.line.map((v: number) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, query: q ?? null, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
+  const doc = { schema: 'voxelwright.stream-bench/1', line: got.line.map((v) => Math.round(v)), course: opt.course, mode: opt.mode, label: opt.label ?? null, contended: !alone, beside: others, query: q ?? null, lineM: Math.round(lineM), fromM, toM: Math.round(toM), dist, chrome: browser.version(), displays: displays(), load: load(), viewport: [vw, vh], runs: runs.map(({ lates, ...r }) => ({ ...r, lates: lates.slice(0, 12) })) }
   writeFileSync(join(outV, 'stream-bench.json'), `${JSON.stringify(doc, null, 1)}\n`)
   console.log(`\n${HEAD}`)
   for (const r of runs) console.log(row(r))
