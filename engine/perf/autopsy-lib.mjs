@@ -23,6 +23,9 @@ export const REPORT_FORMAT = 'voxelwright-autopsy'
 export const REPORT_VERSION = 1
 export const DIAGNOSES = ['cpu-on-frame', 'cpu-prev-carryover', 'off-tick-async', 'gc-stall', 'gpu-bound', 'unattributed', 'no-misses']
 export const DEFAULTS = { thresholdMs: 25, onTimeFrames: 4, controlWindow: 40, top: 15, frameRoot: null }
+/** How many characters of a bundle's line a snippet shows, and the least and most that can be asked for. */
+export const DEFAULT_SNIPPET_CHARS = 240
+export const SNIPPET_CHARS_RANGE = [40, 2000]
 
 // A difference below this is not called a cause: about four samples of the profiler.
 const CAUSE_MS = 1
@@ -155,11 +158,19 @@ function loadSourceMap(realTarget, realRoot) {
   } catch { return null }
 }
 
+function assertSnippetChars(width) {
+  const [least, most] = SNIPPET_CHARS_RANGE
+  if (!Number.isInteger(width) || width < least || width > most) throw new Error(`snippetChars should be a whole number from ${least} to ${most}, not ${width}`)
+}
+
 /**
- * Extracts a compact ~140-char single-line snippet centered on V8 0-based `(line, col)` from a JS bundle inside `distDir`.
+ * Extracts a compact single-line snippet of `width` characters at V8 0-based `(line, col)` from a JS bundle inside `distDir`.
+ * V8 gives where a function starts, so a quarter of it is before `col` and the rest, the function's own body, after.
  * Refuses path traversal outside `distDir`, ignores non-JS/Wasm/missing files cleanly, and returns null if unavailable.
+ * Throws when `width` is not a whole number in `SNIPPET_CHARS_RANGE`.
  */
-export function resolveBundleSnippet(distDir, url, line, col, cache = null) {
+export function resolveBundleSnippet(distDir, url, line, col, cache = null, width = DEFAULT_SNIPPET_CHARS) {
+  assertSnippetChars(width)
   if (!distDir || typeof distDir !== 'string' || !url || typeof url !== 'string') return null
   if (!Number.isInteger(line) || line < 0) return null
   if (url.includes('\0')) return null
@@ -213,10 +224,10 @@ export function resolveBundleSnippet(distDir, url, line, col, cache = null) {
 
   const rawLine = entry.lines[line]
   const c = Number.isInteger(col) && col >= 0 ? Math.min(col, rawLine.length) : 0
-  const WIDTH = 140, HALF = 70
-  let start = Math.max(0, c - HALF)
-  let end = Math.min(rawLine.length, start + WIDTH)
-  if (end - start < WIDTH && start > 0) start = Math.max(0, end - WIDTH)
+  const beforeLen = Math.floor(width * 0.25)
+  let start = Math.max(0, c - beforeLen)
+  const end = Math.min(rawLine.length, start + width)
+  if (end - start < width && start > 0) start = Math.max(0, end - width)
   const clean = (s) => s.replace(/[\t\r\n]+/g, ' ').replace(/ {2,}/g, ' ')
   const before = clean(rawLine.slice(start, c))
   const after = clean(rawLine.slice(c, end))
@@ -325,9 +336,10 @@ function weighStacks(profile, symbols) {
 }
 
 /** `(frame) => snippet or null` from the built bundle in `dist`. */
-function snippetsOf(dist) {
+function snippetsOf(dist, snippetChars = DEFAULT_SNIPPET_CHARS) {
+  assertSnippetChars(snippetChars)
   const cache = new Map()
-  return (frame) => (dist && frame?.kind === 'js' ? resolveBundleSnippet(dist, frame.url, frame.lineNumber, frame.columnNumber, cache) : null)
+  return (frame) => (dist && frame?.kind === 'js' ? resolveBundleSnippet(dist, frame.url, frame.lineNumber, frame.columnNumber, cache, snippetChars) : null)
 }
 
 function sayFrame(frame, snippetFor) {
@@ -344,8 +356,8 @@ const byInclusive = (a, b) => b.inclusiveMs - a.inclusiveMs
  * function was anywhere in the stack, `selfMs` the time it was the innermost. Idle is no function's, and `pctActive` is
  * of the time that was not idle.
  */
-export function summarizeProfile(profile, { symbols = null, dist = null, top = DEFAULTS.top } = {}) {
-  const { totalMs, activeMs, idleMs, rows } = weighStacks(profile, symbols), snippetFor = snippetsOf(dist)
+export function summarizeProfile(profile, { symbols = null, dist = null, top = DEFAULTS.top, snippetChars } = {}) {
+  const { totalMs, activeMs, idleMs, rows } = weighStacks(profile, symbols), snippetFor = snippetsOf(dist, snippetChars)
   const say = (r) => ({ ...sayFrame(r.frame, snippetFor), inclusiveMs: round(r.inclusiveMs), selfMs: round(r.selfMs), pctActive: pctOf(r.inclusiveMs, activeMs), pctSelf: pctOf(r.selfMs, activeMs) })
   const all = [...rows.values()]
   return {
@@ -368,9 +380,9 @@ function drillPattern(pattern) {
  * The target's calls to itself are neither. A child's `selfMs` is its own time while the target called it, not its self
  * time in the whole run.
  */
-export function drillProfile(profile, pattern, { symbols = null, dist = null, top = DRILL.targets } = {}) {
+export function drillProfile(profile, pattern, { symbols = null, dist = null, top = DRILL.targets, snippetChars } = {}) {
   const wanted = drillPattern(pattern)
-  const { activeMs, stacks, rows } = weighStacks(profile, symbols), snippetFor = snippetsOf(dist)
+  const { activeMs, stacks, rows } = weighStacks(profile, symbols), snippetFor = snippetsOf(dist, snippetChars)
   const matchOf = (f) => {
     if (wanted.test(f.name)) return 'name'
     if ([fileOf(f), f.fileLine, `${f.name} ${f.fileLine}`].some((s) => wanted.test(s))) return 'file'
@@ -424,11 +436,12 @@ export function assertProfile(profile) {
  *   dist      optional: built dist folder for resolving minified JS bundle snippets
  *   options   `DEFAULTS`, and `inclusive: true` to add `profileSummary` (summarizeProfile), `drill: <pattern>` to add
  *             `drill` (drillProfile): both are of the whole profile, not of the late frames
+ *   snippetChars optional, here or in `options`: how many characters each snippet from `dist` shows
  * Returns the report (`REPORT_FORMAT`); throws, saying why, when the inputs cannot be trusted.
  */
-export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, gpuSamples = null, budgetMs = null, symbols = null, dist = null, options = {} }) {
+export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, gpuSamples = null, budgetMs = null, symbols = null, dist = null, options = {}, snippetChars = options.snippetChars }) {
   const opt = { ...DEFAULTS, ...options }
-  const distDir = dist ?? opt.dist ?? null
+  const distDir = dist ?? opt.dist ?? null, snippetFor = snippetsOf(distDir, snippetChars)
   assertProfile(profile)
   if (opt.drill) drillPattern(opt.drill)
   // The first frame that can be judged has K gaps before it, and the last frame of all is not judged.
@@ -675,7 +688,6 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     const k = keyOf(row.frame)
     if (!frameByKey.has(k)) frameByKey.set(k, row.frame)
   }
-  const snippetFor = snippetsOf(distDir)
   const pairRows = [...tables.pairs.values()].map((row) => ({ owner: keyOf(row.frame), ...measure({ ...row, frame: row.extra }) }))
   const culprits = all.byOwner.filter((r) => r.combinedCausalScore > 0).slice(0, 5).map((r) => {
     const spot = pairRows.filter((p) => p.owner === keyOf(r)).sort((a, b) => b.combinedCausalScore - a.combinedCausalScore)[0]
@@ -700,8 +712,8 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     'gpu-bound': deltas['gpu-bound'] >= CAUSE_MS ? `the GPU's passes took longer (${said('gpu-bound')})` : `the GPU's passes take ${gpu?.meanMs} ms of a ${round(budgetMs ?? 0)} ms frame, and the page's thread did nothing unusual`,
   }[classification]
 
-  const profileSummary = opt.inclusive ? summarizeProfile(profile, { symbols, dist: distDir, top: opt.top }) : null
-  const drill = opt.drill ? drillProfile(profile, opt.drill, { symbols, dist: distDir, top: options.top ?? DRILL.targets }) : null
+  const profileSummary = opt.inclusive ? summarizeProfile(profile, { symbols, dist: distDir, top: opt.top, snippetChars }) : null
+  const drill = opt.drill ? drillProfile(profile, opt.drill, { symbols, dist: distDir, top: options.top ?? DRILL.targets, snippetChars }) : null
   if (drill && !drill.matched) warnings.push(`--drill ${opt.drill} matches no function that ran, by name, file${distDir ? ' or snippet' : ' (pass --dist to search the bundle\'s source too)'}: list the largest with --inclusive`)
 
   const column = (of) => { const xs = frames.slice(1, -1).map(of).sort((a, b) => a - b); return { meanMs: round(mean(xs)), p95Ms: round(xs[Math.floor(0.95 * (xs.length - 1))] ?? 0), worstMs: round(xs.at(-1) ?? 0) } }
@@ -769,10 +781,35 @@ export function assertReport(r) {
   return r
 }
 
-/** The report for a console. */
-export function sayAutopsy(r) {
-  const n = (x, w = 7) => x.toFixed(2).padStart(w)
-  const cut = (s, w) => (s.length > w ? `${s.slice(0, w - 1)}…` : s)
+const n = (x, w = 7) => x.toFixed(2).padStart(w)
+const cut = (s, w) => (s.length > w ? `${s.slice(0, w - 1)}…` : s)
+const place = (x) => `${cut(x.name, 90)}${x.fileLine ? `  ${x.fileLine}` : ''}`
+
+function sayDrill(d) {
+  const more = (shown, all) => (all > shown ? ` (${shown} of ${all})` : '')
+  const lines = [d.matched ? `drill ${d.pattern}: ${d.matched} function${d.matched > 1 ? 's match' : ' matches'}${d.matched > d.targets.length ? `, the largest ${d.targets.length} shown (--top)` : ''}; ms of the whole run` : `drill ${d.pattern}: no function matches`]
+  for (const t of d.targets) {
+    lines.push('', `${place(t)}${t.matchedBy === 'snippet' ? '  (matched in its snippet)' : ''}`, `  inclusive ${n(t.inclusiveMs, 0)} ms (${t.pctActive.toFixed(1)}% of active), self ${n(t.selfMs, 0)} ms`)
+    if (t.snippet) lines.push(`  ${t.snippet}`)
+    lines.push(`  Callers${more(t.callers.length, t.callerCount)}, ms:`)
+    for (const c of t.callers) {
+      lines.push(`    ${n(c.inclusiveMs, 9)}  ${place(c)}`)
+      if (c.snippet) lines.push(`${' '.repeat(15)}${c.snippet}`)
+    }
+    if (!t.children.length) { lines.push('  Direct Children: none'); continue }
+    lines.push(`  Direct Children${more(t.children.length, t.childCount)}, ms (inclusive, self):`)
+    for (const c of t.children) {
+      lines.push(`    ${n(c.inclusiveMs, 9)} ${n(c.selfMs, 9)}  ${place(c)}`)
+      if (c.snippet) lines.push(`${' '.repeat(25)}${c.snippet}`)
+    }
+  }
+  return lines
+}
+
+/** The report for a console. With `drillOnly`, and a drill in the report, only the drill and the warnings. */
+export function sayAutopsy(r, { drillOnly = false } = {}) {
+  const warnings = r.warnings.flatMap((w) => ['', `warning: ${w}`])
+  if (drillOnly && r.drill) return [...sayDrill(r.drill), ...warnings].join('\n')
   const lines = [
     `autopsy: ${r.frames.count} frames, ${r.frames.late} over ${r.options.thresholdMs} ms, ${r.frames.onsets} onsets (${r.frames.compared} compared with smooth frames within ${r.options.controlWindow}); clocks agree to ${r.clock.syncMs} ms`,
     `frame callback: ${r.frameRoot.join(', ')} (stamped at its ${r.clock.stampPhase === 0 ? 'start' : r.clock.stampPhase === 1 ? 'end' : `${Math.round(r.clock.stampPhase * 100)}%`})`,
@@ -802,7 +839,6 @@ export function sayAutopsy(r) {
     lines.push('', `GPU: ${r.gpu.meanMs} ms a frame, worst ${r.gpu.worstMs} (${r.gpu.source === 'frames' ? 'every frame' : `${r.gpu.readings} readings through the run: a level, not tied to the late frames`})`)
     lines.push(`  ${r.gpu.passes.filter((p) => p.meanMs >= 0.01).map((p) => `${p.name} ${p.meanMs}${p.onsetDeltaMs === null ? '' : ` (${p.onsetDeltaMs >= 0 ? '+' : ''}${p.onsetDeltaMs})`}`).join(', ')}`)
   }
-  const place = (x) => `${cut(x.name, 90)}${x.fileLine ? `  ${x.fileLine}` : ''}`
   if (r.profileSummary) {
     const p = r.profileSummary
     lines.push('', `whole run: ${n(p.totalMs, 0)} ms sampled, ${n(p.activeMs, 0)} active, ${n(p.idleMs, 0)} idle; % is of active`)
@@ -814,25 +850,7 @@ export function sayAutopsy(r) {
       }
     }
   }
-  if (r.drill) {
-    const d = r.drill, more = (shown, all) => (all > shown ? ` (${shown} of ${all})` : '')
-    lines.push('', d.matched ? `drill ${d.pattern}: ${d.matched} function${d.matched > 1 ? 's match' : ' matches'}${d.matched > d.targets.length ? `, the largest ${d.targets.length} shown (--top)` : ''}; ms of the whole run` : `drill ${d.pattern}: no function matches`)
-    for (const t of d.targets) {
-      lines.push('', `${place(t)}${t.matchedBy === 'snippet' ? '  (matched in its snippet)' : ''}`, `  inclusive ${n(t.inclusiveMs, 0)} ms (${t.pctActive.toFixed(1)}% of active), self ${n(t.selfMs, 0)} ms`)
-      if (t.snippet) lines.push(`  ${t.snippet}`)
-      lines.push(`  Callers${more(t.callers.length, t.callerCount)}, ms:`)
-      for (const c of t.callers) {
-        lines.push(`    ${n(c.inclusiveMs, 9)}  ${place(c)}`)
-        if (c.snippet) lines.push(`${' '.repeat(15)}${c.snippet}`)
-      }
-      if (!t.children.length) { lines.push('  Direct Children: none'); continue }
-      lines.push(`  Direct Children${more(t.children.length, t.childCount)}, ms (inclusive, self):`)
-      for (const c of t.children) {
-        lines.push(`    ${n(c.inclusiveMs, 9)} ${n(c.selfMs, 9)}  ${place(c)}`)
-        if (c.snippet) lines.push(`${' '.repeat(25)}${c.snippet}`)
-      }
-    }
-  }
-  for (const w of r.warnings) lines.push('', `warning: ${w}`)
+  if (r.drill) lines.push('', ...sayDrill(r.drill))
+  lines.push(...warnings)
   return lines.join('\n')
 }
