@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The lit look's own models for four parts the kit already has: slider, list, menu, dialog.
 // Each is drawn with the tools in core/light.ts, as the parts in lit.ts are. The kit's own `bind`
 // for each part keeps running (the stage calls the part's bind, never the look's), so every model
@@ -12,6 +11,8 @@
 import { halo, byTheme, ring, hole, bezel, rowLens, lightName, UNDER, cap as capOf } from '../core/light.ts';
 import { SHEAR } from '../core/stage.ts';
 import { clamp, wrapLabel } from '../components/util.ts';
+import type { PartDrawing } from '../core/look.ts';
+import type { Spring } from '../core/motion.ts';
 
 const rtl = (el: Element) => getComputedStyle(el).direction === 'rtl';
 
@@ -25,6 +26,15 @@ const rtl = (el: Element) => getComputedStyle(el).direction === 'rtl';
 const KEY = 7, TRENCH = 7; // the knob's width and the slot's height: sizes, not depths. Depths are the look's.
 
 const INDEX_HEIGHT = 4; // top face of the fader's ivory index stripe
+
+interface SliderState {
+  input: HTMLInputElement | null;
+  /** The slot's top, and how far the knob slides, in voxels. */
+  y: number;
+  travel: number;
+  /** Right to left. */
+  flip: boolean;
+}
 
 const slider = {
   pad: 7,
@@ -96,15 +106,19 @@ const slider = {
     const edge = x + KEY / 2;
     for (let i = 0; i < lit.count; i++) {
       const d = live.state.flip ? lit.rest[i * 3] - edge : edge - lit.rest[i * 3];
-      lit.scales[i] = t <= 0.001 ? 0 : clamp(d + 0.5, 0, 1);
+      lit.scales![i] = t <= 0.001 ? 0 : clamp(d + 0.5, 0, 1); // it is masked, so it has them
     }
     live.glowStrength = halo(0.05) * byTheme(live);
   },
-};
+} satisfies PartDrawing<HTMLElement, SliderState>;
 
 // ---------------------------------------------------------------------------------------------
 // List. Each row has a smoked lens at its leading edge. Selected lenses emit
 // light. The legend can depress without moving the socket.
+
+/** A row, as list.ts reads it. This look draws none of its own part for a row. */
+interface ListRow { li: HTMLElement; part: null; current: boolean; press: Spring }
+
 const list = {
   pad: 6,
   glowRadius: 2.8,
@@ -112,10 +126,10 @@ const list = {
 
   build(live, m) {
     const { W, el, vx } = live;
-    const rows = live.state.rows = [];
+    const rows: ListRow[] = live.state.rows = [];
     const lens = m.part('lens');
     const x = rtl(el) ? W - 2 : 1;
-    [...el.children].filter((n) => n.tagName === 'LI').forEach((li, i) => {
+    [...el.children].filter((n): n is HTMLLIElement => n.tagName === 'LI').forEach((li, i) => {
       const top = Math.round(li.offsetTop / vx), h = Math.max(2, Math.round(li.offsetHeight / vx));
       const current = li.getAttribute('aria-current') === 'true' || li.getAttribute('aria-selected') === 'true';
       const row = { li, part: null, current, press: live.spring('row' + i) };
@@ -135,7 +149,7 @@ const list = {
     for (const r of live.state.rows) if (r.current) down = Math.max(down, -r.press.x);
     live.glowStrength = halo(0.06) * byTheme(live) * (1 + down * 1.6);
   },
-};
+} satisfies PartDrawing<HTMLElement, { rows: ListRow[] }>;
 
 // ---------------------------------------------------------------------------------------------
 // Menu. A plate above everything on the accent's light, as thick as the look's float, built out
@@ -148,6 +162,15 @@ const list = {
 // the menu opens, and reads state.items and state.active; it sets state.active itself.
 const MENU_GLOW = 0.027, MARK_X = 2;
 
+interface MenuState {
+  items: HTMLElement[];
+  /** Each item's top, and how far the rows are scrolled, in voxels. */
+  ys: number[];
+  scrollY?: number;
+  /** The marked item's number, or -1. */
+  active: number;
+}
+
 const menu = {
   pad: 11,
   glowRadius: 2.2,
@@ -159,7 +182,7 @@ const menu = {
     const panel = m.part('panel');
     ring(panel, 0, 0, 0, W, H, 'light', 1);
     panel.slab(0, 0, 1, W, H, d - 1, live.look.readingPlate ?? 'key', 1); // a float is a plate, not a keycap
-    const items = live.state.items = [...el.querySelectorAll('[role^="menuitem"]')];
+    const items = live.state.items = [...el.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
     const h = items[0] ? Math.max(2, Math.round(items[0].offsetHeight / vx)) : 2;
     live.state.ys = items.map((it) => Math.round(it.offsetTop / vx));
     // the mark: light in the top layer of the slab, where a groove would be cut. It moves from
@@ -184,7 +207,7 @@ const menu = {
     if (a >= 0) danger.ty = pick.ty = (live.state.ys[a] ?? 0) - (live.state.scrollY ?? 0);
     live.glowStrength = halo(MENU_GLOW) * (live.theme === 'day' ? 1.2 : 1);
   },
-};
+} satisfies PartDrawing<HTMLElement, MenuState>;
 
 // ---------------------------------------------------------------------------------------------
 // Dialog. A plate above everything on the accent's light, as thick as the look's dialog (the
@@ -202,7 +225,7 @@ const dialog = {
   build(live, m) {
     const { W, H, el, vx } = live, d = live.look.dialog, r = live.look.round, GROOVE = live.look.groove;
     const panel = m.part('panel');
-    const display = el.querySelector(':scope[data-vx-command-deck] > .vx-command-scroll');
+    const display = el.querySelector<HTMLElement>(':scope[data-vx-command-deck] > .vx-command-scroll');
     if (display) {
       // A removable faceplate over the case, with the display behind its cutout.
       const x = Math.round(display.offsetLeft / vx), y = Math.round(display.offsetTop / vx);
@@ -226,7 +249,7 @@ const dialog = {
     }
     ring(panel, 0, 0, 0, W, H, lightName(el, 'light'), r);
     panel.slab(0, 0, 1, W, H, d - 1, live.look.readingPlate ?? 'chalk', r);
-    const head = el.querySelector(':scope > header');
+    const head = el.querySelector<HTMLElement>(':scope > header');
     const y = head ? Math.round((head.offsetTop + head.offsetHeight) / vx) - 1 : 0;
     if (y > 1 && y < H - 2 && W > INSET * 2 + 2) {
       // The groove: the last row of the header, cut into the face. Its floor is light, and so is
@@ -243,7 +266,7 @@ const dialog = {
     live.faceZ = d;
   },
 
-  pose(live: { glowStrength: number; theme: string }) { live.glowStrength = halo(DIALOG_GLOW) * (live.theme === 'day' ? 1.25 : 1); },
-};
+  pose(live) { live.glowStrength = halo(DIALOG_GLOW) * (live.theme === 'day' ? 1.25 : 1); },
+} satisfies PartDrawing;
 
 export const parts = { slider, list, menu, dialog };

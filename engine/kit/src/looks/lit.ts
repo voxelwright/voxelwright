@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The lit look: one system of depth and light. Its tools and helpers are in core/light.ts; this
 // file draws the kit's parts with them, and adds four parts the look needs: a groove, a recess,
 // a lamp and a pointer. `--vx-look: lit` on an element (the kit's stylesheet sets it for
@@ -14,27 +13,42 @@ import { wrapLabel, listeners } from '../components/util.ts';
 import { cardSpine } from '../components/card.ts';
 import { capIcon } from '../components/button.ts';
 import { parts as existing } from './lit-existing.ts';
+import type { SeatedKeyState } from '../core/light.ts';
+import type { AccentTheme, PartDrawing } from '../core/look.ts';
+import type { MaterialOptions } from '../core/materials.ts';
+import type { Model } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
 
 // ---------------------------------------------------------------------------------------------
 // Key. A cap standing on a ring of light.
+
+interface KeyState extends SeatedKeyState {
+  off?: boolean;
+  /** Not there until it has been built once. */
+  first?: boolean;
+  /** The travel it was last built with. */
+  pressTravel?: number;
+  /** How much of the press's flare is left, 0 to 1. */
+  flare?: number;
+}
 
 const key = {
   pad: 9,
   soft: 0.65,
 
-  build(live, m: { keyTravel: number }) {
+  build(live, m) {
     const { el } = live;
     const off = el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
     const kind = kindOf(el);
     const cap = seatedKey(live, m, off, kind === 'main' ? 'enamel' : 'key', lightName(el, kind === 'danger' ? 'light-stop' : 'light'));
     capIcon(live, cap, live.faceZ - 1, !off && kind === 'main' ? 'ivory' : 'ink');
     live.state.off = off;
-    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top + cap.tz);
+    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top! + cap.tz); // seatedKey set it
     // a key that is already held down as the page arrives (open, or pressed) is drawn down
     if (live.state.first === undefined || live.state.pressTravel !== m.keyTravel) {
       live.state.first = false;
       live.state.pressTravel = m.keyTravel;
-      if (!off && (el.getAttribute('aria-expanded') === 'true' || el.getAttribute('aria-pressed') === 'true')) live.spring('press').snap(-m.keyTravel);
+      if (!off && (el.getAttribute('aria-expanded') === 'true' || el.getAttribute('aria-pressed') === 'true')) live.spring('press').snap(-m.keyTravel!); // as above
     }
   },
 
@@ -52,7 +66,7 @@ const key = {
     live.el.style.setProperty('--lit', f.toFixed(3));
   },
 
-  step(live, dt: number) {
+  step(live, dt) {
     if (live.state.off) return false;
     const down = live.spring('press').x < -0.4;
     const was = live.state.flare ?? 0;
@@ -60,7 +74,7 @@ const key = {
     live.state.flare = f;
     return f > 0 && f !== was;
   },
-};
+} satisfies PartDrawing<HTMLElement, KeyState>;
 
 // ---------------------------------------------------------------------------------------------
 // Well. A level below the surface for what you put in. The light is in its rim: the floor you
@@ -135,11 +149,19 @@ const well = {
     live.glowStrength = halo(WELL_GLOW) * (0.2 + lit * (live.theme === 'day' ? 2.2 : 1.6)) + (live.state.bad ? halo(0.006) : 0);
     live.glowRadius = 3.2 + lit * 1.2;
   },
-};
+} satisfies PartDrawing<HTMLElement, { bad: boolean }>;
 
 // ---------------------------------------------------------------------------------------------
 // Groove. A channel one voxel deep with light in it. Lies along its longer side.
 // Markup: <div class="vx-groove" role="separator"></div>
+
+interface GrooveState {
+  /** Whether its row is the current one. Not there for a groove that is no row's lens. */
+  lens?: boolean;
+  /** The tint (live.tintRevision) that the resin was last lit for. */
+  resinTint?: number | null;
+}
+
 export const groove = {
   name: 'groove',
   selector: '.vx-groove',
@@ -147,7 +169,7 @@ export const groove = {
   glowRadius: 2.6,
   glowStrength: halo(0.05),
 
-  build(live, m: { part: (arg0: string) => { box: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: string) => void } }) {
+  build(live, m) {
     const { W, H, el } = live;
     // A row lens (data-vx-lens): every row of a list carries the same smoked lens, and only the
     // current row's is lit. Nothing appears from nowhere when the choice moves; a lens lights.
@@ -196,7 +218,7 @@ export const groove = {
       if (live.state.lens && live.state.resinTint !== live.tintRevision) {
         live.state.resinTint = live.tintRevision;
         const { core, lens } = live.model.byName;
-        const source = core.col.findIndex((value: number, i: number) => i % 4 === 3 && value > 0) - 3;
+        const source = core.col.findIndex((value, i) => i % 4 === 3 && value > 0) - 3;
         if (source >= 0) {
           for (let i = 0; i < lens.count; i++) {
             // Frost carries light to adjacent resin. Preserve its transmission channel.
@@ -231,11 +253,11 @@ export const groove = {
     });
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, GrooveState>;
 
 // the row a lens belongs to, and whether it is the current one
-const rowOf = (el) => el.closest('li, a, [role="option"], [role="tab"], [role="treeitem"]');
-function currentRow(el) {
+const rowOf = (el: Element) => el.closest('li, a, [role="option"], [role="tab"], [role="treeitem"]');
+function currentRow(el: Element): boolean {
   const row = rowOf(el);
   if (!row) return false;
   const c = row.getAttribute('aria-current'), s = row.getAttribute('aria-selected');
@@ -244,12 +266,15 @@ function currentRow(el) {
 
 // ---------------------------------------------------------------------------------------------
 // Bar. A trench in the surface that fills with light, one column at a time.
-const read = (el) => {
-  const p = el.querySelector('progress, meter');
+const read = (el: HTMLElement) => {
+  const p = el.querySelector<HTMLProgressElement | HTMLMeterElement>('progress, meter');
   if (!p) return Number(el.dataset.vxValue || 0);
   const max = Number(p.getAttribute('max') || p.max || 1), min = Number(p.getAttribute('min') || 0);
   return Math.max(0, Math.min(1, (Number(p.getAttribute('value') ?? p.value) - min) / (max - min || 1)));
 };
+
+/** What this bar and meter.ts keep: meter.ts draws the one that grows, and its bind works both. */
+interface BarState { built?: boolean; posed: boolean; growth: boolean }
 
 const bar = {
   pad: 7,
@@ -288,7 +313,7 @@ const bar = {
     live.glowStrength = halo(0.04) * byTheme(live);
     if (!live.state.posed) { live.state.posed = true; live.model.byName.fill.grow(live.spring('v').x + 0.0001, 0); }
   },
-};
+} satisfies PartDrawing<HTMLElement, BarState>;
 
 // ---------------------------------------------------------------------------------------------
 // Recess. A well with no input in it: what you read as set apart (a log, code).
@@ -320,8 +345,8 @@ export const recess = {
     }
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(WELL_GLOW) * 0.2; },
-};
+  pose(live) { live.glowStrength = halo(WELL_GLOW) * 0.2; },
+} satisfies PartDefinition;
 
 // ---------------------------------------------------------------------------------------------
 // Lamp. A small light standing on the surface: a state you can see from across the room.
@@ -346,7 +371,7 @@ export const lamp = {
     watch.observe(live.el, { attributes: true, attributeFilter: ['data-vx-light'] });
     return () => watch.disconnect();
   },
-};
+} satisfies PartDefinition;
 
 // ---------------------------------------------------------------------------------------------
 // Surface. One slab a region. With data-vx-light it stands on a light of its own, which lies on
@@ -391,16 +416,16 @@ const surface = {
     live.faceZ = top;
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.012) * byTheme(live); },
-};
+  pose(live) { live.glowStrength = halo(0.012) * byTheme(live); },
+} satisfies PartDrawing;
 
 // ---------------------------------------------------------------------------------------------
 // Notice. A small slab that floats above the surface on a light that says what kind of news it is.
-const NEWS = { done: 'light-go', failed: 'light-stop', note: 'light' };
+const NEWS: Record<string, string> = { done: 'light-go', failed: 'light-stop', note: 'light' };
 
 // A deployment receipt has one mounted pilot and a dark reading window. Keeping
 // the fittings in the casting's model lets every moving brick carry its inlay.
-function deployReceipt(live, m) {
+function deployReceipt(live: Live, m: Model): void {
   const { W, H } = live;
   const x = inlineX(live);
   const body = m.part('body');
@@ -430,15 +455,15 @@ const notice = {
   build(live, m) {
     const { W, H, el } = live, d = live.look.float;
     if (el.dataset.vxSpecimen === 'deploy') return deployReceipt(live, m);
-    ring(m.part('light'), 0, 0, 0, W, H, NEWS[el.dataset.vxKind] || 'light', 1);
+    ring(m.part('light'), 0, 0, 0, W, H, NEWS[el.dataset.vxKind!] || 'light', 1); // no kind is no news of these
     const body = m.part('body');
     body.grounded = false;
     body.slab(0, 0, 1, W, H, d - 1, live.look.readingPlate ?? 'key', 1);
     live.faceZ = d;
   },
 
-  pose(live: { glowStrength: number; theme: string }) { live.glowStrength = halo(live.theme === 'day' ? 0.04 : 0.025); },
-};
+  pose(live) { live.glowStrength = halo(live.theme === 'day' ? 0.04 : 0.025); },
+} satisfies PartDrawing;
 
 // ---------------------------------------------------------------------------------------------
 // Pointer. An arrow of the same voxels, under the same light, a few voxels above everything: it
@@ -497,11 +522,19 @@ export const pointer = {
     // it comes down along the line of sight, so its tip stays on the point it is aimed at
     arrow.tz = d; arrow.tx = -d * 0.5; arrow.ty = -d * 0.5;
   },
-};
+} satisfies PartDefinition;
 
 // ---------------------------------------------------------------------------------------------
 // Switch. A trench with a key in it. On: the key is at the far end and the trench behind it is
 // full of light.
+
+interface SwitchState {
+  input: HTMLInputElement | null;
+  /** From the inline start to a model x (plain.ts), and how far the knob slides, in voxels. */
+  inlineX: ReturnType<typeof inlineX>;
+  travel: number;
+}
+
 const switchPart = {
   pad: 7,
   glowRadius: 3,
@@ -509,7 +542,7 @@ const switchPart = {
 
   build(live, m) {
     const { W, H } = live, D = live.look.well;
-    const input = live.state.input = live.el.parentElement.querySelector('input');
+    const input = live.state.input = live.el.parentElement!.querySelector('input'); // its label
     const off = input?.disabled;
     // a slide switch: a bezel round a slot, a knob with ridges to grip, light in the slot behind it
     bezel(m, 0, 0, W, H);
@@ -533,15 +566,27 @@ const switchPart = {
     if (!s.moving) s.snap(input?.checked ? 1 : 0);
   },
 
-  pose(live: { glowStrength: number }) {
-    toggle.pose(live);
+  pose(live) {
+    toggle.pose(live as typeof live & { glowStrength: number }); // the next line sets it
     live.glowStrength = halo(0.05) * byTheme(live);
   },
-};
+} satisfies PartDrawing<HTMLElement, SwitchState>;
 
 // ---------------------------------------------------------------------------------------------
 // Choice. A trench of seats; the chosen one is a key level with the surface, standing on its
 // light; the others are down in the trench.
+
+interface ChoiceState {
+  tabs: HTMLElement[];
+  /** The chosen tab's number. */
+  index: number;
+  /** A seat's width and where each begins, in voxels. */
+  seat: number;
+  xs: number[];
+  /** Opens the light under a seat, 0 to 1. */
+  indicators: ((amount: number) => void)[];
+}
+
 const choice = {
   pad: 7,
   glowRadius: 3.4,
@@ -549,7 +594,7 @@ const choice = {
 
   build(live, m) {
     const { W, H, el, vx } = live, D = live.look.well;
-    const tabsEl = live.state.tabs = [...el.querySelectorAll(':scope > [role="tab"]')];
+    const tabsEl = live.state.tabs = [...el.querySelectorAll<HTMLElement>(':scope > [role="tab"]')];
     hole(live, m, { depth: D, wall: 'slate', floor: 'slate' });
     const seat = live.state.seat = tabsEl.length ? Math.round(tabsEl[0].offsetWidth / vx) : W;
     const block = m.part('block');
@@ -568,16 +613,16 @@ const choice = {
   pose(live) {
     const x = live.spring('x').x;
     live.model.byName.block.tx = x - 1;
-    live.state.indicators.forEach((indicator: (arg0: number) => void, i: string | number) => {
+    live.state.indicators.forEach((indicator, i) => {
       const distance = Math.abs(x - live.state.xs[i]);
       indicator(Math.max(0, 1 - distance / (live.state.seat / 2)));
     });
     live.glowStrength = halo(0.07) * byTheme(live);
   },
-};
+} satisfies PartDrawing<HTMLElement, ChoiceState>;
 
 // ---------------------------------------------------------------------------------------------
-const grooveResin = { day: '#999b90', night: '#737b7a', jitter: 0.004, transmission: 0.64 };
+const grooveResin: MaterialOptions = { day: '#999b90', night: '#737b7a', jitter: 0.004, transmission: 0.64 };
 defineMaterial('groove-resin', grooveResin);
 
 defineLook('lit', {
@@ -618,7 +663,7 @@ defineLook('lit', {
 // words that follow them. The system does not change with it. An accent keeps clear of green and
 // red, which mean done and failed whatever the theme. One object holds all of a theme: the
 // materials and the stylesheet's tokens are both set from it.
-export const THEMES = {
+export const THEMES: Record<string, AccentTheme> = {
   bay: { light: { day: '#388de6', night: '#458fe3' }, cap: { day: '#174ec6', night: '#315aca' }, link: { day: '#1f40c4', night: '#9db8ff' }, legend: '#dfe8ff' },
   rose: { light: { day: '#ff3d9a', night: '#ff6fb4' }, cap: { day: '#c2186f', night: '#c9237a' }, link: { day: '#9a1056', night: '#ffa3cf' }, legend: '#ffe3f1' },
   dusk: { light: { day: '#6a4dff', night: '#9278ff' }, cap: { day: '#5b3df0', night: '#6548f2' }, link: { day: '#4a2fd0', night: '#b9a8ff' }, legend: '#e9e3ff' },
@@ -629,7 +674,7 @@ export const THEMES = {
  * materials and writes the tokens on <html>. The kit's theme() calls this and then recolours
  * every part that is drawn.
  */
-export function applyTheme(t = 'bay') {
+export function applyTheme(t: string | AccentTheme = 'bay'): AccentTheme {
   const th = typeof t === 'string' ? THEMES[t] ?? THEMES.bay : t;
   const look = LOOKS.lit;
   look.appliedTheme = th;
@@ -642,7 +687,7 @@ export function applyTheme(t = 'bay') {
   defineMaterial('light', { ...th.light, glow: 1, jitter: 0 }); // and every look's colours are read again
   const root = globalThis.document?.documentElement;
   if (root) {
-    const set = (k: string, v: string | null) => root.style.setProperty(k, v);
+    const set = (k: string, v: string) => root.style.setProperty(k, v);
     set('--lit-accent-day', th.light.day); set('--lit-accent-night', th.light.night);
     set('--lit-cap-day', th.cap.day); set('--lit-cap-night', th.cap.night);
     set('--lit-link-day', th.link.day); set('--lit-link-night', th.link.night);

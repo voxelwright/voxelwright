@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Theme picker. One small part a site puts in its header or its settings, and the one place the
 // whole site's theme is set from: a bank of seats for the theme, each with a lamp of that
 // theme's own accent, and a bank for the time of day (day, night, or as the system has it).
@@ -41,6 +40,18 @@ import { THEMES } from '../looks/lit.ts';
 import { MATERIALS, defineMaterial } from '../core/materials.ts';
 import { pilot, halo, byTheme } from '../core/light.ts';
 import { listeners } from './util.ts';
+import type { PartDefinition, Stage } from '../core/stage.ts';
+import type { On } from './util.ts';
+
+export type TimeOfDay = 'light' | 'dark' | 'system';
+/** What holds now. `theme` is a name from THEMES, or null for one that is not there. */
+export interface Picked { theme: string | null; time: TimeOfDay; night: boolean }
+/** What to set. A theme or a time that is not known, or is left out, changes nothing. */
+export interface ThemeChoice { theme?: string | null; time?: string }
+/** What localStorage holds: the choice, and the --lit-* tokens for the script in <head>. */
+interface Remembered { theme?: string | null; time?: string; vars?: Record<string, string> }
+/** Kept for a picker, which is not drawn. A lamp has none of it. */
+interface PickerState { seats: () => void }
 
 const KEY = 'vx-theme';
 const TIMES = ['light', 'dark', 'system'];
@@ -50,12 +61,14 @@ export const EARLY = "(function(){try{var d=document.documentElement,s=JSON.pars
 
 const html = () => document.documentElement;
 const dark = () => matchMedia('(prefers-color-scheme: dark)');
-const remembered = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
-const remember = (s: { time: string; theme: string | null; vars: Record<string, string> }) => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* no storage: the choice holds for this page */ } };
+// It is taken for what remember() wrote. What uses it looks its names up, so a stranger's changes nothing. Nothing kept
+// parses as null.
+const remembered = (): Remembered => { try { return JSON.parse(localStorage.getItem(KEY)!) || {}; } catch { return {}; } };
+const remember = (s: Remembered) => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* no storage: the choice holds for this page */ } };
 
-const timeNow = () => { const t = html().dataset.theme; return t === 'light' || t === 'dark' ? t : 'system'; };
+const timeNow = (): TimeOfDay => { const t = html().dataset.theme; return t === 'light' || t === 'dark' ? t : 'system'; };
 // the theme that holds: the one <html> names, or the one whose light the look is drawn in now
-const themeNow = () => {
+const themeNow = (): string | null => {
   const n = html().dataset.vxTheme;
   if (n && THEMES[n]) return n;
   if (n !== undefined) return null; // named, and not one of ours
@@ -67,7 +80,7 @@ const nightNow = () => { const t = timeNow(); return t === 'dark' || (t === 'sys
 const tokens = () => { const st = html().style, out: Record<string, string> = {}; for (const k of st) if (k.startsWith('--lit-')) out[k] = st.getPropertyValue(k); return out; };
 
 /** What holds now: { theme: a name from THEMES or null, time: 'light' | 'dark' | 'system', night }. */
-export const picked = () => ({ theme: themeNow(), time: timeNow(), night: nightNow() });
+export const picked = (): Picked => ({ theme: themeNow(), time: timeNow(), night: nightNow() });
 
 // The kit's own theme() lives in index.ts, which imports this file: it is asked for when it is
 // first needed, and is there by then.
@@ -75,18 +88,18 @@ let kit: typeof import('../index.ts') | null = null, asking: Promise<typeof impo
 const withKit = () => (asking ??= import('../index.ts').then((k) => (kit = k)));
 
 const pickers = new Set<() => void>(); // each picker's own "show what holds"
-function tell(from) {
+function tell(from?: Element) {
   for (const show of pickers) show();
   (from?.isConnected ? from : document).dispatchEvent(new CustomEvent('vx-theme', { bubbles: true, detail: picked() }));
 }
 
-function apply({ theme, time }) {
-  if (TIMES.includes(time)) { if (time === 'system') html().removeAttribute('data-theme'); else html().dataset.theme = time; }
-  if (theme && THEMES[theme]) kit.theme(theme);
+function apply({ theme, time }: ThemeChoice) { // no time is none of TIMES
+  if (TIMES.includes(time!)) { if (time === 'system') html().removeAttribute('data-theme'); else html().dataset.theme = time; }
+  if (theme && THEMES[theme]) kit!.theme(theme); // both callers waited for it
 }
 
 /** Set the theme, the time of day, or both, from code. Every picker follows. Returns a promise for what then holds. */
-export function pick(choice = {}, from) {
+export function pick(choice: ThemeChoice = {}, from?: Element): Promise<Picked> {
   return withKit().then(() => {
     apply(choice);
     remember({ time: timeNow(), theme: themeNow(), vars: tokens() });
@@ -97,16 +110,16 @@ export function pick(choice = {}, from) {
 
 // Once a page: what is remembered is applied (the early script has set the tokens; the voxels'
 // own colours are set here), and the system and the site's other tabs are listened to.
-let begun: Promise<{ theme: string | null; time: string; night: boolean; }> | null = null;
+let begun: Promise<Picked> | null = null;
 /** Apply what is remembered. A picker does this by itself; a page with none on it calls this. */
-export function restore() {
+export function restore(): Promise<Picked> {
   return (begun ??= withKit().then(() => {
     const s = remembered();
-    const theme = THEMES[s.theme] ? s.theme : null;
+    const theme = THEMES[s.theme!] ? s.theme : null; // no name finds none
     const was = picked();
     apply({ theme: theme && (theme !== html().dataset.vxTheme || MATERIALS.light?.hex?.day !== THEMES[theme].light.day) ? theme : null, time: s.time });
     // a theme that was remembered and is no longer one of the site's: back to the kit's own
-    if (s.theme && !theme) { kit.theme(); remember({ time: timeNow(), theme: themeNow(), vars: tokens() }); }
+    if (s.theme && !theme) { kit!.theme(); remember({ time: timeNow(), theme: themeNow(), vars: tokens() }); }
     dark().addEventListener('change', () => { if (timeNow() === 'system') tell(); });
     addEventListener('storage', (e) => {
       if (e.key !== KEY) return;
@@ -123,22 +136,22 @@ export function restore() {
 // ---------------------------------------------------------------------------------------------
 // The lamps. A theme's accent is the one colour that is not the look's own: each theme gets a
 // light of its own, named for it and read from THEMES, and nothing else in the kit uses it.
-function lightOf(name: string) {
+function lightOf(name: string): string {
   const th = THEMES[name];
   if (!th?.light) return 'steel';
   const id = 'theme:' + name, have = MATERIALS[id]?.hex;
   if (!have || have.day !== th.light.day || have.night !== th.light.night) defineMaterial(id, { day: th.light.day, night: th.light.night ?? th.light.day, jitter: 0, glow: 1 });
   return id;
 }
-const inputOf = (lamp) => lamp.closest('label')?.querySelector('input');
-const nameOf = (lamp) => lamp.dataset.vxTheme || inputOf(lamp)?.value || '';
-const isLamp = (el) => el.classList.contains('vx-theme-lamp');
+const inputOf = (lamp: HTMLElement) => lamp.closest('label')?.querySelector('input');
+const nameOf = (lamp: HTMLElement) => lamp.dataset.vxTheme || inputOf(lamp)?.value || '';
+const isLamp = (el: HTMLElement) => el.classList.contains('vx-theme-lamp');
 const words = (name: string) => THEMES[name]?.label ?? name.charAt(0).toUpperCase() + name.slice(1);
 
 // A seat as the trench wants it: the radio, the lamp, then the words in a span of their own.
-function dress(seat, name: string | number) {
-  const input = seat.querySelector('input');
-  let lamp = seat.querySelector('.vx-theme-lamp');
+function dress(seat: HTMLLabelElement, name: string): HTMLElement {
+  const input = seat.querySelector('input')!; // it was found by its radio
+  let lamp = seat.querySelector<HTMLElement>('.vx-theme-lamp');
   if (!lamp) { lamp = document.createElement('span'); lamp.className = 'vx-theme-lamp'; input.after(lamp); }
   lamp.setAttribute('aria-hidden', 'true');
   const th = THEMES[name];
@@ -147,7 +160,7 @@ function dress(seat, name: string | number) {
   if (!label) {
     label = document.createElement('span');
     label.className = 'vx-label';
-    for (const n of [...seat.childNodes]) if (!(n.nodeType === 1 && n.matches('input, .vx-canvas, .vx-theme-lamp'))) label.append(n);
+    for (const n of [...seat.childNodes]) if (!(n.nodeType === 1 && (n as Element).matches('input, .vx-canvas, .vx-theme-lamp'))) label.append(n);
     seat.append(label);
   }
   if (!label.textContent.trim()) label.textContent = words(name);
@@ -158,11 +171,11 @@ let made = 0;
 
 // The picker itself: the seats, the choosing, and showing what holds. `stage` is there when the
 // page is drawn in voxels; `def` is this part, for the lamps it makes.
-function wire(el, on, stage, def) {
+function wire(el: HTMLElement, on: On, stage: Stage | null, def: PartDefinition | null): { seats: () => void; gone: () => void } {
   const id = ++made;
-  const themes = el.querySelector('[data-vx-pick="theme"]'), times = el.querySelector('[data-vx-pick="time"]');
-  const radios = (bank) => (bank ? [...bank.querySelectorAll('input[type="radio"]')] : []);
-  const again = (node) => stage?.lives.get(node)?.rebuild();
+  const themes = el.querySelector<HTMLElement>('[data-vx-pick="theme"]'), times = el.querySelector<HTMLElement>('[data-vx-pick="time"]');
+  const radios = (bank: HTMLElement | null) => (bank ? [...bank.querySelectorAll<HTMLInputElement>('input[type="radio"]')] : []);
+  const again = (node: HTMLElement) => stage?.lives.get(node)?.rebuild();
 
   // a seat for every theme there is; the ones written out are kept, with their own words
   function seats() {
@@ -178,8 +191,9 @@ function wire(el, on, stage, def) {
     }
     for (const r of radios(themes)) {
       r.name = `vx-theme-${id}`; // a bank is one group, and two pickers on a page are two
-      const lamp = dress(r.closest('label'), r.value);
-      if (stage && !stage.lives.has(lamp)) { stage.add(lamp, def); grew = true; }
+      const lamp = dress(r.closest('label')!, r.value); // a seat is a label
+      // a page with a stage has given its definition too
+      if (stage && !stage.lives.has(lamp)) { stage.add(lamp, def!); grew = true; }
     }
     for (const r of radios(times)) r.name = `vx-time-${id}`;
     measure();
@@ -194,7 +208,7 @@ function wire(el, on, stage, def) {
     const all = [...themes.querySelectorAll(':scope > label')];
     let widest = 0;
     for (const seat of all) {
-      const cs = getComputedStyle(seat), label = seat.querySelector('.vx-label'), lamp = seat.querySelector('.vx-theme-lamp');
+      const cs = getComputedStyle(seat), label = seat.querySelector('.vx-label'), lamp = seat.querySelector<HTMLElement>('.vx-theme-lamp');
       if (!label) continue;
       widest = Math.max(widest, label.getBoundingClientRect().width + (lamp ? lamp.offsetWidth + (parseFloat(cs.columnGap) || 0) : 0) + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight));
     }
@@ -213,7 +227,7 @@ function wire(el, on, stage, def) {
 
   // the seats say what holds. A bank a person has just changed already says it, and is left alone.
   function show() {
-    const want = [[themes, themeNow()], [times, timeNow()]];
+    const want: [bank: HTMLElement | null, value: string | null][] = [[themes, themeNow()], [times, timeNow()]];
     for (const [bank, value] of want) {
       if (!bank) continue;
       let changed = false;
@@ -232,7 +246,7 @@ function wire(el, on, stage, def) {
   el.setAttribute('data-vx-picker', '');
   pickers.add(show);
   on(el, 'change', (e) => {
-    const r = e.target;
+    const r = e.target as HTMLInputElement; // if it matches the next line
     if (!r.matches?.('input[type="radio"]') || !r.checked) return;
     if (themes?.contains(r)) pick({ theme: r.value }, el);
     else if (times?.contains(r)) pick({ time: r.value }, el);
@@ -251,7 +265,7 @@ export const themePicker = {
   name: 'theme-picker',
   selector: '.vx-theme-picker, .vx-theme-lamp',
   draws: isLamp,
-  refresh(live: { state: { seats: () => void } }) { live.state.seats(); },
+  refresh(live) { live.state.seats(); },
   pad: 6,
   glowRadius: 3.4,
   glowStrength: halo(0.16),
@@ -277,4 +291,4 @@ export const themePicker = {
   },
 
   plain(el, on) { if (!isLamp(el)) return wire(el, on, null, null).gone; },
-};
+} satisfies PartDefinition<HTMLElement, PickerState>;

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Trace. What an agent did, step by step: a standing groove with a lamp at each step. Green is
 // done, the accent is in progress, red has failed; a step that has not begun is a dark lamp.
 // Each step is a line of words, and one that has more to show opens (the kit's collapsible).
@@ -29,31 +28,37 @@
 
 import { hole, halo, warmth } from '../core/light.ts';
 import { listeners } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
-const LIGHT = { done: 'go', running: 'accent', failed: 'stop' };
-const WORDS = { done: 'done', running: 'in progress', failed: 'failed', waiting: 'waiting' };
-const stepsOf = (el) => [...el.querySelectorAll(':scope > li')];
-const lampOf = (li) => li.querySelector(':scope > .vx-lamp');
-const stateOf = (li: { dataset: { vxState: string } }) => (li.dataset.vxState in WORDS ? li.dataset.vxState : 'waiting');
-const text = (n: { textContent: string }) => (n ? n.textContent.replace(/\s+/g, ' ').trim() : '');
+type StepState = 'done' | 'running' | 'failed' | 'waiting';
+/** A step's lamp in voxels from the trace's corner, and its light: none if the step has not begun. */
+interface StepLamp { x: number; y: number; w: number; h: number; light?: string }
+
+const LIGHT: Partial<Record<StepState, string>> = { done: 'go', running: 'accent', failed: 'stop' };
+const WORDS: Record<StepState, string> = { done: 'done', running: 'in progress', failed: 'failed', waiting: 'waiting' };
+const stepsOf = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(':scope > li')];
+const lampOf = (li: HTMLElement) => li.querySelector<HTMLElement>(':scope > .vx-lamp');
+const stateOf = (li: HTMLElement) => (li.dataset.vxState! in WORDS ? li.dataset.vxState as StepState : 'waiting'); // one left out is not in it either
+const text = (n: Element | null) => (n ? n.textContent.replace(/\s+/g, ' ').trim() : '');
 
 // What is said of a step when its state changes: its own words, then its state's own words.
-function sentence(li: { querySelector: (arg0: string) => { textContent: string } }, state: string | number) {
+function sentence(li: HTMLElement, state: StepState): string {
   const what = text(li.querySelector('.vx-trace-what')) || text(li.querySelector('summary, .vx-trace-line'));
   return `${what}: ${text(li.querySelector('.vx-trace-state')) || WORDS[state]}`;
 }
 
 /** What a trace does with voxels or without. changed() is called after a step is added, taken away or changes state. */
-function wire(el, on, changed = () => {}) {
+function wire(el: HTMLElement, on: On, changed: () => void = () => {}): void {
   if (!el.hasAttribute('aria-live')) el.setAttribute('aria-live', 'off');
-  let status = el.nextElementSibling?.matches('.vx-trace-status') ? el.nextElementSibling : null;
+  let status: Element | null = el.nextElementSibling?.matches('.vx-trace-status') ? el.nextElementSibling : null;
   if (!status) {
     status = document.createElement('p');
     status.className = 'vx-trace-status vx-aloud';
     status.setAttribute('role', 'status');
     el.after(status);
   }
-  const known = new WeakMap(); // step -> the state it was last seen in
+  const known = new WeakMap<HTMLElement, StepState>(); // step -> the state it was last seen in
   const sync = (aloud: boolean) => {
     const said: string[] = [];
     for (const li of stepsOf(el)) {
@@ -82,18 +87,18 @@ export const trace = {
     const { el, vx } = live, G = live.look.groove ?? 1;
     const r = el.getBoundingClientRect();
     const remX = (live.cssW - live.W * vx) / 2, remY = (live.cssH - live.H * vx) / 2;
-    const lamps = stepsOf(el).map((li) => {
+    const lamps = stepsOf(el).map((li): StepLamp | null => {
       const lamp = lampOf(li);
       if (!lamp) return null;
       const b = lamp.getBoundingClientRect();
       return { x: (b.left - r.left - remX) / vx, y: (b.top - r.top - remY) / vx, w: Math.max(1, Math.round(b.width / vx)), h: Math.max(1, Math.round(b.height / vx)), light: LIGHT[stateOf(li)] };
-    }).filter(Boolean);
+    }).filter(Boolean) as StepLamp[]; // that drops the nulls
     if (!lamps.length) return;
     // A lamp is a part of its own, put on whole pixels by the stage; the rail is cut on this
     // part's grid. What is left over between the two is given to the rail as a shift, to the
     // pixel, so that it runs exactly under its lamps.
     const px = (v: number) => Math.round(v * vx) / vx;
-    const first = lamps[0], last = lamps.at(-1);
+    const first = lamps[0], last = lamps.at(-1)!; // there is one: tested above
     const x = Math.floor(first.x), fx = px(first.x - x);
     const y0 = Math.floor(first.y), fy = px(first.y - y0), y1 = Math.round(last.y - fy) + last.h;
     const strip = el.dataset.vxRail === 'pilot-strip';
@@ -137,7 +142,7 @@ export const trace = {
     });
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * warmth(live); },
+  pose(live) { live.glowStrength = halo(0.05) * warmth(live); },
 
   bind(live) {
     const on = listeners(), el = live.el;
@@ -157,4 +162,4 @@ export const trace = {
   },
 
   plain(el, on) { wire(el, on); },
-};
+} satisfies PartDefinition;

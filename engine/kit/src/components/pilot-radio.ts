@@ -1,11 +1,22 @@
-// @ts-nocheck
 // A short-travel selector. A pressed-in ferrule guides the skirt and a small
 // crowned light pipe carries the signal through the finger face. All dimensions are in cells.
 import { MATERIALS } from '../core/materials.ts';
 import { tableOf } from '../core/look.ts';
 import { halo } from '../core/light.ts';
+import type { Model, Part } from '../core/model.ts';
+import type { Live } from '../core/stage.ts';
 
-export function pilotRadio(live, model, { off }: { r: number; off: boolean }) {
+/** What the pilot keeps in a radio's `live.state`. radio.ts sets `input` before it builds one. */
+export interface PilotRadioState {
+  input: HTMLInputElement | null;
+  off?: boolean;
+  /** What holds it down now. A pilot that is off lets go. */
+  held?: unknown;
+  /** Lights the pipe, or puts it out. */
+  tintPilot?: ((on: boolean) => void) | null;
+}
+
+export function pilotRadio(live: Live<HTMLElement, PilotRadioState>, model: Model, { off }: { off: boolean }): void {
   const { W, H, look } = live;
   const radius = Math.min(W, H) / 2;
   const top = look.travel + 5;
@@ -56,8 +67,8 @@ export function pilotRadio(live, model, { off }: { r: number; off: boolean }) {
   live.state.tintPilot = pilotLight(live, cap, lens, diode);
 }
 
-function pilotLight(live, cap, lens, diode) {
-  let revision, powered;
+function pilotLight(live: Live, cap: Part, lens: Part, diode: Part): (on: boolean) => void {
+  let revision: number | undefined, powered: boolean | undefined;
   return (on) => {
     if (revision === live.tintRevision && powered === on) return;
     revision = live.tintRevision;
@@ -89,7 +100,8 @@ function pilotLight(live, cap, lens, diode) {
   };
 }
 
-export function posePilot(live) {
+/** Only for a radio that pilotRadio built. */
+export function posePilot(live: Live<HTMLElement, PilotRadioState>): void {
   const { cap, lens } = live.model.byName;
   const travel = live.look.travel;
   // Press to the hard stop, then return one cell to the selected detent.
@@ -97,8 +109,8 @@ export function posePilot(live) {
   const pressed = -live.spring('press').x / live.look.step;
   const depth = travel * on + pressed * (travel + 1 - travel * on);
   cap.tz = lens.tz = -Math.max(0, Math.min(travel + 1, depth));
-  const powered = !live.state.off && live.state.input.checked;
-  live.state.tintPilot(powered);
+  const powered = !live.state.off && live.state.input!.checked; // a dot stands beside its radio
+  live.state.tintPilot!(powered); // pilotRadio set it
   live.glows = powered;
   live.glowStrength = powered ? halo(.06) : 0;
 }

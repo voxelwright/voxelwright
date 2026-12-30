@@ -1,4 +1,3 @@
-// @ts-nocheck
 // One material recipe drives the block models, their CSS equivalents and the
 // mount around them. Transmission is the fraction of the backing visible
 // through the front sheet; grain is sampled in model space across the slab.
@@ -7,25 +6,49 @@ import './lit.ts';
 import { switchTreble } from '../core/sound.ts';
 import { defineMaterial } from '../core/materials.ts';
 import { cases, caps, lamps, finish, shellTokens, hardware } from './fittings.ts';
+import type { MaterialOptions } from '../core/materials.ts';
+import type { Stage } from '../core/stage.ts';
+import type { CapsName, CaseName, LampName } from './fittings.ts';
 export { cases, caps, lamps };
 
 for (const [name, day] of Object.entries({
   panel: '#e2d8c1', backlight: '#ffb45f', 'cap-inlay': '#909b80', 'cap-ridge': '#637a6c',
 })) defineMaterial(name, { day, jitter: .006 });
 
-const paint = (day: string, rest = {}) => ({ day, night: day, ...rest });
-export const defaults = { shell: 'walnut', caps: 'field', profile: 'high', lamp: 'amber', level: 7, rail: 'steady' };
-export function settings(value: { shell?: string; caps?: string; profile?: string; rail?: string } = {}) {
-  const has = (items, key: PropertyKey | undefined) => Object.hasOwn(items, key);
+/** What an instrument is fitted with. */
+export interface InstrumentSettings {
+  shell: CaseName;
+  caps: CapsName;
+  /** How high its keys stand. */
+  profile: 'high' | 'low';
+  lamp: LampName;
+  /** How bright the lamp is, a whole number from 0 to 10. */
+  level: number;
+  rail: 'steady' | 'spectrum';
+}
+/** What a page asks for, which may be words from its markup. What is left out or not known gets the default. */
+export interface InstrumentChoice {
+  shell?: string;
+  caps?: string;
+  profile?: string;
+  lamp?: string;
+  level?: number;
+  rail?: string;
+}
+
+const paint = (day: string, rest: Omit<MaterialOptions, 'day' | 'night'> = {}): MaterialOptions => ({ day, night: day, ...rest });
+export const defaults: InstrumentSettings = { shell: 'walnut', caps: 'field', profile: 'high', lamp: 'amber', level: 7, rail: 'steady' };
+export function settings(value: InstrumentChoice = {}): InstrumentSettings {
+  const has = <K extends string>(items: Record<K, unknown>, key: string | undefined): key is K => Object.hasOwn(items, key!); // undefined is the name of none
   return { shell: has(cases, value?.shell) ? value.shell : defaults.shell,
     caps: has(caps, value?.caps) ? value.caps : defaults.caps,
     profile: value?.profile === 'low' ? 'low' : 'high',
     lamp: has(lamps, value?.lamp) ? value.lamp : defaults.lamp,
     rail: value?.rail === 'spectrum' ? 'spectrum' : 'steady',
-    level: Number.isFinite(value?.level) ? Math.max(0, Math.min(10, Math.round(value.level))) : defaults.level };
+    level: Number.isFinite(value?.level) ? Math.max(0, Math.min(10, Math.round(value.level!))) : defaults.level }; // a finite level is there
 }
 
-export function instrument(s, root: HTMLElement, stage: import('../core/stage.ts').Stage | null) {
+export function instrument(s: InstrumentSettings, root: HTMLElement, stage: Stage | null): void {
   // The page's tokens come from css/fittings.css, keyed on the attributes set below, so they hold
   // before and without the script; here the voxels get the same colours, by day and at night,
   // and the lamp's live values are set.
@@ -35,7 +58,7 @@ export function instrument(s, root: HTMLElement, stage: import('../core/stage.ts
   const page = shellTokens(shellName), dark = shellTokens(shellName, true);
   const two = (key: string) => ({ day: page[key], night: dark[key] });
   const ink = two('--vx-ink'), panel = two('--panel');
-  const vars = { '--case-lamp': light, '--lamp-level': s.level / 10 };
+  const vars: Record<string, string | number> = { '--case-lamp': light, '--lamp-level': s.level / 10 };
   const shape = [shellName, s.caps, s.profile].join('/');
   const retool = LOOKS.instrument?.tooling !== shape;
   let look = LOOKS.instrument;
@@ -48,7 +71,7 @@ export function instrument(s, root: HTMLElement, stage: import('../core/stage.ts
         key: paint(cap.key, { transmission: cap.transmission, jitter: .009 }), ink: { ...ink },
         steel: paint(hardware.steel), gasket: paint(hardware.gasket), slate: paint(hardware.slate),
         floor: two('--vx-floor'), ivory: paint(hardware.ivory), enamel: LOOKS.lit.appliedTheme?.cap ?? paint('#aa4a27'),
-        'warm-metal': paint('#baaa8b', { grain: (x: number,y: number) => .013 * Math.sin(Math.hypot(x,y)*2.5) }) } });
+        'warm-metal': paint('#baaa8b', { grain: (x, y) => .013 * Math.sin(Math.hypot(x,y)*2.5) }) } });
   }
   // Only the decorative light pipe and the cap diffuser follow this dimmer.
   // Status lenses keep their own colors and output.
@@ -70,9 +93,9 @@ export function instrument(s, root: HTMLElement, stage: import('../core/stage.ts
     delete look._table;
   }
   // a cap that lets light through takes the lamp's tint; the others keep their stylesheet colour
-  if (cap.transmission) vars['--vx-key'] = look.materials.key.day;
+  if (cap.transmission) vars['--vx-key'] = look.materials.key.day!; // paint() gave it one
   else root.style.removeProperty('--vx-key');
-  for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value);
+  for (const [key, value] of Object.entries(vars)) root.style.setProperty(key, value as string); // it turns a number into words by itself
   root.dataset.rail = s.rail;
   root.dataset.shell = s.shell;
   root.dataset.caps = s.caps;

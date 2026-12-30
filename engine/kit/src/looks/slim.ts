@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The slim look (Voxelmorphism v1): compact, low-profile, precision-machined hardware designed
 // for live gameplay HUDs over a 3D world. Fine voxel pitch (--vx: 2px for HUD keys, 3px for
 // panels), low cap height (3 courses), translucent smoked polycarbonate caps with Fresnel rim
@@ -9,9 +8,12 @@ import './lit.ts';
 import { FULL, halo, byTheme, lightName, kindOf, ring, hole, keyLight } from '../core/light.ts';
 import { capIcon } from '../components/button.ts';
 import { ICONS } from '../core/icons.ts';
+import type { Icons } from '../core/icons.ts';
+import type { PartDrawing } from '../core/look.ts';
+import type { MaterialOptions } from '../core/materials.ts';
 
 // Precision micro-voxel icons for slim keys (at 2px voxel pitch, 9-11 cells = 18-22px crisp relief).
-const SLIM_ICONS = {
+const SLIM_ICONS: Icons = {
   ...ICONS,
   back: [
     '....##',
@@ -146,6 +148,22 @@ const cornerStep = (W: number, H: number) => {
 // Slim key. A low-profile floating keycap (3 courses total, 1.5 travel) that stays strictly
 // inside W x H with no bulky outer collar. Sculpted stepped plateau, backlit under-ring that
 // flares on press, and an optional top pilot LED slit when active/latched.
+
+interface SlimKeyState {
+  off?: boolean;
+  /** Latched, flying or open when it was built. */
+  active?: boolean;
+  isMain?: boolean;
+  /** How high the cap's top stands, in voxels. */
+  top?: number;
+  /** Not there until it has been built once. */
+  first?: boolean;
+  /** The travel it was last built with. */
+  pressTravel?: number;
+  /** How much of the press's flare is left, 0 to 1. */
+  flare?: number;
+}
+
 const slimKey = {
   pad: 4,
   soft: 0.42,
@@ -215,7 +233,7 @@ const slimKey = {
     live.state.active = active;
     live.state.isMain = isMain;
     live.state.top = live.faceZ = depth;
-    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top + cap.tz);
+    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top! + cap.tz); // set above
 
     if (live.state.first === undefined || live.state.pressTravel !== m.keyTravel) {
       live.state.first = false;
@@ -240,7 +258,7 @@ const slimKey = {
     el.style.setProperty('--lit', f.toFixed(3));
   },
 
-  step(live, dt: number) {
+  step(live, dt) {
     if (live.state.off) return false;
     const down = live.spring('press').x < -0.3;
     const was = live.state.flare ?? 0;
@@ -248,7 +266,7 @@ const slimKey = {
     live.state.flare = f;
     return f > 0 && f !== was;
   },
-};
+} satisfies PartDrawing<HTMLElement, SlimKeyState>;
 
 // ---------------------------------------------------------------------------------------------
 // Slim card. Compact HUD cues & badges are 2-course smoked translucent plates with a left
@@ -284,8 +302,8 @@ const slimCard = {
     live.faceZ = 4;
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.012) * byTheme(live); },
-};
+  pose(live) { live.glowStrength = halo(0.012) * byTheme(live); },
+} satisfies PartDrawing;
 
 // ---------------------------------------------------------------------------------------------
 // Slim recess. For the floating touch thumbstick (.float), builds a HOLLOW stepped octagonal
@@ -352,8 +370,8 @@ const slimRecess = {
     hole(live, m, { depth: 2, wall: 'steel', floor: 'floor' });
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.016); },
-};
+  pose(live) { live.glowStrength = halo(0.016); },
+} satisfies PartDrawing;
 
 // ---------------------------------------------------------------------------------------------
 // Slim inline kbd. A razor-crisp 2-course miniature smoked keycap.
@@ -369,10 +387,10 @@ const slimKbd = {
     live.faceZ = 2;
     live.label(live.el.querySelector(':scope > .vx-label'), () => live.faceZ);
   },
-};
+} satisfies PartDrawing;
 
 /** Voxelmorphism 2.0 slim hardware finish palettes (#812): alloy, walnut, smoke, opal. */
-export const SLIM_FINISHES = {
+export const SLIM_FINISHES: Record<string, Record<string, MaterialOptions>> = {
   alloy: {
     chalk:  { day: '#34424c', night: '#26313a', jitter: 0.005 },
     floor:  { day: '#141a1f', night: '#0f1418', jitter: 0.003 },
@@ -418,7 +436,7 @@ export const SLIM_FINISHES = {
 let currentSlimFinish = 'alloy';
 
 /** Switch the live 3D `slim` look & matching `[data-vx-finish]` CSS fallback palette. */
-export function applySlimFinish(name, rootEl = typeof document !== 'undefined' ? document.documentElement : null) {
+export function applySlimFinish(name: string, rootEl: HTMLElement | null = typeof document !== 'undefined' ? document.documentElement : null): string {
   const key = Object.prototype.hasOwnProperty.call(SLIM_FINISHES, name) ? name : 'alloy';
   currentSlimFinish = key;
   const look = LOOKS.slim;
@@ -428,7 +446,7 @@ export function applySlimFinish(name, rootEl = typeof document !== 'undefined' ?
 }
 
 /** Return the active slim hardware finish name. */
-export function slimFinish() { return currentSlimFinish; }
+export function slimFinish(): string { return currentSlimFinish; }
 
 defineLook('slim', {
   from: 'lit',
