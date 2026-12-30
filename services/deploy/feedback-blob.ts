@@ -5,14 +5,10 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_FEEDBACK_D1_ID, parseCliArgs, runCfD1Query } from './hotspots.ts'
+import { DEFAULT_FEEDBACK_D1_ID, parseCliArgs, runCfD1Query, type RunCommand } from './hotspots.ts'
 
-/** Runs a command and gives what it printed: `execFileSync`, or a test's own. */
-export type RunCommand = (file: string, args: string[], options: object) => string
 /** A row of `feedback_blobs` as the statements below ask for it. */
 export interface BlobRow { kind: string; content_type: string; content_encoding: string | null; /** Its bytes. */ hex: string }
-/** The part of hotspots.ts's `runCfD1Query` used here. The rows' columns are the statement's to say. */
-type QueryBlobs = (dbId: string, sql: string, params: string[], options: { exec?: RunCommand }) => BlobRow[]
 
 const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
 
@@ -20,14 +16,14 @@ const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', '
 export function fetchBlobRows(dbId: string, reportId: string, exec?: RunCommand | null, kind: string | null = null): BlobRow[] {
   const opts = exec ? { exec } : {}
   if (kind) {
-    return (runCfD1Query as QueryBlobs)(
+    return runCfD1Query<BlobRow>(
       dbId,
       'SELECT kind, content_type, content_encoding, hex(bytes) AS hex FROM feedback_blobs WHERE report_id = ? AND kind = ?',
       [reportId, kind],
       opts,
     )
   }
-  return (runCfD1Query as QueryBlobs)(
+  return runCfD1Query<BlobRow>(
     dbId,
     'SELECT kind, content_type, content_encoding, hex(bytes) AS hex FROM feedback_blobs WHERE report_id = ?',
     [reportId],

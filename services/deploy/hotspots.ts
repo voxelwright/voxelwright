@@ -5,7 +5,7 @@
 //   node deploy/hotspots.ts promote <city_id> <grid_cell> [--dry-run] [--force]
 //   node deploy/hotspots.ts resolve <city_id> <grid_cell> [--release <sha>] [--close-issue]
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { feedbackDbFor } from './feedback-db.ts'
@@ -28,7 +28,9 @@ export interface Hotspot {
 /** A player's report, with its cell and context read out of the row. */
 export interface Report { id: string; created_at?: string; category?: string; message?: string; release_sha?: string | null; cell?: unknown; context?: { release?: string } | null }
 interface ReportRow extends Report { cell_x: number | null; cell_y: number | null; cell_z: number | null; context_json?: string | null }
-interface Sources { dbId: string; apiUrl?: string | null; env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; exec?: typeof execFileSync }
+/** Runs a command and gives what it printed: `execFileSync`, or a test's own. */
+export type RunCommand = (file: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) => string
+interface Sources { dbId: string; apiUrl?: string | null; env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; exec?: RunCommand }
 interface HotspotQuery extends Sources { city_id?: string | null; grid_cell?: string | null; status?: string | null; severity?: string | null; limit?: string | number | boolean }
 interface HotspotPatch extends Sources { city_id: string; grid_cell: string; status: string; github_issue_number?: number | null; resolved_release?: string | null }
 
@@ -166,14 +168,15 @@ function hasApiCredentials(env = process.env) {
   return Boolean(env.ACCESS_JWT || (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET))
 }
 
-export function runCfD1Query(dbId: string, sql: string, params: unknown[] = [], { exec = execFileSync }: { exec?: typeof execFileSync } = {}) {
+/** The rows a statement finds. Which columns a row has is the statement's to say: name them where it is asked. */
+export function runCfD1Query<Row = Record<string, unknown>>(dbId: string, sql: string, params: unknown[] = [], { exec = execFileSync }: { exec?: RunCommand } = {}): Row[] {
   const body = JSON.stringify(params.length ? { sql, params } : { sql })
   const out = exec(
     'npx',
     ['--prefix', DEPLOY_DIR, 'cf', '-q', 'd1', 'query', dbId, '--body', body],
     { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: CF_D1_MAX_BUFFER_BYTES, timeout: CF_D1_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
   )
-  return parseCfD1Json(out)[0].results ?? []
+  return (parseCfD1Json(out)[0].results ?? []) as Row[]
 }
 
 async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId, apiUrl, env = process.env, fetchImpl = fetch, exec = execFileSync }: HotspotQuery): Promise<{ hotspots: Hotspot[]; reports: Report[] }> {
@@ -199,7 +202,7 @@ async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId
   if (severity) { where.push('max_severity = ?'); params.push(severity) }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
   const nLimit = Math.max(1, Math.min(200, Number(limit || 50) || 50))
-  const rows = runCfD1Query(
+  const rows = runCfD1Query<Hotspot>(
     dbId,
     `SELECT city_id, grid_cell, report_count, max_severity, top_bucket AS bucket, top_pipeline_system AS pipeline_system,
             top_canonical_issue AS canonical_issue, sample_lat, sample_lon, sample_tile, sample_street,
@@ -211,11 +214,11 @@ async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId
      LIMIT ?`,
     [...params, nLimit],
     { exec },
-  ) as Hotspot[] // the columns the query names
+  )
 
   let reports: Report[] = []
   if (city_id && grid_cell) {
-    const repRows = runCfD1Query(
+    const repRows = runCfD1Query<ReportRow>(
       dbId,
       `SELECT id, created_at, city_id, grid_cell, category, message, cell_x, cell_y, cell_z,
               release_sha, r2_shot_key, r2_trace_key, context_json
@@ -225,7 +228,7 @@ async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId
        LIMIT 25`,
       [city_id, grid_cell],
       { exec },
-    ) as ReportRow[] // the columns the query names
+    )
     reports = repRows.map((r) => {
       let context = null
       try { if (r.context_json) context = JSON.parse(r.context_json) } catch { context = null }

@@ -127,7 +127,7 @@ export async function assembleAudio(out: string, { includeWaveforms = true }: { 
   const headers = [
     `${AUDIO_PREFIX}/*`,
     '  ! Content-Security-Policy',
-    `  Content-Security-Policy: ${(audioCsp as (hashes: string[], studioPage: boolean) => string)(hashes, true)}`,
+    `  Content-Security-Policy: ${audioCsp(hashes, true)}`,
     `${AUDIO_PREFIX}/assets/*.js`,
     '  Cache-Control: public, max-age=31536000, immutable',
     `${AUDIO_PREFIX}/assets/*.css`,
