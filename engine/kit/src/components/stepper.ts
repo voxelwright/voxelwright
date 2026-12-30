@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Number stepper. A well for the number, and two small keys beside it: fewer, and more.
 // Tool: the kit's well (.vx-well) and the kit's key (.vx-button). This part draws nothing of its
 // own; it is what the keys do.

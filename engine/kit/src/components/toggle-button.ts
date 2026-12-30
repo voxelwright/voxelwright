@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Toggle button. A key that stays down while it is on, with its light held bright.
 // The cap shares the ordinary key’s socket and travel. When latched, it uncovers a fixed light.
 // Markup: <button class="vx-toggle-button" type="button" aria-pressed="false">Mute</button>
@@ -9,18 +8,41 @@ import { PRESS, RELEASE, CALM, reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { hole, lightName, seatIndicator, seatedKey, keyLight } from '../core/light.ts';
 import { watchFieldsets, listeners, wrapLabel } from './util.ts';
+import type { SeatedKeyState } from '../core/light.ts';
+import type { Spring } from '../core/motion.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { StrokeSource } from './button.ts';
+import type { On } from './util.ts';
 
-const isOff = (el) => el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
-const isOn = (el: { getAttribute: (arg0: string) => string }) => el.getAttribute('aria-pressed') === 'true';
+/** What the button says of itself with `vx-change`. */
+export interface ToggleButtonChange { pressed: boolean }
+
+/** What a toggle button keeps in `live.state`. */
+export interface ToggleButtonState extends SeatedKeyState {
+  off?: boolean;
+  top: number;
+  /** Lights the shutter at its front, 0 to 1. Only one that can be pressed has it. */
+  indicator?: (amount: number) => void;
+  /** It has been drawn once: from here on it moves to where it rests. */
+  built?: boolean;
+  /** A hand holds it down. */
+  held?: boolean;
+  /** The flare of a press, and the light held while it is on, each 0 to 1. */
+  flare?: number;
+  lit?: number;
+}
+
+const isOff = (el: Element) => el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
+const isOn = (el: Element) => el.getAttribute('aria-pressed') === 'true';
 
 // What a toggle button does with or without voxels: a press flips it and tells the page.
-function wire(el, on) {
+function wire(el: HTMLElement, on: On): void {
   if (!el.hasAttribute('aria-pressed')) el.setAttribute('aria-pressed', 'false');
   on(el, 'click', () => {
     if (isOff(el)) return;
     const pressed = !isOn(el);
     el.setAttribute('aria-pressed', String(pressed));
-    el.dispatchEvent(new CustomEvent('vx-change', { bubbles: true, detail: { pressed } }));
+    el.dispatchEvent(new CustomEvent<ToggleButtonChange>('vx-change', { bubbles: true, detail: { pressed } }));
   });
 }
 
@@ -57,7 +79,8 @@ export const toggleButton = {
       live.label(label, () => s.top + cap.tz);
     }
     // where it rests: down while on. The first drawing is as it is, with nothing moving.
-    const rest = on && !off ? -live.model.keyTravel : 0, press = live.spring('press');
+    // (seatedKey drew every key that is not off, and says how far each goes: keyTravel)
+    const rest = on && !off ? -live.model.keyTravel! : 0, press = live.spring('press');
     if (!s.built || reducedMotion()) { press.snap(rest); s.flare = 0; s.lit = rest ? 1 : 0; }
     else if (!s.held) press.to(rest, rest ? PRESS.k : RELEASE.k, rest ? PRESS.c : RELEASE.c);
     s.built = true;
@@ -72,7 +95,7 @@ export const toggleButton = {
     }
     const press = live.spring('press').x, hover = live.spring('hover').x;
     cap.tz = press + hover;
-    live.state.indicator(-press / Math.max(1, live.model.keyTravel));
+    live.state.indicator!(-press / Math.max(1, live.model.keyTravel!)); // build gave it both, as it is not off
     // the light answers as the key's does: brighter while aimed at, a flare as it goes down and
     // a slow fall after. On, it does not fall back to where it was: it is held bright.
     const f = live.state.flare ?? 0, lit = live.state.lit ?? 0;
@@ -80,7 +103,7 @@ export const toggleButton = {
     live.el.style.setProperty('--lit', Math.max(f, lit * 0.5).toFixed(3));
   },
 
-  step(live, dt: number) {
+  step(live, dt) {
     const s = live.state;
     if (s.off) return false;
     const still = reducedMotion();
@@ -100,8 +123,8 @@ export const toggleButton = {
     const el = live.el, on = listeners(), s = live.state;
     wire(el, on);
     const press = live.spring('press'), hover = live.spring('hover');
-    const go = (spring: { snap: (arg0: number) => void; to: (arg0: number, arg1: number, arg2: number) => void }, x: number, k: number, c: number) => { if (reducedMotion()) spring.snap(x); else spring.to(x, k, c); live.invalidate(); };
-    const rest = () => (isOn(el) && !s.off ? -live.model.keyTravel : 0);
+    const go = (spring: Spring, x: number, k: number, c: number) => { if (reducedMotion()) spring.snap(x); else spring.to(x, k, c); live.invalidate(); };
+    const rest = () => (isOn(el) && !s.off ? -live.model.keyTravel! : 0);
     // back to where it rests: up if it is off, down if it is on
     const settle = () => { s.held = false; const r = rest(); go(press, r, r ? PRESS.k : RELEASE.k, r ? PRESS.c : RELEASE.c); };
     // it went on with no hand on it long enough to be seen (the Enter key, or code): the light
@@ -110,18 +133,18 @@ export const toggleButton = {
     const down = () => {
       if (s.off || s.held) return;
       s.held = true;
-      const stop = live.model.keyStop ?? (live.model.keyTravel + (isOn(el) ? live.look.step : 0));
+      const stop = live.model.keyStop ?? (live.model.keyTravel! + (isOn(el) ? live.look.step : 0));
       go(press, -stop, PRESS.k, PRESS.c);
       cue('press');
     };
     const drop = () => { if (s.held) settle(); };
-    let owner = null;
-    const hold = (source) => {
+    let owner: StrokeSource | null = null;
+    const hold = (source: StrokeSource) => {
       if (owner !== null || s.off) return;
       owner = source;
       down();
     };
-    const up = (source, sound: boolean) => {
+    const up = (source: StrokeSource | null, sound: boolean) => {
       if (owner !== source || owner === null) return;
       owner = null;
       if (sound && s.held && live.model.keyStop != null) cue('release');
@@ -130,7 +153,7 @@ export const toggleButton = {
     on(el, 'pointerdown', (e) => { if (e.button === 0) hold(e.pointerId); });
     on(el, 'pointerup', (e) => up(e.pointerId, true));
     on(el, 'pointercancel', (e) => up(e.pointerId, false));
-    on(el, 'pointerenter', (e: { pointerType: string }) => { if (e.pointerType === 'mouse' && !s.off && !reducedMotion()) go(hover, 0.5, CALM.k * 2, CALM.c * 1.4); });
+    on(el, 'pointerenter', (e) => { if (e.pointerType === 'mouse' && !s.off && !reducedMotion()) go(hover, 0.5, CALM.k * 2, CALM.c * 1.4); });
     on(el, 'pointerleave', (e) => { go(hover, 0, CALM.k * 2, CALM.c * 1.4); up(e.pointerId, false); });
     on(el, 'keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -159,11 +182,11 @@ export const toggleButton = {
         press.snap(0);
         hover.snap(0);
       }
-      if (s.off || isOff(el) || list.some((r: { attributeName: string }) => r.attributeName !== 'aria-pressed')) return live.rebuild();
+      if (s.off || isOff(el) || list.some((r) => r.attributeName !== 'aria-pressed')) return live.rebuild();
       if (!s.held) { flash(); settle(); }
     });
     return on.done;
   },
 
   plain: wire,
-};
+} satisfies PartDefinition<HTMLElement, ToggleButtonState>;

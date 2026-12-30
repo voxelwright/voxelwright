@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Command palette. A dialog with a well at its top and rows of words under it: type, and the rows
 // hold what matches; the arrow keys move the mark; Enter does the marked one. A chord (Ctrl+K, or
 // Command+K on a Mac) brings it from anywhere on the page.

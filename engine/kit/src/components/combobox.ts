@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Combobox. A field you type in, and under it a float of rows that holds what matches what you
 // have typed. The focus never leaves the field: the arrow keys move a mark down the rows, Enter
 // takes the marked one into the field.

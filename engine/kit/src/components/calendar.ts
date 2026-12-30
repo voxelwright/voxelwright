@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Calendar. A month on the surface. The days are words; the chosen day is a key level with the
 // surface, standing on its light in a seat cut for it; a range is a trench with light on its
 // floor, a key at each end and a plain tile under each day between, so no word lies on bare

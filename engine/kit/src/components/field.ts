@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Text field. A well cut into the page: you type on the floor of it, two voxels down. The page's
 // own edge throws a shadow onto the floor along the top and left, which is what says "sunk".
 // The walls change material when the field has focus (enamel) or holds something invalid (brick).

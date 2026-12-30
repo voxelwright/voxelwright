@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Date picker. A well with the real date input in it, and a small key beside it that opens the
 // calendar in a float.
 // Tool: the kit's well (.vx-well), the kit's key (.vx-button), the kit's popover (.vx-popover) and

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Code input. A row of small windows cut into the panel, one a character; the one the next
 // character goes into has the accent's light in its rim.
 // Tool: well (a hole a window, lit from its rim).

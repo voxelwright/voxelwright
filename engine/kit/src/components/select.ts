@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Select, the native one. A key with a chevron: a cap standing on a ring of light, which goes down
 // when it is pressed and opens the browser's own picker. The words on it are the select's own.
 // Tool: key.

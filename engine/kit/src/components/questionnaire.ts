@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Questionnaire. A question inside a message, with a few answers to press: one of them, or
 // several. Once answered it stays where it is, as the record of what was said.
 // Tool: none of its own. One of many is the kit's toggle group standing (a trench of seats over

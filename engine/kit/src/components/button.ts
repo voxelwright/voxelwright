@@ -35,7 +35,7 @@ export function capIcon(live: Pick<Live, 'W' | 'H' | 'el' | 'look'>, cap: Part, 
 const latched = (el: Element) => el.getAttribute('aria-expanded') === 'true' || el.getAttribute('aria-pressed') === 'true';
 
 /** What holds a key down: a pointer's id, or the name of a key of the keyboard. */
-type StrokeSource = number | string;
+export type StrokeSource = number | string;
 
 /** What a stroke does besides its sound. */
 export interface StrokeOptions {

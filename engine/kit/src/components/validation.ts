@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Field with error and validation. The field is the well, as it is. Invalid, its rim is red (the
 // well reads aria-invalid on the control and draws that itself), and the message below is words
 // beside a red lamp. Valid needs nothing.
