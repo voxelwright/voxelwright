@@ -2,14 +2,16 @@
 import assert from 'node:assert/strict'
 import { readPng } from '../../sf/detail.mjs'
 
-export function assertStablePaint(first, second) {
+type PngBytes = Uint8Array
+
+export function assertStablePaint(first: PngBytes, second: PngBytes) {
   const a = readPng(first), b = readPng(second)
   const { width, height } = a
   assert.deepEqual([b.width, b.height], [width, height])
   // A dropped face changes a contiguous patch of metallic blue to near-black. Ignore single
   // specular pixels, the mirrored floor, and small exposure differences between captures.
   const changed = new Uint8Array(width * height)
-  function darkened(light, dark, i) {
+  function darkened(light: Uint8Array, dark: Uint8Array, i: number) {
     return light[i + 2] > light[i] + 30 && light[i + 2] > dark[i + 2] + 55 && dark[i + 2] < 75
   }
   for (let p = 0; p < width * height * 0.78; p++) {
@@ -34,7 +36,7 @@ export function assertStablePaint(first, second) {
 
 // Desktop Bay 2 camera, after the Hoshi and its wheels have settled. Sample broad interior patches
 // away from seams and reflections so the checks tolerate differences in exposure and GPU filtering.
-export function assertStarterPaint(png, model = 'hoshi_wrt') {
+export function assertStarterPaint(png: PngBytes, model = 'hoshi_wrt') {
   const { width, height, data } = readPng(png)
   if (width === 390 && height === 844) {
     // Portrait phone. A bright spoke or lamp should span its neighbours. Fewer than 1% of the
@@ -52,13 +54,13 @@ export function assertStarterPaint(png, model = 'hoshi_wrt') {
   }
   assert.deepEqual([width, height], [1280, 720])
   const sample = (x, y, w, h, channel) => {
-    const values = []
+    const values: number[] = []
     for (let row = y; row < y + h; row++) for (let col = x; col < x + w; col++) {
       values.push(data[(row * width + col) * 4 + channel])
     }
     return values.sort((a, b) => a - b)
   }
-  const median = values => values[Math.floor(values.length / 2)]
+  const median = (values: number[]) => values[Math.floor(values.length / 2)]
   if (model === 'valor_duelist') {
     const yellow = c => median(sample(347, 351, 67, 18, c))
     assert.ok(yellow(0) > 140 && yellow(1) > yellow(2) + 45, 'the yellow hood must stay gold at grazing angles')
@@ -86,13 +88,13 @@ export function assertStarterPaint(png, model = 'hoshi_wrt') {
 // High quality, white strips, three-quarter workbench camera at 1600x900, yaw 0–3 degrees.
 // Follow the bright strip across the blue paint by its centre of light. A straight diagonal
 // has zero midpoint error even when the rig turns. A kink moves the centre off that line.
-export function assertStudioFinish(png, phone, checkTrim = false) {
+export function assertStudioFinish(png: PngBytes, phone: boolean, checkTrim = false) {
   const { width, height, data } = readPng(png)
   assert.deepEqual([width, height], [1600, 900])
   const green = (x, y) => data[(y * width + x) * 4 + 1]
-  const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)]
+  const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)]
   function strip(x0, y0, x1, y1, radius) {
-    const centres = []
+    const centres: number[] = []
     for (let x = x0; x < x1; x++) {
       const row = Math.round(y0 + (y1 - y0) * (x - x0) / (x1 - x0))
       let weight = 0, sum = 0

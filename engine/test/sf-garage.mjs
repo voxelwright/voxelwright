@@ -46,7 +46,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {
 const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 
 /** The way into Avenue Body Shop from the K3's start (metres): up South Van Ness in the northbound lane, clear of the cars parked at the kerbs, then a right through the door. */
-import { drive, BAY_ROUTE as ROUTE } from './lib/drive.mjs'
+import { drive, BAY_ROUTE as ROUTE } from './lib/drive.ts'
 /** A curated shade as the card offers it: its name, the cell colour a car wears in it, the `#rrggbb` the save keeps, and its family. */
 const shade = (family, name) => {
   const hex = PAINT_FAMILIES.find((f) => f.id === family).shades.find(([n]) => n === name)[1]

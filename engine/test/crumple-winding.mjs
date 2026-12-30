@@ -16,7 +16,7 @@ import { decodeSculptedGlb, decodeSculptedVlod, SCULPTED_VERTEX_STRIDE } from '.
 import { VALOR_DUELIST_MANIFEST as CAR } from '../page/sculpted-car-manifest.ts'
 import { computeSculptedCrashTransform } from '../page/vehicle-damage-bridge.ts'
 import { sculptedCrashRestBox } from '../page/vehicle-damage-map.ts'
-import { crumpled, facets, isRigid, withPanelFold } from './lib/crumple-mirror.mjs'
+import { crumpled, facets, isRigid, withPanelFold } from './lib/crumple-mirror.ts'
 
 const { instance } = await WebAssembly.instantiate(readFileSync(new URL('../page/core.wasm', import.meta.url)), {})
 useFineCore(instance.exports)

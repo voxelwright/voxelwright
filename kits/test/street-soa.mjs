@@ -39,7 +39,7 @@ import {
   vehicleHandleIndex,
 } from '../open-world/street/index.ts'
 import { ACTIVITY_PRESETS, PLACE_MANIFEST_SCHEMA_VERSION, parsePlaceManifest } from '../../engine/runtime/place-manifest.ts'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 
 const failures = []
 const check = (ok, what) => {

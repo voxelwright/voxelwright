@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createLab, DT, LAUNCH, loadCar, openCore, rotate } from './lib/drive-lab.mjs'
+import { createLab, DT, LAUNCH, loadCar, openCore, rotate } from './lib/drive-lab.ts'
 
 const here = join(dirname(fileURLToPath(import.meta.url)), '..')
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }

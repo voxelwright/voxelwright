@@ -1721,6 +1721,7 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(skinBuf)
       device.queue.writeBuffer(skinBuf, 0, skinInterleaved)
+      releaseBuffer(skinInterleaved.buffer)
 
       const aoBytes = characterSurface(asset)
       aoBuf = device.createBuffer({
@@ -1793,6 +1794,7 @@ export function createCharacterRenderer(
       const err = await errPromise
       if (err) throw new Error(`character GPU upload failed (${id}): ${err.message}`)
     } catch (e) {
+      releaseBuffer(skinInterleaved.buffer)
       if (scopeOpen) {
         scopeOpen = false
         try { await device.popErrorScope() } catch { /* device already lost */ }

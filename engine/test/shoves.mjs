@@ -6,7 +6,7 @@
 //   node test/shoves.mjs
 import { heldPushes, ONE_BLOW, shoves, THROWN_MOST } from '../rules/shoves.mjs'
 import { blows } from '../rules/blows.mjs'
-import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from './lib/drive-lab.mjs'
+import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from './lib/drive-lab.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

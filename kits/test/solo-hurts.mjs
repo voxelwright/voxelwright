@@ -4,7 +4,7 @@
 //
 //   node ../kits/test/solo-hurts.mjs
 import { readFile } from 'node:fs/promises'
-import { loadCar } from '../../engine/test/lib/drive-lab.mjs'
+import { loadCar } from '../../engine/test/lib/drive-lab.ts'
 import { numbers } from '../../engine/page/living.ts'
 import { read } from '../../engine/page/told.ts'
 import { sculptedPoseDamageFields } from '../vehicles/living/state.ts'

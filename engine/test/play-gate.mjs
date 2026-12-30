@@ -15,7 +15,7 @@
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch), `phone-landscape` one held sideways (826 x 378 at 3); on every profile a
 //              pipeline compiled in play after the loader fails the run (#1736)
-//              `owner` is that window headed on a private 164.9 Hz display (test/lib/screen165.mjs; Linux with sway and
+//              `owner` is that window headed on a private 164.9 Hz display (test/lib/screen165.ts; Linux with sway and
 //              gcc), in the installed Google Chrome. A blank page measures the refresh first (6.06 ms within 3%, or the
 //              run is void), the verdict also says whether the run held a steady 82 or 165 (play-verdict.mjs
 //              `judgeScreen`), and after the window the player, on foot, turns and jumps 20 times to time a key press to
@@ -71,7 +71,7 @@ import { arg, CHROME, has, here, launchChrome, quiet, shotBuffer, turn, turnPeer
 import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, judgeScreen, onRefreshShare, provesNothing, sayHuskLoad, sayScreen, sayVerdict, voided } from './play-verdict.mjs'
 import { driveRoute, routeQuery, ROUTES, routeUnproven, setupRoute } from './play-route.mjs'
 import { mirrorPage } from './lib/mirror.ts'
-import { measureRefresh, SCREEN, screen165Missing, startScreen165 } from './lib/screen165.mjs'
+import { measureRefresh, SCREEN, screen165Missing, startScreen165 } from './lib/screen165.ts'
 import { keyProbeScript, measureKeys, sayKeys } from './lib/key-to-screen.ts'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { bootFailure, censusScript, frameLapTotals, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'

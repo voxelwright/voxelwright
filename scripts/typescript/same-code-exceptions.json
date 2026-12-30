@@ -1,1 +1,6 @@
-{}
+{
+  "engine/test/lib/paged-sectors.ts": {
+    "code": "26c9f15f69e0dfc1",
+    "reason": "The test route sends its own source to the browser. Strip TypeScript types before serving it at /paged-sectors.js."
+  }
+}

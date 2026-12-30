@@ -10,7 +10,7 @@
 // voxel under it is solid and has the surface's colour, and the floor and the wall stay closed.
 // `--blocks` takes the rule out, as it was: the check then fails.
 import { CHROME, launchChrome, serve } from './kit.mjs'
-import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 
 const BLOCKS = process.argv.includes('--blocks')
 const failures = []

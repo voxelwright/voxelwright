@@ -16,7 +16,7 @@
 //   node kits/test/traffic-dead-end.mjs
 import { boxGap, street } from '../open-world/street/index.ts'
 import * as trafficAi from '../../engine/page/traffic-ai.ts'
-import { countReads, mapIn } from '../../engine/test/lib/reads.mjs'
+import { countReads, mapIn } from '../../engine/test/lib/reads.ts'
 
 const DEAD_END_ROAD = '1381807756/13457884159/13830747310'
 const REVERSE_ROAD = '1381807756/13830747310/13457884159'

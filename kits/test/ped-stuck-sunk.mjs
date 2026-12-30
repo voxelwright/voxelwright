@@ -18,7 +18,7 @@ import { createWalkGraph } from '../../engine/sf-walks.mjs'
 import { street } from '../open-world/street/index.ts'
 import { advanceWatchTime } from '../open-world/street/ped-system.ts'
 import { detectPedestrianGlitches } from '../../engine/page/recorder.ts'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 
 const failures = []
 const check = (ok, what) => {

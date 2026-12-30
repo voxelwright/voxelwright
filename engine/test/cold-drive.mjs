@@ -2,7 +2,7 @@
 // No GPU, latency, upload stalls, or eviction discounts. Count whole packs including unrequested neighbours.
 import { DriveDetail, drivePackDistance, wantsFarDetail } from '../page/far-stream.ts'
 import { boxAway, farVisibility, prefetchAway, sortFarWants } from '../page/far.ts'
-import { opfsFixture } from './lib/opfs.mjs'
+import { opfsFixture } from './lib/opfs.ts'
 import { tileStore } from '../page/tile-store.ts'
 import { loadSw } from '../../services/deploy/sw-fixture.mjs'
 import { decodesBrotli, fetchStored } from '../page/stored.ts'

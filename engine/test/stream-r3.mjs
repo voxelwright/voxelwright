@@ -4,8 +4,8 @@ import { test } from 'node:test'
 import { readFileSync, existsSync } from 'node:fs'
 import { RoadGraphStreamPredictor, corridorWeight } from '../page/road-stream.ts'
 import { parseMap } from '../page/nav-data.ts'
-import { boundTo, sideFiles } from './lib/bound-city.mjs'
-import { opfsFixture } from './lib/opfs.mjs'
+import { boundTo, sideFiles } from './lib/bound-city.ts'
+import { opfsFixture } from './lib/opfs.ts'
 import { sha256, TileStore, tileStore } from '../page/tile-store.ts'
 import { BAYC_HEADER_BYTES, BAYC_VERSION, MAGIC_BAYC, createTileStorage, isCookedBay } from '../page/bay/storage.ts'
 import { columnAskRank } from '../page/world.ts'
@@ -230,15 +230,36 @@ test('cooked tile storage uses bayc3 keys, restores v3 with fixtures, and reject
     await sA.saveCooked(tileHash, fmtL0Strip, '0/0_0', v3)
     assert.equal(await sA.readCooked(tileHash, fmtL0Strip, '0/0_0'), null)
 
-    // Valid BAYC v3 save + restore round-trips exact bytes and fixtures.
+    // Valid BAYC v3 save + restore round-trips exact bytes and fixtures, and detaches the OPFS read buffer (#2855).
     snapshotValue = JSON.stringify({ lamps: [['0_0', [10, 80, 10]]], wires: [], masts: [10, 0, 10, 96] })
     await sA.saveCooked(tileHash, fmtL0Strip, '0/0_0', v3)
-    const hit = await sA.readCooked(tileHash, fmtL0Strip, '0/0_0')
+    const origRead = tileStore.read.bind(tileStore)
+    let readBuf = null
+    tileStore.read = async (...args) => { readBuf = await origRead(...args); return readBuf }
+    let hit
+    try {
+      hit = await sA.readCooked(tileHash, fmtL0Strip, '0/0_0')
+    } finally {
+      tileStore.read = origRead
+    }
     assert.ok(hit instanceof ArrayBuffer)
+    assert.equal(readBuf?.byteLength, 0, 'readCooked must detach its temporary OPFS read ArrayBuffer (#2855)')
     assert.deepEqual(new Uint8Array(hit), new Uint8Array(v3))
     assert.equal(restored.length, 1)
     assert.equal(restored[0][0], '0/0_0')
     assert.equal(restored[0][1], tileHash)
+
+    // tileStore.setPendingLimit gates saveCooked / saveStored before allocating Blobs (#2855).
+    const prevPendingLimit = tileStore.caps.pendingLimit
+    try {
+      tileStore.setPendingLimit(16)
+      assert.equal(tileStore.canQueue(32), false)
+      const gatedHash = shaHex('pending-gated')
+      await sA.saveCooked(gatedHash, fmtL0Strip, '0/0_0', v3)
+      assert.equal(await sA.readCooked(gatedHash, fmtL0Strip, '0/0_0'), null, 'saveCooked skips writes past pendingLimit')
+    } finally {
+      tileStore.setPendingLimit(prevPendingLimit)
+    }
 
     // Changing core.wasm, bridges.bin (L0), or stripWires invalidates the lookup.
     const sCoreB = mkStorage(bridgeA, Promise.resolve(coreB))

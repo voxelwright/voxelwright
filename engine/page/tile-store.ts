@@ -30,7 +30,7 @@ const write = async (dir: FileSystemDirectoryHandle, key: string, data: Blob | s
   try { await out.write(data); await out.close() } catch (e) { await out.abort().catch(() => {}); throw e }
 }
 const file = async (dir: FileSystemDirectoryHandle, key: string) => (await dir.getFileHandle(key)).getFile()
-export const sha256 = async (bytes: ArrayBuffer) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('')
+export const sha256 = async (bytes: BufferSource) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('')
 const missing = (e: unknown) => e instanceof SyntaxError || (e as Error)?.name === 'NotFoundError'
 const kept = (places: Places) => new Set(Object.values(places).filter(p => p.offline).flatMap(p => p.hashes))
 
@@ -39,6 +39,7 @@ export class TileStore {
   private get storage() { return this.backend ?? globalThis.navigator?.storage }
   private limit: number
   private cookedLimit: number
+  private pendingLimit: number = 64 * MiB
   private touched = new Map<string, number>()
   private pending = 0
   private idle: (() => void)[] = []
@@ -52,7 +53,11 @@ export class TileStore {
   }
   /** The cooked tiles' own cap (bay.ts sets a phone's lower). */
   setCookedLimit(bytes: number) { this.cookedLimit = Math.max(0, bytes) }
-  get caps() { return { limit: this.limit, cookedLimit: this.cookedLimit } }
+  /** Caps bytes queued behind OPFS writes so pending Blobs stay bounded on phones (#2855). */
+  setPendingLimit(bytes: number) { this.pendingLimit = Math.max(0, bytes) }
+  /** True when `bytes` fits within the in-flight OPFS write queue budget. */
+  canQueue(bytes: number): boolean { return this.enabled && this.pending + bytes <= this.pendingLimit }
+  get caps() { return { limit: this.limit, cookedLimit: this.cookedLimit, pendingLimit: this.pendingLimit } }
   get enabled() { return !!this.storage?.getDirectory && !!globalThis.navigator?.locks && !!globalThis.crypto?.subtle }
   // Resolved on every call, never cached: another tab or the far worker may have cleared (removed) the directory, and
   // a handle to a removed directory fails every read and write until the page reloads.
@@ -88,7 +93,7 @@ export class TileStore {
   private async mutate(change: ((places: Places) => void) | null, batch: { key: string; data: Blob }[] = [], valid?: () => boolean): Promise<{ ok: boolean; done: Set<string> }> {
     const done = new Set<string>()
     const size = batch.reduce((n, b) => n + b.data.size, 0)
-    if (!this.enabled || this.pending + size > 64 * MiB) return { ok: false, done }
+    if (!this.enabled || this.pending + size > this.pendingLimit) return { ok: false, done }
     this.pending += size
     let ok = false
     try {

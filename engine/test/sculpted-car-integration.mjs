@@ -73,7 +73,7 @@ import {
   verifyCabinCoherence,
 } from '../page/vehicle-damage-understructure.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
-import { createLab, DT, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.mjs'
+import { createLab, DT, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const ok = (msg) => console.log(`  ok   ${msg}`)

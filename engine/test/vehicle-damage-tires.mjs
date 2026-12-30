@@ -18,7 +18,7 @@
 //
 //   node engine/test/vehicle-damage-tires.mjs
 import assert from 'node:assert/strict'
-import { createLab, DT, KMH, LAUNCH, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.mjs'
+import { createLab, DT, KMH, LAUNCH, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.ts'
 import { car } from '../page/living/car-preset.ts'
 import { read as readTold } from '../page/told.ts'
 import { traceWorldRay } from '../page/ray-hit.ts'

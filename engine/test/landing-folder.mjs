@@ -17,7 +17,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { brotliDecompressSync } from 'node:zlib'
 import { landmarksBin } from '../sf/landmarks.mjs'
 import { putLandingFile, reached, writeLanding } from '../sf/landing.mjs'
-import { boundTo, sideFiles } from './lib/bound-city.mjs'
+import { boundTo, sideFiles } from './lib/bound-city.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

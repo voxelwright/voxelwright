@@ -4,7 +4,7 @@
 //
 //   node games/voxels-world/test/roll-people.mjs
 import assert from 'node:assert/strict'
-import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from '../../../engine/test/lib/drive-lab.mjs'
+import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from '../../../engine/test/lib/drive-lab.ts'
 import { wordsOf } from '../../../engine/page/decks.ts'
 import { BONE, poseToLimbTransforms, RAGDOLL_MODE } from '../../../engine/page/ragdoll-bridge.ts'
 import { BONE_KG, RagdollLiveController, RAGDOLL_KNOCKDOWN_IMPULSE } from '../../../engine/page/ragdoll-live.ts'

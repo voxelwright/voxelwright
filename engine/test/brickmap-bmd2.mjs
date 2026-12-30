@@ -21,7 +21,7 @@ import { MISSING, READY, STALE } from '../page/world-slots.ts'
 import { columnKey, UNREADY, World } from '../page/world.ts'
 import { stageWorldSettled } from '../player/stage.ts'
 import { materials } from '../page/march/materials.ts'
-import { pagedSectors } from './lib/paged-sectors.mjs'
+import { pagedSectors } from './lib/paged-sectors.ts'
 import { read as readTold } from '../page/told.ts'
 
 const MiB = 1 << 20, paletteWords = (65536 / 4) + 8192

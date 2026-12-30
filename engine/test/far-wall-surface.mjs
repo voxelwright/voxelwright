@@ -18,7 +18,7 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { CHROME, launchChrome, serve } from './kit.mjs'
-import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 import { fineCellWgsl } from '../page/march-trace/common.ts'
 import {
   FAR_WALL_AT, FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS, FAR_WALL_SURFACE, FAR_WALL_WORDS,
