@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Record a verified production deploy as a GitHub Release with structured, meaningful release notes.
 //
 // Usage:
@@ -12,6 +11,43 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { BundleRecord, Pin } from './data.ts'
+
+/** A file attached to a GitHub Release. */
+export interface ReleaseAsset { id: number; name: string }
+/** What GitHub answers for a release, of which these parts are read. */
+export interface GitHubRelease { id: number; tag_name: string; draft: boolean; html_url: string; target_commitish?: string; assets?: ReleaseAsset[] }
+/** A release as far as the history needs it: offline, only the tags of the checkout are known. */
+export type KnownRelease = Pick<GitHubRelease, 'tag_name' | 'draft'> & Partial<GitHubRelease>
+/** What GitHub answers for a pull request, of which these parts are read. */
+export interface GitHubPull { number: number; title?: string; body?: string | null; html_url?: string; merged_at?: string | null }
+/** What a release is created with. */
+export interface ReleasePayload { tag_name: string; target_commitish: string; name: string; body: string; draft: boolean; prerelease: boolean; make_latest: 'true' | 'false' | 'legacy' }
+/** A commit on the first-parent line of what is being released. */
+export interface Commit { sha: string; subject: string; body: string; files: string[] }
+/** A change's notes: written by its author, taken from its description, or none because it is internal. */
+export interface ReleaseSummary { source: 'explicit' | 'distilled' | 'internal'; markdown: string }
+/** One change of a release. */
+export interface ReleaseItem {
+  prNumber: number | null; sha: string; shortSha: string; title: string; closes: number[]; refs: number[]; issues: number[]
+  area: string; topic: string; files: string[]; summary: ReleaseSummary | null; url: string | null
+}
+/** A change as the notes are written from: all but its title may be missing. */
+export type ListedItem = Pick<ReleaseItem, 'title'> & Partial<ReleaseItem>
+/** What the notes of one release say. */
+export interface NotesInput {
+  tag: string; sha: string; previousTag?: string | null; repo?: string; items?: ListedItem[]; pin?: string | null; previousPin?: string | null
+  dataTag?: string | null; changedAreas?: string[]; runUrl?: string | null; customNotes?: string | null
+}
+/** The command line. */
+export interface ReleaseArgs {
+  help: boolean; dryRun: boolean; offline: boolean; update: boolean
+  notesFile: string | null; sha: string | null; since: string | null; tag: string | null; date: string | null
+}
+/** A request GitHub did not answer as asked. */
+type ApiError = Error & { status?: number; detail?: string }
+/** A part of a description under one heading, or before the first. */
+interface Section { heading: string | null; level: number; lines: string[] }
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = dirname(dirname(here))
@@ -44,7 +80,7 @@ export const TOPICS = [
 ]
 
 const AREA_PRIORITY = new Map(AREAS.map((area, index) => [area.id, index]))
-const TOPIC_PRIORITY = new Map(TOPICS.map((topic, index) => [topic.id, index]))
+const TOPIC_PRIORITY = new Map<string | undefined, number>(TOPICS.map((topic, index) => [topic.id, index]))
 
 const SKIP_HEADING_RE = /^(?:checks?|verification|how\s+it\s+was\s+(?:checked|made|tested)|testing|test\s+plan|(?:crash\s+)?benchmarks?|before\s*\/\s*after|visual|screenshots?|still\s+missing|not\s+done|known\s+gaps?|costs?\b|docs?-unchanged|(?:local|mac|ally|ci|safari)\s+verification|verification(?:\s*(?:&|and)\s*review)?|(?:independent|adversarial|non-author|code)?\s*review\b|merge\s+notes?\b|follow-?ups?\b|evidence\b|rollback\b|checks?\s*(?:&|and)\s*review)\b/i
 const RELEASE_NOTES_HEADING_RE = /^release\s+notes\b/i
@@ -71,9 +107,9 @@ const RELEASE_OPTIONS = {
   tag: { type: 'string' },
   date: { type: 'string' },
   help: { type: 'boolean', short: 'h', default: false },
-}
+} as const
 
-export function parseReleaseArgs(argv: string[]) {
+export function parseReleaseArgs(argv: string[]): ReleaseArgs {
   const { values, positionals } = parseArgs({
     args: argv,
     options: RELEASE_OPTIONS,
@@ -127,7 +163,7 @@ export function compareDeployTags(a: string, b: string) {
   return (pa.year - pb.year) || (pa.month - pb.month) || (pa.day - pb.day) || (pa.seq - pb.seq)
 }
 
-export function formatUtcDatePrefix(date = new Date()) {
+export function formatUtcDatePrefix(date: Date | string = new Date()): string {
   if (typeof date === 'string') {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`invalid date: ${date}`)
     return `v${date.replaceAll('-', '.')}`
@@ -138,7 +174,7 @@ export function formatUtcDatePrefix(date = new Date()) {
   return `v${yyyy}.${mm}.${dd}`
 }
 
-export function nextDeployTag(existingTags, date = new Date()) {
+export function nextDeployTag(existingTags: Iterable<unknown>, date: Date | string = new Date()): string {
   const prefix = formatUtcDatePrefix(date)
   let maxSeq = 0
   for (const tag of existingTags) {
@@ -212,13 +248,13 @@ function cleanLine(line: string) {
 }
 
 function splitMarkdownSections(markdown: string) {
-  const sections = [{ heading: null, level: 0, lines: [] as string[] }]
+  const sections: Section[] = [{ heading: null, level: 0, lines: [] }]
   let inFence = false
   for (const rawLine of markdown.split('\n')) {
     const trimmed = rawLine.trim()
     if (/^```|^~~~/.test(trimmed)) {
       inFence = !inFence
-      sections.at(-1).lines.push(rawLine)
+      sections.at(-1)!.lines.push(rawLine)
       continue
     }
     if (!inFence) {
@@ -228,7 +264,7 @@ function splitMarkdownSections(markdown: string) {
         continue
       }
     }
-    sections.at(-1).lines.push(rawLine)
+    sections.at(-1)!.lines.push(rawLine)
   }
   return sections
 }
@@ -331,7 +367,7 @@ function cleanDistilledBullet(bullet: string) {
   return out
 }
 
-export function extractReleaseSummary(body, { singleItem = false, title = '' }: { singleItem?: boolean; title?: string } = {}) {
+export function extractReleaseSummary(body: string | null | undefined, { singleItem = false, title = '' }: { singleItem?: boolean; title?: string } = {}): ReleaseSummary | null {
   if (!body || !String(body).trim()) return null
   const normalized = String(body)
     .replace(/\r\n?/g, '\n')
@@ -447,13 +483,13 @@ function areaOfFile(path: string) {
   return 'other'
 }
 
-export function classifyArea(files) {
+export function classifyArea(files: string[] | null | undefined): string {
   if (!files?.length) return 'other'
   let best = 'other'
-  let bestRank = AREA_PRIORITY.get('other')
+  let bestRank = AREA_PRIORITY.get('other')!
   for (const file of files) {
     const area = areaOfFile(file)
-    const rank = AREA_PRIORITY.get(area)
+    const rank = AREA_PRIORITY.get(area)!
     if (rank < bestRank) {
       best = area
       bestRank = rank
@@ -468,7 +504,7 @@ export function summarizeTouchedAreas(files: string[]) {
   return AREAS.filter((a) => seen.has(a.id)).map((a) => a.label)
 }
 
-export function classifyTopic(files, title = '') {
+export function classifyTopic(files: string[] | null | undefined, title = ''): string {
   const area = classifyArea(files)
   if (files?.length && area !== 'realm') return area
 
@@ -480,7 +516,7 @@ export function classifyTopic(files, title = '') {
   if (/(?:\bgi\b|restir|\btaa\b|gtao|fog|shadow|\bsun\b|dusk|dawn|\bsky\b|water|blast\s+core|skid|smoke|steam|grass|upscal|shader|render|lighting|visual\s+effect|billow|bloom)/i.test(text)) return 'rendering'
   if (/(?:input|gamepad|touch|hud|menu|settings|make\s+bar|making\s+by\s+talking|explore|neon|sign|board|logo|payphone|egg|delivery|grapple|rocket|iddqd|minimap|map\s+picker|credit|workshop|controls|\bui\b|\bux\b)/i.test(text)) return 'ui'
 
-  const scores = new Map()
+  const scores = new Map<string, number>()
   const addScore = (topic: string) => scores.set(topic, (scores.get(topic) ?? 0) + 1)
   for (const rawFile of files ?? []) {
     const file = String(rawFile ?? '').replaceAll('\\', '/')
@@ -506,18 +542,18 @@ export function classifyTopic(files, title = '') {
   return best
 }
 
-function truncateTitle(text, max: number) {
+function truncateTitle(text: string, max: number) {
   if (text.length <= max) return text
   const cut = text.slice(0, max)
   const space = cut.lastIndexOf(' ')
   return `${(space > 24 ? cut.slice(0, space) : cut).replace(/[,:;(\s]+$/, '')}…`
 }
 
-function topicOfItem(item) {
+function topicOfItem(item: ListedItem): string | undefined {
   return item.topic ?? (item.files?.length ? classifyTopic(item.files, item.title) : (item.area === 'realm' ? classifyTopic([], item.title) : item.area))
 }
 
-export function formatReleaseTitle(tag: string | boolean | (string | boolean)[], items) {
+export function formatReleaseTitle(tag: string, items: ListedItem[]): string {
   if (!items.length) return `${tag} — Maintenance deploy`
   if (items.length === 1) return `${tag} — ${truncateTitle(items[0].title, 120)}`
   const sorted = [...items].sort((a, b) => (TOPIC_PRIORITY.get(topicOfItem(a)) ?? 99) - (TOPIC_PRIORITY.get(topicOfItem(b)) ?? 99))
@@ -526,7 +562,7 @@ export function formatReleaseTitle(tag: string | boolean | (string | boolean)[],
   return `${tag} — ${truncateTitle(lead.title, 76)} and ${rest} more ${rest === 1 ? 'change' : 'changes'}`
 }
 
-function formatRefBadge(item) {
+function formatRefBadge(item: ListedItem) {
   const parts: string[] = []
   if (item.prNumber) parts.push(`#${item.prNumber}`)
   else if (item.shortSha) parts.push(`\`${item.shortSha}\``)
@@ -547,7 +583,7 @@ function formatRefBadge(item) {
   return parts.join(', ')
 }
 
-function extractCompactLead(summary: { markdown: string; source: string }, title) {
+function extractCompactLead(summary: ReleaseSummary | null | undefined, title: string) {
   if (!summary?.markdown || summary.source === 'internal') return null
   const firstBlock = summary.markdown.split(/\n\n+/)[0]?.trim()
   if (!firstBlock) return null
@@ -571,7 +607,7 @@ export function renderReleaseNotes({
   changedAreas = [],
   runUrl = null,
   customNotes = null,
-}) {
+}: NotesInput): string {
   const lines = [
     'Deployed to [voxels.world](https://voxels.world/) and [zahynailo.dev](https://zahynailo.dev/).',
   ]
@@ -581,7 +617,7 @@ export function renderReleaseNotes({
     lines.push('', trimmedCustom)
   }
 
-  const byTopic = new Map()
+  const byTopic = new Map<string | undefined, ListedItem[]>()
   for (const item of items) {
     const topicId = topicOfItem(item)
     const list = byTopic.get(topicId) ?? []
@@ -597,7 +633,7 @@ export function renderReleaseNotes({
   const compactMode = items.length >= 6
 
   for (const topic of activeTopics) {
-    const topicItems = byTopic.get(topic.id)
+    const topicItems = byTopic.get(topic.id)!
     lines.push('', `## ${topic.heading}`)
     if (compactMode) {
       lines.push('')
@@ -663,10 +699,10 @@ export function renderReleaseNotes({
   return `${lines.join('\n')}\n`
 }
 
-export function findReleaseState(releases, { sha, resolveTag, isAncestor }) {
+export function findReleaseState(releases: KnownRelease[] | null | undefined, { sha, resolveTag, isAncestor }: { sha: string; resolveTag: (tag: string) => string | null; isAncestor: (ancestor: string, of: string) => boolean }): { existing: KnownRelease | null; previous: { tag: string; sha: string; url: string | undefined } | null } {
   const deployReleases = (releases ?? [])
     .filter((r) => !r.draft && DEPLOY_TAG_RE.test(r.tag_name))
-    .sort((a: { tag_name: string }, b: { tag_name: string }) => compareDeployTags(b.tag_name, a.tag_name))
+    .sort((a, b) => compareDeployTags(b.tag_name, a.tag_name))
 
   let matchedIndex = -1
   let existing = null
@@ -692,7 +728,10 @@ export function findReleaseState(releases, { sha, resolveTag, isAncestor }) {
   return { existing, previous: null }
 }
 
-function git(args, { cwd = repoRoot, allowFailure = false }: { allowFailure?: boolean; cwd?: string } = {}) {
+/** What git says, trimmed; with `allowFailure`, null where it fails. */
+function git(args: string[], options: { allowFailure: true; cwd?: string }): string | null
+function git(args: string[], options?: { allowFailure?: false; cwd?: string }): string
+function git(args: string[], { cwd = repoRoot, allowFailure = false }: { allowFailure?: boolean; cwd?: string } = {}) {
   try {
     return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd()
   } catch (err) {
@@ -701,7 +740,7 @@ function git(args, { cwd = repoRoot, allowFailure = false }: { allowFailure?: bo
   }
 }
 
-function resolveToken(env = process.env) {
+function resolveToken(env = process.env): string | null {
   if (env.GH_TOKEN) return env.GH_TOKEN
   if (env.GITHUB_TOKEN) return env.GITHUB_TOKEN
   try {
@@ -712,14 +751,15 @@ function resolveToken(env = process.env) {
 }
 
 function makeGitHubClient({ repo, token }: { repo: string; token: string | null }) {
-  const headers = {
+  const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'voxelwright-deploy-release',
     'X-GitHub-Api-Version': '2022-11-28',
   }
   if (token) headers.Authorization = `Bearer ${token}`
 
-  async function request(path: string, { method = 'GET', body = null, okStatuses = [200] } = {}) {
+  // What GitHub answers is unknown JSON: each method below says what it is taken for.
+  async function request(path: string, { method = 'GET', body = null, okStatuses = [200] }: { method?: string; body?: object | null; okStatuses?: number[] } = {}): Promise<unknown> {
     const res = await fetch(`https://api.github.com${path}`, {
       method,
       headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
@@ -727,7 +767,7 @@ function makeGitHubClient({ repo, token }: { repo: string; token: string | null 
     })
     if (!okStatuses.includes(res.status)) {
       const detail = (await res.text()).slice(0, 400)
-      const err = new Error(`GitHub API ${method} ${path} returned HTTP ${res.status}: ${detail}`)
+      const err: ApiError = new Error(`GitHub API ${method} ${path} returned HTTP ${res.status}: ${detail}`)
       err.status = res.status
       err.detail = detail
       throw err
@@ -737,55 +777,55 @@ function makeGitHubClient({ repo, token }: { repo: string; token: string | null 
 
   return {
     async listReleases() {
-      const all = []
+      const all: GitHubRelease[] = []
       for (let page = 1; page <= 5; page++) {
-        const batch = await request(`/repos/${repo}/releases?per_page=100&page=${page}`)
+        const batch = await request(`/repos/${repo}/releases?per_page=100&page=${page}`) as GitHubRelease[]
         all.push(...batch)
         if (batch.length < 100) break
       }
       return all
     },
-    async getCommitPulls(sha) {
-      return request(`/repos/${repo}/commits/${sha}/pulls`)
+    async getCommitPulls(sha: string) {
+      return request(`/repos/${repo}/commits/${sha}/pulls`) as Promise<GitHubPull[]>
     },
-    async getPull(number) {
-      return request(`/repos/${repo}/pulls/${number}`)
+    async getPull(number: number) {
+      return request(`/repos/${repo}/pulls/${number}`) as Promise<GitHubPull>
     },
-    async createRelease(payload) {
-      return request(`/repos/${repo}/releases`, { method: 'POST', body: payload, okStatuses: [201] })
+    async createRelease(payload: ReleasePayload) {
+      return request(`/repos/${repo}/releases`, { method: 'POST', body: payload, okStatuses: [201] }) as Promise<GitHubRelease>
     },
-    async updateRelease(id, payload: { name: string; body: string }) {
-      return request(`/repos/${repo}/releases/${id}`, { method: 'PATCH', body: payload })
+    async updateRelease(id: number, payload: { name: string; body: string }) {
+      return request(`/repos/${repo}/releases/${id}`, { method: 'PATCH', body: payload }) as Promise<GitHubRelease>
     },
   }
 }
 
-function readPinAt(ref) {
+function readPinAt(ref: string | null | undefined): string | null {
   if (!ref) return null
   const content = git(['show', `${ref}:engine/sf/pilot/current.json`], { allowFailure: true })
   if (!content) return null
   try {
-    return JSON.parse(content).release ?? null
+    return (JSON.parse(content) as Partial<Pin>).release ?? null
   } catch {
     return null
   }
 }
 
 function readLocalDataInfo() {
-  let pin = null
-  let dataTag = null
+  let pin: string | null = null
+  let dataTag: string | null = null
   const pinFile = join(repoRoot, 'engine/sf/pilot/current.json')
   const dataFile = join(here, 'data.json')
   if (existsSync(pinFile)) {
-    try { pin = JSON.parse(readFileSync(pinFile, 'utf8')).release ?? null } catch {}
+    try { pin = (JSON.parse(readFileSync(pinFile, 'utf8')) as Partial<Pin>).release ?? null } catch {}
   }
   if (existsSync(dataFile)) {
-    try { dataTag = JSON.parse(readFileSync(dataFile, 'utf8')).tag ?? null } catch {}
+    try { dataTag = (JSON.parse(readFileSync(dataFile, 'utf8')) as Partial<BundleRecord>).tag ?? null } catch {}
   }
   return { pin, dataTag }
 }
 
-function listCommitsInRange(sha: string | null, sinceRef) {
+function listCommitsInRange(sha: string, sinceRef: string | null): Commit[] {
   const SEP_REC = '\x1e'
   const SEP_FLD = '\x1f'
   const rangeArgs = sinceRef ? [`${sinceRef}..${sha}`] : ['-n', '1', sha]
@@ -803,17 +843,17 @@ function listCommitsInRange(sha: string | null, sinceRef) {
     })
 }
 
-async function buildItems(commits: { sha: string; subject: string; body: string; files: string[]; }[], api) {
+async function buildItems(commits: Commit[], api: ReturnType<typeof makeGitHubClient> | null): Promise<ReleaseItem[]> {
   const nonMerge = commits.filter((c) => !MERGE_NOISE_RE.test(c.subject))
   const chosen = nonMerge.length ? nonMerge : commits
   const singleItem = chosen.length === 1
   const seenPrs = new Set<number>()
-  const items = []
+  const items: ReleaseItem[] = []
 
   for (const commit of chosen) {
     const parsedSubject = cleanTitle(commit.subject)
     let prNumber = parsedSubject.prNumber
-    let pr = null
+    let pr: GitHubPull | null = null
 
     if (api) {
       try {
@@ -829,7 +869,7 @@ async function buildItems(commits: { sha: string; subject: string; body: string;
           pr = await api.getPull(prNumber)
         }
       } catch (err) {
-        console.warn(`release: warning: could not read PR metadata for ${commit.sha.slice(0, 8)}: ${err.message}`)
+        console.warn(`release: warning: could not read PR metadata for ${commit.sha.slice(0, 8)}: ${(err as Error).message}`)
       }
     }
 
@@ -869,7 +909,7 @@ function appendStepSummary(line: string) {
   } catch {}
 }
 
-function resolveBootstrapSince(sha: string | null, env = process.env) {
+function resolveBootstrapSince(sha: string, env = process.env): string | null {
   const before = env.DEPLOY_BEFORE_SHA
   if (!before || /^0+$/.test(before)) return null
   const resolved = git(['rev-parse', '--verify', '--quiet', `${before}^{commit}`], { allowFailure: true })
@@ -904,15 +944,15 @@ async function main() {
     .map((t) => t.trim())
     .filter((t) => DEPLOY_TAG_RE.test(t))
 
-  let releases = []
+  let releases: KnownRelease[] = []
   if (api) {
     releases = await api.listReleases()
   } else {
     releases = localTags.map((tag_name) => ({ tag_name, draft: false }))
   }
 
-  const resolveTag = (tag) => git(['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { allowFailure: true })
-  const isAncestor = (a, b) => git(['merge-base', '--is-ancestor', a, b], { allowFailure: true }) !== null
+  const resolveTag = (tag: string) => git(['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { allowFailure: true })
+  const isAncestor = (a: string, b: string) => git(['merge-base', '--is-ancestor', a, b], { allowFailure: true }) !== null
   const { existing, previous } = findReleaseState(releases, { sha, resolveTag, isAncestor })
 
   if (existing && !opts.dryRun && !opts.update) {
@@ -980,7 +1020,7 @@ async function main() {
     return
   }
 
-  const createPayload = (releaseTag: string | boolean | (string | boolean)[]) => ({
+  const createPayload = (releaseTag: string): ReleasePayload => ({
     tag_name: releaseTag,
     target_commitish: sha,
     name: formatReleaseTitle(releaseTag, items),
@@ -1003,7 +1043,7 @@ async function main() {
   })
 
   if (existing && opts.update) {
-    const updated = await api.updateRelease(existing.id, {
+    const updated = await api!.updateRelease(existing.id!, { // past a dry run there is a client, and what it listed has ids
       name: formatReleaseTitle(existing.tag_name, items),
       body: renderReleaseNotes({
         tag: existing.tag_name,
@@ -1026,10 +1066,10 @@ async function main() {
 
   let created
   try {
-    created = await api.createRelease(createPayload(tag))
+    created = await api!.createRelease(createPayload(tag))
   } catch (err) {
-    if (err.status === 422 && !opts.tag && /already_exists/i.test(err.detail ?? '')) {
-      const refreshed = await api.listReleases()
+    if ((err as ApiError).status === 422 && !opts.tag && /already_exists/i.test((err as ApiError).detail ?? '')) {
+      const refreshed = await api!.listReleases()
       const refreshedState = findReleaseState(refreshed, { sha, resolveTag, isAncestor })
       if (refreshedState.existing) {
         const where = refreshedState.existing.html_url ?? refreshedState.existing.tag_name
@@ -1041,7 +1081,7 @@ async function main() {
         [...allDeployTags, ...refreshed.map((r) => r.tag_name).filter((t) => DEPLOY_TAG_RE.test(t))],
         opts.date ?? new Date(),
       )
-      created = await api.createRelease(createPayload(retryTag))
+      created = await api!.createRelease(createPayload(retryTag))
     } else {
       throw err
     }
@@ -1052,7 +1092,7 @@ async function main() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().catch((err) => {
+  main().catch((err: Error) => {
     console.error(`release: ${err.message}`)
     process.exit(1)
   })

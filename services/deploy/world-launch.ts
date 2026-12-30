@@ -1,4 +1,24 @@
-// @ts-nocheck
+// startRealm and loadRealm never run in Node: their text is put into the realm's page. This module is checked with
+// Node's globals, so what they use of the browser is named here. CARD below holds each element they ask for.
+interface LaunchElement {
+  value: string
+  textContent: string
+  focus(): void
+  select(): void
+  addEventListener(type: 'click', listener: () => void): void
+  querySelector(selector: string): LaunchElement
+}
+declare const document: {
+  documentElement: { getAttribute(name: string): string | null; setAttribute(name: string, value: string): void }
+  head: { insertAdjacentHTML(position: 'beforeend', html: string): void }
+  createElement(tag: 'script'): object
+  addEventListener(type: 'DOMContentLoaded', listener: () => void): void
+  getElementById(id: string): LaunchElement
+}
+declare const navigator: { userAgent: string; onLine?: boolean; gpu?: { requestAdapter?: unknown }; clipboard: { writeText(text: string): Promise<void> } }
+declare const location: { href: string; reload(): void }
+declare const window: { villageLoading?: { fail(): void } }
+
 // Run as a classic inline script so even browsers that cannot load the game can read the card.
 function startRealm(preloads: string) {
   var root = document.documentElement
@@ -33,7 +53,7 @@ function startRealm(preloads: string) {
 // Dynamic import rejects for network, parse, linkage and evaluation failures.
 // A transient 5xx on one chunk during a cold-edge burst poisons that chunk's entry in the page's
 // ES module map, so one automatic reload (guarded by sessionStorage) heals first visits before
-// showing the fallback card.
+// showing the fallback card. What it reads from sessionStorage is taken for what it stored there itself, or nothing.
 async function loadRealm(entry: string) {
   const root = document.documentElement
   if (root.getAttribute('data-launch') !== 'ready') return
@@ -44,7 +64,7 @@ async function loadRealm(entry: string) {
     if (err instanceof TypeError && (typeof navigator === 'undefined' || navigator.onLine !== false) && typeof sessionStorage !== 'undefined' && typeof location !== 'undefined') {
       try {
         const key = 'vw:load-retry'
-        const prev = JSON.parse(sessionStorage.getItem(key) || 'null')
+        const prev: { entry: string; at: number } | null = JSON.parse(sessionStorage.getItem(key) || 'null')
         const now = Date.now()
         if (!prev || prev.entry !== entry || !(now - prev.at < 30000)) {
           sessionStorage.setItem(key, JSON.stringify({ entry, at: now }))
@@ -94,7 +114,7 @@ html:not([data-launch]) #public-fallback .address, html:not([data-launch]) #publ
 </style>`
 
 /** Gate the public realm before the parser requests engine/loader assets, leaving static guidance for browsers without JS. */
-export function withPublicLaunch(html: string) {
+export function withPublicLaunch(html: string): string {
   const main = /<script type="module" src="([^"]+)"><\/script>/.exec(html)
   if (!main) throw new Error('public launch: realm page has no module entry')
   const preloads: string[] = []

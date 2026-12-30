@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Builds the two static asset folders from one realm and one site build:
 //   - deploy/dist (zahynailo.dev): the site (site/dist, from `npm run build` in site/): the personal page at "/" and
 //     "/lite/", the blog under "/blog/", robots.txt, 404.html and the site's own _headers; and the live city behind "/"
@@ -19,7 +18,7 @@
 //   node deploy/assemble.ts [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only | --site-only] [--carry-from <origin> | --carry <dir>]
 import { stripTypeScriptTypes } from 'node:module'
 import { createHash } from 'node:crypto'
-import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, type PathLike } from 'node:fs'
+import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -36,6 +35,7 @@ import {
   releaseCarryIndexPath,
   sha256,
 } from './carry.ts'
+import type { BuildJson, CarryResult, Digests, ListedBuild, ListedRelease, Thrown } from './carry.ts'
 import { landingFiles, landingFront, LANDING_HEADERS, viewOf } from './landing.ts'
 import { AUDIO_PREFIX, DEV_WORLD_MASTER, DEV_WORLD_ORIGIN, masterOf, phraseRedirects, WORLD_MASTER, WORLD_ORIGIN } from './public-routes.ts'
 import { withPublicLaunch } from './world-launch.ts'
@@ -48,12 +48,12 @@ const dev = flag('dev'), worldOnly = flag('world-only'), siteOnly = flag('site-o
 const raw = (name: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : null }
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'services/site/dist')
 class AssembleError extends Error {}
-const fail = (why: string) => { throw new AssembleError(why) }
+const fail: (why: string) => never = (why) => { throw new AssembleError(why) }
 let tempCarryDir: string | null = null
 let exitCode = 0
 try {
 if (worldOnly && siteOnly) fail('pass at most one of --world-only and --site-only')
-const files = (dir: string) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
 if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
 if (!worldOnly && !existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
@@ -67,7 +67,7 @@ if (!worldOnly && !(existsSync(join(realm, 'landing')) && viewOf(readdirSync(joi
 for (const part of ['sf', 'landing']) {
   // By the manifests there, not current.json: the landing's is written before the city's release has its own name.
   const releases = join(realm, part, 'releases'), manifests = existsSync(releases) ? readdirSync(releases).map((name) => join(releases, name, 'manifest.json')).filter((file) => existsSync(file)) : []
-  if (manifests.some((file) => JSON.parse(readFileSync(file, 'utf8')).buildings !== undefined)) fail(`${relative(repo, realm)}/${part} has rebuilt buildings, which nothing ships: node engine/sf/build.mjs`)
+  if (manifests.some((file) => (JSON.parse(readFileSync(file, 'utf8')) as { buildings?: unknown }).buildings !== undefined)) fail(`${relative(repo, realm)}/${part} has rebuilt buildings, which nothing ships: node engine/sf/build.mjs`)
 }
 
 const SENT_BY_WORKER = (path: string) => path.startsWith('releases/') || path.startsWith('bay/')
@@ -77,19 +77,21 @@ const SENT_BY_WORKER = (path: string) => path.startsWith('releases/') || path.st
 const BROTLI_ONLY_BINARY = (path: string) => SENT_BY_WORKER(path) && /\.(bay|far|bin|pack|vlod|glb|hse)$/.test(path)
 // releases/<pin>/graph/: the street graphs, plain and .br. No page code reads them (engine/page has no reference).
 const UNUSED = (path: string) => /^releases\/[^/]+\/graph\//.test(path)
-const worldFiles = new Map<string, string | { text: string }>()
+/** Where a placed file comes from: a file to copy, or the text to write. */
+type Placed = string | { text: string }
+const worldFiles = new Map<string, Placed>()
 /** A script a browser fetches: the file, or, once it is TypeScript (#2877), its text with the types stripped. */
-const browserScript = (dir: string, name: string) => {
+const browserScript = (dir: string, name: string): Placed => {
   const file = join(dir, name), typed = file.replace(/m?js$/, 'ts')
   return !existsSync(file) && existsSync(typed) ? { text: stripTypeScriptTypes(readFileSync(typed, 'utf8')) } : file
 }
-const placeWorld = (from: string | { text: string }, path: string) => {
-  if (worldFiles.has(path)) fail(`/${path} comes from both ${relative(repo, worldFiles.get(path))} and ${relative(repo, from)}`)
+const placeWorld = (from: Placed, path: string) => {
+  if (worldFiles.has(path)) fail(`/${path} comes from both ${relative(repo, worldFiles.get(path) as string /* a text entry would make `relative` throw */)} and ${relative(repo, from as string)}`)
   worldFiles.set(path, from)
 }
-const omitted = (path: string) => UNUSED(path) || (!dev && path.startsWith('races/'))
-let realmCommit = null, realmProto = null, ownFiles = {}, ownRelease: string | null = null, ownReleaseFiles = {}, buildId = '', ownMain: string | null = null
-let carried = { builds: [], releases: [], files: new Map(), dropped: [] as string[], why: null }
+const omitted = (path: string): boolean => UNUSED(path) || (!dev && path.startsWith('races/'))
+let realmCommit: string | null = null, realmProto: number | null = null, ownFiles: Digests = {}, ownRelease: string | null = null, ownReleaseFiles: Digests = {}, buildId = '', ownMain: string | null = null
+let carried: CarryResult = { builds: [], releases: [], files: new Map(), dropped: [], why: null }
 const now = Date.now()
 if (!siteOnly) {
 for (const file of files(realm)) {
@@ -100,9 +102,10 @@ for (const file of files(realm)) {
   if (omitted(path)) continue
   // The offline installer must never request a file this edition leaves out.
   if (path === 'current.json') {
-    const pointer = JSON.parse(readFileSync(file, 'utf8'))
+    // The build's own pointer, of which only the offline installer's list is changed.
+    const pointer: { offline?: { objects: { path: string }[] } } = JSON.parse(readFileSync(file, 'utf8'))
     if (pointer.offline) {
-      pointer.offline.objects = pointer.offline.objects.filter((o: { path: string }) => !omitted(o.path))
+      pointer.offline.objects = pointer.offline.objects.filter((o) => !omitted(o.path))
       placeWorld({ text: JSON.stringify(pointer) + '\n' }, path)
       continue
     }
@@ -112,9 +115,9 @@ for (const file of files(realm)) {
 }
 placeWorld(join(here, 'og-world.png'), 'og.png')
 placeWorld(join(here, 'logo-world.png'), 'logo.png')
-const manifest = JSON.parse(readFileSync(join(here, 'manifest.webmanifest'), 'utf8'))
+const manifest: { shortcuts: { url: string }[] } = JSON.parse(readFileSync(join(here, 'manifest.webmanifest'), 'utf8'))
 // The public release omits street racing. Keep its installed shortcuts in step with racing-boot.
-if (!dev) manifest.shortcuts = manifest.shortcuts.filter((s: { url: string }) => s.url !== '/?race=quick')
+if (!dev) manifest.shortcuts = manifest.shortcuts.filter((s) => s.url !== '/?race=quick')
 placeWorld({ text: JSON.stringify(manifest) }, 'manifest.webmanifest')
 placeWorld(join(here, 'save-transfer', 'index.html'), 'save-transfer/index.html')
 placeWorld(browserScript(join(here, 'save-transfer'), 'transfer.mjs'), 'save-transfer/transfer.mjs')
@@ -123,15 +126,16 @@ for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskabl
 }
 // The page's own build (sf/build.mjs stamps realm.commit): /build.json names it as live, and the page compares (#1732).
 const realmPage = readFileSync(join(realm, 'sf', 'index.html'), 'utf8')
-const realmTag = (() => {
+// The page's stamp: each field is checked before it is used.
+const realmTag = ((): { commit?: unknown; proto?: unknown } => {
   const tag = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(realmPage)
   try { return (tag && JSON.parse(tag[1])) || {} } catch { return {} }
 })()
 realmCommit = typeof realmTag.commit === 'string' && realmTag.commit ? realmTag.commit : null
-realmProto = Number.isInteger(realmTag.proto) ? realmTag.proto : null
+realmProto = Number.isInteger(realmTag.proto) ? realmTag.proto as number : null
 // This build's chunks and their digests, from the realm (every assets/ file is a file there); its id names the commit
 // and the asset set, so a redeploy of one commit with other chunks is another build (carry.ts `buildId`).
-ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p)))]))
+ownFiles = Object.fromEntries([...worldFiles.keys()].filter((p) => p.startsWith('assets/')).sort().map((p) => [p, sha256(readFileSync(worldFiles.get(p) as string))]))
 buildId = idOf(realmCommit, ownFiles)
 // This build's pinned release and its served files under releases/<pin>/ (#2264), hashed once for carry.json.
 ownRelease = (() => {
@@ -139,18 +143,18 @@ ownRelease = (() => {
   if (!entry) return null
   try {
     const rawPointer = typeof entry === 'object' ? entry.text : readFileSync(entry, 'utf8')
-    const id = JSON.parse(rawPointer)?.release
+    const id = (JSON.parse(rawPointer) as { release?: unknown } | null)?.release
     return isSafeReleaseId(id) ? id : null
   } catch { return null }
 })()
 if (ownRelease) {
   const prefix = `releases/${ownRelease}/`
-  const entries: string[][] = []
+  const entries: [path: string, sha: string][] = []
   for (const path of [...worldFiles.keys()].sort()) {
     if (!path.startsWith(prefix)) continue
     const relPath = path.slice(prefix.length)
     if (!isSafeReleasePath(relPath)) continue
-    const src = worldFiles.get(path)
+    const src = worldFiles.get(path)!
     entries.push([relPath, sha256(typeof src === 'object' ? src.text : readFileSync(src))])
   }
   if (entries.length) ownReleaseFiles = Object.fromEntries(entries)
@@ -168,7 +172,7 @@ ownMain = (() => {
 })()
 const ownTotalFiles = worldFiles.size + 5 + (ownRelease ? 1 : 0)
 const versionHeadroom = Math.max(0, VERSION_MAX_FILES - VERSION_FILE_RESERVE - ownTotalFiles)
-let carryDir = raw('carry') && resolve(raw('carry'))
+let carryDir = raw('carry') && resolve(raw('carry')!)
 // assemble() clears its output first, so an earlier build cannot be carried from the folder about to be written.
 for (const folder of ['dist-world', 'dist-world-dev']) {
   if (carryDir && resolve(carryDir) === join(here, folder)) fail(`--carry ${carryDir} is the folder this run clears first: copy it aside and pass the copy, or use --carry-from <origin>`)
@@ -179,14 +183,14 @@ let fetchWhy: string | null = null
 try {
   if (carryFrom) {
     carryDir = tempCarryDir = mkdtempSync(join(tmpdir(), 'vw-carry-'))
-    const headers = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+    const headers: Record<string, string> = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
       ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
       : {}
     fetchWhy = await fetchCarry(carryFrom, carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom, headers })
   }
   carried = carryDir ? readCarry(carryDir, { current: buildId, currentRelease: ownRelease, now, versionHeadroom }) : { builds: [], releases: [], files: new Map(), dropped: [], why: null }
 } catch (error) {
-  const code = String(error?.cause?.code ?? error?.code ?? error?.name ?? 'error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)
+  const code = String((error as Thrown)?.cause?.code ?? (error as Thrown)?.code ?? (error as Thrown)?.name ?? 'error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)
   console.log(`${warnPrefix}assemble: carry failed (${code}); continuing without carried files.`)
   carried = { builds: [], releases: [], files: new Map(), dropped: [], why: null }
 }
@@ -204,7 +208,7 @@ for (const b of carried.builds) for (const [path, sha] of Object.entries(b.files
 if (carried.dropped.length) console.log(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}assemble: ${carried.dropped.length} earlier file(s) were missing or changed and are not carried: ${carried.dropped.slice(0, 5).join(', ')}`)
 }
 
-const siteFiles = new Map()
+const siteFiles = new Map<string, Placed>()
 let siteHeaders = ''
 if (!worldOnly) { // dist/ is not written: the site is not read
 for (const file of files(site)) {
@@ -222,7 +226,7 @@ for (const [path, from] of landing) {
   siteFiles.set(path, from)
 }
 if (!siteFiles.has('index.html') || !siteFiles.has('lite/index.html')) fail(`${relative(repo, site)} holds no front page at / and /lite/: cd services/site && npm run build`)
-siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html'), 'utf8'), landing.map(([path]) => path)) })
+siteFiles.set('index.html', { text: landingFront(readFileSync(siteFiles.get('index.html') as string, 'utf8'), landing.map(([path]) => path)) })
 siteHeaders = `${siteHeaders.trimEnd()}
 
 ${LANDING_HEADERS}`
@@ -237,17 +241,18 @@ const DESCRIPTION = 'Walk or drive through a full-scale San Francisco made of 10
 const CARD_ALT = 'The voxels.world wordmark and voxel globe above the words San Francisco, under three sports cars on a rain-slicked North Beach street facing the lit Transamerica Pyramid.'
 const OG_IMAGE_HASH = sha256(readFileSync(join(here, 'og-world.png'))).slice(0, 8)
 const attr = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-function worldPage(html: string) {
+function worldPage(html: string): string {
   // The built realm embeds its board destinations as JSON. Leave third-party and realm asset URLs alone.
   // It opens on the map, as if PLAY had been pressed (#708, main.ts): the first view is zahynailo.dev's landing now.
   const page = html.replace(/(["'])\/blog\//g, `$1${personal}/blog/`)
     .replace(/<html\b/, `<html ${dev ? '' : 'data-public-release '}data-opens="map"`)
     .replace(/<title>[^<]*<\/title>/, `<title>${attr(TITLE)}</title>`)
     .replace('<link rel="icon" href="data:,">', '')
-    .replace(/(<script type="application\/json" id="realm">)([\s\S]*?)(<\/script>)/, (all, open, json, close) => {
+    .replace(/(<script type="application\/json" id="realm">)([\s\S]*?)(<\/script>)/, (all: string, open: string, json: string, close: string) => {
       if (!master) return all
       // The one place a master is named for this site's visitors (engine/page/local.ts `Rules.lobbies`): never the address.
-      const realm = JSON.parse(json)
+      // The stamp sf/build.mjs wrote into the page: only its rules are added to.
+      const realm: { rules?: object } = JSON.parse(json)
       realm.rules = { ...realm.rules, lobbies: { master } }
       return `${open}${JSON.stringify(realm).replace(/</g, '\\u003c')}${close}`
     })
@@ -305,14 +310,14 @@ function inlineScriptHashes(html: string) {
     .map(([, , body]) => `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`)
 }
 
-const cloneOrCopy = (from: PathLike, to: string) => {
+const cloneOrCopy = (from: string, to: string) => {
   if (process.platform === 'linux') {
     try { linkSync(from, to); return } catch { /* cross-device or existing */ }
   }
   try { copyFileSync(from, to, fsConstants.COPYFILE_FICLONE) } catch { cpSync(from, to) }
 }
 
-function assemble(folder: string, entries, headers: string, world: boolean) {
+function assemble(folder: string, entries: Map<string, Placed>, headers: string, world: boolean) {
   const out = join(here, folder)
   rmSync(out, { recursive: true, force: true })
   const hashes = new Set<string>()
@@ -337,7 +342,7 @@ function assemble(folder: string, entries, headers: string, world: boolean) {
       cloneOrCopy(from, join(out, path))
       carriedCount++
     }
-    const releases = []
+    const releases: ListedRelease[] = []
     if (ownRelease) {
       const indexPath = releaseCarryIndexPath(ownRelease)
       const indexText = releaseCarryIndex(ownRelease, ownReleaseFiles)
@@ -351,7 +356,7 @@ function assemble(folder: string, entries, headers: string, world: boolean) {
       const { indexText: _, ...meta } = r
       releases.push(meta)
     }
-    const builds = [{ id: buildId, commit: realmCommit ?? '', live: new Date(now).toISOString(), files: ownFiles }, ...carried.builds]
+    const builds: ListedBuild[] = [{ id: buildId, commit: realmCommit ?? '', live: new Date(now).toISOString(), files: ownFiles }, ...carried.builds]
     writeFileSync(join(out, 'build.json'), JSON.stringify({
       version: BUILD_SCHEMA,
       id: buildId,
@@ -362,7 +367,7 @@ function assemble(folder: string, entries, headers: string, world: boolean) {
       ...(realmProto === null ? {} : { proto: realmProto }),
       builds,
       ...(releases.length ? { releases } : {}),
-    }) + '\n')
+    } satisfies BuildJson) + '\n')
     console.log(`deploy/${folder}: build ${buildId}, carrying ${carriedCount} file(s) (${carried.builds.length} earlier build(s), ${carried.releases.length} earlier release(s))`)
     page('404.html', NOT_FOUND)
     const audioRules = ['auth/', 'staging/', 'mcp'].map((path) => `Disallow: ${AUDIO_PREFIX}/${path}`).join('\n')
@@ -396,7 +401,7 @@ function assemble(folder: string, entries, headers: string, world: boolean) {
       if (parts.length !== 2) fail(`sw.js has ${parts.length - 1} copies of ${placeholder}, expected exactly 1`)
       return parts.join(value)
     }
-    let swSource = browserScript(here, 'sw.js').text ?? readFileSync(join(here, 'sw.js'), 'utf8')
+    let swSource = (browserScript(here, 'sw.js') as { text?: string }).text ?? readFileSync(join(here, 'sw.js'), 'utf8')
     swSource = fill(swSource, "/*SHELL_VERSION*/'dev'", JSON.stringify(shellVersion))
     swSource = fill(swSource, "/*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']", JSON.stringify(precacheUrls))
     writeFileSync(join(out, 'sw.js'), swSource)
@@ -460,7 +465,7 @@ function assemble(folder: string, entries, headers: string, world: boolean) {
     if (over) fail(`a _headers line in ${folder} is ${over.length} characters: Workers static assets allows under 2,000`)
     writeFileSync(join(out, '_headers'), headers)
   }
-  const all = files(out), bytes = all.reduce((n: number, f: PathLike) => n + statSync(f).size, 0), biggest = Math.max(...all.map((f: PathLike) => statSync(f).size))
+  const all = files(out), bytes = all.reduce((n, f) => n + statSync(f).size, 0), biggest = Math.max(...all.map((f) => statSync(f).size))
   console.log(`deploy/${folder}: ${all.length} files, ${(bytes / 1048576).toFixed(1)} MB, largest ${(biggest / 1048576).toFixed(1)} MB`)
   if (all.length > 20000) fail('more than 20,000 files: over the Workers Free plan limit for static assets')
   if (biggest > 25 * 1048576) fail('a file over 25 MiB: over the Workers limit for one static asset')

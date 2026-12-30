@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Keeps the earlier builds' engine chunks and previous live release's tiles served after a deploy (#1732, #2264).
 // A Workers deploy replaces the whole asset set, so a page still open on the build before asked for a lazy chunk
 // (the GTAO module) or a release tile (`/releases/<hash>/tiles/...`) only that deploy had, got 404s, and either
@@ -42,10 +41,42 @@ export const BUILD_SCHEMA = 2
 /** The `releases/<id>/carry.json` layout listing one release's served files and their SHA-256 digests. */
 export const RELEASE_INDEX_SCHEMA = 1
 
+/** A served file's path to the SHA-256 of its bytes. */
+export type Digests = Record<string, string>
+/** A build as `/build.json` lists it. `replaced`: when another first took its place, so the live one has none. */
+export interface ListedBuild { id: string; commit: string; live: string; replaced?: string; files: Digests }
+/** An earlier build that is kept. */
+export interface CarriedBuild extends ListedBuild { replaced: string }
+/** A release as `/build.json` lists it: its `releases/<id>/carry.json`, that file's SHA-256, and how many files it lists. */
+export interface ListedRelease { id: string; live: string; replaced?: string; index: string; sha256: string; files: number }
+/** An earlier release that is kept. */
+export interface CarriedRelease extends ListedRelease { replaced: string }
+/** A kept release whose files were read, with the carry index to write for it. */
+export interface IndexedRelease extends CarriedRelease { indexText: string }
+/** `/build.json` as assemble.ts writes it. */
+export interface BuildJson { version: number; id: string; commit: string; main: string | null; release?: string; proto?: number; builds: ListedBuild[]; releases?: ListedRelease[] }
+/**
+ * The live `/build.json` as a later deploy reads it. Its version and that `builds` is a list are checked (`schemaOk`);
+ * each entry is taken for what it should be, and its fields are checked where it is kept.
+ */
+export interface LiveBuilds { version: number; builds: (ListedBuild | null)[]; releases?: (ListedRelease | null)[] }
+/** `releases/<id>/carry.json`: a release's served files. */
+export interface ReleaseIndex { version: number; release: string; files: Digests }
+/** What a folder of an earlier output gives a new one: what to keep, where each file is, and what was not as listed. */
+export interface CarryResult { builds: CarriedBuild[]; releases: IndexedRelease[]; files: Map<string, string>; dropped: string[]; why: string | null }
+/** `keepMs`, `maxFiles`: how long a replaced build or release stays, and how many files all of them may have. */
+export interface CarryLimits { now: number; keepMs?: number; maxFiles?: number }
+/** What the new build is, and how much room it leaves: `versionHeadroom` is the files a version may still take. */
+export interface CarryOptions { current: string; currentRelease?: string | null; now: number; versionHeadroom?: number | null; maxFiles?: number; maxReleaseFiles?: number }
+/** `headers`: sent with each request (an Access service token). `fetcher`: a stand-in in tests. */
+export interface FetchCarryOptions extends CarryOptions { timeoutMs?: number; headers?: Record<string, string>; fetcher?: typeof fetch }
+/** What may be read off a thrown value here: none of it is certain to be there. */
+export type Thrown = { cause?: { code?: unknown }; code?: unknown; name?: unknown } | null | undefined
+
 export const sha256 = (bytes: NonSharedBuffer | BinaryLike) => createHash('sha256').update(bytes).digest('hex')
 
 /** True when `id` is a safe single path segment for a release hash/pin under `releases/<id>/`. */
-export const isSafeReleaseId = (id: string) => typeof id === 'string' && SAFE_SEGMENT.test(id) && id !== '.' && id !== '..'
+export const isSafeReleaseId = (id: unknown): id is string => typeof id === 'string' && SAFE_SEGMENT.test(id) && id !== '.' && id !== '..'
 
 /** True when `relPath` is a safe relative file path under `releases/<id>/` (never `..`, `graph/`, or `carry.json`). */
 export function isSafeReleasePath(relPath: string) {
@@ -58,13 +89,13 @@ export function isSafeReleasePath(relPath: string) {
 export const releaseCarryIndexPath = (release: string) => `releases/${release}/carry.json`
 
 /** Deterministic JSON for `releases/<id>/carry.json`, listing every served release file with its SHA-256. */
-export function releaseCarryIndex(release: string, files) {
+export function releaseCarryIndex(release: string, files: Digests): string {
   const sorted = Object.fromEntries(Object.keys(files).sort().map((p) => [p, files[p]]))
   return JSON.stringify({ version: RELEASE_INDEX_SCHEMA, release, files: sorted }) + '\n'
 }
 
 /** A build's id: its commit (or `build`) and a short hash of its asset set, paths and digests. */
-export function buildId(commit, files) {
+export function buildId(commit: string | null, files: Digests): string {
   const set = Object.keys(files).sort().map((p) => `${p} ${files[p]}`).join('\n')
   return `${commit || 'build'}-${sha256(set).slice(0, 12)}`
 }
@@ -73,13 +104,10 @@ export function buildId(commit, files) {
  * The earlier builds to keep, newest first, each with the time it was first replaced. `previous` is the live
  * `/build.json`; its first build was live until now, and a later one, unless it says when it was replaced, until the
  * build before it went live. Each build's files are counted once however many builds list them.
- * @param {unknown} previous
- * @param {{ current: string, now: number, keepMs?: number, maxFiles?: number }} o
- * @returns {{ id: string, commit: string, live: string, replaced: string, files: Record<string, string> }[]}
  */
-export function planCarry(previous, { current, now, keepMs = CARRY_FOR_MS, maxFiles = CARRY_MAX_FILES }: { current: string; now: number; keepMs?: number; maxFiles?: number }): { id: string; commit: string; live: string; replaced: string; files: Record<string, string> }[] {
+export function planCarry(previous: unknown, { current, now, keepMs = CARRY_FOR_MS, maxFiles = CARRY_MAX_FILES }: CarryLimits & { current: string }): CarriedBuild[] {
   if (!schemaOk(previous)) return []
-  const kept = [], paths = new Set<string>()
+  const kept: CarriedBuild[] = [], paths = new Set<string>()
   let nextLive = now
   for (const b of previous.builds) {
     if (!b || typeof b.id !== 'string' || typeof b.live !== 'string' || !b.files || typeof b.files !== 'object') break
@@ -103,13 +131,10 @@ export function planCarry(previous, { current, now, keepMs = CARRY_FOR_MS, maxFi
  * whole or dropped whole against `maxFiles` so open tabs never see a half-carried release; releases matching
  * `currentRelease` are skipped because the new build already ships them, letting code-only deploys keep carrying the
  * previous distinct release for the full `keepMs` window.
- * @param {unknown} previous
- * @param {{ currentRelease?: string | null, now: number, keepMs?: number, maxFiles?: number }} o
- * @returns {{ id: string, live: string, replaced: string, index: string, sha256: string, files: number }[]}
  */
-export function planReleaseCarry(previous, { currentRelease = null, now, keepMs = CARRY_FOR_MS, maxFiles = CARRY_MAX_RELEASE_FILES }: { currentRelease?: string | null; now: number; keepMs?: number; maxFiles?: number }): { id: string; live: string; replaced: string; index: string; sha256: string; files: number }[] {
+export function planReleaseCarry(previous: unknown, { currentRelease = null, now, keepMs = CARRY_FOR_MS, maxFiles = CARRY_MAX_RELEASE_FILES }: CarryLimits & { currentRelease?: string | null }): CarriedRelease[] {
   if (!schemaOk(previous) || !Array.isArray(previous.releases)) return []
-  const kept = [], seen = new Set()
+  const kept: CarriedRelease[] = [], seen = new Set<string>()
   let nextLive = now, usedFiles = 0
   for (const r of previous.releases) {
     if (!r || !isSafeReleaseId(r.id) || typeof r.live !== 'string' || r.index !== releaseCarryIndexPath(r.id) || !DIGEST.test(r.sha256) || !Number.isInteger(r.files) || r.files < 0) break
@@ -127,10 +152,11 @@ export function planReleaseCarry(previous, { currentRelease = null, now, keepMs 
   return kept
 }
 
-const schemaOk = (list) => !!list && typeof list === 'object' && list.version === BUILD_SCHEMA && Array.isArray(list.builds)
+const schemaOk = (list: unknown): list is LiveBuilds => !!list && typeof list === 'object' && (list as Partial<LiveBuilds>).version === BUILD_SCHEMA && Array.isArray((list as Partial<LiveBuilds>).builds)
 
-function parseReleaseIndex(raw: string, expectedRelease: string) {
-  let parsed
+function parseReleaseIndex(raw: string, expectedRelease: string): [string, string][] | null {
+  // Every field is checked below, and each digest by DIGEST.
+  let parsed: Partial<ReleaseIndex> | null
   try { parsed = JSON.parse(raw) } catch { return null }
   if (!parsed || typeof parsed !== 'object' || parsed.version !== RELEASE_INDEX_SCHEMA || parsed.release !== expectedRelease || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
     return null
@@ -152,7 +178,7 @@ function parseReleaseIndex(raw: string, expectedRelease: string) {
 }
 
 /** Reads `from` only when it is a regular file (never directories, symlinks, or unreadable entries). */
-function readRegularFile(from: string) {
+function readRegularFile(from: string): Buffer | null {
   try {
     if (!lstatSync(from).isFile()) return null
     return readFileSync(from)
@@ -166,14 +192,13 @@ function readRegularFile(from: string) {
  * returns the builds and releases to keep and the files to place. A build or release keeps a path in its list only
  * when the bytes there match the digest that build or release gave it, so the next /build.json and carry.json say
  * what is served.
- * @returns {{ builds: ReturnType<typeof planCarry>, releases: (ReturnType<typeof planReleaseCarry>[number] & { indexText: string })[], files: Map<string, string>, dropped: string[], why: string | null }}
  */
-export function readCarry(dir: string, { current, currentRelease = null, now, maxFiles = CARRY_MAX_FILES, maxReleaseFiles = CARRY_MAX_RELEASE_FILES, versionHeadroom = null }: { current: string; currentRelease: string | null; now: number; versionHeadroom: number; maxFiles?: number; maxReleaseFiles?: number }): { builds: ReturnType<typeof planCarry>; releases: (ReturnType<typeof planReleaseCarry>[number] & { indexText: string })[]; files: Map<string, string>; dropped: string[]; why: string | null } {
+export function readCarry(dir: string, { current, currentRelease = null, now, maxFiles = CARRY_MAX_FILES, maxReleaseFiles = CARRY_MAX_RELEASE_FILES, versionHeadroom = null }: CarryOptions): CarryResult {
   const at = join(dir, 'build.json')
-  const files = new Map<string, string>(), dropped: string[] = [], builds: { files: Record<string, string>; id: string; commit: string; live: string; replaced: string }[] = [], releases: { files: number; sha256: string; indexText: string; id: string; live: string; replaced: string; index: string }[] = []
+  const files = new Map<string, string>(), dropped: string[] = [], builds: CarriedBuild[] = [], releases: IndexedRelease[] = []
   const rawBuild = readRegularFile(at)
   if (!rawBuild) return { builds, releases, files, dropped, why: existsSync(at) ? `${at} is not a regular file` : null }
-  let previous
+  let previous: unknown
   try { previous = JSON.parse(rawBuild.toString('utf8')) } catch { return { builds, releases, files, dropped, why: `${at} is not JSON` } }
   if (!schemaOk(previous)) return { builds, releases, files, dropped, why: `${at} is not in build schema ${BUILD_SCHEMA}` }
   const digests = new Map<string, string | null>()
@@ -186,7 +211,7 @@ export function readCarry(dir: string, { current, currentRelease = null, now, ma
   }
   const assetBudget = versionHeadroom === null ? maxFiles : Math.min(maxFiles, Math.max(0, versionHeadroom))
   for (const b of planCarry(previous, { current, now, maxFiles: assetBudget })) {
-    const ok: Record<string, string> = {}
+    const ok: Digests = {}
     for (const [path, want] of Object.entries(b.files)) {
       const from = join(dir, path)
       if (digestOf(from) === want) { files.set(path, from); ok[path] = want } else dropped.push(`${path} (${b.id})`)
@@ -203,7 +228,7 @@ export function readCarry(dir: string, { current, currentRelease = null, now, ma
     if (!entries) { dropped.push(`${r.index} (${r.id})`); continue }
     // Enforce the budget against the actual index entries too, in case build.json under-reported `r.files`.
     if (usedReleaseFiles + entries.length + 1 > releaseBudget) break
-    const ok = {}
+    const ok: Digests = {}
     for (const [relPath, want] of entries) {
       const fullPath = `releases/${r.id}/${relPath}`
       const from = join(dir, fullPath)
@@ -220,7 +245,7 @@ export function readCarry(dir: string, { current, currentRelease = null, now, ma
 }
 
 /** Why a request failed, without its message: a message can hold the headers sent (an Access secret). */
-const failure = (error) => String(error?.cause?.code ?? error?.code ?? error?.name ?? 'error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)
+const failure = (error: Thrown) => String(error?.cause?.code ?? error?.code ?? error?.name ?? 'error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)
 
 /**
  * Fills `dir` with the live origin's `/build.json` and the files of the builds and releases worth keeping. Returns why
@@ -229,7 +254,7 @@ const failure = (error) => String(error?.cause?.code ?? error?.code ?? error?.na
  * failing the deploy: a broken or slow live site is exactly when a deploy must still go out. What it says never holds
  * a header value.
  */
-export async function fetchCarry(origin: string, dir: string, { current, currentRelease = null, now, maxFiles = CARRY_MAX_FILES, maxReleaseFiles = CARRY_MAX_RELEASE_FILES, versionHeadroom = null, timeoutMs = CARRY_TIMEOUT_MS, headers = {}, fetcher = fetch } = {}) {
+export async function fetchCarry(origin: string, dir: string, { current, currentRelease = null, now, maxFiles = CARRY_MAX_FILES, maxReleaseFiles = CARRY_MAX_RELEASE_FILES, versionHeadroom = null, timeoutMs = CARRY_TIMEOUT_MS, headers = {}, fetcher = fetch }: FetchCarryOptions = {} as FetchCarryOptions /* the default is the code's; every caller says `current` and `now` */): Promise<string | null> {
   for (const [name, value] of Object.entries(headers)) {
     if (/[\r\n]/.test(String(value))) return `the ${name} header holds a line break, so it is not sent (check the secret)`
   }
@@ -246,12 +271,12 @@ export async function fetchCarry(origin: string, dir: string, { current, current
     if (timeoutMs <= 0) onDeadline()
     else deadlineTimer = setTimeout(onDeadline, timeoutMs)
   }
-  const raceAbort = (promise: Promise<Response>) => {
+  const raceAbort = <T>(promise: Promise<T>) => {
     if (controller.signal.aborted) {
       Promise.resolve(promise).catch(() => {})
       return Promise.reject(abortError())
     }
-    return new Promise<Response>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(abortError())
       controller.signal.addEventListener('abort', onAbort, { once: true })
       Promise.resolve(promise).then(
@@ -267,7 +292,7 @@ export async function fetchCarry(origin: string, dir: string, { current, current
     controller.signal.addEventListener('abort', onAbort, { once: true })
   })
   const get = (path: string) => raceAbort(fetcher(new URL(path, origin), { headers, redirect: 'manual', signal: controller.signal }))
-  const getWithRetry = async (path: string) => {
+  const getWithRetry = async (path: string): Promise<Response | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       if (timedOut || controller.signal.aborted) return null
       try {
@@ -285,22 +310,22 @@ export async function fetchCarry(origin: string, dir: string, { current, current
     let res: Response
     try { res = await get('/build.json') } catch (error) {
       if (timedOut) return `timed out after ${timeoutMs} ms reaching ${origin}/build.json`
-      return `could not reach ${origin}/build.json (${failure(error)})`
+      return `could not reach ${origin}/build.json (${failure(error as Thrown)})`
     }
     if (res.status === 404) return `${origin}/build.json is not there yet (the first deploy that writes it)`
     if (res.status !== 200) return `${origin}/build.json answered ${res.status}${res.status >= 300 && res.status < 400 ? ' (a redirect: is the Access service token set?)' : ''}`
-    let previous
+    let previous: unknown
     try { previous = JSON.parse(await raceAbort(res.text())) } catch {
       if (timedOut) return `timed out after ${timeoutMs} ms reading ${origin}/build.json`
       return `${origin}/build.json is not JSON`
     }
-    if (!schemaOk(previous)) return `${origin}/build.json is not in build schema ${BUILD_SCHEMA} (it says version ${JSON.stringify(previous?.version ?? null)})`
+    if (!schemaOk(previous)) return `${origin}/build.json is not in build schema ${BUILD_SCHEMA} (it says version ${JSON.stringify((previous as Partial<LiveBuilds> | null)?.version ?? null)})`
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'build.json'), JSON.stringify(previous))
     // Every digest any kept build or release gives a path: the bytes are kept when they match one, and readCarry lists
     // them only under the builds or releases whose digest they match.
-    const want = new Map()
-    const addWant = (path: string, sha) => { if (!want.has(path)) want.set(path, new Set()); want.get(path).add(sha) }
+    const want = new Map<string, Set<string>>()
+    const addWant = (path: string, sha: string) => { if (!want.has(path)) want.set(path, new Set()); want.get(path)!.add(sha) }
     const assetBudget = versionHeadroom === null ? maxFiles : Math.min(maxFiles, Math.max(0, versionHeadroom))
     for (const b of planCarry(previous, { current, now, maxFiles: assetBudget })) {
       for (const [path, sha] of Object.entries(b.files)) addWant(path, sha)

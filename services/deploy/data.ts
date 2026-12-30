@@ -1,4 +1,3 @@
-// @ts-nocheck
 // What the realm's build reads from ~/.village and git does not hold (#450), carried to CI as one GitHub Release asset:
 // the pinned release (engine/sf/pilot/current.json), the street graphs the road's marks come from, and the kept car.
 // Every file is stored as Brotli: the release's as the quality-11 copies sf/build.mjs keeps in
@@ -23,6 +22,30 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { bundleHorizon, streamPacks } from '../../engine/sf/stream-packs.mjs'
+import type { ReleaseAsset } from './release.ts'
+
+/** engine/sf/pilot/current.json: the release the realm is built from, and where its manifest is. */
+export interface Pin { version: number; release: string; manifest: string }
+/** deploy/data.json: the bundle of what that release's build reads, by the pin, the SHA-256 of its index and its tag. */
+export interface BundleRecord { pin: string; digest: string; tag: string }
+/** A file as the bundle's index.json names it: its path under ~/.village/engine. `q11`: stored as the release's own copy. */
+export interface BundledFile { path: string; bytes: number; sha256: string; q11: boolean }
+/** The bundle's index.json. */
+export interface BundleIndex { pin: string; files: BundledFile[] }
+/** sf-data.stamp.json: which bundle is restored, and the size of each file it gave. */
+export interface RestoreStamp extends BundleRecord { files: [path: string, bytes: number][] }
+/** The parts of a release's manifest that name what sf/build.mjs packs. */
+interface PackedManifest {
+  far?: { landing?: { tiles?: Record<string, { path: string }> } }
+  cars?: { index?: { path: string }; objects?: Record<string, { path: string }> }
+  life?: { index?: { path: string }; objects?: Record<string, { path: string }> }
+  names?: Record<string, { path: string }>
+}
+/** sf/br/.manifest.json: the packs of the pin that was last restored. */
+interface BrManifest { version: number; pin: string; packKey: string; packs: string[] }
+export interface PruneOptions { cacheDir: string; releaseBrNames: Set<string>; pin: string; packKey: string; computePackNames: () => Set<string>; bayBudgetBytes?: number }
+export interface PruneResult { keptPacks: number; keptOther: number; keptOtherBytes: number; prunedPacks: number; prunedOther: number; prunedLinks: number; hashedPacks: boolean }
+export interface RestoreOptions { archive: string; work: string; village?: string; pin: string; record: BundleRecord; repoRoot?: string; prune?: boolean; bayBudgetBytes?: number }
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
 const VILLAGE = join(homedir(), '.village', 'engine')
@@ -37,15 +60,15 @@ const sha = (b: NonSharedBuffer | string) => createHash('sha256').update(b).dige
 export const brCacheName = (body: NonSharedBuffer) => `${createHash('sha256').update(body).update('q11').digest('hex')}.br`
 /** sf/build.mjs's path for a file's quality-11 copy in its cache. */
 const cached = (body: NonSharedBuffer) => join(CACHE, brCacheName(body))
-const fail = (why: string) => { console.error(`data: ${why}`); process.exit(1) }
+const fail: (why: string) => never = (why) => { console.error(`data: ${why}`); process.exit(1) }
 // Links are followed: a staged release shares library folders between generations by linking them (sf/release.md).
-const files = (dir: string) => readdirSync(dir).filter((name) => !name.startsWith('.')).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? files(join(dir, name)) : [join(dir, name)]))
+const files = (dir: string): string[] => readdirSync(dir).filter((name) => !name.startsWith('.')).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? files(join(dir, name)) : [join(dir, name)]))
 // The bundle is a release of this repository, wherever the checkout's remote points.
 const REPO = process.env.GITHUB_REPOSITORY ?? 'voxelwright/voxelwright'
 const gh = (command: string, ...args: string[]) => execFileSync('gh', ['release', command, '--repo', REPO, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 
 /** Parse `data.ts fetch` arguments without mutating process state. */
-export function parseFetchArgs(argv: string[]) {
+export function parseFetchArgs(argv: string[]): { force: boolean; prune: boolean; source: string | null } {
   let force = false, prune = false, source: string | null = null
   for (const arg of argv) {
     if (arg === '--force') force = true
@@ -74,7 +97,7 @@ export function linkReleaseBrotli(cacheDir: string, releaseCacheDir: string, nam
     symlinkSync(relTarget, link)
   } catch (err) {
     // Unprivileged Windows without Developer Mode cannot create symlinks; fall back to a regular file.
-    if (err?.code === 'EPERM' || err?.code === 'EACCES') writeFileSync(link, brotli)
+    if ((err as NodeJS.ErrnoException | undefined)?.code === 'EPERM' || (err as NodeJS.ErrnoException | undefined)?.code === 'EACCES') writeFileSync(link, brotli)
     else throw err
   }
 }
@@ -91,10 +114,10 @@ export function cleanDanglingSymlinks(cacheDir: string) {
   return removed
 }
 
-function packBrName(relDir: string, paths) {
+function packBrName(relDir: string, paths: string[]) {
   const sorted = [...paths].sort()
   const bodies = sorted.map((p) => readFileSync(join(relDir, p)))
-  const dir = {}
+  const dir: Record<string, [at: number, length: number]> = {}
   let at = 0
   for (let i = 0; i < sorted.length; i++) {
     dir[sorted[i]] = [at, bodies[i].length]
@@ -114,9 +137,10 @@ function packBrName(relDir: string, paths) {
  * `relDir/manifest.json` (landing, streamPacks + bundleHorizon, cars, life, names).
  */
 export function expectedPackBrNames(relDir: string) {
-  const manifest = JSON.parse(readFileSync(join(relDir, 'manifest.json'), 'utf8'))
+  // The pinned release's manifest, as the build reads it.
+  const manifest: PackedManifest = JSON.parse(readFileSync(join(relDir, 'manifest.json'), 'utf8'))
   const names = new Set<string>()
-  const add = (paths) => { if (paths.length) names.add(packBrName(relDir, paths)) }
+  const add = (paths: string[]) => { if (paths.length) names.add(packBrName(relDir, paths)) }
 
   const landingPaths = Object.values(manifest.far?.landing?.tiles ?? {}).map((r) => r.path)
   add(landingPaths)
@@ -134,26 +158,26 @@ export function expectedPackBrNames(relDir: string) {
 
   if (manifest.life?.index && manifest.life?.objects) {
     const metaPaths = [manifest.life.index.path]
-    const lifeSets = new Map()
+    const lifeSets = new Map<string, string[]>()
     for (const [key, rec] of Object.entries(manifest.life.objects)) {
       if (key === 'transit') { metaPaths.push(rec.path); continue }
       const [e, n] = key.split('_').map(Number)
       if (!Number.isFinite(e) || !Number.isFinite(n)) continue
       const name = `life-${Math.floor(e / 4)}_${Math.floor(n / 4)}.pack`
       if (!lifeSets.has(name)) lifeSets.set(name, [])
-      lifeSets.get(name).push(rec.path)
+      lifeSets.get(name)!.push(rec.path)
     }
     add(metaPaths)
     for (const [, paths] of lifeSets) add(paths)
   }
 
-  const nameSets = new Map()
+  const nameSets = new Map<string, string[]>()
   for (const [sq, rec] of Object.entries(manifest.names ?? {})) {
     const [e, n] = sq.split('_').map(Number)
     if (!Number.isFinite(e) || !Number.isFinite(n)) continue
     const name = `names-${Math.floor(e / 4)}_${Math.floor(n / 4)}.pack`
     if (!nameSets.has(name)) nameSets.set(name, [])
-    nameSets.get(name).push(rec.path)
+    nameSets.get(name)!.push(rec.path)
   }
   for (const [, paths] of nameSets) add(paths)
 
@@ -174,12 +198,13 @@ export function packConfigKey(pinValue: BinaryLike, repoRoot = repo) {
  * non-pack (`bay/*`) copies past `bayBudgetBytes` (newest mtime kept). Reuses the recorded pack set when `pin` and
  * `packKey` match `.manifest.json` so exact hits avoid re-reading 5 GB of release inputs.
  */
-export function pruneBrotliCache({ cacheDir, releaseBrNames, pin: pinValue, packKey, computePackNames, bayBudgetBytes = BAY_BUDGET_BYTES }) {
+export function pruneBrotliCache({ cacheDir, releaseBrNames, pin: pinValue, packKey, computePackNames, bayBudgetBytes = BAY_BUDGET_BYTES }: PruneOptions): PruneResult {
   mkdirSync(cacheDir, { recursive: true })
   const manifestPath = join(cacheDir, BR_MANIFEST)
-  let prev = null
+  let prev: Partial<BrManifest> | null = null
   try {
-    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    // This function's own file: its version and that it lists packs are checked, the rest is compared.
+    const parsed: Partial<BrManifest> | null = JSON.parse(readFileSync(manifestPath, 'utf8'))
     if (parsed?.version === 1 && Array.isArray(parsed.packs)) prev = parsed
   } catch { /* no prior manifest or unreadable */ }
 
@@ -232,15 +257,16 @@ export function archiveBundle(work: string, archive: string, members = ['index.j
 }
 
 // Private Actions jobs already supply GH_TOKEN. Send it only to GitHub's API.
-async function download(tag, archive: string) {
+async function download(tag: string, archive: string) {
   const base = process.env.VOXELWRIGHT_DATA_URL
   let url = new URL(`${base ?? `https://github.com/${REPO}/releases/download`}/${tag}/data.tar`)
-  let headers = {}
+  let headers: Record<string, string> = {}
   if (!base && process.env.GH_TOKEN && process.env.GITHUB_REPOSITORY) {
     headers = { Authorization: `Bearer ${process.env.GH_TOKEN}` }
     const release = await fetch(`https://api.github.com/repos/${REPO}/releases/tags/${tag}`, { headers })
     if (!release.ok) throw new Error(`GitHub release lookup returned HTTP ${release.status}`)
-    const asset = (await release.json()).assets.find((a: { name: string }) => a.name === 'data.tar')
+    // What GitHub answers for a release, of which its assets are read.
+    const asset = (await release.json() as { assets: ReleaseAsset[] }).assets.find((a) => a.name === 'data.tar')
     if (!asset) throw new Error(`No data.tar in ${tag}`)
     url = new URL(`https://api.github.com/repos/${REPO}/releases/assets/${asset.id}`)
     headers.Accept = 'application/octet-stream'
@@ -250,7 +276,7 @@ async function download(tag, archive: string) {
   }
   const response = await fetch(url, { headers })
   if (!response.ok) throw new Error(`Cannot download ${tag}/data.tar (HTTP ${response.status}). Check VOXELWRIGHT_DATA_URL.`)
-  await pipeline(response.body, progress(Number(response.headers.get('content-length')) || 0), createWriteStream(archive))
+  await pipeline(response.body!, progress(Number(response.headers.get('content-length')) || 0), createWriteStream(archive))
 }
 
 /** Passes the download through and prints MB received at most every two seconds, then once at the end. */
@@ -259,7 +285,7 @@ function progress(total: number) {
   const line = (got: number) => console.log(`data: ${mb(got)}${total ? ` / ${mb(total)}` : ''} MB`)
   let got = 0, shown = performance.now()
   return new Transform({
-    transform(chunk, _encoding, done) {
+    transform(chunk: Buffer, _encoding, done) {
       got += chunk.length
       if (performance.now() - shown >= 2000) { shown = performance.now(); line(got) }
       done(null, chunk)
@@ -272,13 +298,14 @@ function progress(total: number) {
 export const safePath = (path: string) => typeof path === 'string' && !path.startsWith('/') && !path.includes('\\') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
 
 // What the build reads, under ~/.village/engine (sf/build.mjs: STAGED, GRAPHS and SHELF).
-const releasePath = (pinValue) => `bay/450-city-paint/sf/releases/${pinValue}`
-const inputsFor = (pinValue) => [releasePath(pinValue), 'bay/sf-450-city/packs/graph', 'kept-cars/shelf/1cb43f52cfc96e74e974e0a7.json']
+const releasePath = (pinValue: string) => `bay/450-city-paint/sf/releases/${pinValue}`
+const inputsFor = (pinValue: string) => [releasePath(pinValue), 'bay/sf-450-city/packs/graph', 'kept-cars/shelf/1cb43f52cfc96e74e974e0a7.json']
 
 /** True when the stamp names this bundle, the manifest hashes to the pin and every recorded file has its size. */
-export function isRestored({ village = VILLAGE, pin: pinValue, record }) {
+export function isRestored({ village = VILLAGE, pin: pinValue, record }: { village?: string; pin: string; record: BundleRecord }): boolean {
   try {
-    const stamp = JSON.parse(readFileSync(join(village, 'sf-data.stamp.json'), 'utf8'))
+    // Written by restoreBundle; what it says is checked against the files here.
+    const stamp: RestoreStamp = JSON.parse(readFileSync(join(village, 'sf-data.stamp.json'), 'utf8'))
     if (stamp.pin !== record.pin || stamp.digest !== record.digest || !Array.isArray(stamp.files)) return false
     if (sha(readFileSync(join(village, releasePath(pinValue), 'manifest.json'))) !== pinValue) return false
     return stamp.files.every(([path, bytes]) => safePath(path) && statSync(join(village, path)).size === bytes)
@@ -289,14 +316,15 @@ export function isRestored({ village = VILLAGE, pin: pinValue, record }) {
  * Verify and unpack a data bundle archive into `village`, link q11 release copies into `sf/br` from `sf/br-release`,
  * and optionally prune stale `sf/br` entries (used in CI).
  */
-export function restoreBundle({ archive, work, village = VILLAGE, pin: pinValue, record, repoRoot = repo, prune = false, bayBudgetBytes = BAY_BUDGET_BYTES }) {
+export function restoreBundle({ archive, work, village = VILLAGE, pin: pinValue, record, repoRoot = repo, prune = false, bayBudgetBytes = BAY_BUDGET_BYTES }: RestoreOptions): { count: number; releaseBrCount: number; pruned: PruneResult | null } {
   const listing = execFileSync('tar', ['-xOf', archive, 'index.json'], { maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
   if (sha(listing) !== record.digest) throw new Error(`${record.tag} is not the bundle deploy/data.json names`)
-  const { files: index } = JSON.parse(listing)
+  // JSON.parse reads a Buffer as its text. The digest above says these are the bytes data.json names.
+  const { files: index }: BundleIndex = JSON.parse(listing as unknown as string)
   const inputs = inputsFor(pinValue)
   // The pinned index determines which members tar can restore. Older archives also hold private clips.
-  const publicFiles = index.filter((f: { path: string }) => inputs.some((path) => f.path === path || f.path.startsWith(path + '/')))
-  const unsafe = publicFiles.find((f: { path: string }) => !safePath(f.path))
+  const publicFiles = index.filter((f) => inputs.some((path) => f.path === path || f.path.startsWith(path + '/')))
+  const unsafe = publicFiles.find((f) => !safePath(f.path))
   if (unsafe) throw new Error(`index.json names an unsafe path: ${JSON.stringify(unsafe.path)}`)
   const members = join(work, 'members')
   writeFileSync(members, publicFiles.map((f) => `files/${f.path}.br\n`).join(''))
@@ -326,7 +354,7 @@ export function restoreBundle({ archive, work, village = VILLAGE, pin: pinValue,
     rmSync(member, { force: true })
   }
 
-  let pruned: { keptPacks: number; keptOther: number; keptOtherBytes: number; prunedPacks: number; prunedOther: number; prunedLinks: number; hashedPacks: boolean } | null = null
+  let pruned: PruneResult | null = null
   if (prune) {
     const relDir = join(village, releasePath(pinValue))
     pruned = pruneBrotliCache({
@@ -351,14 +379,14 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(imp
 if (isMain) {
   const localPack = process.argv[2] === 'pack-local'
   if (localPack && (process.argv.length !== 5 || !/^[0-9a-f]{64}$/.test(process.argv[3]))) throw new Error('usage: node deploy/data.ts pack-local PIN DIRECTORY')
-  const pin = localPack ? process.argv[3] : JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8')).release
+  const pin = localPack ? process.argv[3] : (JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8')) as Pin).release
   const RELEASE = releasePath(pin)
   const INPUTS = inputsFor(pin)
   const STAMP = join(VILLAGE, 'sf-data.stamp.json')
 
   if (localPack || process.argv[2] === 'pack') {
     if (sha(readFileSync(join(VILLAGE, RELEASE, 'manifest.json'))) !== pin) fail('staged manifest differs from pin')
-    const work = mkdtempSync(join(tmpdir(), 'sf-data-')), index: { path: string; bytes: number; sha256: string; q11: boolean }[] = []
+    const work = mkdtempSync(join(tmpdir(), 'sf-data-')), index: BundledFile[] = []
     try {
       for (const input of INPUTS) {
         let at = join(VILLAGE, input), rootBase = VILLAGE
@@ -410,13 +438,13 @@ if (isMain) {
       rmSync(work, { recursive: true, force: true })
     }
   } else if (process.argv[2] === 'fetch') {
-    let parsed: { force: boolean; prune: boolean; source: string | null }
+    let parsed: ReturnType<typeof parseFetchArgs>
     try { parsed = parseFetchArgs(process.argv.slice(3)) } catch (err) {
-      fail(`${err.message}\nusage: node deploy/data.ts fetch [--force | ARCHIVE] [--prune-br]`)
+      fail(`${(err as Error).message}\nusage: node deploy/data.ts fetch [--force | ARCHIVE] [--prune-br]`)
     }
     const { force, source } = parsed
     const prune = parsed.prune || Boolean(process.env.CI)
-    const record = JSON.parse(readFileSync(RECORD, 'utf8'))
+    const record: BundleRecord = JSON.parse(readFileSync(RECORD, 'utf8'))
     if (record.pin !== pin) fail(`deploy/data.json is for pin ${record.pin.slice(0, 12)} but engine/sf/pilot/current.json pins ${pin.slice(0, 12)}: run node deploy/data.ts pack and commit deploy/data.json`)
     if (!source && !force && isRestored({ village: VILLAGE, pin, record })) {
       console.log(`${record.tag}: already restored for pin ${pin.slice(0, 12)} under ${VILLAGE} (--force downloads again)`)
@@ -436,7 +464,7 @@ if (isMain) {
         console.log(`data: br cache kept ${p.keptPacks} packs + ${p.keptOther} bay/other (${(p.keptOtherBytes / 1048576).toFixed(1)} MiB), pruned ${p.prunedPacks} old packs + ${p.prunedOther} old other + ${p.prunedLinks} stale links`)
       }
     } catch (error) {
-      console.error(`data: ${error.message}`)
+      console.error(`data: ${(error as Error).message}`)
       process.exitCode = 1
     } finally {
       rmSync(work, { recursive: true, force: true })
