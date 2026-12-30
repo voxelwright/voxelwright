@@ -4,6 +4,7 @@ import type { HeroLamps } from '../page/hero-livery.ts'
 import type { Fine, MassSpec, Motor } from '../page/living/types.ts'
 import type { FootProfile } from '../page/wheel-carve.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
+import type { StrobePhase } from '../page/workbench-camera.ts'
 import type { FairFilter } from './fair-native.ts'
 
 /** Along, up and across. */
@@ -296,9 +297,9 @@ export type EraseBox = [x0: number, x1: number, y0: number, y1: number, z0: numb
 export type Axis = 'x' | 'y' | 'z'
 /** A part to thicken about its own middle plane (source-fair.ts `thickenBoxes`). */
 export interface ThickenSpec { box: [number, number, number, number, number, number]; mirror?: boolean; axis?: Axis; factor: number; fade?: { axis: Axis; full: number; none: number } }
-/** One picture the workbench takes. `strobe` is the phase a livery's strobes are pinned in (page/workbench-camera.ts `strobePhase`). */
-export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string; strobe?: string }
-/** A box of a shot to look at closely, in pixels of a 1280 x 720 picture. */
+/** One picture the workbench takes. `strobe` is the phase a livery's strobes are pinned in (page/workbench-camera.ts). */
+export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string; strobe?: StrobePhase }
+/** A box of a shot to look at closely, in pixels of a 1280 x 720 picture. It is drawn `scale` times as large (4). */
 export interface ShotCrop { roi: string; x: number; y: number; w: number; h: number; scale?: number }
 
 export interface HeroVehicle {
