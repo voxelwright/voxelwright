@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Fictional vehicle brand badge assets and atlas stamping (#569).
 // Loads transparent RGBA PNG emblems from engine/sf/badges/<brand>.png and composites them onto
 // a car's detail atlas (sf/detail.ts, sf/bake-mesh.mjs) with area-averaged downsampling so thin
@@ -7,16 +6,20 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
-import { BRAND_IDS, brandForCar as uiBrandForCar } from '../page/brands.ts'
+import { BRAND_IDS, brandForCar as uiBrandForCar, type BrandId } from '../page/brands.ts'
+import type { Picture } from './shapes.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const BADGE_DIR = join(here, 'badges')
 
 /** Supported fictional car brands whose emblems ship in engine/sf/badges/. */
-export const BRANDS = BRAND_IDS
+export const BRANDS: readonly string[] = BRAND_IDS
+
+/** A view of a car in its detail atlas. */
+export type AtlasSlot = 'right' | 'left' | 'top' | 'front' | 'rear'
 
 /** Detail atlas slot rectangles [x, y, w, h] matching sf/detail.ts & page/pieces.ts. */
-export const ATLAS_SLOTS = {
+export const ATLAS_SLOTS: Record<AtlasSlot, [x: number, y: number, w: number, h: number]> = {
   right: [0, 0, 1024, 320],
   left: [0, 328, 1024, 320],
   top: [0, 656, 1024, 384],
@@ -25,7 +28,7 @@ export const ATLAS_SLOTS = {
 }
 
 /** Maps a vehicle library or fleet id to its fictional brand emblem, or null if none. */
-export function brandForCar(id: string | null | undefined) {
+export function brandForCar(id: string | null | undefined): BrandId | null {
   return uiBrandForCar(id)?.id ?? null
 }
 
@@ -36,9 +39,9 @@ const paeth = (a: number, b: number, c: number) => {
 }
 
 /** Minimal zero-dependency 8-bit RGB/RGBA PNG reader for badge assets. */
-function decodePng(bytes: NonSharedBuffer) {
+function decodePng(bytes: Uint8Array): Picture {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const parts: Buffer<ArrayBuffer>[] = []
+  const parts: Uint8Array[] = []
   let at = 8, width = 0, height = 0, bpp = 0
   while (at < bytes.length) {
     const n = view.getUint32(at)
@@ -75,26 +78,29 @@ function decodePng(bytes: NonSharedBuffer) {
   return { width, height, data }
 }
 
-const cache = new Map<string, { width: number; height: number; data: Uint8Array<ArrayBuffer>; brand: string }>()
+/** A brand's emblem: straight alpha, sRGB. */
+export interface BadgePicture extends Picture { brand: BrandId }
+
+const cache = new Map<BrandId, BadgePicture>()
 
 /**
  * Loads a cached transparent RGBA badge image for `'marconi'` or `'richter'`.
  * Returns `{ brand, width, height, data }` where `data` is straight-alpha RGBA sRGB.
  */
-export function loadBadge(brand: string) {
+export function loadBadge(brand: BrandId): BadgePicture {
   if (!BRANDS.includes(brand)) throw new Error(`unknown badge brand "${brand}" (expected ${BRANDS.join(' or ')})`)
   if (!cache.has(brand)) {
     const bytes = readFileSync(join(BADGE_DIR, `${brand}.png`))
     cache.set(brand, { brand, ...decodePng(bytes) })
   }
-  return cache.get(brand)
+  return cache.get(brand)!   // (put there above, if it was not there already)
 }
 
 /**
  * Samples a badge image at normalized UV `(u, v)` in `[0, 1]^2` with bilinear interpolation
  * in premultiplied alpha so transparent borders never bleed dark RGB into edges.
  */
-function sampleBadgePremul(badge: { width: number; height: number; data: number[] }, u: number, v: number) {
+function sampleBadgePremul(badge: Picture, u: number, v: number): [r: number, g: number, b: number, a: number] {
   if (u < 0 || v < 0 || u >= 1 || v >= 1) return [0, 0, 0, 0]
   const fx = u * badge.width - 0.5, fy = v * badge.height - 0.5
   const x0 = Math.floor(fx), y0 = Math.floor(fy)
@@ -127,7 +133,7 @@ function sampleBadgePremul(badge: { width: number; height: number; data: number[
  *   Standing in front of the hood looking toward `-x`, badge top is toward `-x` (decreasing u)
  *   and viewer's right is car `-z` (decreasing v).
  */
-function slotUv(slot: string, dx: number, dy: number) {
+function slotUv(slot: AtlasSlot, dx: number, dy: number): [u: number, v: number] {
   if (slot === 'front') return [(1 - dx) * 0.5, (1 - dy) * 0.5]
   if (slot === 'rear') return [(1 + dx) * 0.5, (1 - dy) * 0.5]
   if (slot === 'top') return [(1 - dy) * 0.5, (1 + dx) * 0.5]
@@ -148,7 +154,7 @@ function slotUv(slot: string, dx: number, dy: number) {
  *
  * Returns the number of atlas texels updated.
  */
-export function stampAtlasBadge(atlas: number[] | Uint8Array<ArrayBuffer>, atlasW: number, slot: string, viewW: number, viewH: number, badge: { width: number; height: number; data: Uint8Array<ArrayBuffer>; brand: string } | undefined, cx: number, cy: number, sizePx: number, sizePy = sizePx) {
+export function stampAtlasBadge(atlas: Uint8Array, atlasW: number, slot: AtlasSlot, viewW: number, viewH: number, badge: Picture | null | undefined, cx: number, cy: number, sizePx: number, sizePy = sizePx): number {
   const rect = ATLAS_SLOTS[slot]
   if (!rect) throw new Error(`unknown atlas slot "${slot}"`)
   if (!badge || sizePx <= 0 || sizePy <= 0) return 0
@@ -195,11 +201,14 @@ export function stampAtlasBadge(atlas: number[] | Uint8Array<ArrayBuffer>, atlas
   return stamped
 }
 
+/** Where a badge goes on an atlas: `stampAtlasBadge`'s arguments of the same names. */
+export interface BadgePlacement { slot: AtlasSlot; viewW: number; viewH: number; cx: number; cy: number; sizePx: number; sizePy?: number }
+
 /**
  * Stamps a brand's emblem at multiple `{ slot, viewW, viewH, cx, cy, sizePx, sizePy? }` placements.
  * Shared helper for both `sf/detail.ts` and `sf/bake-mesh.mjs`.
  */
-export function stampBrandBadges(atlas: number[] | Uint8Array<ArrayBuffer>, atlasW: number, brand: string, placements) {
+export function stampBrandBadges(atlas: Uint8Array, atlasW: number, brand: BrandId | null | undefined, placements: readonly BadgePlacement[] | null | undefined): number {
   if (!brand || !placements?.length) return 0
   const badge = loadBadge(brand)
   let total = 0

@@ -1,6 +1,7 @@
 // Shapes that the car tools of this folder hand to each other. Types only: nothing here runs, so import it with
 // `import type`. What only one module makes and reads is described there, not here.
 import type { Motor } from '../page/living/types.ts'
+import type { FootProfile } from '../page/wheel-carve.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
 
 /** Along, up and across. */
@@ -69,6 +70,8 @@ export interface HmsMesh {
 export type Kinds = Uint16Array<ArrayBuffer>
 /** Whether a kind is the car's paint. */
 export type IsPaint = (kind: number) => boolean
+/** Where a wheel stands in a car's cells: its hub along and up, and its radius. */
+export interface WheelWell { x: number; y: number; r: number }
 
 // ── Captures: the baked car and its source, drawn from one camera (oracle-diff.ts) ──
 
@@ -186,13 +189,14 @@ export interface CoarseRuns { palette: number[]; runs: string; /** What each pal
 export interface CoarseCarRecord {
   name: string
   kind: 'car'
-  size: number[]
+  size: Vec3
   body: CoarseRuns
   motor: Motor
   controls: string
-  seats: number[][]
-  eye: number[]
-  wheelProfile: unknown
+  seats: Vec3[]
+  eye: Vec3
+  /** Front left, front right, rear left, rear right. */
+  wheelProfile: FootProfile[]
   looks: unknown[]
   variants: { name: string; body: number[]; looks: unknown[] }[]
   coreFrom: string

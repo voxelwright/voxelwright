@@ -1,15 +1,19 @@
-// @ts-nocheck
+import type { Vec3 } from './shapes.ts'
+
+/** Along, up, how far in from its side, and how far in the side itself is there. */
+export type StandingCell = [x: number, y: number, inward: number, side: number]
+
 /**
  * What stands out from a car's sides at its windows' height, well clear of where the side is before and behind it:
  * its wing mirrors and whatever hangs beside them. For each side (the low-z one, then the other) a list of
  * [x, y, how far in from that side, how far in the side itself is there].
  */
-export function standingOut(kinds, [w, h, d]) {
-  const at = (x: number, y: number, z: number) => x + w * (z + d * y), found: number[][][] = []
+export function standingOut(kinds: ArrayLike<number>, [w, h, d]: Readonly<Vec3>): StandingCell[][] {
+  const at = (x: number, y: number, z: number) => x + w * (z + d * y), found: StandingCell[][] = []
   // Where the car's side is, row by row, seen from the low-z side and from the other: the first cell met going in.
   const first = (x: number, y: number, low: boolean) => { for (let t = 0; t < d / 2; t++) if (kinds[at(x, y, low ? t : d - 1 - t)]) return t; return d }
   for (const low of [true, false]) {
-    const cells: number[][] = []
+    const cells: StandingCell[] = []
     for (let y = Math.floor(h * 0.5); y < Math.floor(h * 0.85); y++) {
       const edge = new Float32Array(w)
       for (let x = 0; x < w; x++) edge[x] = first(x, y, low)

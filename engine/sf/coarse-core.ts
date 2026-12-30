@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Direct 10 cm coarse voxel core (`Body.cells`) builder from the car mesh (#1213, Option A-Lean #1141).
 //
 // One owner for deriving the 10 cm structural core directly from the mesh the player sees (never from a 2.5 cm
@@ -10,7 +9,7 @@
 //     arch-fitted wheels from `car.json`, emitting a complete fine-skin-free game car record
 //     (`looks: []`, no `detail` atlas).
 import { readFileSync } from 'node:fs'
-import { wasmBakeCoarseCore, describeCoreFailure } from '../page/fine-core.ts'
+import { wasmBakeCoarseCore, describeCoreFailure, type CoarseCoreResult } from '../page/fine-core.ts'
 import { HERO_LAYER_BYTE } from '../page/hero-limits.mjs'
 import { eyeToWindscreenFoot } from '../page/carplay.ts'
 import { SUSPENSION_SAG } from '../page/wheel-spec.ts'
@@ -18,9 +17,9 @@ import { readPng } from './detail.ts'
 import { HANDLING } from './fleet.ts'
 import { huskFrame, huskWheels, readGlbParts } from './husk-read.ts'
 import { FINE_PER_CELL, maskGlass, recordBodySize } from './husk-bindings.ts'
+import type { Foot, Motor } from '../page/living/types.ts'
+import type { CarManifest, CoarseCarRecord, CoarseRuns, GlbPart, IsPaint, Kinds, Vec3 } from './shapes.ts'
 import { paintBase, paintColour } from './paints.ts'
-import type { WithImplicitCoercion } from 'node:buffer'
-import type { WithImplicitCoercion } from 'node:buffer'
 
 export const MAT_PLASTER = 9
 export const MAT_GLASS = 11
@@ -41,37 +40,40 @@ const EYE_FOOT_TARGET = 0.80
 const ROOF_HEADROOM = 0.20
 const ROOF_REAR_MARGIN = 0.15
 
-const leb = (bytes: ArrayLike<number>, v: number | undefined) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
+const leb = (bytes: number[], v: number) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
 
 /** Encodes a dense voxel array into `{ palette, runs }` (base64 unsigned-LEB128 runs). */
-export function encodeCoarseRuns(cells: Uint16Array<ArrayBuffer>) {
-  const kinds = [0], index = new Map([[0, 0]]), bytes: WithImplicitCoercion<ArrayLike<number>> = []
+export function encodeCoarseRuns(cells: ArrayLike<number>): CoarseRuns {
+  const kinds = [0], index = new Map([[0, 0]]), bytes: number[] = []
   for (let i = 0; i < cells.length;) {
     const k = cells[i]
     let j = i + 1
     while (j < cells.length && cells[j] === k) j++
     if (!index.has(k)) { index.set(k, kinds.length); kinds.push(k) }
-    leb(bytes, j - i); leb(bytes, index.get(k))
+    leb(bytes, j - i); leb(bytes, index.get(k)!)
     i = j
   }
   if (kinds.length > 256) throw new Error(`${kinds.length} kinds: a palette holds 255`)
   return { palette: kinds, runs: Buffer.from(bytes).toString('base64') }
 }
 
+/** What of a car's record says how it stands on the road. `clearRoad` writes `body.runs`. */
+export interface StandingCar { size: Readonly<Vec3>; body: CoarseRuns; motor: { feet: readonly Pick<Foot, 'at' | 'reach'>[] } }
+
 /**
  * Empties the lowest row of a body whose box stands on the road, and says how many cells that was. Wheels carry such a
  * body, so a lip or sill in that row has no clearance: it scrapes when the body rolls and throws the car into a spin
  * (#1861). Grids run x, then z, then y, so the row is the first `w * d` cells.
  */
-export function clearRoad(record) {
+export function clearRoad(record: StandingCar): number {
   const [w, h, d] = record.size
-  const clearance = Math.min(...record.motor.feet.map((f: { reach: number; at: number[] }) => f.reach * (1 - SUSPENSION_SAG) - f.at[1]))
+  const clearance = Math.min(...record.motor.feet.map((f) => f.reach * (1 - SUSPENSION_SAG) - f.at[1]))
   if (clearance >= 0.25) return 0
   const cells = decodeCoarseRuns({ runs: record.body.runs, palette: record.body.palette.map((_, i) => i) }, w * h * d)
   let gone = 0
   for (let i = 0; i < w * d; i++) if (cells[i]) { cells[i] = 0; gone++ }
   if (!gone) return 0
-  const bytes: WithImplicitCoercion<ArrayLike<number>> = []
+  const bytes: number[] = []
   for (let i = 0; i < cells.length;) {
     let j = i + 1
     while (j < cells.length && cells[j] === cells[i]) j++
@@ -83,7 +85,7 @@ export function clearRoad(record) {
 }
 
 /** Decodes `{ palette, runs }` back into a `Uint16Array` of length `expectedLen`. */
-export function decodeCoarseRuns(r, expectedLen: number) {
+export function decodeCoarseRuns(r: CoarseRuns | null | undefined, expectedLen: number): Kinds {
   if (!r || typeof r.runs !== 'string' || !Array.isArray(r.palette)) {
     throw new Error('decodeCoarseRuns requires { palette, runs }')
   }
@@ -119,24 +121,27 @@ const colOf = (k: number) => (k >> 8) & 255
 const lightOf = (k: number) => { const c = colOf(k); return c >= 1 && c <= 15 ? c - 1 : 7 }
 const darkRubber = (k: number) => matOf(k) === MAT_ROOFING && colOf(k) >= 13 && colOf(k) <= 15
 
-export const coarseRolesOf = (palette: number[], isPaint: (k: number) => boolean) => palette.map((k) => (
+export const coarseRolesOf = (palette: readonly number[], isPaint: IsPaint): string[] => palette.map((k) => (
   !k ? '' : matOf(k) === MAT_GLASS ? 'glass' : matOf(k) === MAT_LAMP ? 'lamp' : isPaint(k) ? 'paint' : darkRubber(k) ? 'tyre' : 'trim'
 ))
 
-export const repaintCoarse = (palette: number[], isPaint: (k: number) => boolean, name: string, shift = 0) => palette.map((k) => (
+export const repaintCoarse = (palette: readonly number[], isPaint: IsPaint, name: string, shift = 0): number[] => palette.map((k) => (
   k && isPaint(k)
     ? (matOf(k) | (k & POLISHED_BIT) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8))
     : k
 ))
 
+/** The kind each of a hero's layers becomes. */
+export interface LayerKinds { paintKind?: number; glassKind?: number; trimKind?: number; chromeKind?: number; lampKind?: number }
+
 /** Maps per-triangle `HERO_LAYER_BYTE` values onto 10 cm coarse voxel material kinds. */
-export function triKindsFromHeroLabels(labels, {
+export function triKindsFromHeroLabels(labels: ArrayLike<number>, {
   paintKind = DEFAULT_PAINT_KIND,
   glassKind = DEFAULT_GLASS_KIND,
   trimKind = DEFAULT_TRIM_KIND,
   chromeKind = DEFAULT_CHROME_KIND,
   lampKind = DEFAULT_LAMP_KIND,
-} = {}) {
+}: LayerKinds = {}): Kinds {
   const out = new Uint16Array(labels.length)
   for (let i = 0; i < labels.length; i++) {
     const l = labels[i]
@@ -147,6 +152,24 @@ export function triKindsFromHeroLabels(labels, {
     else out[i] = paintKind
   }
   return out
+}
+
+/** A mesh and how it lies in the coarse grid: a point `p` is at cell `p * scale + offset`. */
+export interface CoarseCoreSource {
+  positions: ArrayLike<number>
+  indices: ArrayLike<number>
+  /** A kind for each triangle. All paint without them. */
+  triKinds?: Uint16Array | null
+  coarseSize: Readonly<Vec3>
+  scale?: number
+  offset?: Readonly<Vec3>
+  /** The plane of symmetry across the car, in coarse cells. 0: its middle. */
+  mirrorZ?: number
+  symmetrize?: boolean
+  singleComponent?: boolean
+  hollowCabin?: boolean
+  paintKind?: number
+  interiorKind?: number
 }
 
 /**
@@ -166,7 +189,7 @@ export function buildCoarseCoreFromMesh({
   hollowCabin = true,
   paintKind = DEFAULT_PAINT_KIND,
   interiorKind = DEFAULT_INTERIOR_KIND,
-}) {
+}: CoarseCoreSource): CoarseCoreResult {
   const posF32 = positions instanceof Float32Array ? positions : Float32Array.from(positions)
   const idxU32 = indices instanceof Uint32Array ? indices : Uint32Array.from(indices)
   if (triKinds && triKinds.length !== idxU32.length / 3) {
@@ -188,6 +211,20 @@ export function buildCoarseCoreFromMesh({
   return res
 }
 
+/** What `computeSeatsAndEyeFromCoarse` may know beside the cells. */
+export interface SeatHints {
+  /** The body's own box, `per` of its cells to a coarse one. Without it the whole grid is the body. */
+  restBox?: { size: Readonly<Vec3>; per: number } | null
+  /** The outside mesh, and how it lies in the coarse grid. */
+  meshPositions?: ArrayLike<number> | null
+  scale?: number
+  offset?: Readonly<Vec3>
+}
+/** How far the eye is behind the windscreen's foot, in metres (null: no foot found), and how far it was moved for that, in cells. */
+export interface WindscreenClearance { before: number | null; distance: number | null; moved: number; limitedBy: 'roof' | 'foot' | null }
+/** Where the driver and the passenger sit and where the driver's eye is, in coarse cells. */
+export interface SeatsAndEye { seats: Vec3[]; eye: Vec3; windscreen: WindscreenClearance }
+
 /**
  * Computes driver & passenger seats and driver eye directly from the 10 cm coarse core (`per = 1`),
  * honoring the windscreen-foot clearance rule (`eyeToWindscreenFoot`, `EYE_FOOT_MIN`).
@@ -197,7 +234,7 @@ export function buildCoarseCoreFromMesh({
  * exterior mesh positions for sub-cell roof/centerline precision), enforcing the same windscreen-foot clearance
  * (`EYE_FOOT_MIN`, `EYE_FOOT_TARGET`, `ROOF_HEADROOM`, `ROOF_REAR_MARGIN`) as `computeCabinSeatsAndEye`.
  */
-export function computeSeatsAndEyeFromCoarse(kinds: Uint16Array<ArrayBuffer>, [cw, ch, cd], { restBox = null, meshPositions = null, scale = 0.25, offset = [0, 0, 0] } = {}) {
+export function computeSeatsAndEyeFromCoarse(kinds: Uint16Array, [cw, ch, cd]: Readonly<Vec3>, { restBox = null, meshPositions = null, scale = 0.25, offset = [0, 0, 0] }: SeatHints = {}): SeatsAndEye {
   const bodyW = restBox ? restBox.size[0] / restBox.per : cw
   const midBodyZ = restBox ? (restBox.size[2] / restBox.per) * 0.5 : cd * 0.5
   const midZ = Math.min(cd - 1, Math.floor(midBodyZ))
@@ -246,9 +283,9 @@ export function computeSeatsAndEyeFromCoarse(kinds: Uint16Array<ArrayBuffer>, [c
   const rightZ = +(midBodyZ + latOff).toFixed(2)
   const eye54 = +(seatX - 0.40).toFixed(3)
   const eyeZ = +(leftZ + 0.10).toFixed(3)
-  const outside = { low: [0, 0, 0], size: [cw, ch, cd], per: 1, cells: kinds }
+  const outside: Parameters<typeof eyeToWindscreenFoot>[1] = { low: [0, 0, 0], size: [cw, ch, cd], per: 1, cells: kinds }
   const before = eyeToWindscreenFoot([eye54, eyeY, eyeZ], outside)
-  let eyeX = eye54, limitedBy: string | null = null
+  let eyeX = eye54, limitedBy: 'roof' | 'foot' | null = null
   if (before !== null && before < EYE_FOOT_MIN) {
     const footX = eye54 + before * 10
     const want = footX - EYE_FOOT_TARGET * 10
@@ -271,12 +308,29 @@ export function computeSeatsAndEyeFromCoarse(kinds: Uint16Array<ArrayBuffer>, [c
     limitedBy = Math.abs(placed - want) > 1e-6 ? 'roof' : 'foot'
   }
   const seatXPlaced = +(eyeX + 0.40).toFixed(2)
-  const eye = [eyeX, eyeY, eyeZ]
+  const eye: Vec3 = [eyeX, eyeY, eyeZ]
   return {
     seats: [[seatXPlaced, seatY, leftZ], [seatXPlaced, seatY, rightZ]],
     eye,
     windscreen: { before, distance: eyeToWindscreenFoot(eye, outside), moved: +(eye54 - eyeX).toFixed(3), limitedBy },
   }
+}
+
+/** A name, a way of driving (`HANDLING`) and the paints of a car that is built. */
+export interface CarNaming { name?: string; handling?: string; colours?: readonly string[] }
+export interface AssembledCar extends CarNaming {
+  glbBytes: Parameters<typeof readGlbParts>[0]
+  manifest: CarManifest
+  paintKind?: number
+}
+type Wheels = ReturnType<typeof huskWheels>
+export interface BuiltCoarseCar {
+  record: CoarseCarRecord
+  core: CoarseCoreResult
+  wheels: Wheels
+  /** Null where the cabin says itself where its seats and the eye are. */
+  windscreen: WindscreenClearance | null
+  stats: { /** How long it took. */ ms: number; size: Vec3 } & Omit<CoarseCoreResult, 'size' | 'kinds'>
 }
 
 /**
@@ -292,10 +346,10 @@ export function buildCoarseCoreRecordFromAssembled({
   handling = 'saloon',
   colours = ['white', 'black', 'silver', 'red', 'blue', 'green'],
   paintKind = DEFAULT_PAINT_KIND,
-}) {
+}: AssembledCar): BuiltCoarseCar {
   const t0 = performance.now()
-  const parts = readGlbParts(glbBytes)
-  const outside = parts.find((p: { name: string }) => p.name === 'outside')
+  const parts: GlbPart[] = readGlbParts(glbBytes)
+  const outside = parts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('assembled GLB has no outside node')
   const frame = huskFrame(outside, manifest)
   const wheels = huskWheels(manifest, frame)
@@ -347,12 +401,12 @@ export function buildCoarseCoreRecordFromAssembled({
 
   // Merge any separate `pane_*` nodes (twomesh route) so window glass is sealed in the 10 cm coarse core too, and a patrol
   // car's light bar: a damaged car is drawn only where its cells are, so a bar without cells was cut off at the roof (#1972).
-  const paneParts = parts.filter((p: { name: string }) => /^pane_[a-z0-9_]+$/.test(p.name) || p.name === 'lamp_bar')
+  const paneParts = parts.filter((p) => /^pane_[a-z0-9_]+$/.test(p.name) || p.name === 'lamp_bar')
   let allPos = packPos
   let allIdx = outside.indices
   let allKinds = triKinds
   if (paneParts.length > 0) {
-    const totalV = nVerts + paneParts.reduce((a: number, p) => a + p.positions.length / 3, 0)
+    const totalV = nVerts + paneParts.reduce((a, p) => a + p.positions.length / 3, 0)
     const totalI = outside.indices.length + paneParts.reduce((a, p) => a + p.indices.length, 0)
     allPos = new Float32Array(totalV * 3)
     allIdx = new Uint32Array(totalI)
@@ -392,10 +446,11 @@ export function buildCoarseCoreRecordFromAssembled({
   })
 
   // The fitted cabin owns the visible seat and driver eye. Old packs predate those anchors.
-  const fitted = parts.find((p: { name: string }) => p.name === 'cabin')?.extras?.occupants
-  const local = (p) => {
+  // (The modeller wrote them on the cabin's node. The code below checks the two seats and, in `local`, every anchor.)
+  const fitted = parts.find((p) => p.name === 'cabin')?.extras?.occupants as { seats: unknown[]; eye: unknown } | null | undefined
+  const local = (p: unknown): Vec3 => {
     if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) throw new Error('invalid cabin anchor')
-    const v = [coarseSize[0] / 2 + p[0] / 100, (p[1] - frame.groundMm) / 100, coarseSize[2] / 2 + p[2] / 100]
+    const v: Vec3 = [coarseSize[0] / 2 + p[0] / 100, (p[1] - frame.groundMm) / 100, coarseSize[2] / 2 + p[2] / 100]
     if (v.some((x, i) => x < 0 || x >= coarseSize[i])) throw new Error('cabin anchor outside body')
     return v
   }
@@ -414,11 +469,11 @@ export function buildCoarseCoreRecordFromAssembled({
     wheels.find((w) => w.name === 'front_right'),
     wheels.find((w) => w.name === 'rear_left'),
     wheels.find((w) => w.name === 'rear_right'),
-  ]
+  ] as Wheels   // (the next line refuses a car that lacks one)
   if (ordered.some((w) => !w)) throw new Error('manifest missing one of front_left, front_right, rear_left, rear_right')
   const avgR = ordered.reduce((a, w) => a + w.radius, 0) / 4
   const footReach = +Math.max(5.5, (avgR + 6.5) / FINE_PER_CELL).toFixed(2)
-  const feet = ordered.map((w, idx) => {
+  const feet = ordered.map((w, idx): Foot => {
     const x = +(w.centre[0] / FINE_PER_CELL + coarseSize[0] / 2).toFixed(2)
     const hubY = w.centre[1] / FINE_PER_CELL
     const r = w.radius / FINE_PER_CELL
@@ -436,7 +491,7 @@ export function buildCoarseCoreRecordFromAssembled({
   }))
   const arch = HANDLING[handling] ?? HANDLING.saloon
   const wheelId = typeof manifest?.wheel_id === 'string' && manifest.wheel_id.trim() ? manifest.wheel_id.trim() : undefined
-  const motor = {
+  const motor: Motor = {
     front: 0,
     grip: arch.grip,
     power: arch.power,
@@ -461,7 +516,7 @@ export function buildCoarseCoreRecordFromAssembled({
     looks: [],
   }))
 
-  const record = {
+  const record: CoarseCarRecord = {
     name,
     kind: 'car',
     size: coarseSize,
@@ -494,9 +549,12 @@ export function buildCoarseCoreRecordFromAssembled({
   }
 }
 
+export interface CarFiles extends CarNaming { glbPath: string; manifestPath: string }
+
 /** CLI helper for building a coarse car record from `car.glb` + `car.json` on disk. */
-export function buildCoarseCoreRecordFromFiles({ glbPath, manifestPath, name, handling, colours }) {
+export function buildCoarseCoreRecordFromFiles({ glbPath, manifestPath, name, handling, colours }: CarFiles): BuiltCoarseCar {
   const glbBytes = readFileSync(glbPath)
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  // (assemble/ writes it beside the GLB. `huskFrame` checks its length and its wheels.)
+  const manifest: CarManifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   return buildCoarseCoreRecordFromAssembled({ glbBytes, manifest, name, handling, colours })
 }
