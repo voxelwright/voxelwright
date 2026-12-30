@@ -27,6 +27,7 @@ import { grow, none, shapeOf } from "../cell-boxes.mjs"
 import { mendable, mended, nearTo, theirs } from "./mended.ts"
 import type { SkyRecord } from '../page/world-sky.ts'
 import type { ServerResponse, IncomingMessage, OutgoingHttpHeaders } from 'node:http'
+import type { Posted as Voiced } from '../mind/door.ts'
 import type { Answer as Thought, Handed } from '../mind/think.ts'
 import type { Controls } from '../page/living/types.ts'
 import type { Act } from '../page/act.ts'
@@ -35,6 +36,7 @@ import type { SkyAsk } from '../page/world-sky.ts'
 import type { BuiltTag } from '../rules/built.ts'
 import type { Quat, Vec3 } from '../rules/records.ts'
 import type { Hit } from '../rules/shots.ts'
+import type { AskSent, Stranger } from './protocol.ts'
 import type { Ask, Box, Frame, RealmKept, RuleKept, ThingKept } from './asks.ts'
 
 // ── What a host is given (serve.mjs) ─────────────────────────────────────
@@ -113,7 +115,7 @@ export type ToWorld = Asking
   | { replay: ArrayLike<number>; built?: BuiltTag; loose: boolean }
   | { revive: Reviving } | { settle: { id: string; rows: number[]; at: number[]; grain?: number } } | { made: ThingKept }
   /** What the realm is, for those who live there. */
-  | { called: { name: string; about: string; hour: number | null; rain: number | null; director: boolean; sky?: SkyRecord; arrive?: RealmKept['arrive'] } }
+  | { called: { name: string; about: string; hour: number | null; rain: number | null; director: boolean; sky?: SkyRecord | null; arrive?: RealmKept['arrive'] } }
   /** A rule of the world's file as it starts, and what it and its people had kept; what people remembered of talk. */
   | { rule: RuleKept; kept?: unknown } | { talked: unknown }
   | { thought: Thought } | { voiced: boolean }
@@ -219,10 +221,11 @@ type Left = [was: number, f: Frame]
  * A request's body, parsed. It is taken for an object, and nothing in it is known until it is checked: a list, a number
  * or a text has none of the names that are asked for, and is turned away as an object without them is.
  */
-interface Posted extends Record<string, unknown> {
-  /** Objects, if they are there: of anything else the names below them are not there either. */
-  emote?: Record<string, unknown> | null; as?: Record<string, unknown> | null
+interface Posted extends Record<string, unknown>, Voiced {
+  /** An object, if it is there: anything else has none of its names either. */ emote?: Record<string, unknown> | null
 }
+/** The same of an ask, with what the door says of a stranger (door.mjs): what they may have here, and where they are. */
+type AskPosted = AskSent & { as?: Record<string, unknown> | null }
 /** What a page made of the core it was told of. */
 type CoreState = 'unconfirmed' | 'retrying' | 'applied' | 'failed'
 /** `sectors` and `shadow`: the build each of its workers runs; `sequence`: the number of that word. */
@@ -400,7 +403,7 @@ function open(of: RealmOpened): OpenWorld {
   // A thing that was in someone's hand when the world stopped is in nobody's now: it is put down where it was taken from.
   for (const t of things.values()) if (t.record.held) thread.postMessage({ settle: { id: t.record.id, rows: rowsOf(t), at: t.record.at, grain: t.record.grain } })
   for (const t of things.values()) if (t.record.controls?.motor) thread.postMessage({ revive: { id: t.record.id, name: t.record.name, controls: t.record.controls, rows: rowsOf(t) } })
-  for (const t of things.values()) if (t.record.affordances || t.record.behaviour?.affordances) thread.postMessage({ made: t.record })
+  for (const t of things.values()) if (t.record.affordances || (t.record.behaviour as { affordances?: unknown } | undefined)?.affordances) thread.postMessage({ made: t.record })
   // The rules the world had are put in again, each as it was last put: their actors come back when each starts.
   let peopleKept: Record<string, unknown> = {}
   try { const read = JSON.parse(readFileSync(peopleFile, 'utf8')); if (read && typeof read === 'object' && !Array.isArray(read)) peopleKept = read } catch { /* none kept, or not readable: the rules start with nothing */ }
@@ -588,7 +591,7 @@ function open(of: RealmOpened): OpenWorld {
       const named = m.echo.thing?.id ?? m.echo.gone ?? ''
       note(m.echo, log.length); return keep(ECHO, Buffer.from(JSON.stringify(m.echo)), VALET_ID.test(named) ? named : undefined) }
     // A rule gives someone a thing or takes it from them: the cells are here, so the ask starts here.
-    if (m.want) { const t = m.want.hold && things.get(m.want.hold.id); if (t && !t.record.held && !t.record.controls?.motor && !going.has(m.want.hold.id)) going.add(m.want.hold.id), thread.postMessage({ ask: { by: m.want.hold.by, hold: m.want.hold.id, name: t.record.name, grain: t.record.grain }, rows: rowsOf(t) }); else if (m.want.put) thread.postMessage({ ask: { by: m.want.put.by, put: true } }); return }
+    if (m.want) { const t = m.want.hold && things.get(m.want.hold.id); if (t && !t.record.held && !t.record.controls?.motor && !going.has(m.want.hold!.id)) going.add(m.want.hold!.id), thread.postMessage({ ask: { by: m.want.hold!.by, hold: m.want.hold!.id, name: t.record.name, grain: t.record.grain }, rows: rowsOf(t) }); else if (m.want.put) thread.postMessage({ ask: { by: m.want.put.by, put: true } }); return }
     // A hold the world's process would not do: the thing is nobody's to wait for any more.
     if (m.refused) { if (m.refused.hold !== undefined) going.delete(m.refused.hold); if (m.refused.thing) coming.delete(m.refused.thing); if (m.refused.gone) going.delete(m.refused.gone); return }
     // What the rules' people are and what each rule keeps (#218): beside the world's file, whole each time, so a
@@ -714,12 +717,12 @@ function open(of: RealmOpened): OpenWorld {
         if (report?.receipt !== reply.receipt) continue
         // A slow progress message must not undo a final result.
         if (report.state !== reply.state && report.state !== 'unconfirmed' && report.state !== 'retrying') break
-        if (workerUpdate && reply.sequence > (report.sequence ?? 0)) {
-          report.sequence = reply.sequence
-          report.sectors = reply.sectors
-          report.shadow = reply.shadow
+        if (workerUpdate && (reply.sequence as number) > (report.sequence ?? 0)) {
+          report.sequence = reply.sequence as number
+          report.sectors = reply.sectors as string
+          report.shadow = reply.shadow as string
         }
-        report.state = reply.state
+        report.state = reply.state as CoreState
         return send(res, 200, '{}', MIME_TYPES['.json'])
       }
       return send(res, 409, 'core notification no longer pending')
@@ -732,7 +735,7 @@ function open(of: RealmOpened): OpenWorld {
       // logged has reached this process by then (it was said first), so the history sent back is whole. Anything
       // asked meanwhile waits in the world's process until its history is in, and is done once, after.
       const ready = await new Promise<Answered<'swap'>>((resolve) => { waiting.set(first, resolve); thread.postMessage({ swap: bytes, id: first }) })
-      if (ready.error || ready.ready?.error) return { edits: 0, error: ready.error || ready.ready.error, all: Number((performance.now() - began).toFixed(1)) }
+      if (ready.error || ready.ready?.error) return { edits: 0, error: ready.error || ready.ready!.error, all: Number((performance.now() - began).toFixed(1)) }
       let edits = 0
       for (const f of log) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) { thread.postMessage({ replay: k.edit, built: k.ask?.built, loose: mendable(k.ask) }); edits++ } }
       for (const t of things.values()) if (t.record.controls?.motor) thread.postMessage({ revive: { id: t.record.id, name: t.record.name, controls: t.record.controls, rows: rowsOf(t) } })
@@ -780,9 +783,9 @@ function open(of: RealmOpened): OpenWorld {
       const q = Array.isArray(b.frame) && b.frame.length === 4 && b.frame.every(Number.isFinite) ? b.frame : null, long = q ? Math.hypot(...q) : 0
       // The page's number for this telling, so that one overtaken on the way is known for old.
       // (A page built before the numbering says none: the world shows where it stands and no emote of its.)
-      if (b.seq !== undefined && !(Number.isSafeInteger(b.seq) && b.seq >= 0)) return send(res, 400, 'number each telling: "seq" is a whole number that grows with each one, as Date.now() does')
+      if (b.seq !== undefined && !(Number.isSafeInteger(b.seq) && (b.seq as number) >= 0)) return send(res, 400, 'number each telling: "seq" is a whole number that grows with each one, as Date.now() does')
       // The emote their figure is doing, if any: which one, the number it was started under, and which of a rule's moves the page has played through. The world says whether it is one.
-      const emote = Number.isSafeInteger(b.emote?.n) && typeof b.emote.name === 'string' ? { n: b.emote.n, name: text(b.emote.name, 40), ...(Number.isSafeInteger(b.emote.over) ? { over: b.emote.over } : {}) } : null
+      const emote = Number.isSafeInteger(b.emote?.n) && typeof b.emote!.name === 'string' ? { n: b.emote!.n as number, name: text(b.emote!.name, 40), ...(Number.isSafeInteger(b.emote!.over) ? { over: b.emote!.over as number } : {}) } : null
       // The body they wear, said now and then (page/presence.ts): what is no such name is as if it were not said.
       const skin = skinTold(b.skin)
       // What their figure is doing, with every telling for as long as it does it.
@@ -791,7 +794,7 @@ function open(of: RealmOpened): OpenWorld {
       // (rules/honest-place.ts): `at`, their eyes, and `held` if that is not where they say. A world too busy to say does not keep them waiting.
       const judged = b.stranger === true, id = judged ? questions++ : undefined
       const answered = judged ? new Promise<Answered<'here'> | null>((resolve) => { const timer = setTimeout(() => { waiting.delete(id!); resolve(null) }, HERE_WAITS); waiting.set(id!, (m: Answered<'here'>) => { clearTimeout(timer); resolve(m) }) }) : null
-      thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && b.travel >= 0 ? { travel: b.travel } : {}) } : {}), name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v: number) => Number((v / long).toFixed(4))) } : {}) } })
+      thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && (b.travel as number) >= 0 ? { travel: b.travel as number } : {}) } : {}), name: text(b.name, 24) || by, at: b.at as Vec3, yaw: (b.yaw as number | undefined) ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq as number } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q!.map((v: number) => Number((v / long).toFixed(4))) } : {}) } })
       const has = await answered
       send(res, 202, has?.at ? JSON.stringify({ at: has.at, ...(has.held ? { held: true } : {}) }) : '{}', MIME_TYPES['.json'])
     },
@@ -803,7 +806,7 @@ function open(of: RealmOpened): OpenWorld {
       if (typeof b.rule !== 'string' || typeof b.id !== 'string' || b.rule.length > 24 || b.id.length > 24) return send(res, 400, 'which thing is done is "rule" and "id", as it was offered')
       if (!three(b.from, 2 ** 30) || !three(b.to, 1e6) || !b.to.some((v: number) => v !== 0)) return send(res, 400, 'an aim is "from": [x, y, z] (the eyes) and "to": [dx, dy, dz] (the way they look)')
       const id = questions++
-      const { error, status } = await new Promise<Answered<'act'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ act: { by, rule: b.rule, id: b.id, phase: b.phase === 'up' ? 'up' : 'down', from: b.from, to: b.to }, id }) })
+      const { error, status } = await new Promise<Answered<'act'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ act: { by, rule: b.rule as string, id: b.id as string, phase: b.phase === 'up' ? 'up' : 'down', from: b.from as Vec3, to: b.to as Vec3 }, id }) })
       if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', MIME_TYPES['.json'])
     },
@@ -814,7 +817,7 @@ function open(of: RealmOpened): OpenWorld {
       if (!b || !by || by.includes('/')) return send(res, 400, 'say who you are: "by"')
       if ((b.on === undefined) === (b.back === undefined) || (b.on !== undefined && typeof b.on !== 'boolean') || (b.back !== undefined && b.back !== true)) return send(res, 400, 'passive mode is "on": true or false, or "back": true')
       const id = questions++
-      const { error, status, ...m } = await new Promise<Answered<'passive'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ passive: { by, ...(b.back ? { back: true } : { on: b.on }) }, id }) })
+      const { error, status, ...m } = await new Promise<Answered<'passive'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ passive: { by, ...(b.back ? { back: true } : { on: b.on as boolean }) }, id }) })
       if (error) return send(res, status || 409, error)
       send(res, 200, JSON.stringify({ passive: m.passive, ...(m.ends ? { ends: m.ends } : {}), ...(m.wait ? { wait: m.wait } : {}) }), MIME_TYPES['.json'])
     },
@@ -825,12 +828,13 @@ function open(of: RealmOpened): OpenWorld {
       if (!b || !by || by.includes('/')) return send(res, 400, 'say who you are: "by"')
       if (![b.rule, b.id, b.pick].every((v) => typeof v === 'string' && v.length <= 24)) return send(res, 400, 'a pick is "rule" and "id" (what is shown) and "pick" (which of its picks)')
       const id = questions++
-      const { error, status } = await new Promise<Answered<'pick'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ pick: { by, rule: b.rule, id: b.id, pick: b.pick }, id }) })
+      const { error, status } = await new Promise<Answered<'pick'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ pick: { by, rule: b.rule as string, id: b.id as string, pick: b.pick as string }, id }) })
       if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', MIME_TYPES['.json'])
     },
     /** Something a body does or asks (world.mjs `seat`): the world answers. */
-    async seat(op, from, res) {
+    // (Not JSON, `from` is undefined: it has no `by` either, and goes no further than that.)
+    async seat(op, from: Posted | null, res) {
       if (down) return send(res, 503, 'the world has stopped')
       if (from === null) return send(res, 413, 'too much')
       const now = Date.now()
@@ -842,7 +846,7 @@ function open(of: RealmOpened): OpenWorld {
       const m: SeatAsk = { op, by }
       if (op === 'join' && from.at !== undefined) { if (!Array.isArray(from.at) || from.at.length !== 2 || !from.at.every((v) => whole(v))) return send(res, 400, 'a place to join at is [x, z], whole cells'); m.at = from.at }
       if (op === 'walk') { if (!Array.isArray(from.to) || from.to.length !== 2 || !from.to.every((v) => whole(v))) return send(res, 400, 'where to walk is "to": [x, z], whole cells'); m.to = from.to }
-      if (op === 'turn') { if (!Number.isFinite(from.yaw) || Math.abs(from.yaw) > 100) return send(res, 400, 'a turn is "yaw": radians from north towards east'); m.yaw = from.yaw }
+      if (op === 'turn') { if (!Number.isFinite(from.yaw) || Math.abs(from.yaw as number) > 100) return send(res, 400, 'a turn is "yaw": radians from north towards east'); m.yaw = from.yaw as number }
       if (op === 'say') { m.text = text(from.text, 200); if (!m.text) return send(res, 400, 'what you say is "text": up to 200 characters') }
       if (op === 'around') { m.since = Number(from.since) || 0; m.within = Number(from.within) || 0 }
       const id = questions++
@@ -903,7 +907,7 @@ function open(of: RealmOpened): OpenWorld {
       if (!actorId || !SOCIAL_ACTOR_ID.test(actorId) || FORBIDDEN_IDS.has(actorId)) return send(res, 400, 'actorId must be a valid actor id (1 to 64 characters)')
       const action = typeof b.action === 'string' ? b.action.trim().toLowerCase() : ''
       if (!SOCIAL_ACTIONS.has(action)) return send(res, 400, `action must be one of: ${[...SOCIAL_ACTIONS].join(', ')}`)
-      const seed = Number.isFinite(b.seed) ? b.seed : 0
+      const seed = Number.isFinite(b.seed) ? b.seed as number : 0
       const quiet = b.quiet === true
       const district = typeof b.district === 'string' ? text(b.district, 48) : ''
       const id = questions++
@@ -934,12 +938,12 @@ function open(of: RealmOpened): OpenWorld {
     async mends(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       if (!mends) return send(res, req.method === 'GET' ? 200 : 409, JSON.stringify({ minutes: 0 }), MIME_TYPES['.json'])
-      const on = req.method === 'POST' ? (await body(req, 256))?.ahead : 0
+      const on = req.method === 'POST' ? (await body(req, 256))?.ahead as number : 0
       if (!Number.isFinite(on) || on < 0 || on > 86_400_000) return send(res, 400, 'ahead is how many ms, a day at most')
       const id = questions++, m = await new Promise<Answered<'mends'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ mends: { on }, id }) })
       if (m.error) return send(res, m.status || 503, m.error)
-      if (on) shorter.on(on)
-      send(res, 200, JSON.stringify({ ...m.mends, file: { bytes: logBytes, ...shorter.stats } }), MIME_TYPES['.json'])
+      if (on) shorter!.on(on)
+      send(res, 200, JSON.stringify({ ...m.mends, file: { bytes: logBytes, ...shorter!.stats } }), MIME_TYPES['.json'])
     },
     /** What it stands on, and what of that its process holds now (tiles by level), with this server's memory. */
     async ground(res) {
@@ -967,7 +971,7 @@ function open(of: RealmOpened): OpenWorld {
       if (showing) res.write(showing)
       if (bodied) res.write(bodied)
       res.write(pluggedList())
-      const reader = new Reader(res, (why) => { console.error(why); res.destroy() })
+      const reader = new Reader(res, (why: string) => { console.error(why); res.destroy() })
       announceCore(reader)
       for (const f of pluginStates.values()) reader.tell(PLUGGED, f)
       // What sleeps says nothing: the world says once more where everything is.
@@ -991,7 +995,7 @@ function open(of: RealmOpened): OpenWorld {
       asked += Math.floor(size / (512 << 10))
       if (asked > ASKS_A_SECOND) return send(res, 429, 'too many asks')
       if (logBytes + size > LOG_MOST) return send(res, 507, `this world keeps no more: what was done to it is ${LOG_MOST >> 20} MB`)
-      let body: Posted
+      let body: AskPosted
       try { body = JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return send(res, 400, 'not JSON') }
       const ask = allowed(body)
       if (typeof ask === 'string') return send(res, 400, ask)
@@ -999,7 +1003,8 @@ function open(of: RealmOpened): OpenWorld {
       const tell = (m: Asking) => { if (!ground) return thread.postMessage(m), send(res, 202, '{"asked":true}', MIME_TYPES['.json']); const id = questions++, timer = setTimeout(() => { waiting.delete(id); send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }, WAIT_MOST); waiting.set(id, (a: Answer) => { clearTimeout(timer); if (a.error) send(res, 503, a.error); else send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }); (m.then ?? m).id = id; thread.postMessage(m) }
       if (VALET_ID.test((ask.edit && ask.thing?.id) || ask.gone || '')) return send(res, 409, 'the valet brings that car and takes it away')
       // A stranger's, said so by the door (`stranger`, above): never kept or told.
-      const as = body.as && typeof body.as === 'object' ? { own: true, things: Number(body.as.things) || 0, cells: Number(body.as.cells) || 0, at: body.as.at ?? null, reach: Number(body.as.reach) || 0 } : null
+      // (`at` is a stranger's word: `stranger` looks at what it is, each time it goes by it.)
+      const as: Stranger | null = body.as && typeof body.as === 'object' ? { own: true, things: Number(body.as.things) || 0, cells: Number(body.as.cells) || 0, at: (body.as.at as number[] | null | undefined) ?? null, reach: Number(body.as.reach) || 0 } : null
 
       if (ask.director || ask.extraction || ask.minigame) {
         if (as && ask.extraction?.op !== 'event') return send(res, 403, 'starting or directing a world activity requires a host session')
@@ -1025,7 +1030,7 @@ function open(of: RealmOpened): OpenWorld {
       // A stranger's (`as`): a thing of someone else's is theirs and an admin's to change, replace, take out or pick up; and one person has so many things, of so many cells, at most.
       if (as?.own) {
         const of = replaced?.gone ?? ask.gone ?? ask.hold ?? (ask.thing && !ask.edit ? ask.thing.id : undefined), t = of !== undefined && things.get(of)
-        if (t && t.record.by !== ask.by) return send(res, 403, `that ${t.record.name || 'thing'} is someone else's: only whoever made it, or an admin, may ${ask.hold !== undefined ? 'pick it up' : replaced ? 'make it again' : ask.gone ? 'take it out' : ask.thing.controls !== undefined ? 'bring it to life' : 'change it'}`)
+        if (t && t.record.by !== ask.by) return send(res, 403, `that ${t.record.name || 'thing'} is someone else's: only whoever made it, or an admin, may ${ask.hold !== undefined ? 'pick it up' : replaced ? 'make it again' : ask.gone ? 'take it out' : ask.thing!.controls !== undefined ? 'bring it to life' : 'change it'}`)
       }
       if (as) { const why = stranger(ask, as, ask.thing && !ask.edit ? things.get(ask.thing.id)?.record : null); if (why) return send(res, 403, why) }
       if (as && ask.thing?.controls?.fine?.some((part) => !staged.has(part.kept) && !existsSync(join(fineDir, `${part.kept}.gz`)))) return send(res, 409, 'upload the fine cells before using them')
@@ -1057,7 +1062,7 @@ function open(of: RealmOpened): OpenWorld {
       else if (ask.gone && going.has(ask.gone)) return send(res, 409, 'that thing is on its way out already: ask again in a moment')
       // Taken out with its cells: they are the rows the world keeps for it, emptied; not while someone holds it or it lives (its cells are then not where they were put).
       if (ask.gone && ask.release) {
-        const t = things.get(ask.gone)
+        const t = things.get(ask.gone)!
         if (t.record.held) return send(res, 409, 'that thing is held: it is not taken out with its cells')
         // A living thing's cells are a body now, wherever it has gone: the world's process takes the body out, and nothing of where it was made is emptied.
         if (living.has(ask.gone)) delete ask.release
@@ -1066,7 +1071,7 @@ function open(of: RealmOpened): OpenWorld {
         // released world it may sleep instead (#526): the world's process takes its record out and empties nothing (world.mjs `unplace`).
         else if (t.record.controls?.motor && !ground) return send(res, 409, 'that thing is waking: ask again in a moment')
       }
-      if (ask.gone && ask.release) Object.assign(ask, emptying(things.get(ask.gone)))
+      if (ask.gone && ask.release) Object.assign(ask, emptying(things.get(ask.gone)!))
       if (ask.unrule && !rules.has(ask.unrule) && !(ask.unrule === TALK.id && talks)) return send(res, 409, 'no rule of that id is in the world')
       if (ask.rule && !rules.has(ask.rule.id) && !awaited.has(ask.rule.id)) { if (rules.size + awaited.size >= RULES_MOST) return send(res, 409, `a world has at most ${RULES_MOST} rules: take one out first`); awaited.add(ask.rule.id) }
       // A thing picked up: it must be there, in nobody's hand and not alive; the world's process is sent its cells.
@@ -1080,7 +1085,7 @@ function open(of: RealmOpened): OpenWorld {
         return tell({ ask: { ...ask, name: t.record.name, grain: t.record.grain }, rows: rowsOf(t) })
       }
       // Controls given to a thing that is there may bring it to life: the world's process is sent its cells with the ask.
-      if (ask.thing && !ask.edit && ask.thing.controls !== undefined && things.get(ask.thing.id).record.grain) return send(res, 409, 'a thing of finer cells cannot be given controls yet')
+      if (ask.thing && !ask.edit && ask.thing.controls !== undefined && things.get(ask.thing.id)!.record.grain) return send(res, 409, 'a thing of finer cells cannot be given controls yet')
       // `wait: true` with cells: answered once the world has laid them, with how many bodies they left loose (0: it all stands). Else at once.
       // A thing that comes with its controls is answered too, with whether it lives (`alive`); and a living thing taken out, once it is.
       if (Array.isArray(ask.thing?.controls?.fine)) {
@@ -1103,7 +1108,7 @@ function open(of: RealmOpened): OpenWorld {
         return thread.postMessage(replaced ? { ask: replaced, then: { ask, id } } : { ask, id })
       }
       if (replaced) return tell({ ask: replaced, then: { ask } })
-      tell(ask.thing && !ask.edit && ask.thing.controls !== undefined ? { ask, rows: rowsOf(things.get(ask.thing.id)) } : { ask })
+      tell(ask.thing && !ask.edit && ask.thing.controls !== undefined ? { ask, rows: rowsOf(things.get(ask.thing.id)!) } : { ask })
     },
     /** What someone asks of the valet (valet.ts): answered once it is done, or with why it was not, in words for them. */
     async valet(req, res) {
@@ -1134,7 +1139,7 @@ function open(of: RealmOpened): OpenWorld {
         // Which seat (#2447, rules/car-seats.ts): the driver's when none is said. The answer names the one that was taken, so a page knows this server has passenger seats.
         if (b.seat !== undefined && !SEATS.includes(b.seat as string)) return send(res, 400, `a seat is one of ${SEATS.join(', ')}`)
         const id = questions++
-        const { error, status } = await new Promise<Answered<'drive'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on, ...(b.on && b.seat ? { seat: b.seat } : {}) }, id }) })
+        const { error, status } = await new Promise<Answered<'drive'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id as string, by: b.by as string, on: b.on as boolean, ...(b.on && b.seat ? { seat: b.seat as string } : {}) }, id }) })
         if (error) return send(res, status || 409, error)
         return send(res, 202, b.on ? JSON.stringify({ seat: b.seat ?? SEATS[0] }) : '{}', MIME_TYPES['.json'])
       }
