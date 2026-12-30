@@ -1,10 +1,14 @@
 // Adapted from Village player/stage.ts (#425). Sample presented frame intervals,
 // separately from simulation dt. Only active, consecutive draws supply evidence.
 import { SCALE } from "./sky.ts";
+import type { Settings } from "./sky.ts";
 
 const step = (v: number) => Math.round(v * 20) / 20;
 
-export function pacing(settings: { preset: string; scale: number; dynamic: boolean; target: number }, canLower = () => false) {
+/** What to do with this frame: draw it, leave it out, draw at a lower preset from now on, or give up on the live city. */
+export type FrameAction = "draw" | "skip" | "lower" | "plain";
+
+export function pacing(settings: Settings, canLower: () => boolean = () => false) {
   let scale: number,
     previous: number | null,
     due: number,
@@ -43,7 +47,7 @@ export function pacing(settings: { preset: string; scale: number; dynamic: boole
     },
     resume,
     configure,
-    frame(now: number, nativePixels: number, sample = true) {
+    frame(now: number, nativePixels: number, sample = true): FrameAction {
       const budget = 1000 / settings.target;
       if (previous !== null && now - previous > 1000) {
         // One long interruption is suspension. Consecutive multi-second frames

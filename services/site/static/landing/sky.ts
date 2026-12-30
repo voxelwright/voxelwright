@@ -1,5 +1,6 @@
-// @ts-nocheck
 import { globals as GLOBALS, light as LIGHT } from "./shaders.ts";
+import type { Picture } from "./glow.ts";
+import type { Camera, Vec3 } from "./survey.ts";
 const CODE = `struct U {
   eye: vec3f, tanHalf: f32,
   right: vec3f, aspect: f32,
@@ -81,7 +82,24 @@ const FAR = 100000.0;
   col = mix(col, g.skyHorizon.rgb * 1.5, haze * select(0.8, 0.35, in.what == 1u));
   return vec4f(tone(col) * cover, cover);
 }`;
-async function plane(device, format: string, march, flight: { span: number; letter: number; speed: number; reach: number }, banner: { text: string; font: string }, still: boolean) {
+/** The tow plane's flight, in cells: its wingspan, the height of its letters, its speed a second, and how far each way it flies. */
+export interface Flight {
+  span: number;
+  letter: number;
+  speed: number;
+  reach: number;
+}
+/** What the plane tows: a picture's address, or words with the address of the font they are set in. */
+export interface Banner {
+  image?: string;
+  text?: string;
+  font?: string;
+}
+/** A picture with its depth, which the plane is tested against. */
+export interface DepthPicture extends Picture {
+  depth: GPUTextureView;
+}
+async function plane(device: GPUDevice, format: GPUTextureFormat, march: { globals: GPUBuffer }, flight: Flight, banner: Banner, still: boolean) {
   const module = await device.createShaderModule({ code: CODE }), pipeline = await device.createRenderPipelineAsync({
     label: "plane",
     layout: "auto",
@@ -105,7 +123,7 @@ async function plane(device, format: string, march, flight: { span: number; lett
     box(0.95, -1.25, z * 1 - 0.09, 1.45, -0.75, z * 1 + 0.09, DARK), box(1.12, -0.85, z * 0.72 - 0.05, 1.28, -0.45, z * 0.72 + 0.05, STEEL), box(1.12, -0.9, Math.min(z * 0.72, z * 1), 1.28, -0.8, Math.max(z * 0.72, z * 1), STEEL);
   box(-3.75, -0.42, -0.05, -3.55, -0.16, 0.05, DARK), quad([2.45, -1, -1], [2.45, -1, 1], [2.45, 1, 1], [2.45, 1, -1], [1, 0, 0], DARK, 3), box(0.7, 0.55, 5.34, 1, 0.72, 5.48, [1, 0.03, 0.02], 2), box(0.7, 0.55, -5.48, 1, 0.72, -5.34, [0.05, 1, 0.2], 2), box(-4.08, 0.2, -0.07, -3.94, 0.36, 0.07, [1, 1, 1], 2, [1.1, 0]);
   const planeVerts = whats.length, CAP = 0.56, LONGEST = 16, tall = flight.letter / CAP / k, LINE = 8, head = -4 - LINE;
-  let shape = 6, buffer = null, count = 0;
+  let shape = 6, buffer: GPUBuffer | null = null, count = 0;
   const build = () => {
     data.length = planeVerts * 11, whats.length = planeVerts;
     const wide = tall * shape;
@@ -124,8 +142,8 @@ async function plane(device, format: string, march, flight: { span: number; lett
       f.set(data.slice(i * 11, i * 11 + 11), i * 12), u32[i * 12 + 11] = whats[i];
     buffer?.destroy(), buffer = device.createBuffer({ size: bytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }), device.queue.writeBuffer(buffer, 0, bytes), count = whats.length;
   }, sampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 4 }), uniforms = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), lit = device.createBindGroup({ layout: pipeline.getBindGroupLayout(1), entries: [{ binding: 0, resource: { buffer: march.globals } }] });
-  let texture = null, bind = null, words = 1, carried = {}, face: string | null = null;
-  const carry = async (next) => {
+  let texture: GPUTexture | null = null, bind: GPUBindGroup | null = null, words = 1, carried: Banner = {}, face: string | null = null;
+  const carry = async (next: Banner) => {
     let picture: ImageBitmap | null = null;
     next.image && (picture = await fetch(next.image).then((r) => {
       if (!r.ok) throw new Error(String(r.status));
@@ -141,11 +159,12 @@ async function plane(device, format: string, march, flight: { span: number; lett
         face = "";
       }
     }
-    const font = `800 ${Math.round(128 * CAP / 0.7)}px ${face ? "banner, " : ""}"Arial Black", "Helvetica Neue", Arial, sans-serif`, measure = new OffscreenCanvas(8, 8).getContext("2d");
+    // A new canvas always gives its first 2D context, so none of the three below is null.
+    const font = `800 ${Math.round(128 * CAP / 0.7)}px ${face ? "banner, " : ""}"Arial Black", "Helvetica Neue", Arial, sans-serif`, measure = new OffscreenCanvas(8, 8).getContext("2d")!;
     measure.font = font;
     const lettered = picture ? 0 : measure.measureText(text).width;
     shape = Math.max(2, Math.min(LONGEST, picture ? picture.width / picture.height : (lettered + 128 * 0.9) / 128));
-    const W = Math.round(128 * shape), canvas = new OffscreenCanvas(W, 128), c = canvas.getContext("2d");
+    const W = Math.round(128 * shape), canvas = new OffscreenCanvas(W, 128), c = canvas.getContext("2d")!;
     if (picture) {
       const s2 = Math.max(W / picture.width, 128 / picture.height);
       c.drawImage(picture, (W - picture.width * s2) / 2, (128 - picture.height * s2) / 2, picture.width * s2, picture.height * s2);
@@ -156,19 +175,19 @@ async function plane(device, format: string, march, flight: { span: number; lett
     }
     const levels = Math.floor(Math.log2(Math.max(W, 128))) + 1, made = device.createTexture({ size: [W, 128], format: "rgba8unorm", mipLevelCount: levels, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
     for (let level = 0; level < levels; level++) {
-      const w = Math.max(1, W >> level), h = Math.max(1, 128 >> level), small = new OffscreenCanvas(w, h), sc = small.getContext("2d");
+      const w = Math.max(1, W >> level), h = Math.max(1, 128 >> level), small = new OffscreenCanvas(w, h), sc = small.getContext("2d")!;
       sc.imageSmoothingEnabled = !0, sc.imageSmoothingQuality = "high", sc.drawImage(canvas, 0, 0, w, h), device.queue.copyExternalImageToTexture({ source: small }, { texture: made, mipLevel: level }, [w, h]);
     }
     texture?.destroy(), texture = made, words = picture ? 0 : 1, carried = next, bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: texture.createView() }, { binding: 2, resource: sampler }] }), build();
   };
   await carry(banner);
-  let right = [1, 0, 0], along = [-1, 0, 0], side = [0, 0, 1], mid = null, s = still ? -0.12 * flight.reach : flight.reach * 0.55;
+  let right = [1, 0, 0], along = [-1, 0, 0], side = [0, 0, 1], mid: Vec3 | null = null, s = still ? -0.12 * flight.reach : flight.reach * 0.55;
   const place = () => {
     const m = mid ?? [0, 0, 0];
     return [m[0] + right[0] * s, m[1], m[2] + right[2] * s];
   }, block = new Float32Array(28);
   return {
-    draw(encoder, to, v, time: number, roll = 0) {
+    draw(encoder: GPUCommandEncoder, to: DepthPicture, v: Camera, time: number, roll = 0) {
       if (!bind || !buffer || !mid) return;
       const at = place();
       block.set([...v.eye, v.tanHalf, ...v.right, to.size[0] / to.size[1], ...v.up, still ? 0 : time, ...v.forward, words, ...at, still ? 0 : tall * k * 0.035, ...along, roll, ...side, 0]), device.queue.writeBuffer(uniforms, 0, block);
@@ -182,7 +201,7 @@ async function plane(device, format: string, march, flight: { span: number; lett
     put(to: number) {
       s = to * flight.reach;
     },
-    over(m, toward: number[]) {
+    over(m: Vec3, toward: number[]) {
       const l = Math.hypot(toward[0], toward[1]) || 1, t = [toward[0] / l, 0, toward[1] / l];
       right = [-t[2], 0, t[0]], along = [-right[0], 0, -right[2]], side = [-t[0], 0, -t[2]], mid = [m[0], m[1], m[2]];
     },
@@ -202,12 +221,35 @@ async function plane(device, format: string, march, flight: { span: number; lett
   };
 }
 const FAST = 5.5, SLOW = 0.24, DUSK = 17.9, DAWN = 6.1, WIDE = 0.5, EASE = 6;
-function clock(on: { light: { day: number; lights: number }; hour: (value: number) => void }, hours: { day: number; night: number }, begin: string, calm: boolean, fixed) {
+export type TimeOfDay = "day" | "night";
+/** What the clock drives. It calls `hour` with each new hour, and sets `turning` while the time runs. */
+export interface ClockTarget {
+  light: { day: number; lights: number };
+  hour(value: number): void;
+  turning?: boolean;
+}
+/** Where the clock stands: the hour of the day, how much night and lamplight there is (0 to 1), and where it is going. */
+export interface ClockState {
+  hour: number;
+  night: number;
+  lights: number;
+  moving: boolean;
+  to: TimeOfDay;
+}
+export interface Clock {
+  /** Runs forward to day or night, or jumps there. */
+  to(next: TimeOfDay, instant?: boolean): void;
+  /** Moves on by some seconds. True while the time still runs. */
+  step(dt: number): boolean;
+  readonly told: ClockState;
+  changed: ((told: ClockState) => void) | null;
+}
+function clock(on: ClockTarget, hours: Record<TimeOfDay, number>, begin: TimeOfDay, calm: boolean, fixed?: number): Clock {
   let where = begin, hour = fixed ?? hours[begin], goal = hour, speed = 0, moving = !1;
-  const told = () => ({ hour: (hour % 24 + 24) % 24, night: 1 - on.light.day, lights: on.light.lights, moving, to: where });
+  const told = (): ClockState => ({ hour: (hour % 24 + 24) % 24, night: 1 - on.light.day, lights: on.light.lights, moving, to: where });
   on.hour(hour);
-  const self = {
-    to(next: string, instant = !1) {
+  const self: Clock = {
+    to(next: TimeOfDay, instant = !1) {
       if (!(next === where && !instant)) {
         for (where = next, goal = hours[next] + 24 * Math.floor(hour / 24); goal < hour + 1e-3; ) goal += 24;
         if (instant || calm) {
@@ -232,28 +274,51 @@ function clock(on: { light: { day: number; lights: number }; hour: (value: numbe
   };
   return self;
 }
-const PRESETS = ["low", "medium", "high", "ultra"], TARGETS = [30, 60, 120], SCALE = { least: 0.3, most: 1 }, LEVELS = {
+export type Preset = "low" | "medium" | "high" | "ultra";
+/** The visitor's picture settings, kept in localStorage. */
+export interface Settings {
+  preset: Preset;
+  /** Canvas pixels for each screen pixel, 0.3 to 1. */
+  scale: number;
+  /** Whether the scale may fall to hold the frame rate. */
+  dynamic: boolean;
+  /** Frames a second. */
+  target: number;
+}
+/** Settings as a form or localStorage gives them. `sound` keeps the ones that are right. */
+export type UncheckedSettings = { [K in keyof Settings]?: unknown };
+/** What a preset switches on. `over` multiplies the canvas's pixels. */
+export interface Level {
+  shadows: boolean;
+  corners: boolean;
+  mirrors: boolean;
+  smooth: boolean;
+  over: number;
+  detail: number;
+}
+const PRESETS: Preset[] = ["low", "medium", "high", "ultra"], TARGETS = [30, 60, 120], SCALE = { least: 0.3, most: 1 }, LEVELS: Record<Preset, Level> = {
   low: { shadows: !0, corners: !1, mirrors: !1, smooth: !1, over: 1, detail: 2 },
   medium: { shadows: !0, corners: !0, mirrors: !1, smooth: !0, over: 1, detail: 1.5 },
   high: { shadows: !0, corners: !0, mirrors: !0, smooth: !0, over: 1, detail: 1 },
   ultra: { shadows: !0, corners: !0, mirrors: !0, smooth: !0, over: 1.4, detail: 1 }
-}, KEY = "village.graphics", whole = (v) => typeof v == "object" && v !== null;
-function sound(from) {
+}, KEY = "village.graphics", whole = (v: unknown): v is UncheckedSettings => typeof v == "object" && v !== null;
+function sound(from: unknown): Partial<Settings> {
   if (!whole(from)) return {};
-  const out = {};
-  return PRESETS.includes(from.preset) && (out.preset = from.preset), typeof from.scale == "number" && Number.isFinite(from.scale) && (out.scale = Math.round(Math.max(SCALE.least, Math.min(SCALE.most, from.scale)) * 20) / 20), typeof from.dynamic == "boolean" && (out.dynamic = from.dynamic), TARGETS.includes(from.target) && (out.target = from.target), out;
+  const out: Partial<Settings> = {};
+  // `includes` is the check for the preset and the target; TypeScript only lets it look for the list's own type.
+  return PRESETS.includes(from.preset as Preset) && (out.preset = from.preset as Preset), typeof from.scale == "number" && Number.isFinite(from.scale) && (out.scale = Math.round(Math.max(SCALE.least, Math.min(SCALE.most, from.scale)) * 20) / 20), typeof from.dynamic == "boolean" && (out.dynamic = from.dynamic), TARGETS.includes(from.target as number) && (out.target = from.target as number), out;
 }
-function fitted() {
+function fitted(): Settings {
   return { preset: (navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches) && Math.min(screen.width, screen.height) < 820 ? "medium" : "high", scale: 1, dynamic: !0, target: 60 };
 }
-function kept() {
+function kept(): Partial<Settings> {
   try {
     return sound(JSON.parse(localStorage.getItem(KEY) ?? "null"));
   } catch {
     return {};
   }
 }
-function keep(chosen: { preset: string; scale: number; dynamic: boolean; target: number }) {
+function keep(chosen: Settings) {
   try {
     localStorage.setItem(KEY, JSON.stringify(chosen));
   } catch {

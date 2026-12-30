@@ -1,4 +1,4 @@
-// @ts-nocheck
+import type { PassTarget, Picture } from "./glow.ts";
 const CODE = `@group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var smooth_: sampler;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
@@ -30,13 +30,13 @@ fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.299, 0.587, 0.114)); }
   if (wide < least || wide > most) { return a; }
   return b;
 }`;
-async function smooth(gpu) {
+async function smooth(gpu: PassTarget) {
   const { device } = gpu;
   const module = device.createShaderModule({ code: CODE });
   const pipeline = await device.createRenderPipelineAsync({ label: "smooth", layout: "auto", vertex: { module, entryPoint: "vs" }, fragment: { module, entryPoint: "fs", targets: [{ format: gpu.format }] } });
   const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-  let kept = null;
-  return (encoder, from, to, timing) => {
+  let kept: { from: Picture; bind: GPUBindGroup } | null = null;
+  return (encoder: GPUCommandEncoder, from: Picture, to: Picture, timing?: GPURenderPassTimestampWrites) => {
     if (kept?.from !== from) kept = { from, bind: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: from.color }, { binding: 1, resource: sampler }] }) };
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }], ...timing ? { timestampWrites: timing } : {} });
     pass.setPipeline(pipeline);

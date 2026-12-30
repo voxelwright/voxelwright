@@ -1,8 +1,8 @@
-// @ts-nocheck
 // Aviation obstruction lights on the tallest roofs, found in the decoded city
 // itself rather than from remembered landmark positions. Their halos are drawn
 // after the cached city copy and depth-test against it, like the marquee bulbs.
 import { globals } from "./shaders.ts";
+import type { PlaceIndex, Vec3 } from "./survey.ts";
 
 const TALL = (140 - 1) * 10; // Survey cells for 140 m over NAVD88.
 const SPACING = 300; // Merge roof pieces within 30 m into one beacon.
@@ -10,13 +10,13 @@ const MOST = 14;
 const REACH = 60000; // Towers within 6 km. The East Bay hills are terrain, not roofs.
 
 // Faces are five little-endian words. Top faces (axis 0) carry the roof height.
-export function findBeacons(faces: Uint8Array<ArrayBuffer>, index) {
+export function findBeacons(faces: Uint8Array<ArrayBuffer>, index: PlaceIndex): Vec3[] {
   const words = new Uint32Array(faces.buffer, faces.byteOffset, faces.byteLength / 4);
   const turn = (index.turn * Math.PI) / 180;
-  const tops = new Map<string, number[]>();
-  const eye = index.camera.at.map((v: number) => v * 10);
+  const tops = new Map<string, Vec3>();
+  const eye = index.camera.at.map((v) => v * 10);
   let first = 0;
-  index.blocks.forEach((b: { c0: number[]; c2: number[]; faces: number; pos: number[]; cell: number }, nth: string) => {
+  index.blocks.forEach((b, nth) => {
     const c0 = b.c0 ?? [Math.cos(turn), 0, -Math.sin(turn)],
       c2 = b.c2 ?? [Math.sin(turn), 0, Math.cos(turn)];
     for (let i = first; i < first + b.faces; i++) {
@@ -36,7 +36,7 @@ export function findBeacons(faces: Uint8Array<ArrayBuffer>, index) {
     }
     first += b.faces;
   });
-  const chosen: number[][] = [];
+  const chosen: Vec3[] = [];
   for (const top of [...tops.values()].sort((a, b) => b[1] - a[1])) {
     if (chosen.some((c) => Math.hypot(c[0] - top[0], c[2] - top[2]) < SPACING)) continue;
     chosen.push(top);
@@ -83,7 +83,7 @@ struct Lamp { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(
   return vec4f(vec3f(1.0, 0.13, 0.07) * (halo + core) * in.power + vec3f(1.0, 0.75, 0.6) * core * in.power * 0.7, 0.0);
 }`;
 
-export async function beaconPass(device, format: string, global, view, anchor: { [x: string]: number }, lamps: number[][]) {
+export async function beaconPass(device: GPUDevice, format: GPUTextureFormat, global: GPUBuffer, view: GPUBuffer, anchor: Vec3, lamps: Vec3[]) {
   const module = device.createShaderModule({ label: "Tower beacons", code });
   const pipeline = await device.createRenderPipelineAsync({
     label: "Tower beacons",
@@ -109,7 +109,7 @@ export async function beaconPass(device, format: string, global, view, anchor: {
     primitive: { topology: "triangle-strip" },
     depthStencil: { format: "depth24plus", depthCompare: "less-equal", depthWriteEnabled: false },
   });
-  const points = new Float32Array(lamps.flatMap((p, i) => [...p.map((v: number, k: string | number) => v - anchor[k]), i]));
+  const points = new Float32Array(lamps.flatMap((p, i) => [...p.map((v, k) => v - anchor[k]), i]));
   const buffer = device.createBuffer({
     size: Math.max(16, points.byteLength),
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -124,7 +124,7 @@ export async function beaconPass(device, format: string, global, view, anchor: {
       { binding: 2, resource: { buffer: clock } },
     ],
   });
-  return function draw(encoder, screen, depth, size: number[], time: number, power: number) {
+  return function draw(encoder: GPUCommandEncoder, screen: GPUTextureView, depth: GPUTextureView, size: number[], time: number, power: number) {
     if (!lamps.length || power <= 0) return;
     device.queue.writeBuffer(clock, 0, new Float32Array([time, power, size[0], size[1]]));
     const pass = encoder.beginRenderPass({
