@@ -1,22 +1,25 @@
-// @ts-nocheck
 // The ground plugin's check: two rules that are not alike and neither a game. A surveyor tells whoever asks what
 // the ground round them is like; a lighthouse keeper looks for the nearest shore, puts a beacon on it and says
 // where it is. What they are told is checked against the world itself. The real server; no page and no model.
 //
 //   node plugins/ground/check.ts
 import { readFileSync } from 'node:fs'
-import { guideFor } from '../../make/rules.ts'
+import { guideFor, type RuleState } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
-import { surveying } from './world.ts'
+import { surveying, type Survey } from './world.ts'
+import type { CoreExports } from '../../page/core-abi.d.ts'
 
+/** A rule as `GET /world/rules` tells it. */
+type How = Required<RuleState>
 const w = await world(), { check } = w
 // Unit check (#410 item 20): surveying reads fresh core via getter on every slice (survives core swap).
 {
   let cur = { ground_at: () => 10, feet_at: () => 11, world_kind: (_x, y: number) => (y < 11 ? 3 : 0), paving_at: () => 0 }
-  const gen = surveying(() => cur, [0, 0], 10, 3)
+  // `as unknown as`: a stand-in with only the four reads a survey makes.
+  const gen = surveying(() => cur as unknown as CoreExports, [0, 0], 10, 3)
   gen.next() // row 0 reads h = 11
   cur = { ground_at: () => 20, feet_at: () => 21, world_kind: (_x, y) => (y < 21 ? 3 : 0), paving_at: () => 0 }
-  let step
+  let step: IteratorResult<undefined, Survey>
   for (;;) { step = gen.next(); if (step.done) break }
   check(step.value.h[0][0] === 11 && step.value.h[1][0] === 21 && step.value.h[2][0] === 21, `surveying reads fresh core from getter after swap (${JSON.stringify(step.value.h.map((r) => r[0]))})`)
 }
@@ -45,7 +48,7 @@ on('built', (world, e) => { if (e.build === 'beacon' && !e.failed) { world.keep.
 
 const kept = (rule: string) => { try { return JSON.parse(readFileSync(`${w.file}.people.json`, 'utf8'))[rule]?.keep ?? {} } catch { return {} } }
 const told = (what: string, ok: (e: { ground: string; }) => boolean) => until(`the surveyor hears ${what}`, async () => (kept('surveyor').heard ?? []).find(ok), 15_000)
-const at = (x: number, y: number, z: number) => w.get(`at?x=${x}&y=${y}&z=${z}`)
+const at = (x: number, y: number, z: number): Promise<{ ground: number; material: number }> => w.get(`at?x=${x}&y=${y}&z=${z}`)
 const say = (text: string | RegExp) => w.post('say', { by: 'wren', text })
 const WAYS = { north: [0, -1], 'north-east': [1, -1], east: [1, 0], 'south-east': [1, 1], south: [0, 1], 'south-west': [-1, 1], west: [-1, 0], 'north-west': [-1, -1] }
 
@@ -81,14 +84,14 @@ try {
   check(table.found === false && /no sand with 3000 cells/.test(table.why) && worst < 250, `ground that is not there is said not to be, in words ("${table.why.slice(0, 50)}..."), and the world answered a question within ${worst.toFixed(0)} ms while it was looked for`)
 
   // ── Asked as a stranger asks.
-  for (const [word, why] of [['the moon', /find is one of open, grass/], ['nowhere', /at is \[x, z\]/], ['too wide', /within is how far from at/], ['too much room', /room is how far/]]) {
+  for (const [word, why] of [['the moon', /find is one of open, grass/], ['nowhere', /at is \[x, z\]/], ['too wide', /within is how far from at/], ['too much room', /room is how far/]] satisfies [string, RegExp][]) {
     await say(word)
-    const how = await until(`refused: ${word}`, async () => { const r = await w.how('surveyor'); return why.test(r.error) && r })
+    const how: How = await until(`refused: ${word}`, async () => { const r: How = await w.how('surveyor'); return why.test(r.error) && r })
     check(how.running, `"${word}" is refused in words and the rule goes on: ${how.error.slice(0, 70)}`)
   }
   await wait(1100)
   await say('flood')
-  const flood = await until('the flood is refused', async () => { const r = await w.how('surveyor'); return /at most 4 times a second/.test(r.error) && r })
+  const flood: How = await until('the flood is refused', async () => { const r: How = await w.how('surveyor'); return /at most 4 times a second/.test(r.error) && r })
   check(flood.running, `a rule that asks too often is told so: ${flood.error.slice(0, 60)}`)
 
   // ── The keeper: finds the shore, builds on it, and the ground it then asks about has the beacon standing on it.
@@ -98,5 +101,5 @@ try {
   check(shore.found && land >= -1 && sea < -1 && shore.town === null, `a shore is found ${(shore.far / 10000).toFixed(1)} km off: land at ${shore.at} (the ground ${land}), the sea ${shore.water.far} cells to the ${shore.water.to} (its bed ${sea})`)
   const look = await until('the keeper looks at its beacon', async () => kept('keeper').look, 15_000), beacon = kept('keeper').beacon
   check(beacon.cells > 1000 && look.up[2][2] === 36 && look.up[0][0] === 0, `what was built there is in the ground a rule is told of: the beacon stands ${look.up[2][2]} cells over the middle column, and nothing stands at the corner`)
-} catch (e) { w.failures.push(String(e?.stack ?? e)) }
+} catch (e) { w.failures.push(String((e as Error | undefined)?.stack ?? e)) }
 w.finish('plugin ground')

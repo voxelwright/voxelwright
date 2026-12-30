@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The music plugin's check: what rules say the realm's music is like reaches pages as it should, a field at a
 // time, and what no rule should say is left. The real server; no page (test/tuned.mjs plays it in one and measures
 // what is heard). Two rules that are not alike and are no game: a lighthouse and a dancing class.
@@ -7,10 +6,13 @@
 import { guideFor } from '../../make/rules.ts'
 import { MODES, MOODS, PACE } from '../../page/sound/music/compose.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
+import type { Tune } from './world.ts'
 
+/** The realm's music as pages are told it. */
+type Playing = Omit<Tune, 'rule' | 'like'> & { like: string | null; lean: number }
 const w = await world(), { check } = w
 /** What pages were last told the realm's music is: undefined if nothing was ever said. */
-const playing = () => w.said.filter((m) => m.plugin === 'music' && 'state' in m).at(-1)?.state
+const playing = (): Playing | null | undefined => w.said.filter((m) => m.plugin === 'music' && 'state' in m).at(-1)?.state
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
   check(guide.includes('world.music({like, pace, mode, drive, now})') && Object.values(MOODS).every((m) => guide.includes(`${m.name} (${m.idiom}, ${m.bpm} beats a minute)`)) && Object.keys(MODES).every((m) => guide.includes(m)) && guide.includes(`pace ${PACE[0]} to ${PACE[1]}`), 'a model writing rules is shown world.music, and every mood, its pace, every mode and the range of pace are as the code has them')
@@ -29,7 +31,7 @@ on('tick', (world) => {
 })`)
   const first = await until('the lighthouse sets its music', () => playing()?.like === 'coast' && playing())
   await w.post('say', { by: 'ada', text: 'a storm is coming' })
-  const rising = await until('the wind rises', () => { const p = playing(); return p?.like === 'coast' && p.drive >= 0.35 ? p : null })
+  const rising = await until('the wind rises', () => { const p = playing(); return p?.like === 'coast' && p.drive! >= 0.35 ? p : null })
   const gale = await until('a gale', () => playing()?.like === 'danger' && playing())
   check(first.drive === 0 && rising.drive < 1 && gale.pace === 150 && gale.drive === 1 && gale.now === true, `a lighthouse's music is the coast's, more of it in as the rule's wind rises (drive ${first.drive}, then ${rising.drive}), and alarm at 150 beats a minute in a gale, on the beat`)
   await w.post('say', { by: 'ada', text: 'calm now' })
@@ -68,7 +70,7 @@ on('said', (world, e) => {
   await until('snow', () => playing()?.like === 'snow')
   await w.look()
   await wait(300)
-  check(playing()?.like === 'snow' && playing().drive === 0.5, 'told to look at its plugins again, the game keeps the music it had')
+  check(playing()?.like === 'snow' && playing()!.drive === 0.5, 'told to look at its plugins again, the game keeps the music it had')
 
   // A lean: a second rule pushes the music up and down for a while and never has it. Stage hands that lean by
   // what is said to them: "lift 0.6 for 30", "hush 0.6 for 2" (which leans down), "lift off".
@@ -81,7 +83,7 @@ on('said', (world, e) => {
   check(leant.like === 'snow' && leant.drive === 0.5, `a second rule leans on the realm's music: pages are told the lean (${leant.lean}) beside what the realm's rule said, which is unchanged`)
   await w.post('ask', { by: 'tester', unrule: 'lift' })
   await until('the lean goes with its rule', () => playing()?.lean === 0)
-  check(playing().like === 'snow', 'the rule that leant is taken out: its lean goes, and the music is still the rule’s that said it')
+  check(playing()!.like === 'snow', 'the rule that leant is taken out: its lean goes, and the music is still the rule’s that said it')
   await w.rule('lift', HAND('lift', 1))
   await until('lift runs', async () => (await w.how('lift'))?.running)
   // Two at once are added: neither takes the other's away.
@@ -99,17 +101,17 @@ on('said', (world, e) => {
   await w.post('say', { by: 'ada', text: 'more wrong' })
   const refused = await until('the rule is told', async () => (await w.how('more'))?.error)
   await wait(300)
-  check(playing().lean === 1 && playing().like === 'snow', `a lean out of range and a lean said with a mood are left ("${refused}")`)
+  check(playing()!.lean === 1 && playing()!.like === 'snow', `a lean out of range and a lean said with a mood are left ("${refused}")`)
   // Looked at again, the leans are still there; and with the realm's rule gone a lean lies on the place's own music.
   await w.look()
   await wait(400)
-  check(playing()?.lean === 1 && playing().like === 'snow', 'told to look at its plugins again, the leans are kept')
+  check(playing()?.lean === 1 && playing()!.like === 'snow', 'told to look at its plugins again, the leans are kept')
   await w.post('ask', { by: 'tester', unrule: 'dance' })
-  const bare = await until('the place has its music, leant on', () => playing() && playing().like === null && playing())
+  const bare = await until('the place has its music, leant on', () => playing() && playing()!.like === null && playing())
   check(bare.lean === 1, 'the realm’s rule taken out, the lean lies on the place’s own music')
   await w.post('say', { by: 'ada', text: 'lift off' })
   await w.post('say', { by: 'ada', text: 'more off' })
   await until('nothing said of the music', () => playing() === null)
   check(true, 'with no lean and no rule’s music, nothing is said of it: the place keeps its own')
-} catch (e) { check(false, `the check itself failed: ${e.stack ?? e}`) }
+} catch (e) { check(false, `the check itself failed: ${(e as Error).stack ?? e}`) }
 w.finish('music plugin')

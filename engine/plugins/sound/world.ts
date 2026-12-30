@@ -1,4 +1,3 @@
-// @ts-nocheck
 // What a realm sounds like (#264, the sound lane #247), as an engine plugin. A rule makes a sound at a place, on
 // one of its actors or on a person (`world.sound`), and everyone near hears it as the world's own sounds are
 // heard: placed, later by its distance, duller far off. The sound is a word from a small kept set (page/sound/
@@ -16,7 +15,9 @@
 // (`pages.state`): a page that comes later hears them too. The world keeps who each is on; each page places it by
 // where it shows them.
 import { LIKES } from '../../page/sound/likes.ts'
-import { patch, toned } from '../../page/sound/patch.ts'
+import { patch, toned, type Patch } from '../../page/sound/patch.ts'
+import type { RuleRef, Want, Wrong } from '../../rules/records.ts'
+import type { World, WorldPlugin } from '../doors.ts'
 
 /** The most sounds a rule may make a second, the most notes in one, how long one may be held (s), and the most a patch of a rule's own may be as JSON. */
 export const SOUNDS_A_SECOND = 12, NOTES_MOST = 8, HELD_MOST = 4, PATCH_MOST = 1200
@@ -25,14 +26,21 @@ const REACH = [2, 300]
 /** The most sounds of one rule that follow someone at a time, and of a whole realm; how often one that is struck may be made again (ms). */
 export const FOLLOW_MOST = 6, FOLLOW_ALL = 24, EVERY = [80, 2000]
 const FIELDS = ['do', 'id', 'like', 'patch', 'at', 'on', 'force', 'size', 'note', 'notes', 'pitch', 'gap', 'for', 'reach', 'as', 'stop', 'every']
-const num = (v, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
+const num = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 
-export default ({ folk, living, tall, stand, pages, was }) => {
+/** What is heard, and how: a word of the kept set or a patch, and how hard, how big and how far. */
+export interface Sounding { like?: string; patch?: Patch; force: number; size: number; reach: number }
+/** A sound as pages are told it, once. `hz`: its notes, one after another. */
+export interface Sound extends Sounding { at?: number[]; hz: number[]; gap: number; for: number }
+/** A sound that stays on someone or something (`on`), until it is stopped. */
+export interface Follow extends Sounding { rule: string; key: string; on: string; hz: number; every: number }
+
+export default ({ folk, living, tall, stand, pages, was }: World<Follow[]>): WorldPlugin => {
   /** By rule: when its second began and how many it has made in it. */
-  const made = new Map()
+  const made = new Map<string, { since: number; n: number }>()
   const hz = (note: number) => 440 * 2 ** ((note - 69) / 12)
   /** What it is: a word of the kept set, or a patch of the rule's own. False if it is neither (the rule has been told). */
-  const what = (w: { patch: unknown; like: PropertyKey | undefined }, out, wrong: (arg0: string) => void) => {
+  const what = (w: Want, out: Sounding, wrong: Wrong) => {
     if (w.patch !== undefined) {
       if (w.like !== undefined) { wrong('a sound is like something kept or has a patch of its own: one of the two'); return false }
       let size = Infinity
@@ -46,21 +54,21 @@ export default ({ folk, living, tall, stand, pages, was }) => {
     return true
   }
   /** Who a sound is on: the rule's own actor by its name, anyone else as world.people names them. */
-  const body = (rule, on) => (typeof on === 'string' && on.length <= 64 ? folk.get(`${rule.id}/${on}`) ?? folk.get(on) : undefined)
+  const body = (rule: RuleRef, on: unknown) => (typeof on === 'string' && on.length <= 64 ? folk.get(`${rule.id}/${on}`) ?? folk.get(on) : undefined)
   /** A living thing by the rule's own short name (`${rule.id}-${on}` sliced to 40 chars, matching rules/things.ts) or full id. */
-  const thingId = (rule, on) => {
+  const thingId = (rule: RuleRef, on: unknown) => {
     if (typeof on !== 'string' || on.length > 64) return null
     const own = `${rule.id}-${on}`.slice(0, 40)
     return living?.(own) ? own : living?.(on) ? on : null
   }
   /** How hard, how big, how far: each left as it was if it is wrong, and the rule told. */
-  const shape = (w, out, wrong: (arg0: string) => void) => {
+  const shape = (w: Want, out: Sounding, wrong: Wrong) => {
     if (w.force !== undefined) { if (num(w.force, 0, 1)) out.force = Math.max(0.02, w.force); else wrong('force is 0 to 1') }
     if (w.size !== undefined) { if (num(w.size, 0.25, 4)) out.size = w.size; else wrong('size is 0.25 to 4 (1 is its own size; bigger is lower and rings longer)') }
     if (w.reach !== undefined) { if (num(w.reach, REACH[0], REACH[1])) out.reach = w.reach; else wrong(`reach is ${REACH[0]} to ${REACH[1]} metres`) }
   }
   /** So many a second from one rule: the rest are left, and the rule is told once a second that they were. */
-  const spare = (rule, now: number, wrong: (arg0: string) => void) => {
+  const spare = (rule: RuleRef, now: number, wrong: Wrong) => {
     let m = made.get(rule.id)
     if (!m || now - m.since >= 1000) made.set(rule.id, m = { since: now, n: 0 })
     if (++m.n > SOUNDS_A_SECOND) { if (m.n === SOUNDS_A_SECOND + 1) wrong(`a rule may make ${SOUNDS_A_SECOND} sounds a second: the rest were left`); return false }
@@ -68,9 +76,9 @@ export default ({ folk, living, tall, stand, pages, was }) => {
   }
 
   /** The sounds that follow someone, by rule and name: {rule, key, on, like | patch, hz, force, size, reach, every}. A version before this one hands them on. */
-  const follows = new Map(Array.isArray(was) ? was.filter((f) => f && typeof f.key === 'string' && typeof f.rule === 'string' && typeof f.on === 'string').map((f) => [f.key, f]) : [])
+  const follows = new Map<string, Follow>(Array.isArray(was) ? was.filter((f) => f && typeof f.key === 'string' && typeof f.rule === 'string' && typeof f.on === 'string').map((f) => [f.key, f]) : [])
   const tell = () => pages.state({ follows: [...follows.values()].map(({ rule: _rule, ...f }) => f) })
-  const there = (on) => folk.has(on) || !!living?.(on)
+  const there = (on: string) => folk.has(on) || !!living?.(on)
   if (follows.size) tell()
   // Whoever a sound is on has gone: it goes with them. Nothing tells a plugin of that, so it looks twice a second.
   const looking = setInterval(() => { let gone = false; for (const [key, f] of follows) if (!there(f.on)) { follows.delete(key); gone = true } if (gone) tell() }, 500)
@@ -78,13 +86,13 @@ export default ({ folk, living, tall, stand, pages, was }) => {
    * `world.sound({as, on, like | patch, note | pitch, force, size, reach, every})`: a sound that stays on someone.
    * `world.sound({as, stop: true})` ends it. What pages are told is every one there is: {follows: [{key, on, ...}]}.
    */
-  const follow = (rule, w, now: number, wrong: (arg0: string) => void) => {
+  const follow = (rule: RuleRef, w: Want, now: number, wrong: Wrong) => {
     if (typeof w.as !== 'string' || !/^[A-Za-z0-9_-]{1,24}$/.test(w.as)) return wrong('as is a name of your own for a sound that follows: 1 to 24 letters, digits, - or _')
     const key = `${rule.id}/${w.as}`, had = follows.get(key)
     if (w.stop !== undefined) { if (w.stop !== true) return wrong('stop is true'); if (follows.delete(key)) tell(); return }
     const not = ['at', 'notes', 'gap', 'for'].find((k) => w[k] !== undefined)
     if (not) return wrong(`a sound that follows (as) has no "${not}": it is on someone, has one pitch, and lasts until it is stopped`)
-    const next = had ? { ...had } : { rule: rule.id, key, on: '', hz: 0, force: 0.7, size: 1, reach: 10, every: 0 }
+    const next: Follow = had ? { ...had } : { rule: rule.id, key, on: '', hz: 0, force: 0.7, size: 1, reach: 10, every: 0 }
     // Said again as the same thing, it keeps the reach it had.
     if (w.like !== undefined || w.patch !== undefined) { const reach = next.reach, same = JSON.stringify([next.like, next.patch]); if (!what(w, next, wrong)) return; if (had && same === JSON.stringify([next.like, next.patch])) next.reach = reach }
     else if (!had) return wrong(`a sound is like one of ${Object.keys(LIKES).join(', ')}, or has a patch of its own`)
@@ -99,7 +107,7 @@ export default ({ folk, living, tall, stand, pages, was }) => {
     else if (w.pitch !== undefined) { if (num(w.pitch, 20, 8000)) next.hz = w.pitch; else wrong('pitch is 20 to 8000 Hz') }
     if (w.every !== undefined) { if (w.every === null) next.every = 0; else if (num(w.every, EVERY[0], EVERY[1])) next.every = Math.round(w.every); else wrong(`every is ${EVERY[0]} to ${EVERY[1]} ms between one and the next`) }
     // One long tone is held (what is blown, or a string or pipe that is rubbed); anything else follows by being made again.
-    const held = next.like ? !!LIKES[next.like].held : toned(next.patch)
+    const held = next.like ? !!LIKES[next.like].held : toned(next.patch!)
     if (!held && !next.every) return wrong(`only one long tone follows as it is (pipe, horn, whistle, engine, or a patch that is blown, or a string, tube, pipe or hollow that is rubbed): this one follows by being made again, so say every, ${EVERY[0]} to ${EVERY[1]} ms`)
     if (held) next.every = 0
     // Said only when it has changed: a rule may say what its sound is on every tick.
@@ -115,12 +123,12 @@ export default ({ folk, living, tall, stand, pages, was }) => {
    * `world.sound({like | patch, at | on, force, size, note | notes | pitch, gap, for, reach})`: makes a sound.
    * What is told to pages: {at: [x, y, z], like | patch, force, size, hz: [...], gap (ms), for (s), reach (m)}.
    */
-  const sound = (rule, w, now: number, wrong: (arg0: string) => void) => {
+  const sound = (rule: RuleRef, w: Want, now: number, wrong: Wrong) => {
     const odd = Object.keys(w).find((k) => !FIELDS.includes(k))
     if (odd) return wrong(`a sound has no "${String(odd).slice(0, 24)}": ${FIELDS.slice(2).join(', ')}`)
     if (w.as !== undefined) return follow(rule, w, now, wrong)
     if (w.stop !== undefined || w.every !== undefined) return wrong('stop and every are for a sound that follows: give it a name with as')
-    const out = { force: 0.7, size: 1, hz: [], gap: 0, for: 0, reach: 10 }
+    const out: Sound = { force: 0.7, size: 1, hz: [], gap: 0, for: 0, reach: 10 }
     if (!what(w, out, wrong)) return
     // Where: on someone, on a living thing, or at a place.
     if (w.on !== undefined) {

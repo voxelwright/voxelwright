@@ -1,17 +1,21 @@
-// @ts-nocheck
 // The paint plugin's check: a rule that is no game (a keeper who chalks out her stall's patch and a way to her door,
 // and moves a ring to whoever asks) draws marks on the ground; pages are told them, a page draws them on the street
 // (--out keeps the picture), and what is wrong is refused in words. The real server, and a real page.
 //
 //   node plugins/paint/check.ts [--out picture.png]
-import { guideFor } from '../../make/rules.ts'
+import { guideFor, type RuleState } from '../../make/rules.ts'
 import { arg, chrome } from '../../test/kit.mjs'
 import { until, wait, world } from '../../test/plugkit.mjs'
-import { CHANGES_A_SECOND, MARKS_A_RULE } from './world.ts'
+import type { PagePlugin } from '../../page/plugins.ts'
+import { CHANGES_A_SECOND, MARKS_A_RULE, type Mark } from './world.ts'
 
+/** A rule as `GET /world/rules` tells it. */
+type How = Required<RuleState>
+/** What the paint plugin's page side says it drew. */
+interface Chalked extends PagePlugin { shown: { marks: { id: string; low: number; high: number }[]; frames: number; failed: string } }
 const w = await world(), { check } = w
 /** What pages were last told the marks are. */
-const marks = () => w.said.filter((m) => m.plugin === 'paint' && 'state' in m).at(-1)?.state
+const marks = (): Mark[] | undefined => w.said.filter((m) => m.plugin === 'paint' && 'state' in m).at(-1)?.state
 let browser
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
@@ -40,7 +44,7 @@ on('said', (world, e) => {
   await w.post('say', { by: 'wren', text: 'now red' })
   await until('the ring turns red', () => marks()?.find((m: { id: string }) => m.id === 'you')?.colour === '#e0302a')
   const tellings = w.said.slice(before).filter((m) => m.plugin === 'paint').length
-  check(tellings === 1 && marks().find((m: { id: string }) => m.id === 'you').within === 12, `only what is given changes, and a mark drawn as it is is not told again (${tellings} telling for two asks)`)
+  check(tellings === 1 && marks()!.find((m: { id: string }) => m.id === 'you')!.within === 12, `only what is given changes, and a mark drawn as it is is not told again (${tellings} telling for two asks)`)
 
   // A page draws them.
   browser = await chrome()
@@ -48,18 +52,18 @@ on('said', (world, e) => {
   page.on('pageerror', (e) => w.failures.push(`page error: ${e.message}`))
   // Over the stall, looking down and north at the houses: the patch, the way to the door, and the wall behind.
   await page.goto(`${w.url}/city?shared=1&fly=1&at=70,21,411&look=0,-35`)
-  await page.waitForFunction(() => globalThis.engine?.plugins?.of('paint')?.shown?.frames > 0, null, { timeout: 90_000 })
-  const shown = await page.evaluate(() => globalThis.engine.plugins.of('paint').shown)
-  const patchShown = shown.marks.find((m: { id: string }) => m.id === 'patch')
+  await page.waitForFunction(() => (globalThis.engine?.plugins?.of('paint') as Chalked | null | undefined)?.shown?.frames! > 0, null, { timeout: 90_000 })
+  const shown = await page.evaluate(() => (globalThis.engine.plugins!.of('paint') as Chalked).shown)
+  const patchShown = shown.marks.find((m) => m.id === 'patch')!
   check(shown.failed === '' && shown.marks.length === 3 && patchShown.low < 157 && patchShown.high > 154 && patchShown.high - patchShown.low < 10, `a page draws the three marks, each between the heights of the ground under it (the patch ${patchShown.low} to ${patchShown.high}), in ${shown.frames} frames`)
   await wait(1500)
   // What is painted is found by drawing the same picture with the marks and without: where they differ is chalk.
-  const frame = async () => page.evaluate(async () => { await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const c = document.querySelector('canvas'); const g = document.createElement('canvas'); g.width = 128; g.height = 72; const x = g.getContext('2d'); x.drawImage(c, 0, 0, 128, 72); return [...x.getImageData(0, 0, 128, 72).data] })
+  const frame = async () => page.evaluate(async () => { await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const c = document.querySelector('canvas')!; const g = document.createElement('canvas'); g.width = 128; g.height = 72; const x = g.getContext('2d')!; x.drawImage(c, 0, 0, 128, 72); return [...x.getImageData(0, 0, 128, 72).data] })
   const withMarks = await frame()
   if (arg('out', '')) await page.screenshot({ path: arg('out', '') })
   await w.post('ask', { by: 'tester', unrule: 'stall' })
   await until('the marks go with their rule', () => marks()?.length === 0)
-  await page.waitForFunction(() => globalThis.engine.plugins.of('paint').shown.marks.length === 0, null, { timeout: 10_000 })
+  await page.waitForFunction(() => (globalThis.engine.plugins!.of('paint') as Chalked).shown.marks.length === 0, null, { timeout: 10_000 })
   await wait(500)
   const without = await frame()
   // Rows of the small picture (72 high) that changed: the lower part is the street, the top the house fronts.
@@ -80,14 +84,15 @@ on('said', (world, e) => {
   if (t === 'flood') for (let i = 0; i < ${CHANGES_A_SECOND + 5}; i++) world.paint('m0', { within: 3 + i })
 })`)
   await until('rot runs', async () => (await w.how('rot'))?.running)
-  for (const [say, why] of [['odd', /paint has no "src"/], ['none', /needs its shape/], ['both', /one of the two/], ['far', /within is how far/], ['long', /at most 4000 cells/], ['colour', /colour is "#rrggbb"/], ['many', /at most 16 marks/], ['flood', /at most 20 times a second/]]) {
+  for (const [say, why] of [['odd', /paint has no "src"/], ['none', /needs its shape/], ['both', /one of the two/], ['far', /within is how far/], ['long', /at most 4000 cells/], ['colour', /colour is "#rrggbb"/], ['many', /at most 16 marks/], ['flood', /at most 20 times a second/]] satisfies [string, RegExp][]) {
     if (say === 'many' || say === 'flood') await wait(1100)
     await w.post('say', { by: 'wren', text: say })
-    const how = await until(`refused: ${say}`, async () => { const r = await w.how('rot'); return why.test(r.error) && r })
+    const how: How = await until(`refused: ${say}`, async () => { const r: How = await w.how('rot'); return why.test(r.error) && r })
     check(how.running, `"${say}" is refused in words and the rule goes on: ${how.error.slice(0, 80)}`)
   }
-  const left = marks()
+  // The marks are told: the flood above has been heard.
+  const left = marks()!
   check(left.length === MARKS_A_RULE && left.every((m: { rule: string; colour: string }) => m.rule === 'rot' && m.colour === '#f4f1e8') && !left.some((m: { colour: string }) => /url/.test(m.colour)), `of what was refused nothing is drawn: ${left.length} rings of the rule's ${MARKS_A_RULE + 1}`)
-} catch (e) { w.failures.push(String(e?.stack ?? e)) }
+} catch (e) { w.failures.push(String((e as Error | undefined)?.stack ?? e)) }
 await browser?.close().catch(() => {})
 w.finish('plugin paint')
