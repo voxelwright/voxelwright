@@ -314,7 +314,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
 
     // Collect active ground movers for budgeted rebake & optional ORCA/RVO2 batch avoidance.
     const movers: Goer[] = [], sim = simTime(now)
-    // (As `Body`: the records of rules/records.ts, whose words for a leap, a fall and a way not found are looser than what is written here.)
+    // (As `Body`: with what only this file writes in it.)
     for (const p of folk.values() as Iterable<Body>) {
       if (p.gone || p.asleep || p.riding || p.aloft || p.leap || p.scales || p.falls || p.can?.fly || p.down > sim || (p.climbs ?? 0) > sim) continue
       if (p.follow) towards(p, now)

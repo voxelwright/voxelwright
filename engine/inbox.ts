@@ -43,7 +43,6 @@ export interface SentBundle {
   summary?: { durationS?: unknown; frames?: unknown; fpsP50?: unknown; criticalCount?: unknown; highCount?: unknown } | null
   anomalies?: (SentAnomaly | null)[] | null
   previousCrash?: SentCrumb | null
-  /** Put there by `readFeedbackBody` from the form's file. It is not checked that nobody sent one of their own in its place. */ _binaryShot?: Shot | null
   [more: string]: unknown
 }
 /** An `unclean_exit` in short: what was cleaned out of its breadcrumb, and null for what that did not say. */
@@ -62,7 +61,8 @@ export interface SessionEntry extends Indexed {
 }
 /** A body that was not taken, with the status to say so. */
 interface NotTaken { status: 400 | 413; error: string }
-interface Taken { status: 200; body: SentBundle }
+/** A body that was read. `shot`: a form's own picture, named by this server; a body sent as JSON has none here. */
+interface Taken { status: 200; body: SentBundle; shot?: Shot | null }
 
 export const DEFAULT_INBOX = join(homedir(), '.village', 'engine', 'inbox')
 export const INBOX_BODY_MAX = 4 << 20 // 4 MiB
@@ -162,8 +162,7 @@ async function readFeedbackBody(req: IncomingMessage, limit = INBOX_BODY_MAX): P
     const ext = type.includes('webp') ? '.webp' : type.includes('png') ? '.png' : '.jpg'
     binaryShot = { ext, bytes: Buffer.from(await shotField.arrayBuffer()) }
   }
-  const merged = { ...(trace ?? {}), ...meta, ...(binaryShot ? { _binaryShot: binaryShot } : {}) }
-  return { status: 200, body: merged }
+  return { status: 200, body: { ...(trace ?? {}), ...meta }, shot: binaryShot }
 }
 
 /** Extracts a base64 JPEG, WebP or PNG data URL into raw bytes + extension. */
@@ -176,8 +175,11 @@ function decodeScreenshot(raw: unknown): Shot | null {
   return { ext: m[1] === 'jpeg' ? '.jpg' : m[1] === 'webp' ? '.webp' : '.png', bytes }
 }
 
-/** Saves one feedback bundle (and extracted screenshot file) under `<inboxDir>/feedback/`. */
-export async function saveFeedback(inboxDir: string, body: SentBundle, meta: { userAgent?: string } = {}) {
+/**
+ * Saves one feedback bundle (and extracted screenshot file) under `<inboxDir>/feedback/`. `body` is what the sender
+ * wrote: nothing in it may name a file. A picture sent as a form's own field comes in `meta.shot`, named by this server.
+ */
+export async function saveFeedback(inboxDir: string, body: SentBundle, meta: { userAgent?: string; shot?: Shot | null } = {}) {
   const dir = join(inboxDir, 'feedback')
   await mkdir(dir, { recursive: true })
   const id = stampId('fb')
@@ -191,7 +193,7 @@ export async function saveFeedback(inboxDir: string, body: SentBundle, meta: { u
   }
   const message = rawMessage || (rawCategory === 'spot' ? 'This spot looks wrong' : rawCategory === 'bug' ? 'Bug / glitch' : rawCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
 
-  const shot = body._binaryShot ?? decodeScreenshot(body.screenshot)
+  const shot = meta.shot ?? decodeScreenshot(body.screenshot)
   let screenshotFile: string | null = null
   if (shot) {
     screenshotFile = `${id}${shot.ext}`
@@ -376,7 +378,7 @@ export function createInboxRoutes(inboxDir: string, { send, foreign }: {
       if (read.status !== 200) return send(res, read.status, JSON.stringify({ error: read.error }), 'application/json')
       const meta = { userAgent: req.headers['user-agent'] }
       if (path === '/api/feedback') {
-        const saved = await saveFeedback(inboxDir, read.body, meta)
+        const saved = await saveFeedback(inboxDir, read.body, { ...meta, shot: read.shot })
         console.log(`feedback ${saved.id}: "${saved.indexEntry.message.slice(0, 80)}" (${saved.indexEntry.anomalies} anomalies)`)
         return send(res, 201, JSON.stringify({ ok: true, id: saved.id, file: saved.indexEntry.file, screenshot: saved.indexEntry.screenshot }), 'application/json')
       }
