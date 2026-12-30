@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Run real walks through the production WGSL. Give the same hit and ray to
 // a fixed window, a moving one, and the moving one after an origin change.
 // node engine/sf/sidewalk-motion.ts --dist engine/dist-sf --out motion.json
@@ -11,12 +10,22 @@ import { SIDEWALKS } from '../page/sidewalks.ts'
 import { launchChrome, turn } from '../test/kit.mjs'
 import { prepare, sample } from '../test/lib/sidewalk-probe.ts'
 import { read, stats } from './sidewalk-audit.ts'
-import { digest, sites, streetCore, streetRecords } from './street-core.ts'
-import type { Page } from 'playwright'
-import type { Page } from 'playwright'
-import type { Page } from 'playwright'
-import type { Page } from 'playwright'
-import type { Page } from 'playwright'
+import type { TurnOptions } from './shapes.ts'
+import { digest, sites, streetCore, streetRecords, type Section, type StreetCore } from './street-core.ts'
+import type { Browser, Page } from 'playwright'
+
+/** A lid or a grate in the walk. It is `clear` when nothing stands on it. */
+interface Fitting { name: string; x: number; z: number; style: number; clear: boolean }
+interface Lids { stray: number; panels: number; grates: number; blocked: number; clipped: number; /** The first that was not whole, with how many of its nine points were missing. */ first?: Fitting & { missing: number } }
+/** One pass along a section at one speed: its frames, how often the survey window and the shading origin moved, and the targets hidden and seen. */
+interface Route { name: string; speed: number; frames: number; windows: number; origins: number; occluded: number; points: number }
+/** A target of a moving view: which frame, and how far ahead it was. */
+interface Target { name: string; speed: number; frame: number; along: number; px: number; pz: number }
+/** A point `d` in from a bend of the curb, whose edges meet at station `joint`. */
+interface Bend { name: string; px: number; pz: number; d: number; joint: number }
+type Recorder = (key: string, value: number, point: Target | Bend) => void
+/** The targets seen through one survey window, as the shader's twelve words each: from the first origin (`data`) and from the one that moves with the eye. */
+interface Batch { data: number[]; moving: number[]; points: Target[]; packet: Float32Array }
 
 function shaderPart(code: string, name: string) {
   const first = code.indexOf('fn ' + name + '(')
@@ -101,9 +110,9 @@ async function distanceFade(page: Page) {
 
 // Check a ring just inside every cast rim against the rendered material
 // and the installed voxel column. Include both shapes, under the same sun.
-async function fittings(page: Page, core, { name, bank: [x, z] }, packet: ArrayLike<number>, lids: { stray: number; panels: number; grates: number; blocked: number; clipped: number }) {
+async function fittings(page: Page, core: StreetCore, { name, bank: [x, z] }: Section, packet: Float32Array, lids: Lids) {
   const data: number[] = []
-  const pieces = []
+  const pieces: Fitting[] = []
   const ox = snap(x), oz = snap(z)
   for (const [a, b, u, v, length, , style] of streetRecords(packet)) {
     if (length || style >= -1 || Math.hypot(x - a, z - b) > 460) continue
@@ -137,20 +146,20 @@ async function fittings(page: Page, core, { name, bank: [x, z] }, packet: ArrayL
 // Centre the test on the captured section and include both ends of it.
 const snap = (x: number) => Math.floor(x / 64) * 64
 const round = (x: number) => Math.round(x * 256) / 256
-function path(core, { name, bank: [x, z, u, v] }, speed: number) {
+function path(core: StreetCore, { name, bank: [x, z, u, v] }: Section, speed: number) {
   core.area(x, z, 900)
   const fixed = core.windowAt(x, z)
-  const batches = []
+  const batches: Batch[] = []
   const counts = { frames: 0, windows: 0, origins: 0, occluded: 0 }
-  let ox: number, oz: number, wx: number, wz: number, batch
+  let ox: number | undefined, oz: number | undefined, wx: number | undefined, wz: number | undefined, batch: Batch | undefined
   for (let frame = 0; frame <= Math.floor(2400 / speed); frame++) {
     const s = frame * speed / 6 - 200
     const seat = speed > 5 ? -21 : 12
     const a = x + s * u - seat * v, b = z + s * v + seat * u
-    if (!batch || Math.max(Math.abs(a - wx), Math.abs(b - wz)) > 100) {
+    if (!batch || Math.max(Math.abs(a - wx!), Math.abs(b - wz!)) > 100) { // (set with the batch)
       wx = Math.floor(a)
       wz = Math.floor(b)
-      batch = { data: [] as number[], moving: [] as number[], points: [], packet: core.windowAt(wx, wz) }
+      batch = { data: [], moving: [], points: [], packet: core.windowAt(wx, wz) }
       batches.push(batch)
       counts.windows++
     }
@@ -164,7 +173,7 @@ function path(core, { name, bank: [x, z, u, v] }, speed: number) {
       const px = round(x + (s + along) * u - d * v), pz = round(z + (s + along) * v + d * u)
       const q = read(core.api, px, pz)
       if (!q.walk || q.h === undefined) { counts.occluded++; continue }
-      const elevation = (i: number, j: number) => read(core.api, px + i, pz + j).h ?? q.h
+      const elevation = (i: number, j: number) => read(core.api, px + i, pz + j).h ?? q.h! // seen on the line above
       const grade = (elevation(u, v) - elevation(-u, -v)) / 2
       const dx = px - a, dz = pz - b, dy = along * grade - (speed > 5 ? 13 : 16)
       const t = Math.hypot(dx, dy, dz)
@@ -181,8 +190,8 @@ function path(core, { name, bank: [x, z, u, v] }, speed: number) {
 // On an inside bend the feet of the two perpendiculars stop short of
 // their shared vertex. Cross that bisector by 0.4 mm on the real walk.
 // Keep the two samples close enough to resolve a 16 mm tooled joint.
-async function bends(page: Page, core, { name, bank: [x, z] }, packet: ArrayLike<number>, record) {
-  const edges = streetRecords(packet), data: number[] = [], points = []
+async function bends(page: Page, core: StreetCore, { name, bank: [x, z] }: Section, packet: Float32Array, record: Recorder) {
+  const edges = streetRecords(packet), data: number[] = [], points: Bend[] = []
   const ox = snap(x), oz = snap(z)
   for (let i = 1; i < edges.length; i++) {
     const [ax, az, u, v, length, station, width] = edges[i - 1]
@@ -215,20 +224,20 @@ async function bends(page: Page, core, { name, bank: [x, z] }, packet: ArrayLike
   return { tested, displaced: points.length - tested }
 }
 
-export async function motion(dist: string, selected = sites) {
+export async function motion(dist: string, selected: readonly Section[] = sites) {
   const core = streetCore(dist)
   if (!selected.length) throw Error('No motion routes')
-  const release = await turn({ maxMs: 240_000 })
-  let browser
+  const release = await turn({ maxMs: 240_000 } as TurnOptions)
+  let browser: Browser | undefined
   try {
-    browser = await launchChrome()
+    browser = await launchChrome() as Browser
     const page = await browser.newPage()
     const adapter = await prepare(page, code)
-    const routes = [], joins = {}, errors = {}, worst = {}
-    const lids = { stray: await clippedLid(page), panels: 0, grates: 0, blocked: 0, clipped: 0 }
+    const routes: Route[] = [], joins: Record<string, { tested: number; displaced: number }> = {}, errors: Record<string, number[]> = {}, worst: Record<string, (Target | Bend) & { value: number }> = {}
+    const lids: Lids = { stray: await clippedLid(page), panels: 0, grates: 0, blocked: 0, clipped: 0 }
     const rear = await rearJoints(page)
     const fade = await distanceFade(page)
-    function record(key: string, value: number, point) {
+    function record(key: string, value: number, point: Target | Bend) {
       if (!Number.isFinite(value)) throw Error('Invalid GPU output')
       ;(errors[key] ??= []).push(value)
       if (!worst[key] || value > worst[key].value) worst[key] = { ...point, value }
@@ -284,7 +293,7 @@ export async function motion(dist: string, selected = sites) {
 if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string' }, out: { type: 'string' }, only: { type: 'string', default: '.' } } })
   if (!values.dist || !values.out) throw Error('Supply --dist and --out')
-  const result = await motion(values.dist, sites.filter((s: { name: string }) => new RegExp(values.only).test(s.name)))
+  const result = await motion(values.dist, sites.filter((s) => new RegExp(values.only).test(s.name)))
   writeFileSync(values.out, JSON.stringify(result, null, 2) + '\n')
   console.table(result.distributions)
   console.log(result.worst)

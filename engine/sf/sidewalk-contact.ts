@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Verify the full frame set before scoring. The older renderer gave a
 // different answer to a ray and a foot at the very same spot on the hill.
 import { deepStrictEqual, ok } from 'node:assert/strict'
@@ -6,7 +5,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { stats } from './sidewalk-audit.ts'
-import { bundleDigest, cameras, digest, sites, streetCore } from './street-core.ts'
+import type { StreetFrameRecord } from './sidewalk-views.ts'
+import { bundleDigest, cameras, digest, sites, streetCore, type StreetCamera } from './street-core.ts'
 
 const { values } = parseArgs({ options: {
   dist: { type: 'string' }, frames: { type: 'string' }, out: { type: 'string' }, guard: { type: 'boolean' },
@@ -15,16 +15,17 @@ const { dist, frames, out } = values
 if (!dist || !frames || !out) throw Error('Supply --dist, --frames and --out')
 const { identity } = streetCore(dist)
 identity.bundle = bundleDigest(dist)
-const read = (file: URL | string) => JSON.parse(readFileSync(file))
-const series = { all: [], clear: [], main: [], held: [], extra: [], dividers: [] }
-const counts = {}, views = []
+const read = (file: URL | string) => JSON.parse(readFileSync(file) as Buffer & string)
+type Free = StreetFrameRecord['contact']['freeWorst']
+const series: Record<string, number[]> = { all: [], clear: [], main: [], held: [], extra: [], dividers: [] }
+const counts: Record<string, number> = {}, views: { name: string; all: number; clear: number; worst: Free }[] = []
 const held = new Set(sites.filter((s) => s.held).map((s) => s.name))
-let worst = null
+let worst: NonNullable<Free> & { name: string } | null = null
 for (const group of ['main', 'extra', 'dividers']) {
   const folder = group === 'main' ? frames : frames + '-' + group
-  const list = group === 'main' ? cameras : read(new URL('./sidewalk-' + group + '.json', import.meta.url))
+  const list: StreetCamera[] = group === 'main' ? cameras : read(new URL('./sidewalk-' + group + '.json', import.meta.url))
   for (const shot of list) {
-    const file = join(folder, shot.name), f = read(file + '.json')
+    const file = join(folder, shot.name), f: StreetFrameRecord = read(file + '.json')
     const { info, contact: c } = f
     deepStrictEqual(f.identity, identity, 'Different page or assets at ' + file)
     deepStrictEqual(f.shot, shot, 'Changed pose at ' + file)

@@ -1,10 +1,10 @@
-// @ts-nocheck
 // CPU benchmark. Run the same loaded worker through the same SF sites in
 // order. Warm the module and recycled packs once, then count complete passes.
 import { writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { sites, streetCore } from './street-core.ts'
 import { stats } from './sidewalk-audit.ts'
+import type { Vec3 } from './shapes.ts'
 
 const { values } = parseArgs({ options: { dist: { type: 'string' }, reference: { type: 'string' }, out: { type: 'string' } } })
 if (!values.dist || !values.out) throw Error('Supply --dist and --out')
@@ -14,11 +14,11 @@ function workload(dist: string) {
   const { api, area, identity } = streetCore(dist)
   const groups = sites.map(({ bank: [x, z, u, v] }) => {
     area(x, z, 620)
-    const sectors = new Map<string, number[]>()
+    const sectors = new Map<string, Vec3>()
     for (let d = -7; d <= 30; d += 12) for (let s = -290; s <= 300; s += 30) {
       const a = Math.floor(x + u * s - v * d), b = Math.floor(z + v * s + u * d)
       const g = api.ground_at(a, b)
-      const xyz = [a, g + 1, b].map(q => Math.floor(q / 64))
+      const xyz = [a, g + 1, b].map(q => Math.floor(q / 64)) as Vec3
       if (g > -50) sectors.set(xyz.join('/'), xyz)
     }
     return { x, z, u, v, sectors: [...sectors.values()] }
@@ -52,7 +52,7 @@ function run() {
     }
     samples.pavement.push((performance.now() - start) / 10)
     samples.surveyBytes.push(words * 4 / 10)
-    const probes = []
+    const probes: [x: number, z: number, foot: number][] = []
     for (let i = -220; i < 220; i++) {
       const a = x + u * i - v * 11, b = z + v * i + u * 11
       probes.push([a, b, api.feet_at(Math.floor(a), Math.floor(b))])
