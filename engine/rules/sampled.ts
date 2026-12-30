@@ -1,4 +1,3 @@
-// @ts-nocheck
 // When each person was where the world says they are (#2387). Everyone hears where people are about ten times a second,
 // over lines that hold some tellings up and let the next ones catch them; a page can draw a steady walk out of that only
 // if each place says when it was so (page/person-track.ts). So a place carries `t`, the server's clock in ms, and `n`, a
@@ -10,6 +9,7 @@
 // page in ms (page/link.ts), so how far APART two were made is known, and how late each came against the quickest of the
 // last few seconds. A telling is stamped that much before it was heard. The time is still the server's: never after it
 // was heard, never more than HELD_UP before, and always after the last. That is all a page that lies can move it by.
+import type { Person, Sampled } from './records.ts'
 
 /** A telling may be stamped this long before it was heard, ms: about what one lost packet holds a line up for. */
 export const HELD_UP = 500
@@ -20,9 +20,9 @@ const LATELY = 2000
 const SET = 50
 
 /** (Numbered from the clock, so that someone forgotten and back does not start under numbers already heard.) */
-const fresh = () => ({ t: -Infinity, n: Date.now(), riding: null, x: NaN, y: NaN, z: NaN, yaw: NaN, stepped: -Infinity, quick: Infinity, before: Infinity, since: 0, heard: NaN, mono: NaN })
+const fresh = (): Sampled => ({ t: -Infinity, n: Date.now(), riding: null, x: NaN, y: NaN, z: NaN, yaw: NaN, stepped: -Infinity, quick: Infinity, before: Infinity, since: 0, heard: NaN, mono: NaN })
 
-function stamp(p, s, t: number, riding) {
+function stamp(p: Person, s: Sampled, t: number, riding: string | null) {
   if (t <= s.t) {
     if (s.x === p.at[0] && s.y === p.at[1] && s.z === p.at[2] && s.yaw === p.yaw && s.riding === riding) return s
     t = s.t + 1
@@ -33,7 +33,7 @@ function stamp(p, s, t: number, riding) {
 }
 
 /** The place `p` is in now was so at `t`. `riding`: the living thing that carries them there, by id, or null. */
-export function mark(p, t: number, riding = null) {
+export function mark(p: Person, t: number, riding: string | null = null) {
   const s = (p.sampled ??= fresh())
   // The server's clock was set back: gone on from there.
   if (s.stepped - t > SET) s.t = -Infinity
@@ -42,13 +42,13 @@ export function mark(p, t: number, riding = null) {
 }
 
 /** The same for a place someone's page told, heard at `now` and numbered `seq` by the page's clock (ms), if it numbers them. `mono`: a clock here that nobody sets, ms. */
-export function markHeard(p, now: number, seq, mono: number = now) {
+export function markHeard(p: Person, now: number, seq: number | undefined, mono: number = now) {
   const s = (p.sampled ??= fresh())
   // The server's clock was set, one way or the other: how late the tellings come is found out anew.
   if (now < s.heard - SET || Math.abs((now - s.heard) - (mono - s.mono)) > SET) { s.quick = s.before = Infinity; s.since = now; if (s.t > now) s.t = -Infinity }
   s.heard = now; s.mono = mono
   if (!Number.isFinite(seq)) return stamp(p, s, now, null)
-  const took = now - seq
+  const took = now - seq!
   if (now - s.since > LATELY || now < s.since) { s.before = s.quick; s.quick = Infinity; s.since = now }
   s.quick = Math.min(s.quick, took)
   return stamp(p, s, now - Math.min(HELD_UP, took - Math.min(s.quick, s.before)), null)
@@ -58,7 +58,7 @@ export function markHeard(p, now: number, seq, mono: number = now) {
  * What is told of where `p` is: someone the world moves is there as of its last step (`stepped`), and so is one who has
  * just got out of what carried them, or they would be told as carried until their own page next says where they are.
  */
-export const placed = (p, stepped: number, now: number) => (!p.riding && (p.seat || p.sampled?.riding) ? mark(p, stepped) : p.sampled ?? mark(p, now))
+export const placed = (p: Person, stepped: number, now: number) => (!p.riding && (p.seat || p.sampled?.riding) ? mark(p, stepped) : p.sampled ?? mark(p, now))
 
 /** The solver's own step, seconds (the core's `STEP`). */
 export const SOLVED = 1 / 120

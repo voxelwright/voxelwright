@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The interpreter a rule runs in (#264): QuickJS, as wasm, with nothing bound into it. A rule is text that a person
 // or their model wrote, so it is given nothing: no host function, no timers, no files, no network, no way to post
 // anything. One string goes in (what happened and who is there) and one string comes out (what the rule wants
@@ -28,6 +27,11 @@ const STACK = 96 << 10
 const ASKS = 200
 /** The most text a rule may answer with. */
 export const ANSWER_MOST = 256 << 10
+
+/** What a call of a rule gave: its answer as text, or why there is none. `broken`: the interpreter must not be used again. */
+export type Reply = { value: string; error?: undefined } | { error: string; broken?: boolean; value?: undefined }
+/** A rule's own interpreter with its text run in it, or why its text would not run. */
+export type Box = { listens: string[]; call(json: string): Reply; error?: undefined } | { error: string; listens?: undefined; call?: undefined }
 
 /**
  * What a rule sees. `on(name, fn)` says what it listens for; when that happens `fn(world, e)` is called. The world
@@ -93,9 +97,8 @@ const GUEST = `(() => {
  * A rule's own interpreter, with its text run in it. Resolves to what it listens for and how to call it, or to why
  * its text would not run. `call` answers `{ value }` (the rule's answer, as text) or `{ error }`; `broken` says the
  * interpreter itself failed, and must not be used again.
- * @returns {Promise<{ listens: string[], call(json: string): { value: string } | { error: string, broken?: boolean } } | { error: string }>}
  */
-export async function open(source: string): Promise<{ listens: string[]; call(json: string): { value: string } | { error: string; broken?: boolean } } | { error: string }> {
+export async function open(source: string): Promise<Box> {
   try {
     const QuickJS = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory: new WebAssembly.Memory({ initial: PAGES, maximum: PAGES_MOST }) }))
     const runtime = QuickJS.newRuntime()
@@ -106,7 +109,7 @@ export async function open(source: string): Promise<{ listens: string[]; call(js
     /** What went wrong, as a sentence: a stopped call says `interrupted`, a full memory `out of memory`. */
     const why = (handle: import('quickjs-emscripten-core').QuickJSHandle) => { const e = vm.dump(handle); handle.dispose(); return (typeof e === 'object' && e ? `${e.name ?? 'Error'}: ${e.message ?? ''}` : String(e)).slice(0, 300) }
     const run = (text: string, name: string) => { asks = 0; const r = vm.evalCode(text, name); if (r.error) return why(r.error); r.value.dispose(); return null }
-    const call = (name: string, arg?: string) => {
+    const call = (name: string, arg?: string): Reply => {
       asks = 0
       const fn = vm.getProp(vm.global, name), s = arg === undefined ? null : vm.newString(arg)
       const r = s ? vm.callFunction(fn, vm.undefined, s) : vm.callFunction(fn, vm.undefined)
@@ -120,8 +123,8 @@ export async function open(source: string): Promise<{ listens: string[]; call(js
     if (failed) return { error: failed }
     const listens = call('__listens')
     if (listens.error) return { error: listens.error }
-    let names = []
-    try { names = JSON.parse(listens.value).filter((n) => typeof n === 'string').slice(0, 32) } catch { /* a rule that broke the list listens for nothing */ }
+    let names: string[] = []
+    try { names = JSON.parse(listens.value!).filter((n: unknown) => typeof n === 'string').slice(0, 32) } catch { /* a rule that broke the list listens for nothing */ }
     return { listens: names, call(json) { try { return call('__call', json) } catch (e) { return { error: `the interpreter broke: ${String(e).slice(0, 200)}`, broken: true } } } }
   } catch (e) { return { error: `the interpreter broke: ${String(e).slice(0, 200)}` } }
 }
