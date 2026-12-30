@@ -270,7 +270,7 @@ try {
   if (opt.shared) say(`shared: one GPU turn, beside ${others.join('; ') || 'nothing that holds a turn'}, load ${load().join(' ')}`)
   else say(alone ? 'every GPU turn is held: nothing else draws beside this run' : `CONTENDED: the GPU was not had alone in ${opt['quiet-wait']} s; beside this run: ${others.join('; ') || 'unknown'}`)
   const { resolveSfDist, studioModuleHandler } = await import(join(engine, 'studio', 'game-hub.ts'))
-  const { plain } = await import(join(engine, 'player', 'serve.mjs'))
+  const { plain } = await import(join(engine, 'player', 'serve.ts'))
   const dist = await resolveSfDist(opt.dist, engine)
   const site = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engine) })
   stopServer = site.stop

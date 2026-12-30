@@ -1508,7 +1508,7 @@ export class GameSessionHub {
           servedCommit = ownedSite!.commit
           servedFrom = `${engineDir} (overlay over ${dist})`
         } else {
-          const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
+          const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.ts')).href)
           ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
           baseUrl = ownedSite!.url
           servedFrom = dist
