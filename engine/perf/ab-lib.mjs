@@ -157,7 +157,8 @@ export function evaluateRunValidity(capture, p, { metric = p.metric, sharedGpu =
   const v = p.validity, metrics = extractMetrics(capture), work = workOf(capture)
   const voided = capture.verdict?.void
   if (sharedGpu || capture.sharedGpu === true || capture.contended?.length) add('shared-gpu', capture.contended?.join('; '))
-  else if (voided) add('void', voided)
+  // play-gate's fault record sets `void: true` and puts the reason in voidReason; a route's void is the reason itself.
+  else if (voided) add('void', typeof voided === 'string' ? voided : capture.verdict?.voidReason)
   if (capture.pageErrors?.length) add('page-error', String(capture.pageErrors[0]).slice(0, 160))
   if (p.script === MEMORY) {
     const failed = capture.verdict?.failures?.find((f) => /page errors|kept drawing/.test(f))

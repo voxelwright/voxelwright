@@ -202,6 +202,9 @@
     "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
     "page/core.wasm": "Cargo build output copied by engine/core/build.mjs."
   },
+  ".agents/skills/performance/SKILL.md": {
+    "core.symbols.json": "Written by engine/core/build.mjs --symbols."
+  },
   "guide/perf-lab.md": {
     "--symbols": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
     "--json": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",

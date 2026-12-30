@@ -102,6 +102,14 @@ test('a slow run is a result; every exclusion rule says why and changes nothing'
   assert.match(pair({ dist: 260 }, { dist: 276 }), /distance-drift/)
 })
 
+test('a void run names its reason, whether play-gate kept a string or a fault flag', () => {
+  const reasons = (verdict) => evaluateRunValidity({ ...capture(), verdict }, FIRE).exclusionReasons
+  assert.deepEqual(reasons({ ok: false, void: true, voidReason: 'gpu-error' }), ['void: gpu-error'])
+  assert.deepEqual(reasons({ ok: false, void: true, voidReason: 'outside-window' }), ['void: outside-window'])
+  assert.deepEqual(reasons({ ok: false, void: 'other checks drew', voidReason: 'gpu-error' }), ['void: other checks drew'])
+  assert.deepEqual(reasons({ ok: false, void: true }), ['void'])
+})
+
 test('metrics are read from the histogram, the owner screen and the memory harness', () => {
   const calm = capture({ over: 7, scene: null })
   assert.equal(extractMetrics(calm).lateGaps, 7)

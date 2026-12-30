@@ -700,22 +700,34 @@ await test('empty and invalid inputs throw clear descriptive errors', () => {
 
 console.log('=== Unit Tests: cli.mjs & ceilings.mjs CLI ===')
 
-await test('cli.mjs --help / -h / help exits 0, lists all 8 subcommands, and documents -s flag (#16)', () => {
+await test('cli.mjs --help / -h / help exits 0, lists all 11 subcommands, and documents -s flag (#16)', () => {
+  assert.deepEqual(SUBCOMMANDS.map((s) => s.name),
+    ['isa', 'frame', 'autopsy', 'symbols', 'mem', 'tape', 'ab', 'ceilings', 'damage', 'audio-track', 'readiness'])
   for (const arg of ['--help', '-h', 'help']) {
     const res = spawnSync(process.execPath, [CLI, arg], { cwd: REPO_ROOT, encoding: 'utf8' })
     assert.equal(res.status, 0, `${arg} should exit 0`)
     for (const sub of SUBCOMMANDS) {
-      assert.ok(res.stdout.includes(sub.name), `help output missing subcommand ${sub.name}`)
+      assert.ok(res.stdout.includes(`\n  ${sub.name.padEnd(12)} ${sub.summary}\n`), `help output missing subcommand ${sub.name}`)
     }
   }
   assert.match(formatHelp(), /npm --prefix engine run -s perf --/)
+})
+
+await test('cli.mjs <subcommand> --help and -h print that script usage and exits 0 for every subcommand (#2872)', () => {
+  for (const { name, script } of SUBCOMMANDS) {
+    for (const flag of ['--help', '-h']) {
+      const res = spawnSync(process.execPath, [CLI, name, flag], { cwd: REPO_ROOT, encoding: 'utf8' })
+      assert.equal(res.status, 0, `${name} ${flag} exited ${res.status}: ${res.stderr}`)
+      assert.ok(res.stdout.includes(`engine/perf/${script}`), `${name} ${flag} does not show ${script} usage:\n${res.stdout}`)
+    }
+  }
 })
 
 await test('cli.mjs unknown subcommand exits 2 with actual value, valid list, and --help hint', () => {
   const res = spawnSync(process.execPath, [CLI, 'bogus-cmd'], { cwd: REPO_ROOT, encoding: 'utf8' })
   assert.equal(res.status, 2)
   assert.match(res.stderr, /bogus-cmd/)
-  assert.match(res.stderr, /isa, frame, autopsy, symbols, mem, tape, ab, ceilings, help/)
+  assert.match(res.stderr, /isa, frame, autopsy, symbols, mem, tape, ab, ceilings, damage, audio-track, readiness, help/)
   assert.match(res.stderr, /--help/)
 })
 

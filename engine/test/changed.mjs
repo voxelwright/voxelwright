@@ -154,7 +154,7 @@ export const RULES = [
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
   [/^engine\/landing\//, 'the landing', ['types']],
   [/^engine\/perf\/(?:ab|dist-guard)\.mjs$/, 'the A/B runner, and what it and the play gate refuse to measure (#2872)', ['types', 'runners', 'perf-ab', 'perf-mcp', 'play-gate-crash', 'play-verdict']],
-  [/^engine\/perf\//, 'the Perf Lab (#2862)', ['perf-ab', 'perf-autopsy', 'perf-tape', 'perf-mcp', 'perf-frame-unit', 'perf-mem-unit', 'perf-isa-unit', 'perf-ceilings-unit']],
+  [/^engine\/perf\//, 'the Perf Lab (#2862)', ['perf-ab', 'perf-autopsy', 'perf-tape', 'perf-mcp', 'perf-frame-unit', 'perf-mem-unit', 'perf-isa-unit', 'perf-ceilings-unit', 'perf-damage-unit', 'perf-audio-unit', 'perf-readiness-unit']],
   [/^engine\/studio\/perf\.mjs$/, 'the Perf Lab MCP tools', ['types', 'perf-mcp']],
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'shader-studio', 'build-server-regressions', 'buffer-qa', 'motion-lab', 'perf-mcp']],
   [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (voxels.world/studio)', ['types', 'podium']],

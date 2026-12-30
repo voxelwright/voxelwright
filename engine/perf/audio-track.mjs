@@ -166,7 +166,7 @@ and added.length === 0. Exit 0 on success, 1 on mismatch, 2 on error.`
 async function main() {
   const args = process.argv.slice(2)
   const command = args.splice(args[0] === '--json' ? 1 : 0, 1)[0]
-  if (command === '--help' || args.includes('--help')) return console.log(usage)
+  if ([command, ...args].some(arg => arg === '--help' || arg === '-h')) return console.log(usage)
   const str = { type: 'string' }, json = { type: 'boolean' }
   let result, opts
   if (command === 'record') {
