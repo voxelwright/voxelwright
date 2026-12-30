@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Chart. A window cut into the panel, lit from its rim, with the numbers standing in it as light:
 // a bar chart is columns of lamps, as on a bar-graph display (each lamp two voxels of light, a
 // voxel apart, and above the light the dark studs of the lamps not lit, so a column at nought
@@ -38,6 +37,50 @@ import { LOOKS } from '../core/look.ts';
 import { reducedMotion } from '../core/motion.ts';
 import { lamp as lampPart } from '../looks/lit.ts';
 import { listeners } from './util.ts';
+import type { On } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
+
+/** A column of the table. A value is NaN where the cell has none. */
+interface Series { name: string; light: string; values: number[] }
+/** A line of the scale: its number, and the row it lies on. */
+interface Tick { v: number; y: number }
+/** A column of lamps, w voxels wide with n rows lit, from its left edge x. */
+interface Column { place: number; series: number; x: number; w: number; n: number; light: string }
+/** The top left corner of a value's lamp. */
+interface Point { series: number; place: number; x: number; y: number; light: string }
+
+/** The chart in voxels of its window. */
+interface Layout {
+  /** CSS px a voxel. */
+  vx: number;
+  W: number;
+  H: number;
+  kind: 'line' | 'bar';
+  places: string[];
+  series: Series[];
+  max: number;
+  step: number;
+  ticks: Tick[];
+  /** The lowest row of light, and how many rows the scale has. */
+  base: number;
+  rows: number;
+  /** For bars. */
+  cols: Column[];
+  /** For lines. */
+  points: Point[];
+  /** The middle of each place. */
+  at: number[];
+}
+
+interface ChartState {
+  L?: Layout;
+  /** How much of the light has grown in, 0 to 1. */
+  g?: number;
+  /** The numbers changed, so the light grows in again. */
+  news?: boolean;
+  /** The model that stands has been drawn at `g`. */
+  grown?: boolean;
+}
 
 const BASE = 2, TOP = 2, SIDE = 2; // voxels kept clear in the window: under the light, over it, at each side
 
@@ -49,7 +92,7 @@ function valueOf(cell: HTMLTableCellElement | undefined) {
 }
 
 /** What the table says: the places along the bottom, the series, and each series' values. */
-function readTable(fig: Element | null) {
+function readTable(fig: Element): { places: string[]; series: Series[] } {
   const table = fig.querySelector('table');
   if (!table) return { places: [], series: [] };
   const head = table.tHead?.rows[table.tHead.rows.length - 1];
@@ -68,7 +111,7 @@ function readTable(fig: Element | null) {
 function scale(top: number, fixed: number, whole: boolean) {
   const max = fixed > 0 ? fixed : top > 0 ? top : 1;
   const rough = max / 4, mag = 10 ** Math.floor(Math.log10(rough));
-  let step = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((s) => s >= rough - 1e-9);
+  let step = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((s) => s >= rough - 1e-9)!; // ten times mag is more than rough
   if (whole && !Number.isInteger(step)) step = Math.max(1, Math.ceil(step));
   return { step, max: fixed > 0 ? fixed : Math.ceil(max / step - 1e-9) * step };
 }
@@ -77,8 +120,8 @@ function scale(top: number, fixed: number, whole: boolean) {
  * Everything the chart is, in voxels of the window, from the table and the window's size: the
  * voxels and the words on the page are both laid from this one answer.
  */
-function lay(win: Element) {
-  const fig = win.closest('.vx-chart') ?? win.parentElement;
+function lay(win: HTMLElement): Layout {
+  const fig = win.closest<HTMLElement>('.vx-chart') ?? win.parentElement!; // a window is in its figure
   const vx = parseFloat(getComputedStyle(win).getPropertyValue('--vx')) || 4;
   const W = Math.max(1, Math.floor(win.offsetWidth / vx + 0.01)), H = Math.max(1, Math.floor(win.offsetHeight / vx + 0.01));
   const kind = fig.dataset.vxKind === 'line' ? 'line' : 'bar';
@@ -93,10 +136,10 @@ function lay(win: Element) {
   const lit = (v: number) => (Number.isFinite(v) && v > 0 ? Math.max(1, Math.min(rows, Math.round((Math.min(v, max) / max) * rows))) : 0);
   // a value's level: the edge between its top row of light and the row over it
   const edge = (v: number) => base + 1 - lit(v);
-  const ticks: { v: number; y: number }[] = [];
+  const ticks: Tick[] = [];
   for (let v = 0; v <= max + step * 1e-6; v += step) ticks.push({ v: +v.toPrecision(12), y: edge(v) });
   const n = places.length, S = Math.max(1, series.length), inner = Math.max(1, W - SIDE * 2);
-  const out = { vx, W, H, kind, places, series, max, step, ticks, base, rows, cols: [] as { place: number; series: number; x: number; w: number; n: number; light: string }[], points: [] as { series: number; place: number; x: number; y: number; light: string }[], at: [] as number[] };
+  const out: Layout = { vx, W, H, kind, places, series, max, step, ticks, base, rows, cols: [], points: [], at: [] };
   if (!n) return out;
   if (kind === 'bar') {
     const slot = inner / n;
@@ -123,7 +166,7 @@ function lay(win: Element) {
 }
 
 // the cells of a straight line between two points, both ends in
-function line(x0: number, y0: number, x1: number, y1: number, put: (x: string | number, y: string) => void) {
+function line(x0: number, y0: number, x1: number, y1: number, put: (x: number, y: number) => void) {
   const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
   let err = dx + dy;
   for (;;) {
@@ -137,25 +180,26 @@ function line(x0: number, y0: number, x1: number, y1: number, put: (x: string | 
 
 // ---------------------------------------------------------------------------------------------
 // The words, the series' lamps and the plain marks: written into the page from the same layout.
-const CSS_LIGHT = { light: 'accent', 'light-go': 'go', 'light-stop': 'stop', 'light-warm': 'warm' };
-const fmt = (el: Element | null) => new Intl.NumberFormat(el.closest('[lang]')?.lang || document.documentElement.lang || undefined, { maximumFractionDigits: 2 });
+const CSS_LIGHT: Partial<Record<string, string>> = { light: 'accent', 'light-go': 'go', 'light-stop': 'stop', 'light-warm': 'warm' };
+const fmt = (el: Element) => new Intl.NumberFormat(el.closest<HTMLElement>('[lang]')?.lang || document.documentElement.lang || undefined, { maximumFractionDigits: 2 });
 
-function holder(win: Element, cls: string, tag = 'div') {
-  let h = win.querySelector(`:scope > .${cls}`);
+function holder(win: HTMLElement, cls: string, tag = 'div'): HTMLElement {
+  let h = win.querySelector<HTMLElement>(`:scope > .${cls}`);
   if (!h) { h = document.createElement(tag); h.className = cls; h.setAttribute('aria-hidden', 'true'); win.append(h); }
   return h;
 }
 
-function write(win: Element, L, adoptLamp: (arg0: Element) => void) {
-  const fig = win.closest('.vx-chart') ?? win.parentElement, vx = L.vx, num = fmt(fig);
+function write(win: HTMLElement, L: Layout, adoptLamp?: (lamp: HTMLElement) => void) {
+  const fig = win.closest<HTMLElement>('.vx-chart') ?? win.parentElement! /* as in lay */, vx = L.vx, num = fmt(fig);
   win.setAttribute('aria-hidden', 'true');
   // the scale: a number at each line, set on the level it marks
   const y = holder(win, 'vx-chart-y');
-  y.replaceChildren(...L.ticks.map((t: { v: string | number | bigint; y: number }) => { const s = document.createElement('span'); s.textContent = num.format(t.v); s.style.insetBlockStart = `${t.y * vx}px`; return s; }));
+  y.replaceChildren(...L.ticks.map((t) => { const s = document.createElement('span'); s.textContent = num.format(t.v); s.style.insetBlockStart = `${t.y * vx}px`; return s; }));
   // the places along the bottom; where they would run into each other, every second (third…) one
   const x = holder(win, 'vx-chart-x');
-  x.replaceChildren(...L.places.map((p: string | null, i: string | number) => { const s = document.createElement('span'); s.textContent = p; s.style.left = `${L.at[i] * vx}px`; return s; }));
-  const spans = [...x.children], widest = Math.max(0, ...spans.map((s) => s.offsetWidth));
+  x.replaceChildren(...L.places.map((p, i) => { const s = document.createElement('span'); s.textContent = p; s.style.left = `${L.at[i] * vx}px`; return s; }));
+  const spans = [...x.children] as HTMLElement[], // the ones above
+    widest = Math.max(0, ...spans.map((s) => s.offsetWidth));
   const room = L.places.length > 1 ? (L.at[1] - L.at[0]) * vx : Infinity;
   const every = Math.max(1, Math.ceil((widest + vx * 3) / room));
   spans.forEach((s, i) => { s.hidden = i % every !== 0; });
@@ -164,7 +208,7 @@ function write(win: Element, L, adoptLamp: (arg0: Element) => void) {
   const px = (v: number) => `${v * vx}px`;
   if (L.kind === 'bar') {
     // the lamps not lit first (so a column at nought still shows where it stands), then the light
-    marks.replaceChildren(...L.cols.flatMap((c) => [['stud', L.rows], [CSS_LIGHT[c.light] ?? 'accent', c.n]].map(([light, n]) => {
+    marks.replaceChildren(...L.cols.flatMap((c) => ([['stud', L.rows], [CSS_LIGHT[c.light] ?? 'accent', c.n]] satisfies [string, number][]).map(([light, n]) => {
       const s = document.createElement('span');
       s.dataset.vxLight = light;
       Object.assign(s.style, { left: px(c.x), width: px(c.w), top: px(L.base + 1 - n), height: px(n) });
@@ -174,31 +218,31 @@ function write(win: Element, L, adoptLamp: (arg0: Element) => void) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', `0 0 ${L.W} ${L.H}`);
     svg.setAttribute('preserveAspectRatio', 'none');
-    L.series.forEach((s: { light: string | number }, k) => {
+    L.series.forEach((s, k) => {
       const pts = L.points.filter((p) => p.series === k);
       // a gap where a value is missing
-      let run = [];
-      const flush = () => { if (run.length > 1) { const pl = document.createElementNS(svg.namespaceURI, 'polyline'); pl.setAttribute('points', run.map((p) => `${p.x + 1},${p.y + 1}`).join(' ')); pl.dataset.vxLight = CSS_LIGHT[s.light] ?? 'accent'; svg.append(pl); } run = []; };
-      pts.forEach((p, i: number) => { if (i && p.place !== pts[i - 1].place + 1) flush(); run.push(p); });
+      let run: Point[] = [];
+      const flush = () => { if (run.length > 1) { const pl = document.createElementNS(svg.namespaceURI, 'polyline') as SVGPolylineElement; pl.setAttribute('points', run.map((p) => `${p.x + 1},${p.y + 1}`).join(' ')); pl.dataset.vxLight = CSS_LIGHT[s.light] ?? 'accent'; svg.append(pl); } run = []; };
+      pts.forEach((p, i) => { if (i && p.place !== pts[i - 1].place + 1) flush(); run.push(p); });
       flush();
-      for (const p of pts) { const r = document.createElementNS(svg.namespaceURI, 'rect'); Object.entries({ x: p.x, y: p.y, width: 2, height: 2 }).forEach(([a, v]) => r.setAttribute(a, v)); r.dataset.vxLight = CSS_LIGHT[p.light] ?? 'accent'; svg.append(r); }
+      for (const p of pts) { const r = document.createElementNS(svg.namespaceURI, 'rect') as SVGRectElement; Object.entries({ x: p.x, y: p.y, width: 2, height: 2 }).forEach(([a, v]) => r.setAttribute(a, v as unknown as string /* it makes words of a number */)); r.dataset.vxLight = CSS_LIGHT[p.light] ?? 'accent'; svg.append(r); }
     });
     marks.replaceChildren(svg);
   }
   // the series' names, each beside a lamp of its light, when there is more than one
-  let key = fig.querySelector(':scope > .vx-chart-key');
+  let key = fig.querySelector<HTMLElement>(':scope > .vx-chart-key');
   if (L.series.length > 1) {
     if (!key) { key = document.createElement('ul'); key.className = 'vx-chart-key'; key.setAttribute('aria-hidden', 'true'); win.after(key); }
     const want = L.series.map((s) => `${CSS_LIGHT[s.light] ?? 'accent'}:${s.name}`).join('|');
     if (key.dataset.was !== want) {
       key.dataset.was = want;
-      key.replaceChildren(...L.series.map((s: { light: string | number; name: string | Node }) => {
+      key.replaceChildren(...L.series.map((s) => {
         const li = document.createElement('li'), l = document.createElement('span');
         l.className = 'vx-lamp'; l.dataset.vxLight = CSS_LIGHT[s.light] ?? 'accent';
         li.append(l, s.name);
         return li;
       }));
-      for (const l of key.querySelectorAll('.vx-lamp')) adoptLamp?.(l);
+      for (const l of key.querySelectorAll<HTMLElement>('.vx-lamp')) adoptLamp?.(l);
     }
   } else key?.remove();
   fig.setAttribute('data-vx-drawn', '');
@@ -206,23 +250,24 @@ function write(win: Element, L, adoptLamp: (arg0: Element) => void) {
 
 // Single-series charts can expose the final row beside the scale. Preserve the
 // table's displayed units; the accessible equivalent is the row itself.
-function readout(fig: Element | null) {
-  const strip = fig.querySelector(':scope > .vx-chart-reading');
+function readout(fig: Element) {
+  const strip = fig.querySelector<HTMLElement>(':scope > .vx-chart-reading');
   if (!strip) return;
   const rows = fig.querySelector('table')?.tBodies[0]?.rows;
   const row = rows?.item(rows.length - 1);
   const value = row?.cells[1];
   strip.hidden = row?.cells.length !== 2 || !Number.isFinite(valueOf(value));
   if (strip.hidden) return;
+  // It is shown, so there are a row and a value, and the value is in the text or in the data attribute.
   const number = document.createElement('strong');
-  number.textContent = value.textContent.trim() || value.dataset.vxValue;
-  strip.replaceChildren(row.cells[0].textContent.trim(), number);
+  number.textContent = value!.textContent.trim() || value!.dataset.vxValue!;
+  strip.replaceChildren(row!.cells[0].textContent.trim(), number);
 }
 
 // What the chart does with or without voxels: it lays itself out and writes its words, and does
 // so again when its numbers or its size change. `changed` is told, to draw the voxels again.
-function wire(win: Element, on, changed = () => {}, adoptLamp) {
-  const fig = win.closest('.vx-chart') ?? win.parentElement;
+function wire(win: HTMLElement, on: On, changed: (news: boolean) => void = () => {}, adoptLamp?: (lamp: HTMLElement) => void) {
+  const fig = win.closest<HTMLElement>('.vx-chart') ?? win.parentElement!; // a window is in its figure
   let last = '';
   const again = (news: boolean) => {
     readout(fig);
@@ -240,7 +285,7 @@ function wire(win: Element, on, changed = () => {}, adoptLamp) {
   const size = new ResizeObserver(() => again(false));
   size.observe(win);
   // `on` drops what it was given when the part is let go; the observer goes with it
-  on({ addEventListener() {}, removeEventListener: () => size.disconnect() }, 'gone', null);
+  on({ addEventListener() {}, removeEventListener: () => size.disconnect() }, 'gone', null as never); // this target only takes back: there is nothing to call
   document.fonts?.ready.then(() => { last = last && 'fonts'; again(false); }); // the words are wider in their own face
   again(false);
 }
@@ -287,7 +332,7 @@ export const chart = {
         pts.forEach((p, i) => {
           const q = pts[i + 1];
           if (!q || q.place !== p.place + 1) return;
-          line(p.x + 1, p.y + 1, q.x + 1, q.y + 1, (x: string | number, y: string) => { if (!used.has(x + ',' + y)) { used.add(x + ',' + y); fill.plot(x, y, -D, s.light, x / W); } });
+          line(p.x + 1, p.y + 1, q.x + 1, q.y + 1, (x, y) => { if (!used.has(x + ',' + y)) { used.add(x + ',' + y); fill.plot(x, y, -D, s.light, x / W); } });
         });
       });
       for (const p of L.points) for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
@@ -315,13 +360,13 @@ export const chart = {
 
   pose(live) {
     live.glowStrength = halo(GLOW) * byTheme(live) + halo(0.02) * warmth(live) * 0.5;
-    if (!live.state.grown) { live.state.grown = true; live.model.byName.fill.grow(live.state.g, 0); }
+    if (!live.state.grown) { live.state.grown = true; live.model.byName.fill.grow(live.state.g!, 0); } // build sets it
   },
 
-  step(live, dt: number) {
+  step(live, dt) {
     const fill = live.model.byName.fill;
     if (reducedMotion()) live.state.g = 1;
-    const was = live.state.g;
+    const was = live.state.g!; // build sets it
     live.state.g = Math.min(1, was + dt / 0.5);
     const busy = fill.grow(live.state.g, reducedMotion() ? 0 : dt);
     return busy || live.state.g < 1;
@@ -333,5 +378,5 @@ export const chart = {
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on); },
-};
+  plain(el, on) { wire(el, on); },
+} satisfies PartDefinition<HTMLElement, ChartState>;

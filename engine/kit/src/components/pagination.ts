@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Pagination. A bank of latching buttons in a slot, as on a radio: every page is a keycap standing
 // in the slot, and the current page is the one that is latched down, level with the surface, with
 // the accent's light round its foot. Pressing another lets the first one up. A gap ("…") is an
@@ -23,9 +22,36 @@ import { seatIndicator, hole, ring, halo, byTheme, cap as capOf } from '../core/
 import { PRESS, RELEASE, reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { listeners, wrapLabel } from './util.ts';
+import type { Part } from '../core/model.ts';
+import type { Spring } from '../core/motion.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
-const currentOf = (el) => el.querySelector(':scope > li > a[aria-current]:not([aria-current="false"])');
-const linksOf = (el) => [...el.querySelectorAll(':scope > li > a')].filter((a) => a.offsetParent);
+/** The button of one page. */
+interface Seat {
+  a: HTMLAnchorElement;
+  /** Where it is in the slot, and how wide, in voxels. */
+  x: number;
+  w: number;
+  part: Part;
+  current: boolean;
+  spring: Spring;
+  /** Turns its light up, 0 to 1. */
+  indicator: (amount: number) => void;
+}
+
+interface PaginationState {
+  /** How far a button stands above the surface, in voxels. */
+  up: number;
+  /** Only the current page changed: the buttons move there. */
+  glide?: boolean;
+  has: boolean;
+  /** The current page's place in `seats`, -1 for none. */
+  latched?: number;
+  seats?: Seat[];
+}
+
+const currentOf = (el: Element) => el.querySelector<HTMLAnchorElement>(':scope > li > a[aria-current]:not([aria-current="false"])');
+const linksOf = (el: Element) => [...el.querySelectorAll<HTMLAnchorElement>(':scope > li > a')].filter((a) => a.offsetParent);
 
 export const pagination = {
   name: 'pagination',
@@ -43,7 +69,7 @@ export const pagination = {
     live.faceZ = up;
     // The buttons are measured where the page laid them, not where their caps had carried them:
     // Live.rebuild() takes the last model's nudges off its labels before it calls this.
-    const gaps = [...el.querySelectorAll(':scope > li.vx-pagination-gap > [aria-hidden]')], links = linksOf(el);
+    const gaps = [...el.querySelectorAll<HTMLElement>(':scope > li.vx-pagination-gap > [aria-hidden]')], links = linksOf(el);
 
     const cur = currentOf(el);
     const glide = live.state.glide && !reducedMotion();
@@ -53,7 +79,7 @@ export const pagination = {
     // A fixed spacer carries each ellipsis between the projecting keys.
     const spacer = m.part('spacers');
     for (const g of gaps) {
-      const r = g.parentElement.getBoundingClientRect();
+      const r = g.parentElement!.getBoundingClientRect(); // its li
       if (!r.width) continue;
       const x = Math.round((r.left - box.left) / vx);
       const w = Math.round(r.width / vx);
@@ -61,7 +87,7 @@ export const pagination = {
       live.label(g, () => up - 1);
     }
     const was = live.state.latched;
-    const seats = live.state.seats = links.map((a, i) => {
+    const seats = live.state.seats = links.map((a, i): Seat => {
       // where the button is, in voxels from the slot's own edge
       const r = a.getBoundingClientRect();
       const x = Math.round((r.left - box.left) / vx), w = Math.max(3, Math.round((r.right - box.left) / vx) - x);
@@ -104,13 +130,13 @@ export const pagination = {
       // an app that writes the whole list again takes the canvas out with the old buttons
       if (!live.canvas.isConnected) live.el.prepend(live.canvas);
       // only which button is current changed: one comes up and one goes down. Written again: they are put there.
-      live.state.glide = real.every((r: { type: string; attributeName: string }) => r.type === 'attributes' && r.attributeName === 'aria-current');
+      live.state.glide = real.every((r) => r.type === 'attributes' && r.attributeName === 'aria-current');
       live.rebuild();
     });
     // a button answers the hand before the page answers the link: it goes down under the press,
     // and comes back if the press is taken away
-    let held = null;
-    const seatOf = (e: { button: number }) => { const a = e.target.closest?.('a'); return a ? live.state.seats?.find((q) => q.a === a) : null; };
+    let held: Seat | null = null;
+    const seatOf = (e: PointerEvent) => { const a = (e.target as Element).closest?.('a'); return a ? live.state.seats?.find((q) => q.a === a) : null; };
     const let_go = () => {
       const q = held;
       held = null;
@@ -118,7 +144,7 @@ export const pagination = {
       if (!q || q.current || !live.state.seats?.includes(q)) return;
       q.spring.to(0, RELEASE.k, RELEASE.c); cue('release'); live.invalidate();
     };
-    on(live.el, 'pointerdown', (e: { button: number }) => {
+    on(live.el, 'pointerdown', (e) => {
       const q = seatOf(e);
       if (!q || q.current || e.button > 0) return;
       held = q;
@@ -129,4 +155,4 @@ export const pagination = {
     on(live.el, 'pointerleave', let_go);
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, PaginationState>;

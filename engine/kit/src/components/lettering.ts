@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Lettering: words built from voxels, on an enamel board (a sign) or bare as a heading.
 //   <h1 class="vx-sign">Voxelmorphism</h1>                     a board
 //   <h2 class="vx-sign" data-vx-board="none">The rules</h2>    a heading
@@ -33,19 +32,75 @@ import { reducedMotion } from '../core/motion.ts';
 import { hash3 } from '../core/materials.ts';
 import { cue } from '../core/sound.ts';
 import { listeners, wrapLabel } from './util.ts';
+import type { Font, Line } from '../core/fonts/index.ts';
+import type { Part } from '../core/model.ts';
+import type { BrickEffect, PhysicsEffect } from '../core/motion.ts';
+import type { PartDefinition } from '../core/stage.ts';
+
+/** The words as they fit. Lengths are in glyph cells: `scale` voxels each. */
+export interface Fit {
+  text: string;
+  font: Font;
+  lines: string[];
+  laid: Line[];
+  /** Between each line and the next. */
+  gaps: number[];
+  width: number;
+  rows: number;
+  /** Room on a board for what stands above the first cap line, and for what hangs under the last baseline. */
+  over: number;
+  under: number;
+  scale: number;
+  /** Of the board, around the lettering. */
+  margin: number;
+  /** A heading, without a board. */
+  bare: boolean;
+}
+
+/** A held pointer, in voxels: where it is, where it was at the last frame, its radius and its force. */
+interface Brush { x: number; y: number; px: number; py: number; r: number; f: number }
+
+/** Letters that break off, fall and mend themselves. */
+interface LetterPhysics extends PhysicsEffect {
+  brush: Brush | null;
+  frame: number;
+  /** Told how many voxels the brush has just knocked loose. */
+  onkick: ((kicked: number) => void) | null;
+  /** Knock loose what is within `radius` of a point. */
+  poke(x: number, y: number, radius: number, force: number): void;
+}
+
+/** The part with the letters. Its only physics is the one made here; a build or a break has no brush. */
+interface LettersPart extends Part { fx: LetterPhysics | (BrickEffect & { brush?: undefined }) | null }
+
+/** One press, from its start until it ends or is left to the page. */
+interface Press {
+  id: number;
+  touch: boolean;
+  x: number;
+  y: number;
+  /** When it began, in ms. */
+  t: number;
+  mode: 'wait' | 'brush' | 'left';
+  last: PointerEvent;
+  timer?: number;
+}
+
+interface LetteringState { scale: number; fit: Fit }
 
 const margin = (font: { cap: number }) => Math.round(font.cap * 0.42); // cells of board around the lettering
 
 // Choose a glyph set and a scale, and break the text into balanced lines that fit.
-export function fit(el, vx: number) {
+// Null if the kit has none of the glyph sets that the element names.
+export function fit(el: HTMLElement, vx: number): Fit | null {
   const text = (el.dataset.vxText || el.textContent).trim().replace(/\s+/g, ' ');
   const bare = el.dataset.vxBoard === 'none';
   const room = (el.parentElement?.clientWidth || innerWidth) / vx;
   const words = text.split(' ');
   const fixed = Number(el.dataset.vxScale);
   const want = fixed || Number(el.dataset.vxMax || (bare ? 1 : 2));
-  const fonts = (el.dataset.vxFont || 'block sign').split(/\s+/).map((id: string | number) => FONTS[id]).filter(Boolean);
-  let last = null;
+  const fonts = (el.dataset.vxFont || 'block sign').split(/\s+/).map((id) => FONTS[id]).filter(Boolean);
+  let last: Fit | null = null;
   for (const font of fonts) {
     const m = bare ? 0 : margin(font);
     for (let scale = want; scale >= 1; scale--) {
@@ -88,13 +143,13 @@ export function fit(el, vx: number) {
 }
 
 // The element's size in voxels for a fit.
-function box(f) {
+function box(f: Fit) {
   const pad = f.bare ? 0 : f.margin * 2 * f.scale + 2;
   return { w: f.width * f.scale + pad, h: (f.rows + f.over + f.under) * f.scale + pad };
 }
 
 // Break and mend, unchanged from sign.ts.
-function physics(part) {
+function physics(part: Part): LetterPhysics {
   const n = part.count, rest = part.rest;
   const off = new Float32Array(n * 3), vel = new Float32Array(n * 3), ang = new Float32Array(n), spin = new Float32Array(n), free = new Float32Array(n), axis = new Float32Array(n * 3);
   return {
@@ -103,7 +158,7 @@ function physics(part) {
     // where it is is knocked loose once, and whatever is already loose there stays loose. A kick
     // sets a speed, it never adds to one, so holding still cannot throw anything further.
     brush: null, frame: 0, onkick: null,
-    poke(x: number, y: number, radius: number, force: number) {
+    poke(x, y, radius, force) {
       for (let i = 0; i < n; i++) {
         const dx = rest[i * 3] - x, dy = rest[i * 3 + 1] - y, d = Math.hypot(dx, dy);
         if (d > radius) continue;
@@ -117,7 +172,7 @@ function physics(part) {
       }
       this.busy = true;
     },
-    write(pos: { [x: string]: number }, o: number, part) {
+    write(pos, o, part) {
       const dt = Math.min(0.04, Math.max(0, this.t - this.last));
       this.last = this.t;
       let busy = false;
@@ -203,7 +258,7 @@ export const lettering = {
 
   build(live, m) {
     const { W, H, el } = live;
-    const f = fit(el, live.vx);
+    const f = fit(el, live.vx)!; // the markup names glyph sets that the kit has
     const { scale, font, bare } = f;
     const z = bare ? 0 : 2;
     if (!bare) {
@@ -239,7 +294,7 @@ export const lettering = {
     const top = Math.round((H - b.h) / 2) + (bare ? 0 : f.margin * scale + 1) + f.over * scale;
     text.dataset.vxSet = font.id;
     text.toggleAttribute('data-vx-caps', Boolean(font.upper));
-    for (const [name, value] of [['--_s', scale], ['--_gap', font.gap], ['--_lh', (font.cap + font.lineGap) / 10], ['--_pt', top], ['--_pi', bare ? 0 : Math.round((W - f.width * scale) / 2)]]) text.style.setProperty(name, value);
+    for (const [name, value] of ([['--_s', scale], ['--_gap', font.gap], ['--_lh', (font.cap + font.lineGap) / 10], ['--_pt', top], ['--_pi', bare ? 0 : Math.round((W - f.width * scale) / 2)]] satisfies [string, number][])) text.style.setProperty(name, value as unknown as string); // it makes words of a number
   },
 
   bind(live) {
@@ -248,23 +303,23 @@ export const lettering = {
     const el = live.el;
     const size = () => {
       const vx = parseFloat(getComputedStyle(el).getPropertyValue('--vx')) || 4;
-      const b = box(fit(el, vx));
+      const b = box(fit(el, vx)!); // as in build
       el.style.inlineSize = b.w * vx + 'px';
       el.style.blockSize = b.h * vx + 'px';
     };
     size();
     on(window, 'resize', size);
-    const letters = () => live.model.byName.letters;
+    const letters = () => live.model.byName.letters as LettersPart;
     const fx = () => {
       const part = letters();
       if (!part.fx || part.fx.kind !== 'physics') part.fx = physics(part);
       return part.fx;
     };
-    const at = (e: { clientX: number; clientY: number }) => { const r = el.getBoundingClientRect(); return [(e.clientX - r.left) / live.vx, (e.clientY - r.top) / live.vx]; };
+    const at = (e: PointerEvent): [number, number] => { const r = el.getBoundingClientRect(); return [(e.clientX - r.left) / live.vx, (e.clientY - r.top) / live.vx]; };
     const playFirst = () => (el.dataset.vxPress || (el.dataset.vxBoard === 'none' ? 'text' : 'play')) === 'play';
     const told = () => el.dispatchEvent(new CustomEvent('vx-poke', { bubbles: true }));
     // one burst: a click, a tap, or the press itself where presses belong to play
-    const burst = (e: { clientX: number; clientY: number }) => {
+    const burst = (e: PointerEvent) => {
       const [x, y] = at(e);
       fx().poke(x, y, 5 + live.state.scale * 2.2, 34);
       cue('poke');
@@ -274,14 +329,14 @@ export const lettering = {
     // One press at a time. It waits until what the hand does says which it is, then it is a
     // brush, or it is left to the page (a selection, a scroll) and nothing here touches it.
     const HOLD = 200, TAP = 300; // ms: a held mouse press starts to brush; a touch longer than a tap is not a tap
-    let press = null;
+    let press: Press | null = null;
     let heard = 0;
-    const brushOn = (e) => {
+    const brushOn = (e: PointerEvent) => {
       const [x, y] = at(e);
       const f = fx();
       f.brush = { x, y, px: x, py: y, r: 3 + live.state.scale * 1.6, f: 20 };
       f.onkick = () => { const now = performance.now(); if (now - heard > 120) { heard = now; cue('poke'); } };
-      press.mode = 'brush';
+      press!.mode = 'brush'; // only a press that has begun turns into a brush
       try { el.setPointerCapture(e.pointerId); } catch {}
       // a selection this press began is taken back, and none can begin while it brushes
       const sel = getSelection();
@@ -347,4 +402,4 @@ export const lettering = {
       if (text) text.replaceWith(...text.childNodes);
     };
   },
-};
+} satisfies PartDefinition<HTMLElement, LetteringState>;

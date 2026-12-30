@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Spinner. A ring of lamps that take turns: one is lit, the ones behind it are going out, and the
 // rest are dark studs, as a lamp that is off is in the meter.
 // Tool: what shows a state (lamps: the accent, something is in progress). Each lamp is a steel
@@ -15,13 +14,21 @@
 import { halo, byTheme, lightName } from '../core/light.ts';
 import { reducedMotion } from '../core/motion.ts';
 import { listeners } from './util.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+
+interface SpinnerState {
+  /** [x, y] of each lamp, in the order the light goes round. */
+  seats: [number, number][];
+  /** The seat of each drawn cube. */
+  turn: number[] | null;
+}
 
 const TURN = 0.8;   // seconds for the light to go once round
 const WAIT = 0;     // the size of a lamp's light while it waits: none, so its stud shows dark
 const STILL = 0.75; // the size of every lamp's light when nothing may move
 const TAIL = 0.6;   // how much of the ring is still going out behind the full cube
 
-const running = (live) => live.el.isConnected && !reducedMotion();
+const running = (live: Pick<Live, 'el'>) => live.el.isConnected && !reducedMotion();
 
 export const spinner = {
   name: 'spinner',
@@ -33,7 +40,7 @@ export const spinner = {
   build(live, m) {
     const { W, H, el } = live;
     // cubes two voxels apart round the edge of the box, clockwise from the top left
-    const seats: number[][] = [];
+    const seats: [number, number][] = [];
     for (let i = 0; i < W - 1; i += 2) seats.push([i, 0]);
     for (let j = 0; j < H - 1; j += 2) seats.push([W - 1, j]);
     for (let i = W - 1; i > 0; i -= 2) seats.push([i, H - 1]);
@@ -52,7 +59,7 @@ export const spinner = {
   },
 
   pose(live) {
-    const cubes = live.model.byName.cubes, sc = cubes.scales, st = live.state, n = st.seats.length;
+    const cubes = live.model.byName.cubes, sc = cubes.scales! /* they are masked */, st = live.state, n = st.seats.length;
     st.turn ??= Array.from({ length: cubes.count }, (_, i) => st.seats.findIndex(([x, y]) => x === Math.floor(cubes.rest[i * 3]) && y === Math.floor(cubes.rest[i * 3 + 1])));
     if (!running(live)) { sc.fill(STILL); }
     else {
@@ -79,4 +86,4 @@ export const spinner = {
     on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-light', 'data-vx-size'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, SpinnerState>;

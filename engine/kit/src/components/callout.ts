@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Callout (alert). Words on the surface, with a standing groove at their start in the light of
 // its kind: a note is the accent, done is green, a warning is the room's warm light, failed is red.
 // Tool: groove (a channel one voxel deep with light in it). Not a card: nothing stands up.
@@ -10,10 +9,20 @@
 import { hole, halo, byTheme } from '../core/light.ts';
 import { MATERIALS } from '../core/materials.ts';
 import { listeners } from './util.ts';
+import type { Model } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
 
-const LIGHT = { note: 'light', done: 'light-go', warning: 'caution', failed: 'light-stop' };
+interface CalloutState {
+  /** Its light's material. */
+  mat: string;
+  /** Spreads the lamp's colour over its window again, once the colours have changed. Only with a pilot. */
+  lightPilot: (() => void) | null;
+}
 
-function buildPilot(live, m, left: number, mat: string | number) {
+/** The light's material by data-vx-kind. */
+const LIGHT: { note: string; [kind: string]: string | undefined } = { note: 'light', done: 'light-go', warning: 'caution', failed: 'light-stop' };
+
+function buildPilot(live: Live, m: Model, left: number, mat: string): () => void {
   // Fixed window beside the printed legend. Only its centre emits;
   // the smoked ends and the steel reveal catch light at the opening.
   const { walls, floor } = hole(live, m, { x: left, y: 1, w: 5, h: 3, depth: 2, wall: 'steel', floor: 'gasket' });
@@ -25,7 +34,7 @@ function buildPilot(live, m, left: number, mat: string | number) {
 
   // The end cells transmit the centre cell’s colour. Only a small
   // fraction reflects from the metal immediately around the window.
-  let revision;
+  let revision: number | undefined;
   return () => {
     if (revision === live.tintRevision) return;
     revision = live.tintRevision;
@@ -56,7 +65,7 @@ export const callout = {
 
   build(live, m) {
     const { W, el } = live;
-    const mat = live.state.mat = LIGHT[el.dataset.vxKind] ?? LIGHT.note;
+    const mat = live.state.mat = LIGHT[el.dataset.vxKind!] ?? LIGHT.note; // no kind finds no light
     // at the start of the line: the left, or the right where the page reads right to left
     const x = getComputedStyle(el).direction === 'rtl' ? W - 1 : 0;
     if (el.dataset.vxFitting === 'pilot') {
@@ -67,14 +76,14 @@ export const callout = {
     hole(live, m, { x, w: 1, depth: live.look.groove, wall: mat, floor: mat });
   },
 
-  pose(live: { state: { lightPilot: () => void }; glowStrength: number }) {
+  pose(live) {
     live.state.lightPilot?.();
     live.glowStrength = halo(0.05) * byTheme(live);
   },
 
-  bind(live: { el: Node; rebuild: () => void }) {
+  bind(live) {
     const on = listeners();
     on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-kind', 'dir'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, CalloutState>;

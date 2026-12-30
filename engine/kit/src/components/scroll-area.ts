@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Scroll area. A recess that scrolls; beside it, a thin slot with a small knob in it that shows
 // where you are and can be dragged: a fader stood on end.
 // Tool: what slides. The recess is the kit's own (.vx-recess); this part is the bar: a slot cut in
@@ -20,6 +19,28 @@ import { hole, ring, bezel, halo, byTheme, cap as capOf } from '../core/light.ts
 import { PRESS, RELEASE, reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { listeners } from './util.ts';
+import type { On } from './util.ts';
+import type { Model } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+
+/** Where the key is on its bar, in px. */
+interface Bar {
+  len: number;
+  at: number;
+  /** How far the key can go, and how far the view can scroll. */
+  travel: number;
+  far: number;
+  /** Nothing to scroll, or no room for a key. */
+  idle: boolean;
+  held: boolean;
+}
+
+interface ScrollAreaState {
+  /** Missing while `wire` has not returned. */
+  bar?: Bar;
+  /** How far the key goes down while it is held, in voxels. */
+  down: number;
+}
 
 const LEAST = 11; // the key's least length in voxels: enough to take hold of
 
@@ -28,9 +49,10 @@ const LEAST = 11; // the key's least length in voxels: enough to take hold of
  * --_at (px) on the bar for the plain version, and calls changed(reshape) after each change:
  * reshape is true when the key's length changed.
  */
-function wire(bar: Element, on, changed = () => {}) {
-  const root = bar.closest('.vx-scroll'), view = root?.querySelector('.vx-scroll-view');
-  const st = { len: 0, at: 0, travel: 0, far: 0, idle: true, held: false };
+function wire(bar: HTMLElement, on: On, changed: (reshape: boolean) => void = () => {}): Bar {
+  // A bar outside a scroll area has no root, so it has no view either, and goes no further than the test below.
+  const root = bar.closest<HTMLElement>('.vx-scroll')!, view = root?.querySelector<HTMLElement>('.vx-scroll-view');
+  const st: Bar = { len: 0, at: 0, travel: 0, far: 0, idle: true, held: false };
   if (!view) return st;
   const measure = () => {
     const k = parseFloat(getComputedStyle(bar.hasAttribute('data-vx-fader') ? root : bar).getPropertyValue('--vx')) || 4;
@@ -60,7 +82,7 @@ function wire(bar: Element, on, changed = () => {}) {
     changed(false);
     if (bar.hasAttribute('data-vx-fader')) cue(held ? 'press' : 'release');
   };
-  on(bar, 'pointerdown', (e: { button: number; preventDefault: () => void; clientY: number; pointerId: number }) => {
+  on(bar, 'pointerdown', (e) => {
     if (e.button !== 0 || st.idle) return;
     e.preventDefault(); // it takes no focus and starts no selection
     const y = e.clientY - bar.getBoundingClientRect().top;
@@ -70,7 +92,7 @@ function wire(bar: Element, on, changed = () => {}) {
       hold(true);
     } else view.scrollBy({ top: (y < st.at ? -1 : 1) * view.clientHeight * 0.9, behavior: 'instant' });
   });
-  on(bar, 'pointermove', (e: { clientY: number }) => { if (grab && st.travel > 0) view.scrollTop = grab.top + (e.clientY - grab.y) / st.travel * st.far; });
+  on(bar, 'pointermove', (e) => { if (grab && st.travel > 0) view.scrollTop = grab.top + (e.clientY - grab.y) / st.travel * st.far; });
   const drop = () => { if (grab) { grab = null; hold(false); } };
   on(bar, 'pointerup', drop);
   on(bar, 'pointercancel', drop);
@@ -85,7 +107,7 @@ function wire(bar: Element, on, changed = () => {}) {
 
 // Build log carriage. The plate stays level with the reading well. Only the
 // narrow runner enters its slot; the wider saddle rides just above the lip.
-function buildFader(live, model) {
+function buildFader(live: Live<HTMLElement, ScrollAreaState>, model: Model) {
   const { W, H, vx } = live;
   const cx = Math.floor(W / 2);
   const slot = cx - 2;
@@ -146,7 +168,7 @@ export const scrollArea = {
 
   pose(live) {
     const key = live.model.byName.key, st = live.state.bar;
-    if (key) { key.ty = st.at / live.vx; key.tz = live.spring('press').x; }
+    if (key) { key.ty = st!.at / live.vx; key.tz = live.spring('press').x; } // build makes a key only where there is a bar
     live.glowStrength = halo(0.05) * byTheme(live) * (st?.held ? 2.2 : 1);
   },
 
@@ -166,5 +188,5 @@ export const scrollArea = {
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on); },
-};
+  plain(el, on) { wire(el, on); },
+} satisfies PartDefinition<HTMLElement, ScrollAreaState>;

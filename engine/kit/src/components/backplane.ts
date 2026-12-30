@@ -1,9 +1,11 @@
-// @ts-nocheck
 // The cover laps the inner edge of a gasket. Its seat follows the actual
 // cover, including the different enclosure margins on a narrow desk.
-function buildCasting(live, model) {
+import type { Model } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+
+function buildCasting(live: Live, model: Model) {
   const { el, vx, cssW, cssH, W, H } = live;
-  const cover = el.parentElement.querySelector('.faceplate');
+  const cover = el.parentElement!.querySelector<HTMLElement>('.faceplate'); // a backplane lies in its casing
   if (!cover) return;
   const left = cover.offsetLeft - el.offsetLeft - (cssW - W * vx) / 2;
   const top = cover.offsetTop - el.offsetTop - (cssH - H * vx) / 2;
@@ -72,4 +74,4 @@ export const backplane = {
       }
     }
   },
-};
+} satisfies PartDefinition;

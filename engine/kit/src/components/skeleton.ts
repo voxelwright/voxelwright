@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Skeleton. Shallow slots the size of what is coming, with one soft light passing along them:
 // a band of light cubes that crosses the whole skeleton, so every slot is lit in its turn.
 // Tool: a slot as shallow as a groove (nothing is put in it, so it is not as deep as a field),
@@ -21,16 +20,24 @@
 import { hole, halo, warmth } from '../core/light.ts';
 import { reducedMotion } from '../core/motion.ts';
 import { listeners } from './util.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+
+interface SkeletonState {
+  /** How far this trench starts from the first one's edge, and how far it is from there to the last one's end, in voxels. */
+  left: number;
+  across: number;
+  rtl: boolean;
+}
 
 const CROSS = 1.5;  // seconds for the light to cross the skeleton
 const REST = 0.6;   // seconds of dark between two passes
 const BAND = 7;     // half the light's length, in voxels
 
 /** The region that is loading: the nearest element that says so, or the skeleton itself. */
-const regionOf = (el) => el.closest('[aria-busy]') ?? el.closest('.vx-skeleton') ?? el.parentElement ?? el;
+const regionOf = (el: Element) => el.closest('[aria-busy]') ?? el.closest('.vx-skeleton') ?? el.parentElement ?? el;
 
 /** True while the light should pass: something is loading, and the person has not asked for stillness. */
-const loading = (live) => live.el.isConnected && regionOf(live.el).getAttribute('aria-busy') !== 'false' && !reducedMotion();
+const loading = (live: Pick<Live, 'el'>) => live.el.isConnected && regionOf(live.el).getAttribute('aria-busy') !== 'false' && !reducedMotion();
 
 export const skeleton = {
   name: 'skeleton',
@@ -58,7 +65,7 @@ export const skeleton = {
   },
 
   pose(live) {
-    const light = live.model.byName.light, sc = light.scales, rest = light.rest, st = live.state;
+    const light = live.model.byName.light, sc = light.scales! /* it is masked */, rest = light.rest, st = live.state;
     let head = NaN;
     if (loading(live)) {
       const t = (performance.now() / 1000) % (CROSS + REST);
@@ -85,4 +92,4 @@ export const skeleton = {
     if (typeof matchMedia === 'function') on(matchMedia('(prefers-reduced-motion: reduce)'), 'change', () => live.invalidate());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, SkeletonState>;

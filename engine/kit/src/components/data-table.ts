@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Data table. The kit's table, with column heads you can press to sort, a checkbox a row and one
 // for all of them, and the kit's pagination under it.
 // Tool: none of its own. The table is words (table.ts cuts its one groove), a sortable head is
@@ -47,11 +46,17 @@
 //   data-vx-chosen="{chosen} chosen" on .vx-data-table-count.
 
 import { listeners } from './util.ts';
+import type { On } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
-const NEXT = { ascending: 'descending', descending: 'ascending' };
+/** `draw` lays the page, the seats and the counts out again. */
+interface DataTableState { draw: () => void }
+
+/** The way a press on a sorted head turns it, by its aria-sort. */
+const NEXT: Partial<Record<string, 'ascending' | 'descending'>> = { ascending: 'descending', descending: 'ascending' };
 
 /** A cell's value for sorting: as a number (NaN if it is not one), or as its words. */
-function valueOf(cell, number) {
+function valueOf(cell: HTMLElement | undefined, number: boolean): number | string {
   const raw = (cell?.dataset.vxValue ?? cell?.textContent ?? '').trim();
   if (!number) return raw;
   return raw === '' ? NaN : Number(raw.replace(/[\s  ,]/g, '').replace('−', '-').replace(/^(-?[\d.]+).*$/, '$1'));
@@ -68,41 +73,42 @@ function seatsFor(p: number, n: number, narrow: boolean) {
   return [1, 0, ...run(p - side, p + side), 0, n];
 }
 
-function wire(el, on, moved = () => {}) {
+function wire(el: HTMLElement, on: On, moved = () => {}): () => void {
   const body = () => el.querySelector('tbody');
   const rows = () => [...(body()?.rows ?? [])];
-  const heads = () => [...el.querySelectorAll('thead th')];
-  const all = () => el.querySelector('thead .vx-data-table-pick input[type="checkbox"]');
-  const boxOf = (row) => row.querySelector('.vx-data-table-pick input[type="checkbox"]');
-  const pager = el.querySelector('.vx-pagination'), list = pager?.querySelector('.vx-pagination-pages');
-  const count = el.querySelector('.vx-data-table-count');
+  const heads = () => [...el.querySelectorAll<HTMLTableCellElement>('thead th')];
+  const all = () => el.querySelector<HTMLInputElement>('thead .vx-data-table-pick input[type="checkbox"]');
+  const boxOf = (row: Element) => row.querySelector<HTMLInputElement>('.vx-data-table-pick input[type="checkbox"]');
+  const pager = el.querySelector<HTMLElement>('.vx-pagination'), list = pager?.querySelector('.vx-pagination-pages');
+  const count = el.querySelector<HTMLElement>('.vx-data-table-count');
   const narrow = matchMedia('(max-width: 600px)');
-  const tell = (type: string, detail, cancelable = false) => el.dispatchEvent(new CustomEvent(type, { bubbles: true, cancelable, detail }));
+  const tell = (type: string, detail: object, cancelable = false) => el.dispatchEvent(new CustomEvent(type, { bubbles: true, cancelable, detail }));
   let page = 1, mine = false;
   // what the part writes itself is not news to it
-  const quietly = (fn) => { mine = true; try { fn(); } finally { queueMicrotask(() => { mine = false; }); } };
+  const quietly = (fn: () => void) => { mine = true; try { fn(); } finally { queueMicrotask(() => { mine = false; }); } };
 
   const size = () => Math.max(0, Math.floor(Number(el.dataset.vxRows) || 0));
   const pages = () => (size() && pager ? Math.max(1, Math.ceil(rows().length / size())) : 1);
   const shown = () => rows().filter((r) => !r.hidden);
 
   // ---- sorting
-  function sortBy(th, direction: string) {
+  function sortBy(th: HTMLTableCellElement, direction: 'ascending' | 'descending') {
     const i = th.cellIndex, number = th.dataset.vxSort ? th.dataset.vxSort === 'number' : th.classList.contains('vx-num');
-    const lang = el.closest('[lang]')?.lang || document.documentElement.lang || undefined;
+    const lang = el.closest<HTMLElement>('[lang]')?.lang || document.documentElement.lang || undefined;
     const words = new Intl.Collator(lang, { numeric: true, sensitivity: 'base' });
     const way = direction === 'descending' ? -1 : 1;
     const keyed = rows().map((row, at) => ({ row, at, v: valueOf(row.cells[i], number) }));
-    const empty = (v) => (number ? Number.isNaN(v) : v === '');
+    const empty = (v: number | string) => (number ? Number.isNaN(v) : v === '');
     keyed.sort((a, b) => {
       const ea = empty(a.v), eb = empty(b.v);
       if (ea || eb) return ea === eb ? a.at - b.at : ea ? 1 : -1; // what is empty is last, whichever way
-      return (number ? a.v - b.v : words.compare(a.v, b.v)) * way || a.at - b.at;
+      // valueOf gives numbers for a column of numbers, and words for any other
+      return (number ? (a.v as number) - (b.v as number) : words.compare(a.v as string, b.v as string)) * way || a.at - b.at;
     });
-    quietly(() => body().append(...keyed.map((k) => k.row)));
+    quietly(() => body()!.append(...keyed.map((k) => k.row)));
   }
-  function press(th) {
-    const direction = NEXT[th.getAttribute('aria-sort')] ?? 'ascending';
+  function press(th: HTMLTableCellElement) {
+    const direction = NEXT[th.getAttribute('aria-sort')!] ?? 'ascending'; // not sorted finds none
     for (const h of heads()) if (h !== th) h.removeAttribute('aria-sort');
     th.setAttribute('aria-sort', direction);
     // a table sorted somewhere else (a server) says so, and the rows are left to it
@@ -116,7 +122,7 @@ function wire(el, on, moved = () => {}) {
   function mark() {
     const box = all();
     if (!box) return;
-    const here = shown().map(boxOf).filter((b) => b && !b.disabled), ticked = here.filter((b) => b.checked).length;
+    const here = shown().map(boxOf).filter((b) => b && !b.disabled), ticked = here.filter((b) => b!.checked).length; // only boxes are left
     const some = ticked > 0 && ticked < here.length, every = here.length > 0 && ticked === here.length;
     if (box.indeterminate !== some) box.indeterminate = some;
     if (box.checked !== every) box.checked = every;
@@ -125,42 +131,42 @@ function wire(el, on, moved = () => {}) {
   function words() {
     if (!count) return;
     const n = rows().length, here = shown(), from = n ? rows().indexOf(here[0]) + 1 : 0, picked = chosen().length;
-    const fill = (s: string) => s.replace(/\{(\w+)\}/g, (_, k: string | number) => ({ from, to: from + here.length - (n ? 1 : 0), all: n, chosen: picked, page, pages: pages() })[k] ?? '');
+    const fill = (s: string) => s.replace(/\{(\w+)\}/g, (_, k: string) => ({ from, to: from + here.length - (n ? 1 : 0), all: n, chosen: picked, page, pages: pages() } as unknown as Partial<Record<string, string>>)[k] ?? ''); // replace() makes words of a number
     const text = fill(count.dataset.vxWords ?? 'Rows {from} to {to} of {all}') + (picked ? ' · ' + fill(count.dataset.vxChosen ?? '{chosen} chosen') : '');
     if (count.textContent !== text) count.textContent = text;
   }
 
   // ---- pages
-  const step = (a: { setAttribute: (arg0: string, arg1: string) => void; dataset: { vxPage: number }; removeAttribute: (arg0: string) => void }, to: number) => {
+  const step = (a: HTMLAnchorElement | null, to: number) => {
     if (!a) return;
-    if (to) { a.setAttribute('href', el.id ? '#' + el.id : '#'); a.dataset.vxPage = to; a.removeAttribute('aria-disabled'); a.removeAttribute('role'); }
+    if (to) { a.setAttribute('href', el.id ? '#' + el.id : '#'); a.dataset.vxPage = to as unknown as string /* a data attribute makes words of a number */; a.removeAttribute('aria-disabled'); a.removeAttribute('role'); }
     else { a.removeAttribute('href'); delete a.dataset.vxPage; a.setAttribute('aria-disabled', 'true'); a.setAttribute('role', 'link'); }
   };
   function seats() {
     if (!pager || !list) return;
     const n = pages();
     pager.hidden = !size() || n < 2;
-    const want = seatsFor(page, n, narrow.matches), have = [...list.querySelectorAll(':scope > li')];
+    const want = seatsFor(page, n, narrow.matches), have = [...list.querySelectorAll<HTMLElement>(':scope > li')];
     const same = have.length === want.length && want.every((q, i) => (q === 0) === have[i].classList.contains('vx-pagination-gap'));
-    const dress = (a: HTMLAnchorElement, q: number) => {
-      if (a.textContent !== String(q)) a.textContent = q;
-      a.setAttribute('href', el.id ? '#' + el.id : '#'); a.dataset.vxPage = q; a.setAttribute('aria-label', (pager.dataset.vxPageWord ?? 'Page') + ' ' + q);
+    const dress = (a: HTMLAnchorElement, q: number) => { // the page makes words of a number, in the text and in the data attribute
+      if (a.textContent !== String(q)) a.textContent = q as unknown as string; // as above
+      a.setAttribute('href', el.id ? '#' + el.id : '#'); a.dataset.vxPage = q as unknown as string; a.setAttribute('aria-label', (pager.dataset.vxPageWord ?? 'Page') + ' ' + q); // as above
       if (q === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     };
-    if (same) want.forEach((q, i) => { if (q) dress(have[i].firstElementChild, q); }); // the same seats: the key can slide
+    if (same) want.forEach((q, i) => { if (q) dress(have[i].firstElementChild as HTMLAnchorElement, q); }); // the same seats: the key can slide
     else {
       for (const li of have) li.remove(); // the trench keeps its canvas
       list.append(...want.map((q) => {
         const li = document.createElement('li');
-        if (!q) { li.className = 'vx-pagination-gap'; li.innerHTML = '<span aria-hidden="true">…</span><span class="vx-pagination-aloud"></span>'; li.lastChild.textContent = pager.dataset.vxGapWord ?? 'More pages'; return li; }
+        if (!q) { li.className = 'vx-pagination-gap'; li.innerHTML = '<span aria-hidden="true">…</span><span class="vx-pagination-aloud"></span>'; li.lastChild!.textContent = pager.dataset.vxGapWord ?? 'More pages'; return li; }
         const a = document.createElement('a');
         dress(a, q);
         li.append(a);
         return li;
       }));
     }
-    step(pager.querySelector('[rel~="prev"]'), page > 1 ? page - 1 : 0);
-    step(pager.querySelector('[rel~="next"]'), page < n ? page + 1 : 0);
+    step(pager.querySelector<HTMLAnchorElement>('[rel~="prev"]'), page > 1 ? page - 1 : 0);
+    step(pager.querySelector<HTMLAnchorElement>('[rel~="next"]'), page < n ? page + 1 : 0);
   }
 
   // the rows of the page shown, the seats, the head's checkbox, the count
@@ -176,21 +182,21 @@ function wire(el, on, moved = () => {}) {
     const was = page;
     page = to;
     draw();
-    if (focus) list?.querySelector('[aria-current]')?.focus({ preventScroll: true }); // the seat pressed may now hold another number
+    if (focus) list?.querySelector<HTMLElement>('[aria-current]')?.focus({ preventScroll: true }); // the seat pressed may now hold another number
     if (page !== was) tell('vx-page', { page, pages: pages() });
     moved();
   }
 
-  on(el, 'click', (e) => {
+  on(el, 'click', (e: MouseEvent & { target: Element }) => { // a click lands on an element
     const sorter = e.target.closest?.('thead th button');
-    if (sorter && el.contains(sorter)) return press(sorter.closest('th'));
-    const a = e.target.closest?.('.vx-pagination a');
+    if (sorter && el.contains(sorter)) return press(sorter.closest('th')!);
+    const a = e.target.closest?.<HTMLAnchorElement>('.vx-pagination a');
     if (!a || !pager?.contains(a)) return;
     e.preventDefault();
     if (a.dataset.vxPage) go(Number(a.dataset.vxPage), !!list?.contains(a));
   });
   on(el, 'change', (e) => {
-    const box = e.target;
+    const box = e.target as HTMLInputElement; // the next line leaves out what is not one
     if (!box.matches?.('.vx-data-table-pick input[type="checkbox"]')) return;
     if (box === all()) for (const b of shown().map(boxOf)) if (b && !b.disabled && b.checked !== box.checked) b.checked = box.checked;
     mark();
@@ -199,11 +205,11 @@ function wire(el, on, moved = () => {}) {
   });
   on(narrow, 'change', () => seats());
   // rows that an app adds or takes away
-  on.watch(el, { childList: true, subtree: true }, (list: { target: { nodeName: string } }[]) => { if (!mine && list.some((r: { target: { nodeName: string } }) => r.target.nodeName === 'TBODY')) draw(); });
+  on.watch(el, { childList: true, subtree: true }, (list) => { if (!mine && list.some((r) => r.target.nodeName === 'TBODY')) draw(); });
 
   // as the page arrives: the column the markup says it is sorted by is sorted, if it is not yet
-  const sorted = heads().find((h) => NEXT[h.getAttribute('aria-sort')]);
-  if (sorted && el.dataset.vxSorted !== 'as-written') sortBy(sorted, sorted.getAttribute('aria-sort'));
+  const sorted = heads().find((h) => NEXT[h.getAttribute('aria-sort')!]);
+  if (sorted && el.dataset.vxSorted !== 'as-written') sortBy(sorted, sorted.getAttribute('aria-sort') as 'ascending' | 'descending'); // NEXT has just found it
   el.setAttribute('data-vx-table', '');
   draw();
   return draw;
@@ -212,7 +218,7 @@ function wire(el, on, moved = () => {}) {
 export const dataTable = {
   name: 'data-table',
   selector: '.vx-data-table',
-  refresh(live: { state: { draw: () => void } }) { live.state.draw(); },
+  refresh(live) { live.state.draw(); },
 
   bind(live) {
     const on = listeners();
@@ -221,4 +227,4 @@ export const dataTable = {
   },
 
   plain(el, on) { wire(el, on); },
-};
+} satisfies PartDefinition<HTMLElement, DataTableState>;

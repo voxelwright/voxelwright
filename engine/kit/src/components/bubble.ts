@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Bubble. A message set as a bubble. Theirs is set a level into the surface: a window cut into
 // the panel, with no light in its rim. Yours stands a voxel above the surface: a plate, not a
 // key, so its top has no step and it stands on no light.
@@ -13,8 +12,12 @@
 
 import { hole } from '../core/light.ts';
 import { listeners } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
-const mine = (el) => (el.dataset.vxFrom ?? el.closest('.vx-message')?.dataset.vxFrom) === 'me';
+/** `deep` is the depth last written for the CSS, in voxels. */
+interface BubbleState { deep?: number }
+
+const mine = (el: HTMLElement) => (el.dataset.vxFrom ?? el.closest<HTMLElement>('.vx-message')?.dataset.vxFrom) === 'me';
 
 export const bubble = {
   name: 'bubble',
@@ -45,7 +48,7 @@ export const bubble = {
       const D = look.well;
       hole(live, m, { depth: D, wall: 'slate', floor: 'floor' });
       // the CSS keeps the words clear of the wall, and must know how deep the hole is
-      if (live.state.deep !== D) el.style.setProperty('--vx-bubble-deep', live.state.deep = D);
+      if (live.state.deep !== D) el.style.setProperty('--vx-bubble-deep', (live.state.deep = D) as unknown as string); // setProperty makes words of a number
     }
   },
 
@@ -55,4 +58,4 @@ export const bubble = {
     if (msg) on.watch(msg, { attributes: true, attributeFilter: ['data-vx-from'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, BubbleState>;

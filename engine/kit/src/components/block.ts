@@ -1,9 +1,9 @@
-// @ts-nocheck
 // Block. The plain solid everything else is made from: one material, a height in voxels.
 // Use it for swatches, dividers, plinths, or as the base of a component of your own.
 // Markup: <span class="vx-block" data-vx-material="walnut" data-vx-depth="3"></span>
 
 import { listeners } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
 export const block = {
   name: 'block',
@@ -35,9 +35,9 @@ export const block = {
     live.faceZ = d;
   },
 
-  bind(live: { el: Node; rebuild: () => void }) {
+  bind(live) {
     const on = listeners();
     on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-material', 'data-vx-depth', 'data-vx-round', 'data-vx-profile'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition;

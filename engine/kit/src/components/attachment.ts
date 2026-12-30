@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Attachment. A file on a message, or waiting in the composer: a low tile with its name and its
 // size on it. One that can be taken away has a small key beside it (the kit's close button);
 // removed, the tile shatters from the point that was pressed.
@@ -25,15 +24,21 @@
 import { halo } from '../core/light.ts';
 import { cue } from '../core/sound.ts';
 import { listeners } from './util.ts';
+import type { On } from './util.ts';
+import type { Model } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
 
-const keyOf = (item) => item.querySelector('.vx-close, .vx-attachment-remove');
-const nameOf = (item) => item.querySelector('.vx-attachment-name')?.textContent.trim() ?? '';
+/** What removed it: a click has a place, a key press has none. */
+type Press = Event & { clientX?: number; clientY?: number };
+
+const keyOf = (item: Element) => item.querySelector<HTMLElement>('.vx-close, .vx-attachment-remove');
+const nameOf = (item: Element) => item.querySelector('.vx-attachment-name')?.textContent.trim() ?? '';
 
 // Where focus goes when this one is removed.
-function heir(item) {
-  const list = item.closest('.vx-attachments');
+function heir(item: HTMLElement): HTMLElement | null {
+  const list = item.closest<HTMLElement>('.vx-attachments');
   const all = list ? [...list.querySelectorAll('.vx-attachment')] : [];
-  const at = all.indexOf(item), ok = (it) => !it.hasAttribute('data-vx-leaving') && keyOf(it);
+  const at = all.indexOf(item), ok = (it: Element) => !it.hasAttribute('data-vx-leaving') && keyOf(it);
   const near = all.slice(at + 1).find(ok) ?? all.slice(0, Math.max(0, at)).reverse().find(ok);
   if (near) return keyOf(near);
   const back = list?.dataset.vxReturn ? document.getElementById(list.dataset.vxReturn) : null;
@@ -46,9 +51,9 @@ function heir(item) {
  * What removing does, with voxels or without. shatter(item, event) resolves when nothing is
  * left; gone(item) is called once it is out of the page.
  */
-function wire(tile, on, shatter, gone) {
-  const item = tile.closest('.vx-attachment') ?? tile;
-  const remove = async (e) => {
+function wire(tile: HTMLElement, on: On, shatter?: (item: HTMLElement, e: Press) => Promise<void>, gone?: (item: HTMLElement) => void) {
+  const item = tile.closest<HTMLElement>('.vx-attachment') ?? tile;
+  const remove = async (e: Press) => {
     if (item.hasAttribute('data-vx-leaving')) return;
     const name = nameOf(item);
     if (!item.dispatchEvent(new CustomEvent('vx-remove', { bubbles: true, cancelable: true, detail: { name } }))) return;
@@ -62,18 +67,18 @@ function wire(tile, on, shatter, gone) {
     gone?.(item);
     from?.dispatchEvent(new CustomEvent('vx-removed', { bubbles: true, detail: { name } }));
   };
-  on(item, 'click', (e) => { const k = keyOf(item); if (k && k.contains(e.target)) remove(e); });
+  on(item, 'click', (e) => { const k = keyOf(item); if (k && k.contains(e.target as Node)) remove(e); });
   on(item, 'keydown', (e) => {
     if ((e.key !== 'Delete' && e.key !== 'Backspace') || e.altKey || e.ctrlKey || e.metaKey) return;
     const k = keyOf(item);
-    if (!k || !k.contains(e.target)) return;
+    if (!k || !k.contains(e.target as Node)) return;
     e.preventDefault();
     remove(e);
   });
 }
 
 // A shallow label carrier with a five-window transfer gauge at the binding edge.
-function transferPlate(live, model) {
+function transferPlate(live: Live, model: Model) {
   const { W, H } = live;
   const carrier = model.part('carrier');
   carrier.slab(0, 0, 0, W, H, 2, 'steel', 1);
@@ -130,7 +135,7 @@ export const attachment = {
       const kr = (key ?? live.el).getBoundingClientRect();
       const x = e?.clientX || kr.left + kr.width / 2, y = e?.clientY || kr.top + kr.height / 2;
       cue('break');
-      const breaks = [live, keyLive].filter(Boolean).map((l) => {
+      const breaks = ([live, keyLive].filter(Boolean) as Live[]).map((l) => {
         const r = l.el.getBoundingClientRect();
         return l.play('crumble', null, { duration: 0.28, from: [(x - r.left) / l.vx, (y - r.top) / l.vx] });
       });
@@ -145,4 +150,4 @@ export const attachment = {
   },
 
   plain(el, on) { wire(el, on); },
-};
+} satisfies PartDefinition;

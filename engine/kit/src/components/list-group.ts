@@ -1,4 +1,3 @@
-// @ts-nocheck
 // List group. Rows of words parted by hairlines; every row has a smoked lens at its start, and the
 // current row's is lit. The rows and the hairlines are plain HTML and CSS: the part draws only the mark.
 // Tool: the row lens (core/light.ts rowLens): smoked glass one course proud, lit by the accent.
@@ -11,10 +10,14 @@
 
 import { rowLens, halo, byTheme } from '../core/light.ts';
 import { listeners } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
-const rowsOf = (el) => [...el.children].filter((n) => n.tagName === 'LI');
-const on = (n) => !!n && n.hasAttribute('aria-current') && n.getAttribute('aria-current') !== 'false';
-const isCurrent = (li) => on(li) || [...li.children].some(on);
+/** `lit`: one of its rows is current. */
+interface ListGroupState { lit: boolean }
+
+const rowsOf = (el: Element) => [...el.children].filter((n): n is HTMLLIElement => n.tagName === 'LI');
+const on = (n: Element) => !!n && n.hasAttribute('aria-current') && n.getAttribute('aria-current') !== 'false';
+const isCurrent = (li: Element) => on(li) || [...li.children].some(on);
 
 export const listGroup = {
   name: 'list-group',
@@ -33,7 +36,7 @@ export const listGroup = {
       const top = Math.round(li.offsetTop / vx), h = Math.max(1, Math.round(li.offsetHeight / vx));
       // two voxels short of the row at each end, one voxel in from the start of the line
       const inset = h > 4 ? 2 : 0;
-      const current = !lit && isCurrent(li);
+      const current: boolean = !lit && isCurrent(li);
       lit ||= current;
       rowLens(lens, x, top + inset, 1, h - inset * 2, current);
     }
@@ -42,7 +45,7 @@ export const listGroup = {
 
   pose(live) { live.glowStrength = live.state.lit ? halo(0.05) * byTheme(live) : 0; },
 
-  bind(live: { el: Node; canvas: Node; rebuild: () => void }) {
+  bind(live) {
     const hear = listeners();
     // which row is current, rows coming and going, words that make a row taller
     hear.watch(live.el, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-current', 'dir'] }, (list) => {
@@ -54,4 +57,4 @@ export const listGroup = {
     });
     return hear.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, ListGroupState>;
