@@ -10,30 +10,37 @@
 // is what a production deploy ships. With no profile flag, CI (`CI`) builds release and everything else builds fast.
 // `--browser` builds the slim browser wasm (`--no-default-features`, omitting offline-tools and test-ffi, #1489).
 // `--out <path>` writes `core.wasm` to an explicit path instead of `page/core.wasm`.
+// `--symbols` (VW_CORE_SYMBOLS=1) keeps names through linking and optimisation. Named builds (including --dev)
+// write a verified core.symbols.json beside core.wasm (foo.symbols.json for --out foo.wasm). The final Wasm
+// keeps its build stamp but never carries those names or DWARF sections.
 //
 // A release build is then optimised by binaryen's `wasm-opt` when it is on PATH (`VW_REQUIRE_WASM_OPT=1`, set by the
 // deploy, fails without it). Every build is stamped with its compiler and optimiser (page/core-meta.ts), which a flight
 // recorder report carries as `meta.coreBuild` with the file's size and hash (#1924).
 //
-//   npm run core                     (node core/build.mjs [--dev | --fast | --release] [--browser] [--out <path>] [--no-cache])
+//   npm run core                     (node core/build.mjs [--dev | --fast | --release] [--browser] [--symbols] [--out <path>] [--no-cache])
 //   npm --prefix engine run core -- --release
 //   npm --prefix engine run core:browser
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import { extractSymbols, leb128, loadSymbols, verifySymbols, withVerified } from '../perf/wasm-symbols.mjs'
 import { largestFunction, stampCore } from '../page/core-meta.ts'
 
 const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core')
-const args = process.argv.slice(2)
+const args = import.meta.main ? process.argv.slice(2) : []
 const profileFlags = ['--dev', '--fast', '--release'].filter((flag) => args.includes(flag))
 if (profileFlags.length > 1) { console.error(`core: pass at most one of --dev, --fast, --release (got ${profileFlags.join(', ')})`); process.exit(2) }
 const profile = args.includes('--release') ? 'release' : args.includes('--dev') ? 'dev-wasm' : args.includes('--fast') ? 'fast-wasm' : process.env.CI ? 'release' : 'fast-wasm'
+const symbols = args.includes('--symbols') || process.env.VW_CORE_SYMBOLS === '1' || profile === 'dev-wasm'
+const stripArgs = symbols && profile !== 'dev-wasm' ? ['--config', `profile.${profile}.strip="none"`] : []
 const browser = args.includes('--browser')
 const outIdx = args.indexOf('--out')
 if (outIdx !== -1 && !args[outIdx + 1]) { console.error('core: --out requires a file path'); process.exit(2) }
 const out = outIdx !== -1 ? resolve(process.cwd(), args[outIdx + 1]) : join(engine, 'page', 'core.wasm')
+const sidecar = (file) => file.replace(/(\.wasm)?$/, '.symbols.json')
 const featureTag = browser ? 'browser' : 'full'
 const cargoFeatureArgs = browser ? ['--no-default-features'] : []
 const targetDir = browser ? join(core, 'target', 'browser') : join(core, 'target')
@@ -47,8 +54,6 @@ const wasmOptVersion = () => {
   try { return execFileSync('wasm-opt', ['--version'], { cwd: core, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }
   catch { return null }
 }
-const optVersion = profile === 'release' ? wasmOptVersion() : null
-if (profile === 'release' && !optVersion && process.env.VW_REQUIRE_WASM_OPT) { console.error('core: VW_REQUIRE_WASM_OPT is set and wasm-opt is not on PATH'); process.exit(1) }
 // -O3 alone inlines every function with one caller, which made `bodies_advance` one 360 KB function: V8 compiles it
 // whole on the mover's first step. The limit (binaryen's instruction count) keeps the large callees apart, and the file
 // comes out smaller (measured, #1924).
@@ -82,7 +87,7 @@ const remap = () => {
 const overridden = Object.keys(process.env).some((name) => /^(RUSTFLAGS|RUSTC|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_(RUSTFLAGS|RUSTC)|CARGO_PROFILE_\w+|CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS)$/.test(name))
 
 /** The key of what is committed under core/ and the compiler, or null when core/ has changes or git cannot say. */
-const key = () => {
+const key = (optVersion) => {
   if (args.includes('--no-cache') || overridden) return null
   try {
     if (run('git', ['status', '--porcelain', '--', '.']) !== '') return null
@@ -95,57 +100,112 @@ const key = () => {
   } catch { return null }
 }
 
-const k = key(), kept = k && join(cache, `${k}.wasm`)
-if (kept && existsSync(kept)) {
-  place(kept, out)
-  console.log(`core: kept ${profile} (${featureTag}) build ${k.slice(0, 12)}: ${told(out)}`)
-} else {
-  execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...cargoTargetDirArgs, ...cargoFeatureArgs, ...remap()], { cwd: core, stdio: 'inherit' })
-  let source = built
-  const temps = []
-  const temp = (tag) => { const path = `${built}.${process.pid}.${tag}.wasm`; temps.push(path); return path }
-  try {
-    if (profile === 'release') {
-      if (optVersion) {
-        const beforeBytes = statSync(built).size
-        source = temp('opt')
-        execFileSync('wasm-opt', [...OPT_FLAGS, ...WASM_FEATURES, built, '-o', source], { cwd: core, stdio: 'inherit' })
-        const afterBytes = statSync(source).size
-        const pct = (((afterBytes - beforeBytes) / beforeBytes) * 100).toFixed(1)
-        const largest = largestFunction(readFileSync(source))
-        if (largest > MAX_FUNCTION) throw new Error(`core: wasm-opt made a ${(largest / 1024).toFixed(0)} KB function (at most ${MAX_FUNCTION / 1024} KB): check OPT_FLAGS and the wasm-opt version`)
-        console.log(`core: wasm-opt ${OPT_FLAGS.join(' ')} (${optVersion}): ${(beforeBytes / 1024).toFixed(1)} KB -> ${(afterBytes / 1024).toFixed(1)} KB (${pct}%)`)
-      } else {
-        console.log('core: wasm-opt not found in PATH; skipping post-link release optimization (install binaryen for smaller core.wasm)')
-      }
+// Copy complete sections, including their original length encodings. A custom section before code can
+// shift the offsets V8 reports, so verify against the stamped, stripped bytes and record those offsets.
+export function splitSymbols(bytes, file, required = false) {
+  const header = bytes.subarray(0, 8)
+  if (!Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]).equals(header)) throw Error(`core: invalid Wasm header in ${file} (expected version 1)`)
+  const parts = [header], decoder = new TextDecoder()
+  let named = false, stripped = false
+  for (let start = 8; start < bytes.length;) {
+    const [size, body] = leb128(bytes, start + 1), end = body + size
+    if (end > bytes.length) throw new Error('core: truncated Wasm section')
+    let omit = false
+    if (bytes[start] === 0) {
+      const [length, at] = leb128(bytes, body)
+      if (at + length > end) throw new Error('core: truncated Wasm custom section name')
+      const name = decoder.decode(bytes.subarray(at, at + length))
+      named ||= name === 'name'
+      omit = name === 'name' || name.startsWith('.debug_') || name === 'external_debug_info'
     }
-    const stamp = { rustc: run('rustc', ['-V']), wasmOpt: optVersion, optFlags: optVersion && OPT_FLAGS.join(' ') }
-    const stamped = temp('stamped')
-    writeFileSync(stamped, stampCore(readFileSync(source), stamp))
-    place(stamped, out)
-    if (kept) { mkdirSync(cache, { recursive: true }); place(stamped, kept) }
-    console.log(`core: ${profile} (${featureTag}), ${stamp.rustc}, ${stamp.wasmOpt ?? 'no wasm-opt'}: ${told(out)}`)
-  } finally {
-    for (const path of temps) rmSync(path, { force: true })
+    if (omit) stripped = true
+    else parts.push(bytes.subarray(start, end))
+    start = end
   }
+  const wasm = stripped ? Buffer.concat(parts) : bytes
+  if (!named && !required) return { wasm, table: null }
+  const table = extractSymbols(bytes, { source: file })
+  return { wasm, table: withVerified(table, verifySymbols(table, wasm), file) }
 }
 
-// The page's small modules, each its own crate under core/, so the core stays its size and a page that needs none
-// downloads none: the Brotli decoder (#1113) with the FAR1 delta codec (#1626), and the driven car's engine sound
-// (#2503). The same key keeps them, and CI's core.wasm cache (keyed by engine/core/**) covers them. A few seconds to
-// build; always the release profile.
-for (const [folder, lib, name] of [['brotli', 'village_brotli', 'brotli'], ['engine-sound', 'village_engine_sound', 'engine-sound']]) {
-  const crate = join(core, folder), wasm = join(engine, 'page', `${name}.wasm`)
-  if (profile === 'dev-wasm' && existsSync(wasm)) continue
-  const keptSmall = k && join(cache, `${k}.${name}.wasm`)
-  if (keptSmall && existsSync(keptSmall)) {
-    place(keptSmall, wasm)
-    console.log(`core: kept ${name} build ${k.slice(0, 12)}`)
+// Never leave a previous build's table for autopsy to discover. The Wasm goes last so a newly
+// cached symbols build already has both files when another worktree first sees it.
+function publish(source, target, table) {
+  const json = sidecar(target)
+  if (table) {
+    mkdirSync(dirname(target), { recursive: true })
+    const part = `${json}.${process.pid}.part`
+    writeFileSync(part, JSON.stringify(table))
+    renameSync(part, json)
+  } else rmSync(json, { force: true })
+  place(source, target)
+}
+
+if (import.meta.main) {
+  const optVersion = profile === 'release' ? wasmOptVersion() : null
+  if (profile === 'release' && !optVersion && process.env.VW_REQUIRE_WASM_OPT) { console.error('core: VW_REQUIRE_WASM_OPT is set and wasm-opt is not on PATH'); process.exit(1) }
+  const k = key(optVersion)
+  // Named and ordinary builds can have different function indices. Share only the helper crates.
+  const symbolTag = symbols ? '-symbols-' + short(readFileSync(join(engine, 'perf', 'wasm-symbols.mjs'))) : ''
+  const kept = k && join(cache, `${k}${symbolTag}.wasm`)
+  if (kept && existsSync(kept) && (!symbols || existsSync(sidecar(kept)))) {
+    let table = null
+    if (existsSync(sidecar(kept))) {
+      const saved = loadSymbols(sidecar(kept))
+      table = withVerified({ ...saved, source: basename(out) }, verifySymbols(saved, readFileSync(kept)), out)
+    }
+    publish(kept, out, table)
+    console.log(`core: kept ${profile} (${featureTag}) build ${k.slice(0, 12)}: ${told(out)}`)
   } else {
-    execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--target-dir', join(crate, 'target'), ...remap()], { cwd: crate, stdio: 'inherit' })
-    const source = join(crate, 'target', 'wasm32-unknown-unknown', 'release', `${lib}.wasm`)
-    place(source, wasm)
-    if (keptSmall) { mkdirSync(cache, { recursive: true }); place(source, keptSmall) }
-    console.log(`core: ${name}.wasm ${(statSync(wasm).size / 1024).toFixed(1)} KB`)
+    execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...cargoTargetDirArgs, ...cargoFeatureArgs, ...stripArgs, ...remap()], { cwd: core, stdio: 'inherit' })
+    let source = built
+    const temps = []
+    const temp = (tag) => { const path = `${built}.${process.pid}.${tag}.wasm`; temps.push(path); return path }
+    try {
+      if (profile === 'release') {
+        if (optVersion) {
+          const beforeBytes = statSync(built).size
+          source = temp('opt')
+          execFileSync('wasm-opt', [...OPT_FLAGS, ...WASM_FEATURES, ...(symbols ? ['--debuginfo'] : []), built, '-o', source], { cwd: core, stdio: 'inherit' })
+          const afterBytes = statSync(source).size
+          const pct = (((afterBytes - beforeBytes) / beforeBytes) * 100).toFixed(1)
+          const largest = largestFunction(readFileSync(source))
+          if (largest > MAX_FUNCTION) throw new Error(`core: wasm-opt made a ${(largest / 1024).toFixed(0)} KB function (at most ${MAX_FUNCTION / 1024} KB): check OPT_FLAGS and the wasm-opt version`)
+          console.log(`core: wasm-opt ${OPT_FLAGS.join(' ')} (${optVersion}): ${(beforeBytes / 1024).toFixed(1)} KB -> ${(afterBytes / 1024).toFixed(1)} KB (${pct}%)`)
+        } else {
+          console.log('core: wasm-opt not found in PATH; skipping post-link release optimization (install binaryen for smaller core.wasm)')
+        }
+      }
+      const stamp = { rustc: run('rustc', ['-V']), wasmOpt: optVersion, optFlags: optVersion && OPT_FLAGS.join(' ') }
+      const stamped = temp('stamped')
+      const { wasm, table } = splitSymbols(stampCore(readFileSync(source), stamp), out, symbols)
+      writeFileSync(stamped, wasm)
+      publish(stamped, out, table)
+      if (kept) publish(stamped, kept, table)
+      if (table) console.log(`core: verified ${table.verified.matched} / ${table.total} function bodies -> ${sidecar(out)}`)
+      console.log(`core: ${profile} (${featureTag}), ${stamp.rustc}, ${stamp.wasmOpt ?? 'no wasm-opt'}: ${told(out)}`)
+    } finally {
+      for (const path of temps) rmSync(path, { force: true })
+    }
+  }
+
+  // The page's small modules, each its own crate under core/, so the core stays its size and a page that needs none
+  // downloads none: the Brotli decoder (#1113) with the FAR1 delta codec (#1626), and the driven car's engine sound
+  // (#2503). The same key keeps them, and CI's core.wasm cache (keyed by engine/core/**) covers them. A few seconds to
+  // build; always the release profile.
+  for (const [folder, lib, name] of [['brotli', 'village_brotli', 'brotli'], ['engine-sound', 'village_engine_sound', 'engine-sound']]) {
+    const crate = join(core, folder), wasm = join(engine, 'page', `${name}.wasm`)
+    if (profile === 'dev-wasm' && existsSync(wasm)) continue
+    const keptSmall = k && join(cache, `${k}.${name}.wasm`)
+    if (keptSmall && existsSync(keptSmall)) {
+      place(keptSmall, wasm)
+      console.log(`core: kept ${name} build ${k.slice(0, 12)}`)
+    } else {
+      execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--target-dir', join(crate, 'target'), ...remap()], { cwd: crate, stdio: 'inherit' })
+      const source = join(crate, 'target', 'wasm32-unknown-unknown', 'release', `${lib}.wasm`)
+      place(source, wasm)
+      if (keptSmall) { mkdirSync(cache, { recursive: true }); place(source, keptSmall) }
+      console.log(`core: ${name}.wasm ${(statSync(wasm).size / 1024).toFixed(1)} KB`)
+    }
   }
 }

@@ -15,8 +15,10 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { callMotion, motionTools } from './motion.mjs'
+import { callPerf, perfTools } from './perf.mjs'
 import { shaderTools } from './shader.mjs'
 
+const localTools = [...motionTools, ...perfTools]
 const MCP_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
@@ -56,7 +58,7 @@ const bufferLimitSchema = {
 }
 
 export const CORE_GAME_TOOLS = [
-  ...motionTools,
+  ...localTools,
   {
     name: 'game_session_list',
     description: 'List all connected Voxelwright game sessions (live user browser tabs and headless Chrome instances), showing owner/control lease, URL, realm, viewport, and dynamic extension tools.',
@@ -399,6 +401,7 @@ export function createMcpHandler(hub, { agentId = 'mcp', shaders } = {}) {
   async function callTool(name, args = {}) {
     try {
       if (motionTools.some(t => t.name === name)) return jsonContent(await callMotion(name, args))
+      if (perfTools.some(t => t.name === name)) return jsonContent(await callPerf(name, args))
       if (shaders && shaderTools.some(t => t.name === name)) {
         return jsonContent(await shaders.call(name, args, agentId))
       }
@@ -653,8 +656,8 @@ async function runStdio() {
     }
     try {
       // A shared bridge may be running another checkout. Keep these
-      // offline calls on this stdio server's own code and packs.
-      if (msg?.method === 'tools/call' && motionTools.some(t => t.name === msg.params?.name)) {
+      // tools on this stdio server's own code, core and packs.
+      if (msg?.method === 'tools/call' && localTools.some(t => t.name === msg.params?.name)) {
         const reply = await createMcpHandler(null).handleJsonRpc(msg)
         if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
         return
@@ -687,7 +690,7 @@ async function runStdio() {
         try {
           const reply = JSON.parse(body)
           if (msg.method === 'tools/list' && Array.isArray(reply.result?.tools)) {
-            reply.result.tools = [...reply.result.tools.filter(t => !motionTools.some(m => m.name === t.name)), ...motionTools]
+            reply.result.tools = [...reply.result.tools.filter(t => !localTools.some(m => m.name === t.name)), ...localTools]
           }
           process.stdout.write(JSON.stringify(reply) + '\n')
         } catch {
