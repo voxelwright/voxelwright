@@ -784,14 +784,12 @@ mod tests {
 
         // Verify time-sliced `gather_far_slice` + `pack_far` is bit-exact with single-shot `pack_far` (#2855).
         let (fx, fz) = (field_corner[0] + FAR_REACH, field_corner[1] + FAR_REACH);
-        let mut whole_scratch = FarScratch::default();
-        whole_scratch.ids = ids.clone();
+        let mut whole_scratch = FarScratch { ids: ids.clone(), ..Default::default() };
         store.for_each_far_walls(&whole_scratch.ids, field_corner, FAR_MIN_LEN, |p| whole_scratch.planes.push(p));
         let mut whole_out = Vec::new();
         pack_far(fx, fz, &mut whole_scratch, &mut whole_out);
 
-        let mut sliced_scratch = FarScratch::default();
-        sliced_scratch.ids = ids;
+        let mut sliced_scratch = FarScratch { ids, ..Default::default() };
         for chunk in sliced_scratch.ids.chunks(3) {
             store.for_each_far_walls(chunk, field_corner, FAR_MIN_LEN, |p| sliced_scratch.planes.push(p));
         }

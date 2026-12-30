@@ -781,7 +781,18 @@ export function createModelsRender(
 
   const settle = (c: Car, exact = false) => {
     const simTime = hooks.getSimTime()
-    if (!exact && c.kind === 'parked' && vehicles.hasFlag(c, VF_HAS_GROUND) && c.settledAt !== undefined && simTime - c.settledAt < 0.5 && !graph.changedNear(c.x, c.z)) return
+    if (!exact && vehicles.hasFlag(c, VF_HAS_GROUND) && c.settledAt !== undefined && simTime - c.settledAt < 0.5 && !graph.changedNear(c.x, c.z)) {
+      if (c.kind === 'parked') return
+      if (
+        c.settledX !== undefined && c.settledZ !== undefined && c.settledH !== undefined
+        && Math.abs(c.x - c.settledX) < 0.5
+        && Math.abs(c.z - c.settledZ) < 0.5
+        && Math.abs(c.heading - c.settledH) < 0.01
+      ) {
+        vehicles.syncPose(c)
+        return
+      }
+    }
     const st = stanceOf(c.model)
     const at = vehicles.face(c), fx = vehicles.faceX[at], fz = vehicles.faceZ[at]
     const cr = c.road ?? null
@@ -808,6 +819,9 @@ export function createModelsRender(
       vehicles.setFlag(c, VF_GROUND_KNOWN | VF_HAS_GROUND, true)
       vehicles.setFlag(c, VF_PLACED, false)
       c.settledAt = simTime
+      c.settledX = c.x
+      c.settledZ = c.z
+      c.settledH = c.heading
       vehicles.syncPose(c)
       return
     }
@@ -860,6 +874,9 @@ export function createModelsRender(
     vehicles.setFlag(c, VF_GROUND_KNOWN | VF_HAS_GROUND, true)
     vehicles.setFlag(c, VF_PLACED, false)
     c.settledAt = simTime
+    c.settledX = c.x
+    c.settledZ = c.z
+    c.settledH = c.heading
     vehicles.syncPose(c)
   }
 

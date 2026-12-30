@@ -500,6 +500,29 @@ console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing'
       probePathCalls === 2,
       `listener movement > 16 cells invalidates one-shot path cache (probePath=${probePathCalls})`,
     )
+
+    // #2855: sustained driving speed (>= 3 fast frames) routes one-shots to searchPath and caps searchPath <= 3/frame.
+    const origNow = performance.now
+    let fakeMs = 10_000
+    performance.now = () => fakeMs
+    try {
+      voice.setAcoustics(spyProbe)
+      probePathCalls = 0
+      searchPathCalls = 0
+      for (let f = 0; f < 5; f++) {
+        fakeMs += 16
+        voice.listen([listener[0] + f * 12, listener[1], listener[2]], 0)
+      }
+      for (let b = 0; b < 8; b++) {
+        voice.hear([outsideOffset[0] + b * 40, outsideOffset[1], outsideOffset[2]], 20)
+      }
+      check(
+        probePathCalls === 0 && searchPathCalls > 0 && searchPathCalls <= 3,
+        `driving-speed burst uses bounded searchPath without full probePath (probePath=${probePathCalls}, searchPath=${searchPathCalls})`,
+      )
+    } finally {
+      performance.now = origNow
+    }
   } finally {
     if (prevAWN === undefined) delete globalThis.AudioWorkletNode; else globalThis.AudioWorkletNode = prevAWN
     if (prevCtx === undefined) delete globalThis.AudioContext; else globalThis.AudioContext = prevCtx

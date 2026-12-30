@@ -45,14 +45,30 @@ impl UnderEntry {
     pub(super) const EMPTY: Self = Self { x: 0, y: 0, z: 0, depth: 0, epoch: 0, hit: i32::MIN };
 }
 
+/// Direct-mapped cache entry for `Pack::resolve_kerb_global` on L0 fine packs (`gstep == 10`, #2855).
+/// `sdf = f32::NAN` represents `None`.
+#[derive(Clone, Copy)]
+pub(super) struct KerbEntry {
+    pub(super) x: i32,
+    pub(super) z: i32,
+    pub(super) epoch: u32,
+    pub(super) sdf: f32,
+}
+
+impl KerbEntry {
+    pub(super) const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, sdf: f32::NAN };
+}
+
 pub(super) const SOLID_CACHE_DESKTOP: usize = 8192;
 pub(super) const SOLID_CACHE_PHONE: usize = 2048;
-pub(super) const FOOTING_CACHE_DESKTOP: usize = 2048;
+pub(super) const FOOTING_CACHE_DESKTOP: usize = 8192;
 pub(super) const FOOTING_CACHE_PHONE: usize = 1024;
 pub(super) const GROUND_CACHE_DESKTOP: usize = 2048;
 pub(super) const GROUND_CACHE_PHONE: usize = 256;
 pub(super) const UNDER_CACHE_DESKTOP: usize = 2048;
 pub(super) const UNDER_CACHE_PHONE: usize = 256;
+pub(super) const KERB_CACHE_DESKTOP: usize = 16384;
+pub(super) const KERB_CACHE_PHONE: usize = 256;
 
 #[derive(Clone, Copy)]
 pub(super) struct SolidEntry {
@@ -140,6 +156,7 @@ pub(super) struct BayState {
     pub(super) footing_cache: RefCell<Vec<FootingEntry>>,
     pub(super) ground_cache: RefCell<Vec<GroundEntry>>,
     pub(super) under_cache: RefCell<Vec<UnderEntry>>,
+    pub(super) kerb_cache: RefCell<Vec<KerbEntry>>,
     pub(super) cell_cache: RefCell<Box<[CellEntry; CELL_CACHE]>>,
     /// Whole columns that single reads worked out (`with_kept_column`), by place; empty until the first is asked for.
     pub(super) kept_columns: RefCell<Vec<Option<KeptColumn>>>,
@@ -176,6 +193,7 @@ impl BayState {
             footing_cache: RefCell::new(Vec::new()),
             ground_cache: RefCell::new(Vec::new()),
             under_cache: RefCell::new(Vec::new()),
+            kerb_cache: RefCell::new(Vec::new()),
             cell_cache: RefCell::new(Box::new([CellEntry::EMPTY; CELL_CACHE])),
             kept_columns: RefCell::new(Vec::new()),
         }
@@ -274,6 +292,33 @@ impl BayState {
     }
 
     #[inline]
+    pub(super) fn resolve_kerb_cached(&self, p: &Pack, x: i32, z: i32, epoch: u32) -> Option<f32> {
+        // Cache only L0 fine packs (`gstep == 10`) so coarse packs never alias fine coordinates.
+        if p.gstep != 10 {
+            return state_with_ref(&self.kerbs, |kb| p.resolve_kerb_global(kb, x, z));
+        }
+        let hash = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize;
+        {
+            let cache = self.kerb_cache.borrow();
+            let len = cache.len();
+            if len > 0 {
+                let e = cache[hash & (len - 1)];
+                if e.epoch == epoch && e.x == x && e.z == z {
+                    return (!e.sdf.is_nan()).then_some(e.sdf);
+                }
+            }
+        }
+        let res = state_with_ref(&self.kerbs, |kb| p.resolve_kerb_global(kb, x, z));
+        let want = if self.reuse_packs.get() { KERB_CACHE_PHONE } else { KERB_CACHE_DESKTOP };
+        let mut cache = self.kerb_cache.borrow_mut();
+        if cache.len() != want {
+            *cache = vec![KerbEntry::EMPTY; want];
+        }
+        cache[hash & (want - 1)] = KerbEntry { x, z, epoch, sdf: res.unwrap_or(f32::NAN) };
+        res
+    }
+
+    #[inline]
     pub(super) fn bump_gen(&self) {
         let next = self.pack_gen.get().wrapping_add(1);
         self.pack_gen.set(if next == 0 { 1 } else { next });
@@ -338,6 +383,7 @@ impl BayState {
         self.footing_cache.borrow_mut().fill(FootingEntry::EMPTY);
         self.ground_cache.borrow_mut().fill(GroundEntry::EMPTY);
         self.under_cache.borrow_mut().fill(UnderEntry::EMPTY);
+        self.kerb_cache.borrow_mut().fill(KerbEntry::EMPTY);
         self.cell_cache.borrow_mut().fill(CellEntry::EMPTY);
         self.bump_gen();
     }
@@ -705,11 +751,13 @@ pub fn reuse_packs(on: bool) {
                 *s.footing_cache.borrow_mut() = vec![FootingEntry::EMPTY; FOOTING_CACHE_PHONE];
                 *s.ground_cache.borrow_mut() = vec![GroundEntry::EMPTY; GROUND_CACHE_PHONE];
                 *s.under_cache.borrow_mut() = vec![UnderEntry::EMPTY; UNDER_CACHE_PHONE];
+                *s.kerb_cache.borrow_mut() = vec![KerbEntry::EMPTY; KERB_CACHE_PHONE];
             } else {
                 *s.solid_cache.borrow_mut() = Vec::new();
                 *s.footing_cache.borrow_mut() = Vec::new();
                 *s.ground_cache.borrow_mut() = Vec::new();
                 *s.under_cache.borrow_mut() = Vec::new();
+                *s.kerb_cache.borrow_mut() = Vec::new();
             }
         }
         if !on {
@@ -794,7 +842,11 @@ pub fn extra_mem_bytes() -> usize {
                 + sc.bridges.capacity() * std::mem::size_of::<BridgeSegEval>()
                 + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
         };
-        let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>()
+        let caches = s.solid_cache.borrow().capacity() * std::mem::size_of::<SolidEntry>()
+            + s.footing_cache.borrow().capacity() * std::mem::size_of::<FootingEntry>()
+            + s.ground_cache.borrow().capacity() * std::mem::size_of::<GroundEntry>()
+            + s.under_cache.borrow().capacity() * std::mem::size_of::<UnderEntry>()
+            + s.kerb_cache.borrow().capacity() * std::mem::size_of::<KerbEntry>()
             + CELL_CACHE * std::mem::size_of::<CellEntry>()
             + s.kept_columns.borrow().capacity() * std::mem::size_of::<Option<KeptColumn>>();
         let spare: usize = s.spare_packs.borrow().iter().map(Pack::heap_bytes).sum();

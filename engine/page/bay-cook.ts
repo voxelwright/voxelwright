@@ -11,10 +11,11 @@ type CookCore = CoreSubset<
 >
 
 type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean }
+type DigestAsk = { digestId: number; buf: ArrayBuffer; expectedHash?: string; makeWireBlob?: boolean }
 /** What a tile is fitted to besides itself. The rules may be shared with other workers. */
 export type CookSurveyName = 'bay_bridges' | 'bay_kerbs' | 'world_rules_load'
 type CookSurvey = { survey: CookSurveyName; bytes: ArrayBufferLike }
-type CookMsg = { wasm: WebAssembly.Module | null } | CookSurvey | CookAsk
+type CookMsg = { wasm: WebAssembly.Module | null } | CookSurvey | CookAsk | DigestAsk
 
 const worker = self as unknown as Worker
 const sharedWasm = new URLSearchParams(globalThis.location?.search ?? '').get('wasm') === '1'
@@ -99,11 +100,37 @@ async function installSurvey({ survey, bytes }: CookSurvey): Promise<void> {
   }
 }
 
+/** Off-thread SHA-256 verification (+ optional wire Blob copy) with zero-copy ArrayBuffer round-trip (#2855). */
+async function handleDigest(ask: DigestAsk): Promise<void> {
+  const { digestId, buf, expectedHash, makeWireBlob } = ask
+  try {
+    let sum: string | null = null
+    if (globalThis.crypto?.subtle) {
+      const hash = await crypto.subtle.digest('SHA-256', buf)
+      sum = [...new Uint8Array(hash)].map((v) => v.toString(16).padStart(2, '0')).join('')
+    }
+    const wireBlob = makeWireBlob && sum && (!expectedHash || sum === expectedHash)
+      ? new Blob([new Uint8Array([0]), buf])
+      : undefined
+    worker.postMessage({ digestId, sum, buf, ...(wireBlob ? { wireBlob } : {}) }, [buf])
+  } catch (err) {
+    try {
+      worker.postMessage({ digestId, error: String((err as Error)?.message ?? err), buf }, [buf])
+    } catch {
+      worker.postMessage({ digestId, error: String((err as Error)?.message ?? err) })
+    }
+  }
+}
+
 self.onmessage = (e: MessageEvent<CookMsg>) => {
   const data = e.data
   if (!data) return
   if ('wasm' in data) {
     deliverWasm(data.wasm ?? null)
+    return
+  }
+  if ('digestId' in data) {
+    void handleDigest(data)
     return
   }
   if ('survey' in data) {

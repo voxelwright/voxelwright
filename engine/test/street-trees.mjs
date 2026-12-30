@@ -1135,4 +1135,9 @@ test('applyEdit deduplicates repeated Edit objects per tile and matches per-cell
     sRef.uints[ids(sRef).indexOf(1) * INSTANCE_WORDS + 7],
     'clump-driven applyEdit blast tear mask must match brute-force editLeaf',
   )
+
+  // Blast outside the tile's union tree AABB exits before touching editLeaf (#2855).
+  const callsBeforeFar = editLeafCalls
+  s.applyEdit(ball(240, 260, 240, 12, 0))
+  assert.equal(editLeafCalls, callsBeforeFar, 'out-of-union-AABB edit must exit early without invoking editLeaf')
 })

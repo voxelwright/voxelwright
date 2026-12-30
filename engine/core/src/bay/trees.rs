@@ -13,7 +13,7 @@ use super::vegetation;
 use super::{
     BUILT, CANOPY, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
     TRUNK_PLANTED, TreeWhat, What, column_for_min_y, cos_sin_turns, foliage_tint, heroes_at,
-    kind_at, lidar_pole, measured_foliage, palm_reach, pick, state_with_ref,
+    kind_at, lidar_pole, measured_foliage, palm_reach, pick,
 };
 use crate::hash::{FastSet, hash, hash3};
 use crate::kinds::{LEAVES, WOOD, colour, kind, material};
@@ -747,7 +747,7 @@ fn may_hold_hedge(p: &Pack, x: i32, z: i32) -> bool {
 fn hedge_keeps_off(packs: &[Pack], x: i32, z: i32) -> bool {
     let Some(p) = pick(packs, x, z, 1) else { return false };
     let sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) {
-        STATE.with(|st| state_with_ref(&st.kerbs, |kerbs| p.resolve_kerb_global(kerbs, x, z)))
+        STATE.with(|st| st.resolve_kerb_cached(p, x, z, st.pack_gen.get()))
     } else {
         None
     };

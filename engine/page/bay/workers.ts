@@ -15,6 +15,48 @@ export function createWorkers(
     getLandmarkPack, streamedRules, streamedTunnels, mainPackReleaseGuard, movers } = packs
   const { recoveryModule } = cache
   let phoneShareChain: Promise<void> = Promise.resolve()
+  // When `SharedArrayBuffer` is unavailable (plain static origin without COOP/COEP), multiple workers
+  // requesting the same freshly cooked ~3 MB tile resolve in one microtask burst and would stack 5x
+  // synchronous `postMessage` clones (~6 ms) in a single turn. Send the first reply immediately and
+  // pace any back-to-back large ArrayBuffer replies across macrotasks so rAF can paint in between (#2855).
+  const LARGE_TILE_CLONE_BYTES = 262_144
+  const largeTileReplies: { port: MessagePort; id: number; body: ArrayBuffer; release: () => void; isDead: () => boolean }[] = []
+  let largeTilePacing = false
+  const flushNextLargeTileReply = () => {
+    while (largeTileReplies.length > 0) {
+      const next = largeTileReplies.shift()
+      if (!next) break
+      if (next.isDead()) {
+        next.release()
+        continue
+      }
+      try {
+        next.port.postMessage({ id: next.id, body: next.body } satisfies Said)
+      } catch {
+        // Port closed during teardown; refcount is always released below.
+      } finally {
+        next.release()
+      }
+      if (largeTileReplies.length > 0) {
+        setTimeout(flushNextLargeTileReply, 0)
+        return
+      }
+    }
+    largeTilePacing = false
+  }
+  const replyLargeTile = (port: MessagePort, id: number, body: ArrayBuffer, release: () => void, isDead: () => boolean) => {
+    if (!largeTilePacing) {
+      largeTilePacing = true
+      try {
+        if (!isDead()) port.postMessage({ id, body } satisfies Said)
+      } finally {
+        release()
+      }
+      setTimeout(flushNextLargeTileReply, 0)
+      return
+    }
+    largeTileReplies.push({ port, id, body, release, isDead })
+  }
 
   /**
    * The page's side: gives a worker the compiled Wasm module immediately, then a port to ask for tiles on (where it
@@ -84,7 +126,11 @@ export function createWorkers(
       const { id, level, key } = m.data
       try {
         const { body, release } = await acquireTile(level, key, false, m.data.consumer)
-        try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
+        if (body instanceof ArrayBuffer && body.byteLength >= LARGE_TILE_CLONE_BYTES) {
+          replyLargeTile(port1, id, body, release, () => terminated)
+        } else {
+          try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
+        }
       } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
     }
     const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, lmBoxes: LandmarkBox[] | null, tn: TileBuffer | null, rl: TileBuffer | null, shelf: string | undefined, ackPacks: boolean) =>

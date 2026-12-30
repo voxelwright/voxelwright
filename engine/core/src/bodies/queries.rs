@@ -1386,6 +1386,13 @@ impl Ground {
         if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k }
     }
 
+    /// Distant (> 20 m) variant of `kind_no_alloc` that avoids synchronously building unbuilt Bay houses (#2855).
+    #[inline]
+    pub fn kind_no_alloc_distant(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        let k = self.kind_over_bay(x, y, z, || crate::bay::kind_single_distant(x, y, z));
+        if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k }
+    }
+
     #[inline]
     pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
         self.kind_over_bay(x, y, z, || crate::bay::kind_single(x, y, z))
@@ -1679,6 +1686,9 @@ impl Ground {
         // Cache the current sector column's conservative vertical span `(sx, sz, first, last)` so sky-bound
         // rays skip open-air sectors above roofs/landmarks/bridges without per-cell `bay::kind_single` calls.
         let mut col_span = (i32::MIN, i32::MIN, 0i32, -1i32);
+        // Single-column local `air_above` cache so slanted & vertical sky rays stepping vertically within the
+        // same unedited Bay `(ix, iz)` column skip repeated `bay::kind_single*` lookups (#2855).
+        let mut last_air = (i32::MIN, i32::MIN, i32::MAX);
 
         #[inline(always)]
         #[allow(clippy::too_many_arguments)]
@@ -1858,12 +1868,27 @@ impl Ground {
                         return false;
                     }
                     while steps < max_steps && (ix >> 6) == key[0] && (iy >> 6) == key[1] && (iz >> 6) == key[2] {
-                        let k = crate::bay::kind_single(ix, iy, iz);
-                        if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
-                            return false;
+                        let skip_col_air = step_y > 0 && ix == last_air.0 && iz == last_air.1 && iy > last_air.2;
+                        if !skip_col_air {
+                            // Never invoke synchronous `House::build` from visibility/sky-cover LOS rays; built houses
+                            // and edited sectors remain exact while unbuilt lots resolve in O(1) (#2855).
+                            let k = crate::bay::kind_single_distant(ix, iy, iz);
+                            if !matches!(material(k), 0 | WATER | GLASS | LEAVES) {
+                                return false;
+                            }
+                            if step_y > 0 && (ix != last_air.0 || iz != last_air.1) {
+                                if let Some(air_above) = crate::bay::cached_air_above(ix, iz) {
+                                    last_air = (ix, iz, air_above);
+                                }
+                            }
                         }
                         if step_x == 0 && step_z == 0 && step_y > 0 {
-                            if let Some(air_above) = crate::bay::cached_air_above(ix, iz) {
+                            let air_above = if ix == last_air.0 && iz == last_air.1 {
+                                Some(last_air.2)
+                            } else {
+                                crate::bay::cached_air_above(ix, iz)
+                            };
+                            if let Some(air_above) = air_above {
                                 if iy > air_above {
                                     let sector_end = ((key[1] + 1) << 6) - 1;
                                     if ey <= sector_end && ex == ix && ez == iz {
@@ -1981,6 +2006,22 @@ impl Ground {
             *span_cache = (key[0], key[2], first, last);
         }
         key[1] > span_cache.3
+    }
+
+    /// Returns the cached conservative `air_above` Y ceiling for `(x, z)` when `key` is an unedited,
+    /// unmaterialized Bay sector with no active blast patch (#2855).
+    #[inline]
+    pub(crate) fn unedited_air_above(&self, key: [i32; 3], x: i32, z: i32) -> Option<i32> {
+        if !crate::bay::on()
+            || self.blast_patch.is_some()
+            || self.confirmed.holds(&key)
+            || self.sector_edits.contains_key(&key)
+            || self.sectors.contains_key(&key)
+            || self.kept.contains_key(&key)
+        {
+            return None;
+        }
+        crate::bay::cached_air_above(x, z)
     }
 
     #[inline]

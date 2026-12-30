@@ -27,8 +27,8 @@ export function createTiles(
   const { fit } = fixtures
   const storage = createTileStorage(fixtures, packs, cache)
   const { cookFormat, readCooked, saveCooked } = storage
-  const { fetchTile, fetchLocalTile, listed, clearVerified } = createTileFetch(env, requests, manifest, storage, tally)
-  const { cookTile } = createCookWorker(env, cache, packs, tally)
+  const { cookTile, digestBuffer } = createCookWorker(env, cache, packs, tally)
+  const { fetchTile, fetchLocalTile, listed, clearVerified } = createTileFetch(env, requests, manifest, storage, tally, digestBuffer)
 
   /** Told that a streamed Bay tile finished fetching on the page, so `World` can wake overlapping `lacking` columns immediately. */
   let tileArrived: (level: number, x0: number, z0: number, size: number) => void = () => {}

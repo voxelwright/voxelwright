@@ -1,9 +1,16 @@
 import type { CoreCache } from './compile.ts'
-import type { StreamContext, TileBuffer } from './context.ts'
+import { digest, type StreamContext, type TileBuffer } from './context.ts'
 import { stripWireFixtures } from './fixtures.ts'
 import type { StaticPacks } from './packs.ts'
 import type { Tally } from './telemetry.ts'
 import type { CookSurveyName } from '../bay-cook.ts'
+
+export type DigestBuffer = (
+  buf: ArrayBuffer,
+  opts?: { expectedHash?: string; makeWireBlob?: boolean },
+) => Promise<{ sum: string | null; buf: ArrayBuffer; wireBlob?: Blob }>
+
+const OFFTHREAD_DIGEST_MIN_BYTES = 262_144
 
 /** True only for fine L0 `BAY1` packs (`gstep == 10 && tstep == 5`) where `level_street_mounds` runs (#1115). */
 export function isFineBay1(b: TileBuffer | null): boolean {
@@ -24,19 +31,21 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, p
   /** The rules the worker holds, by the very buffer: others that came since are sent to it as well. */
   let sentRules: TileBuffer | null = null
   let cookSeq = 0
+  let digestSeq = 0
   let cookFailures = 0
   let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
   const cooking = new Map<number, { resolve: (out: ArrayBuffer) => void; reject: (err: Error) => void }>()
+  const digesting = new Map<number, { resolve: (out: { sum: string | null; buf: ArrayBuffer; wireBlob?: Blob }) => void; reject: (err: Error) => void }>()
 
   function clearCookIdle() {
     if (cookIdleTimer !== null) { clearTimeout(cookIdleTimer); cookIdleTimer = null }
   }
   function scheduleCookIdle() {
-    if (env.DEVICE !== 'phone' || cooking.size > 0 || !cookWorker) return
+    if (env.DEVICE !== 'phone' || cooking.size > 0 || digesting.size > 0 || !cookWorker) return
     clearCookIdle()
     cookIdleTimer = setTimeout(() => {
       cookIdleTimer = null
-      if (cooking.size === 0 && cookWorker) {
+      if (cooking.size === 0 && digesting.size === 0 && cookWorker) {
         cookWorker.terminate()
         cookWorker = null
         sentSurveys = false
@@ -54,6 +63,8 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, p
     const err = new Error(reason)
     for (const job of cooking.values()) job.reject(err)
     cooking.clear()
+    for (const job of digesting.values()) job.reject(err)
+    digesting.clear()
   }
   function ensureCookWorker(): Worker | null {
     if (!env.owns || typeof Worker !== 'function' || cookFailures >= 3) return null
@@ -61,7 +72,20 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, p
     if (cookWorker) return cookWorker
     try {
       const w = shareCore(new Worker(new URL(`../bay-cook.ts${WASM_SHARED_QUERY}`, import.meta.url), { type: 'module' }))
-      w.onmessage = (e: MessageEvent<{ id: number; cooked?: ArrayBuffer; invalid?: boolean; error?: string; buf?: ArrayBuffer }>) => {
+      w.onmessage = (e: MessageEvent<{ id?: number; digestId?: number; sum?: string | null; wireBlob?: Blob; cooked?: ArrayBuffer; invalid?: boolean; error?: string; buf?: ArrayBuffer }>) => {
+        if (typeof e.data.digestId === 'number') {
+          const job = digesting.get(e.data.digestId)
+          if (!job) return
+          digesting.delete(e.data.digestId)
+          scheduleCookIdle()
+          if (e.data.buf && !e.data.error) {
+            job.resolve({ sum: e.data.sum ?? null, buf: e.data.buf, wireBlob: e.data.wireBlob })
+          } else {
+            job.reject(new Error(e.data.error ?? 'bay digest failed'))
+          }
+          return
+        }
+        if (typeof e.data.id !== 'number') return
         const job = cooking.get(e.data.id)
         if (!job) return
         cooking.delete(e.data.id)
@@ -162,5 +186,26 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, p
     })
   }
 
-  return { cookTile }
+  /** Offloads large-tile SHA-256 (+ optional wire Blob copy) to the cook worker via zero-copy transfer (#2855). */
+  const digestBuffer: DigestBuffer = async (buf, opts) => {
+    if (buf.byteLength < OFFTHREAD_DIGEST_MIN_BYTES || !globalThis.crypto?.subtle) {
+      return { sum: await digest(buf), buf }
+    }
+    // Never spawn a fresh cook worker just to hash a warm cache hit that needs no wire Blob.
+    const w = cookWorker ?? (opts?.makeWireBlob ? ensureCookWorker() : null)
+    if (!w) return { sum: await digest(buf), buf }
+    const digestId = ++digestSeq
+    return new Promise((resolve, reject) => {
+      digesting.set(digestId, { resolve, reject })
+      try {
+        w.postMessage({ digestId, buf, expectedHash: opts?.expectedHash, makeWireBlob: !!opts?.makeWireBlob }, [buf])
+      } catch (err) {
+        digesting.delete(digestId)
+        scheduleCookIdle()
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+
+  return { cookTile, digestBuffer }
 }

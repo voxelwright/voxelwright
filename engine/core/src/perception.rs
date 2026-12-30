@@ -105,6 +105,12 @@ pub trait VoxelQuery {
             0
         }
     }
+    /// Returns the full `Kind` of fine cell `(x, y, z)` (`0` for air) for distant (> 20 m) rays,
+    /// avoiding synchronous unbuilt-house construction on the page thread (#2855).
+    #[inline]
+    fn voxel_kind_distant(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        self.voxel_kind_fast(x, y, z)
+    }
     /// Returns the full `Kind` of fine cell `(x, y, z)` (`0` for air).
     fn voxel_kind(&mut self, x: i32, y: i32, z: i32) -> Kind;
     /// Transient occupied cell of a landed body, for cover probes against live rubble.
@@ -127,6 +133,11 @@ impl VoxelQuery for Ground {
     #[inline]
     fn voxel_kind_fast(&mut self, x: i32, y: i32, z: i32) -> Kind {
         Ground::kind_no_alloc(self, x, y, z)
+    }
+
+    #[inline]
+    fn voxel_kind_distant(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        Ground::kind_no_alloc_distant(self, x, y, z)
     }
 
     #[inline]

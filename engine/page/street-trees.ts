@@ -332,6 +332,19 @@ function applyEditToTile(
   }
   if (!hits.length) return
 
+  // Compute tight union AABB over all overlapping lobe clump bounds so ground-level rubble stamps
+  // below canopy height reject in O(1) without scanning every hit × 32 clumps (#2855).
+  let hitsMinX = hits[0].minX, hitsMaxX = hits[0].maxX
+  let hitsMinY = hits[0].minY, hitsMaxY = hits[0].maxY
+  let hitsMinZ = hits[0].minZ, hitsMaxZ = hits[0].maxZ
+  for (let hi = 1; hi < hits.length; hi++) {
+    const hit = hits[hi]
+    if (hit.minX < hitsMinX) hitsMinX = hit.minX; if (hit.maxX > hitsMaxX) hitsMaxX = hit.maxX
+    if (hit.minY < hitsMinY) hitsMinY = hit.minY; if (hit.maxY > hitsMaxY) hitsMaxY = hit.maxY
+    if (hit.minZ < hitsMinZ) hitsMinZ = hit.minZ; if (hit.maxZ > hitsMaxZ) hitsMaxZ = hit.maxZ
+  }
+  if (bx1 <= hitsMinX || bx0 > hitsMaxX || by1 <= hitsMinY || by0 > hitsMaxY || bz1 <= hitsMinZ || bz0 > hitsMaxZ) return
+
   const words = edit.words
   for (let p = 0; p < words.length;) {
     const tag = words[p]
@@ -340,7 +353,10 @@ function applyEditToTile(
       const cx = words[p + 1], cy = words[p + 2], cz = words[p + 3], r = words[p + 4], kind = words[p + 5]
       const erase = (kind & LEAF_KIND_MASK) !== LEAF_KIND
       const rad = kind === 0 && r > 0 ? Math.max(1, Math.floor((r * LEAF_BLAST_GIVE) / 16)) : r
-      if (rad >= 0) {
+      if (rad >= 0
+        && cx + rad >= hitsMinX && cx - rad <= hitsMaxX
+        && cy + rad >= hitsMinY && cy - rad <= hitsMaxY
+        && cz + rad >= hitsMinZ && cz - rad <= hitsMaxZ) {
         const rad2 = rad * rad
         for (let hi = 0; hi < hits.length; hi++) {
           const hit = hits[hi]
@@ -376,6 +392,7 @@ function applyEditToTile(
         kind = words[r + 4]
       }
       if (x0 >= x1 || y0 >= y1 || z0 >= z1) continue
+      if (x1 <= hitsMinX || x0 > hitsMaxX || y1 <= hitsMinY || y0 > hitsMaxY || z1 <= hitsMinZ || z0 > hitsMaxZ) continue
       const erase = (kind & LEAF_KIND_MASK) !== LEAF_KIND
       for (let hi = 0; hi < hits.length; hi++) {
         const hit = hits[hi]

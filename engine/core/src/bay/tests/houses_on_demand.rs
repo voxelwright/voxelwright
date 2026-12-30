@@ -1853,3 +1853,37 @@ fn a_house_has_quarter_cells_in_as_many_boxes_as_it_is_told() {
     reset();
     crate::fittings::clear();
 }
+
+#[test]
+fn kind_single_distant_resolves_house_without_building_and_uses_built_cells() {
+    reset();
+    crate::fittings::clear();
+
+    let mut site = Site::level([2000, 2000], 0, 100);
+    site.key = record::key([200, 200], [300, 300]);
+    site.style = 1;
+    site.floors = 3;
+    site.width = 400; // 10 m
+    site.depth = 400; // 10 m
+    let rules = encode_city_rules(&[site]);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+    assert_eq!(landmarks::house_built_count(), 0, "freshly loaded house starts unbuilt");
+
+    // Query inside the lot above house footing (x=250, z=250, y=130) and well above roof (y=500):
+    // neither query may trigger `House::build`, while lot interior returns opaque brick and above-roof returns air.
+    let inside = crate::bay::kind_single_distant(250, 130, 250);
+    let above = crate::bay::kind_single_distant(250, 500, 250);
+    assert_ne!(inside, 0, "unbuilt house lot interior must read opaque in kind_single_distant");
+    assert_eq!(above, 0, "cell above unbuilt house reach must read air in kind_single_distant");
+    assert_eq!(landmarks::house_total_builds(), 0, "kind_single_distant must never synchronously build unbuilt houses");
+
+    // Building the house makes kind_single_distant match exact built cells.
+    let id = landmarks::HOUSES;
+    let exact = landmarks::kind_at_world(id, 5.0, 3.05, 3.05, 5.0, 0.1, [1.0, 0.0]);
+    assert_eq!(landmarks::house_built_count(), 1);
+    assert_eq!(crate::bay::kind_single_distant(250, 130, 250), exact, "kind_single_distant matches resident built house");
+
+    reset();
+    crate::fittings::clear();
+}

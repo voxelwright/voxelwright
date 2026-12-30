@@ -179,6 +179,23 @@ pub trait VoxelSource {
     fn tile_edited(&mut self, _tx: i32, _tz: i32) -> bool {
         false
     }
+    /// Optional row-sliced direct extractor for unedited Bay tiles (`cz` in `row_start..row_end`):
+    /// returns `true` when this source supports fast Bay extraction and appended rows into `raw_spans`/`col_counts` (#2855).
+    #[allow(clippy::too_many_arguments)]
+    fn fast_bay_spans_rows(
+        &mut self,
+        _tx: i32,
+        _tz: i32,
+        _y_lo: i32,
+        _y_hi: i32,
+        _min_foot: i32,
+        _row_start: usize,
+        _row_end: usize,
+        _raw_spans: &mut Vec<NavSpan>,
+        _col_counts: &mut [u8; TILE_COL_COUNT],
+    ) -> bool {
+        false
+    }
     /// Optional direct 256-column extractor for unedited Bay tiles (avoids building 3–4 full 64³ sectors
     /// and evicting `Ground::kept` just to sample 16×16 nav columns).
     fn fast_bay_spans(
@@ -245,6 +262,30 @@ impl VoxelSource for Ground {
             Region { low, size, cells }
         });
         self.region_slab_into(tx, y0.div_euclid(TILE_CELLS), tz, reg);
+        true
+    }
+
+    fn fast_bay_spans_rows(
+        &mut self,
+        tx: i32,
+        tz: i32,
+        y_lo: i32,
+        y_hi: i32,
+        min_foot: i32,
+        row_start: usize,
+        row_end: usize,
+        raw_spans: &mut Vec<NavSpan>,
+        col_counts: &mut [u8; TILE_COL_COUNT],
+    ) -> bool {
+        if !crate::bay::on() {
+            return false;
+        }
+        let lo = [tx * TILE_CELLS, (y_lo - 64).min(min_foot - 1), tz * TILE_CELLS];
+        let hi = [(tx + 1) * TILE_CELLS, y_hi + AGENT_TALL + 2, (tz + 1) * TILE_CELLS];
+        if self.has_edit_in_box(lo, hi) {
+            return false;
+        }
+        crate::bay::extract_nav_spans_rows(tx, tz, y_lo, y_hi, min_foot, row_start, row_end, raw_spans, col_counts);
         true
     }
 
@@ -693,7 +734,38 @@ impl TileExtract {
         let (tx, tz, y_lo, y_hi, h) = (self.tx, self.tz, self.y_lo, self.y_hi, self.h);
         match self.stage {
             ExtractStage::Spans => {
-                if let Some((spans, counts)) = src.fast_bay_spans(tx, tz, y_lo, y_hi, self.min_foot) {
+                // Slice fast Bay column extraction into 4-row (64-column) units so dense downtown nav tiles never
+                // stall the main thread for 4 ms in a single `nav_fill` call while staying bit-exact (#2855).
+                const FAST_BAY_ROWS_PER_UNIT: usize = 4;
+                if self.cursor == 0 {
+                    self.raw_spans.clear();
+                    self.raw_spans.reserve(TILE_COL_COUNT * 2);
+                    self.col_counts = [0u8; TILE_COL_COUNT];
+                }
+                let row_end = (self.cursor + FAST_BAY_ROWS_PER_UNIT).min(TILE_COLS);
+                if src.fast_bay_spans_rows(
+                    tx,
+                    tz,
+                    y_lo,
+                    y_hi,
+                    self.min_foot,
+                    self.cursor,
+                    row_end,
+                    &mut self.raw_spans,
+                    &mut self.col_counts,
+                ) {
+                    self.used_fast_bay = true;
+                    let rows_done = row_end - self.cursor;
+                    self.cursor = row_end;
+                    if self.cursor >= TILE_COLS {
+                        self.stage = ExtractStage::Pack;
+                        self.cursor = 0;
+                    }
+                    // Charge one full `UPKEEP_CELLS` slice per 4-row Bay batch (~0.4-0.8 ms) so a tile spreads cleanly across frames.
+                    ((rows_done * TILE_COLS * h) as i64).max(16_000)
+                } else if self.cursor == 0
+                    && let Some((spans, counts)) = src.fast_bay_spans(tx, tz, y_lo, y_hi, self.min_foot)
+                {
                     self.used_fast_bay = true;
                     self.raw_spans = spans;
                     self.col_counts = counts;
@@ -701,6 +773,9 @@ impl TileExtract {
                     (TILE_COL_COUNT * h) as i64
                 } else {
                     self.raw_spans = Vec::with_capacity(TILE_COL_COUNT * 2);
+                    self.col_counts = [0u8; TILE_COL_COUNT];
+                    self.used_fast_bay = false;
+                    self.cursor = 0;
                     self.stage = ExtractStage::Gather;
                     TILE_COL_COUNT as i64
                 }
