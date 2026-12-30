@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Run from the repo root or the engine runner. No studio, remote assets or live model.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -9,23 +8,26 @@ import { start } from '../engine/test/kit.mjs'
 import asset from '../kits/weather/rain.json' with { type: 'json' }
 import { rainMaterial } from '../kits/weather/material.ts'
 import { roadMaterial } from '../games/voxels-world/src/road-material.ts'
+import type { PageKit } from '../services/deploy/studio-render.ts'
 
 const publish = fileURLToPath(new URL('../kits/weather/publish.ts', import.meta.url))
-const next = JSON.parse(execFileSync(process.execPath, [publish]))
+// (`JSON.parse` turns the output's bytes into their text itself.)
+const next: typeof asset = JSON.parse(execFileSync(process.execPath, [publish]) as Buffer & string)
 assert.deepEqual({ ...next, revision: asset.revision }, asset)
 assert.ok(roadMaterial.startsWith(rainMaterial('dense')))
 assert.notEqual(rainMaterial('dense'), rainMaterial('porous'))
 const dir = process.env.SHADER_FRAMES
 if (dir) mkdirSync(dir, { recursive: true })
-const { page, url, check, failures, finish } = await start()
+// (`failures`: what has failed so far, which `finish` prints.)
+const { page, url, check, failures, finish }: PageKit & { failures: (string | undefined)[] } = await start()
 try {
   const p = await page({ dpr: 1 })
   await p.route(url + '/rain.html', (route) => route.fulfill({ contentType: 'text/html', body: '<canvas width="640" height="640"></canvas>' }))
   await p.goto(url + '/rain.html')
   // Probe dark linear asphalt at 65 view angles. A diffuse sky tint used to
   // brighten a fully shaded road at grazing angles, even without reflections.
-  const drift = await p.evaluate(async (code: string) => {
-    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  const drift = await p.evaluate(async (code) => {
+    const device = await (await navigator.gpu.requestAdapter())!.requestDevice()
     try {
       const module = device.createShaderModule({ code: code + `
         @group(0) @binding(0) var<storage, read_write> failures: atomic<u32>;
@@ -56,10 +58,12 @@ try {
   }, rainMaterial('dense'))
   check(drift === 0, '65 view angles preserve paint and dry patches without diffuse brightening')
   const report = await p.evaluate(async (save) => {
-    const { createPaving } = await import('/games/sandbox/paving.ts')
-    const { bootSandboxGame } = await import('/games/sandbox/main.ts')
-    const canvas = document.querySelector('canvas')
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    // @ts-expect-error -- the address the check's server gives the module at, not a path on disk; its type is said here
+    const { createPaving }: typeof import('../games/sandbox/paving.ts') = await import('/games/sandbox/paving.ts')
+    // @ts-expect-error -- as above: an address on the check's server
+    const { bootSandboxGame }: typeof import('../games/sandbox/main.ts') = await import('/games/sandbox/main.ts')
+    const canvas = document.querySelector('canvas')!
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
     const begin = performance.now()
     const paving = await createPaving(640, 640)
     const setup = performance.now() - begin
@@ -85,7 +89,7 @@ try {
       }
     }
     // Paced wall time, including Canvas2D compositing and a synchronous readback.
-    const times = [[], []]
+    const times: number[][] = [[], []]
     for (let pair = 0; pair < 10; pair++) for (const rain of pair % 2 ? [1, 0] : [0, 1]) {
       const start = performance.now()
       read(320, rain)
@@ -117,5 +121,5 @@ try {
   check(!r.seam, '40 pixel pan across a tile, repeat and dry return match')
   check(r.shower && r.car, 'live courtyard wets and dries beneath the vehicle')
   check(JSON.stringify(r.before) === JSON.stringify(r.after), 'collision cells unchanged')
-} catch (err) { failures.push(err.stack) }
+} catch (err) { failures.push((err as Error).stack) }
 await finish('shader-weather')

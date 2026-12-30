@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // The frame-cost ledger's runner (#704): where a race frame's milliseconds go, measured in the running SF page.
 //
 //   node scripts/frame-ledger.ts --dist DIR [--overlay] [--out DIR] [--only calibrate,sweep,chain,ablate,cars,race,speed,sizes] [--reps 3]
@@ -85,6 +84,310 @@ import os from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { Browser } from 'playwright'
+import type { GpuPassBreakdown } from '../engine/page/gpu-frame-cost.ts'
+import type { Gpu } from '../engine/probe/gpu.ts'
+import type { ToolsApiDeps } from '../games/voxels-world/places/sf/main/tools-api.ts'
+import type { GpuKit, PilotPage, PilotStatus, ServeFolder } from './frame-pace.ts'
+import type { CpuProfile } from './stream-bench.ts'
+import type { PageEngine } from './typescript/page-globals.ts'
+
+/** A figure as the ledger keeps it: rounded, and null where nothing was measured. */
+type Num = number | null
+/** `fixedMs + perMP x megapixels`, fitted by least squares. */
+interface Line { fixedMs: Num; perMP: Num }
+
+/** scripts/frame-ledger-rail.json: a race's chase camera, `points` its x, y, z in turn every `stepM` metres, `atMs` when it was at each. */
+interface Rail { source: string; course: string; stepM: number; points: number[]; atMs: number[] }
+interface Eye { x: number; y: number; z: number; yaw: number; pitch: number }
+/** Figures of the caller's own for each frame drawn (`begin`). */
+type RowOf = (now: number) => number[]
+
+/** What the page's frame clock said, ms (`marchReadings`: how many readings the march's is the median of). */
+type Clock = Record<
+  | 'march' | 'totalGpu' | 'marchVis' | 'marchShade' | 'gi' | 'giCascade' | 'giTrace' | 'giSvgf' | 'gtao' | 'taa' | 'cluster' | 'dynShadows'
+  | 'volClouds' | 'froxelFog' | 'water' | 'heroMesh' | 'glow' | 'groundTrails' | 'windField' | 'brickSurface' | 'optics' | 'overlays', Num
+> & { marchReadings: number }
+/** Which parts were running, and how many lights two of them had. */
+type Active = Record<'gi' | 'restir' | 'cluster' | 'dynShadows' | 'volClouds' | 'froxelFog' | 'skyLut', boolean> & Record<'restirLights' | 'lights', number>
+interface Overlay { passes: number; stages: string[] }
+/** The hour and weather drawn. */
+interface Look { hour: Num; rain: Num; fog: Num; marchFog: Num; lights: Num; day: Num; cloud: Num }
+type Laps = Record<string, Num>
+
+/** The frames between the probe's `begin` and `end`, as the page ran. */
+interface FrameFigures {
+  frames: number
+  intervalMean: Num
+  intervalP50: Num
+  intervalP95: Num
+  doneP50: Num
+  doneMean: Num
+  doneP90: Num
+  doneN: number
+  cpuWorkMean: Num
+  cpuWorkP95: Num
+  laps: Laps
+  clock: Clock
+  gpuPassMs: GpuPassBreakdown | null
+  active: Active
+  overlay: Overlay
+  scale: number
+  /** Width and height drawn at, and of the canvas. */
+  render: number[] | null
+  canvas: number[]
+  /** `engine.off`. */
+  off: string[]
+  rate: number
+  shed: number
+  look: Look
+  sunDrew: number | null
+  /** The caller's own row for each frame. */
+  rows?: number[][]
+  /** Metres along the rail at the end (the speed runs). */
+  flownTo?: number | null
+  world: { wanted: number; stale: number }
+  faults: number
+}
+interface Reading extends FrameFigures { rows: number[][] }
+/** One measurement (`measure`): the frames as the page ran, then the bursts. */
+interface Measurement extends FrameFigures {
+  burstMs: number
+  burstMin: number
+  burstCpuMs: number
+  /** Two slopes in a row agreed, and how many were taken. */
+  burstClean: boolean
+  burstPairs: number
+  /** Who else held a GPU turn. */
+  contended?: string[]
+  loadavg: Num
+}
+
+/** The probe in the page (`installLedgerProbe`). */
+interface LedgerProbe {
+  railAt(s: number): Eye
+  stand(s: number | null): void
+  fly(from: number, mps: number): void
+  readonly flownTo: number | null
+  begin(row?: RowOf): void
+  end(): Reading
+}
+interface ProbeState {
+  on: boolean
+  submits: number
+  seen: number
+  lastAt: number
+  gaps: number[]
+  done: number[]
+  laps: Float32Array<ArrayBuffer>[]
+  march: number[]
+  marchWas: number
+  rows: number[][]
+  pose: Eye | null
+  fly: { from: number; mps: number; began: number; at: number } | null
+  row: RowOf | null
+}
+declare global {
+  /** The ledger's probe, once `installLedgerProbe` has run in the page. */
+  var __ledger: LedgerProbe
+}
+/** The page's engine once the realm is entered (`main` waits for it), with what page-globals.ts does not name (the game's main/tools-api.ts). */
+type LedgerEngine = PageEngine & {
+  readonly gpu: Gpu
+  readonly world: NonNullable<PageEngine['world']>
+  readonly march: NonNullable<PageEngine['march']>
+  readonly gtao: { readonly ms: number }
+  readonly clusterLights: { readonly active: boolean; readonly count: number; readonly ms: number }
+  readonly overlayPasses: ToolsApiDeps['overlayPasses']
+}
+
+interface Calibration { scale: number; station: string; rows: { frames: number; totalMs: Num; cpuTotalMs: Num }[]; fixedMs: Num; perFrameMs: Num; asRunIntervalMean: Num; slopeMs: Num; burstCpuMs: Num }
+/** A station at a scale, over its repeats. */
+interface SweepRow {
+  station: string
+  scale: number
+  canvas: number[]
+  render: number[] | null
+  renderMP: Num
+  outputMP: Num
+  burstMs: Num
+  burstSpread: Num
+  burstMin: Num
+  burstCpuMs: Num
+  totalGpuMs: Num
+  marchMs: Num
+  marchSpread: Num
+  intervalMean: Num
+  doneP50: Num
+  clock: Clock
+  gpuPassMs: GpuPassBreakdown | null
+  active: Active
+  look: Look
+  overlay: Overlay
+  cpuWorkMs: Num
+  laps: Laps
+  contended: boolean
+  /** Repeats whose slopes never agreed. */
+  unsettled: number
+  reps: { burstMs: Num; burstMin: Num; pairs: number; totalGpu: Num; march: Num; taa: Num; gi: Num; loadavg: Num }[]
+  fit?: undefined
+}
+/** A station's lines through its scales: it follows that station's rows. */
+interface FitRow { station: string; canvas: number[]; fit: { burst: Line; burstMin: Line; march: Line }; scale?: undefined }
+type SweepRows = (SweepRow | FitRow)[]
+
+/** A part left out: what that saves of the baselines either side of it. */
+interface PartRow {
+  at: string
+  part: string
+  burstDeltaMs: Num
+  burstDeltaSpread: Num
+  unsettled: number
+  without: Num[]
+  burstMinDeltaMs: Num
+  marchDeltaMs: Num
+  marchDeltaSpread: Num
+  reps: Num[]
+  contended: boolean
+  ranWithout: Active
+  overlayWithout: Overlay
+  burstCpuMs: Num
+}
+interface Baseline {
+  look: Look
+  burstMs: Num
+  burstSpread: Num
+  burstMin: Num
+  burstCpuMs: Num
+  totalGpuMs: Num
+  marchMs: Num
+  intervalMean: Num
+  clock: Clock
+  gpuPassMs: GpuPassBreakdown | null
+  active: Active
+  overlay: Overlay
+  render: number[] | null
+  canvas: number[]
+  cpuWorkMs: Num
+  laps: Laps
+  /** Every baseline's burst. */
+  all: Num[]
+  unsettled: number
+  pairs: number[]
+}
+interface Ablation {
+  at: string
+  scale?: number
+  /** The race's grid, held in the countdown (`cars`). */
+  racing?: { state: string; rivals: number; rivalsOnStreet: number; cops: number }
+  baseline: Baseline
+  parts: PartRow[]
+}
+interface ChainStep { step: string; left: Num; stepSavesMs: Num; cumulativeSavesMs: Num; spread: Num; unsettled: number; burstCpuMs: Num }
+interface Chain { at: string; scale: number; baseline: Baseline; steps: ChainStep[]; leftMs: Num }
+
+/** A part of the march: what leaving it out saves at each scale, and the line through those. */
+interface MarchPart { part: string; saved: Num[]; spread: Num[]; reps: Num[][]; fit: Line; contended: boolean; wrongPipeline: boolean; unsettled: number }
+interface BudgetCheck { part: string; perMP: Num; ceilingPerMP: number; ok: boolean; reason?: string }
+interface March {
+  at: string
+  scales: number[]
+  shadeKey: string | null
+  baseline: { scale: number; renderMP: Num; burstMs: Num; burstSpread: Num; burstMin: Num; n: number; all: Num[]; contended: boolean }[]
+  baselineFit: Line
+  look: Look
+  active: Active
+  parts: MarchPart[]
+  budgets?: BudgetCheck[]
+}
+/** `--paired`: a part as shipped (`a`) and switched (`b`), each figure one a scale. */
+interface PairedRow {
+  part: string
+  at: string
+  scales: number[]
+  renderMP: Num[]
+  pairs: number
+  frames: number
+  a: Num[]
+  b: Num[]
+  diff: Num[]
+  diffLeast: Num[]
+  diffMost: Num[]
+  diffs: Num[][]
+  perMP: Num
+  beside: string[]
+  wrongPipeline: boolean
+  /** Whether shading ran in tiles in each arm, where that is what the part switches. */
+  aTiled?: boolean
+  bTiled?: boolean
+  loadavg: Num
+  savesRange?: undefined
+}
+/** A paired switch as ledgers had it before `scales`: no run writes it now. */
+interface PairedSwitch { at: string; switch: string; savesMedianMs: number; savesRange: number[]; aMedianMs: number; bMedianMs: number; pairs: number; loadavg: number; scales?: undefined }
+
+/** The rays of a picture counted (tools-api.ts `stepsBy`; tools-surface.ts does not name `filled` and `bands`). `to` is metres, null for what JSON made of Infinity. */
+interface StepCount extends Awaited<ReturnType<PageEngine['stepsBy']>> {
+  filled: number
+  bands: { to: number | 'sky' | null; share: number; mean: number; stepShare: number; filled: number }[]
+}
+interface SpeedRow {
+  kmh: number
+  rep: number
+  flownToM: number
+  frames: number
+  intervalMean: Num
+  intervalP95: Num
+  doneP50: Num
+  march: Num
+  cpuWorkMean: Num
+  cpuWorkP95: Num
+  laps: Laps
+  sunTilesAFrame: Num
+  sunTileMs: Num
+  contended?: string[]
+}
+interface RaceFigures extends FrameFigures { kmhMean: Num; kmhMax: number; bodiesMean: Num; contended?: string[]; pilot: PilotStatus | null }
+interface ProfileLine { name: string; ms: number; perFrameMs: Num; share: Num }
+
+/** Each experiment's figures, once it has run. */
+interface Experiments {
+  calibrate?: Calibration
+  sweep?: SweepRows
+  sizes?: SweepRows
+  ablate?: Ablation[]
+  cars?: Ablation
+  chain?: Chain
+  march?: March
+  paired?: (PairedRow | PairedSwitch)[]
+  census?: { station: string; scale: number; asDrawn: StepCount; plain: StepCount }[]
+  speed?: SpeedRow[]
+  raceLocked?: RaceFigures
+  raceFree?: RaceFigures
+  cpuProfile?: { seconds: Num; frames: number; note: string; files: ProfileLine[]; functions: ProfileLine[] }
+}
+/** What ledger.json holds. */
+export interface Ledger {
+  schema: string
+  startedAt: string
+  finishedAt?: string
+  options: ReturnType<typeof parseLedgerArgs>
+  rail: { source: string; stations: Record<string, number> }
+  machine: { cpus: string | undefined; loadavg: Num[] }
+  /** Whether the GPU was had alone, in words. */
+  quiet?: string
+  /** Who else held a GPU turn at any measurement. */
+  contended: string[]
+  /** Each stretch that every GPU turn was held for. */
+  holds?: { heldS: number; at: string }[]
+  page?: { userAgent: string; devicePixelRatio: number; screen: number[]; tier: string; preset: string | null; canTime: boolean }
+  display?: { refreshMs: number }
+  experiments: Experiments
+  /** Why an experiment did not run, by its name. */
+  failed?: Record<string, string>
+  gpuFaults?: string[]
+  error?: string
+}
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
@@ -92,20 +395,20 @@ const say = (s: string) => console.log(`frame-ledger: ${s}`)
 /** Short and long burst frame counts. */
 const BURST = [6, 30]
 /** Metres along the rail of each station (the names are the brief's). */
-const STATIONS = { start: 0, embarcadero: 240, tunnel: 1900, broadway: 4440 }
+const STATIONS: Record<string, number> = { start: 0, embarcadero: 240, tunnel: 1900, broadway: 4440 }
 /** Every part `engine.off` leaves out, in the order measured. `gi+restir` shows the half-res G-buffer the two share. */
 const PARTS = ['shade', 'refl', 'gi', 'restir', 'gi+restir', 'taa', 'froxelFog', 'far', 'lights', 'skyLut', 'dynShadows', 'volClouds', 'pieces', 'wheels', 'under', 'people', 'signs', 'water', 'grass', 'puffs', 'shedAll']
-const CUTS = { floor: 1, normals: 2, tiles: 4, sunTaps: 8, night: 16, marks: 32, mirrors: 64, haze: 128, allButFloor: 254, penumbra: 256, sunTrace: 512 }
+const CUTS: Record<string, number> = { floor: 1, normals: 2, tiles: 4, sunTaps: 8, night: 16, marks: 32, mirrors: 64, haze: 128, allButFloor: 254, penumbra: 256, sunTrace: 512 }
 const SUN_CUT_BITS = CUTS.sunTaps | CUTS.penumbra | CUTS.sunTrace
 
 /**
  * Resolves the default `--hour` for a ledger run. When `--paired` includes sun-dependent cuts
  * (`cut:sunTaps`, `cut:penumbra`, `cut:sunTrace`), defaults to daytime (`'14'`) unless `--hour` was explicitly passed.
  */
-export function resolveDefaultHour(opt) {
+export function resolveDefaultHour(opt: { hour?: string; paired?: string }): string {
   if (opt.hour !== undefined) return opt.hour
-  const pairedParts = (opt.paired ?? '').split(',').map((s: string) => s.trim()).filter(Boolean)
-  const needsDaylight = pairedParts.some((part: string) => {
+  const pairedParts = (opt.paired ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  const needsDaylight = pairedParts.some((part) => {
     if (!part.startsWith('cut:')) return false
     const key = part.slice(4)
     const mask = CUTS[key] ?? Number(key)
@@ -134,7 +437,7 @@ export function parseLedgerArgs(argv = process.argv.slice(2)) {
 
 // ── the report: ledger.md from ledger.json ──
 /** Least squares of y on the columns of X (with a constant): returns the constant first. Solved by Gauss-Jordan on the normal equations. */
-function regress(X, y) {
+function regress(X: number[][], y: number[]) {
   const n = X[0].length + 1, A = Array.from({ length: n }, () => new Float64Array(n + 1))
   for (let r = 0; r < y.length; r++) { const row = [1, ...X[r]]; for (let i = 0; i < n; i++) { for (let j = 0; j < n; j++) A[i][j] += row[i] * row[j]; A[i][n] += row[i] * y[r] } }
   for (let i = 0; i < n; i++) {
@@ -146,13 +449,13 @@ function regress(X, y) {
   }
   return A.map((row, i) => row[n] / row[i])
 }
-export function renderLedger(l) {
-  const x = l.experiments ?? {}, f = (v, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '-' : v.toFixed(d)), lines = []
-  const C = (row) => (row.contended ? ' C' : '')
+export function renderLedger(l: Ledger): string {
+  const x = l.experiments ?? {}, f = (v: Num | undefined, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '-' : v.toFixed(d)), lines: string[] = []
+  const C = (row: { contended?: boolean | string[] }) => (row.contended ? ' C' : '')
   lines.push(`# Frame-cost ledger`, '', `Measured ${l.startedAt} to ${l.finishedAt ?? '(not finished)'} by scripts/frame-ledger.ts. Hour ${l.options?.hour}, fog ${l.options?.fog}, rain ${l.options?.rain}. Page: tier ${l.page?.tier}, preset ${l.page?.preset}, DPR ${l.page?.devicePixelRatio}, ${l.page?.userAgent?.match(/Chrome\/[\d.]+/)?.[0] ?? ''}. Machine: ${l.machine?.cpus}, load average at start ${l.machine?.loadavg?.join(' / ')}.`, '', `Quiet GPU: ${l.quiet}.${l.contended?.length ? ` Rows marked C were measured beside: ${l.contended.join('; ')}.` : ''}`, '', 'All times are ms a frame. `burst` is `engine.burst`: whole frames back to back, timed until the GPU has done them, as the slope between a burst of 6 and one of 30 (the mean of two, then of the repeats; `spread` is the range of the repeats; `least` the least slope seen). A measurement repeats its bursts until two slopes in a row agree within 3%; `unsettled` counts those where none did in six tries, which is something else drawing on the GPU. `march` is the frame clock\'s span from the beam pass to the end of shading, which holds GTAO, GI, ReSTIR and the split reflections.', '')
-  const rowsOf = (rows) => (rows ?? []).filter((r) => r.scale !== undefined)
+  const rowsOf = (rows: SweepRows | undefined) => (rows ?? []).filter((r): r is SweepRow => r.scale !== undefined)
   if (x.calibrate) lines.push('## What a burst itself costs', '', `At ${x.calibrate.station}, scale ${x.calibrate.scale}: a burst of n frames took ${f(x.calibrate.fixedMs)} + ${f(x.calibrate.perFrameMs)} x n ms (bursts of 6, 12, 24 and 48, ${l.options.reps} times). The slope between a burst of 6 and one of 30 gave ${f(x.calibrate.slopeMs)} ms a frame, of which this thread ${f(x.calibrate.burstCpuMs)}; the page as it runs drew a frame every ${f(x.calibrate.asRunIntervalMean)} ms.`, '')
-  for (const [title, rows] of [['Scale sweep', x.sweep], ['Other backbuffer sizes (embarcadero)', x.sizes]]) {
+  for (const [title, rows] of [['Scale sweep', x.sweep], ['Other backbuffer sizes (embarcadero)', x.sizes]] as const) {
     if (!rows?.length) continue
     lines.push(`## ${title}`, '', '| station | canvas | scale | render MP | burst | spread | least | burst cpu | total GPU | march | TAA | GI | GTAO | clouds | dyn shadows | interval as run | cpu work as run |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
     for (const r of rowsOf(rows)) lines.push(`| ${r.station}${C(r)} | ${r.canvas.join('x')} | ${r.scale} | ${f(r.renderMP)} | ${f(r.burstMs)} | ${f(r.burstSpread)} | ${f(r.burstMin)} | ${f(r.burstCpuMs)} | ${f(r.totalGpuMs ?? r.gpuPassMs?.totalGpuMs)} | ${f(r.marchMs)} | ${f(r.clock.taa)} | ${f(r.clock.gi)} | ${f(r.clock.gtao)} | ${f(r.clock.volClouds)} | ${f(r.clock.dynShadows)} | ${f(r.intervalMean, 1)} | ${f(r.cpuWorkMs)} |`)
@@ -160,19 +463,19 @@ export function renderLedger(l) {
     if (passRows.length) {
       lines.push('', `### ${title} — Per-pass GPU breakdown (ms)`, '', '| station | scale | mode | total GPU | marchVis | marchShade | gtao | froxelFog | volClouds | water | heroMesh | glow | taa | groundTrails | windField | brickSurface | optics | overlays | gi | restir | dynShadows | other |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
       for (const r of passRows) {
-        const gp = r.gpuPassMs
+        const gp = r.gpuPassMs!
         lines.push(`| ${r.station}${C(r)} | ${r.scale} | ${gp.mode ?? '-'} | ${f(gp.totalGpuMs)} | ${f(gp.marchVis)} | ${f(gp.marchShade)} | ${f(gp.gtao)} | ${f(gp.froxelFog)} | ${f(gp.volClouds)} | ${f(gp.water)} | ${f(gp.heroMesh)} | ${f(gp.glow)} | ${f(gp.taa)} | ${f(gp.groundTrails)} | ${f(gp.windField)} | ${f(gp.brickSurface)} | ${f(gp.optics)} | ${f(gp.overlays)} | ${f(gp.gi)} | ${f(gp.restir)} | ${f(gp.dynShadows)} | ${f(gp.other)} |`)
       }
     }
     lines.push('', '| station | canvas | burst = fixed + per render MP | least burst = fixed + per MP | march = fixed + per MP |', '|---|---|---|---|---|')
-    for (const r of rows.filter((r) => r.fit)) lines.push(`| ${r.station} | ${r.canvas.join('x')} | ${f(r.fit.burst.fixedMs)} + ${f(r.fit.burst.perMP)} x MP | ${f(r.fit.burstMin.fixedMs)} + ${f(r.fit.burstMin.perMP)} x MP | ${f(r.fit.march.fixedMs)} + ${f(r.fit.march.perMP)} x MP |`)
+    for (const r of rows.filter((r) => r.fit) as FitRow[]) lines.push(`| ${r.station} | ${r.canvas.join('x')} | ${f(r.fit.burst.fixedMs)} + ${f(r.fit.burst.perMP)} x MP | ${f(r.fit.burstMin.fixedMs)} + ${f(r.fit.burstMin.perMP)} x MP | ${f(r.fit.march.fixedMs)} + ${f(r.fit.march.perMP)} x MP |`)
     lines.push('')
   }
   // Render pixels against output pixels: one station at every canvas size and scale.
-  const emb = [...rowsOf(x.sweep).filter((r: { station: string }) => r.station === 'embarcadero'), ...rowsOf(x.sizes)]
+  const emb = [...rowsOf(x.sweep).filter((r) => r.station === 'embarcadero'), ...rowsOf(x.sizes)]
   if (new Set(emb.map((r) => r.canvas.join('x'))).size >= 2) {
-    const fitOf = (key) => regress(emb.map((r) => [r.renderMP, r.outputMP]), emb.map((r) => key(r)))
-    const b = fitOf((r) => r.burstMs), m = fitOf((r) => r.burstMin), t = regress(emb.map((r) => [r.outputMP]), emb.map((r) => r.clock.taa ?? 0))
+    const fitOf = (key: (r: SweepRow) => Num) => regress(emb.map((r) => [r.renderMP!, r.outputMP!]), emb.map((r) => key(r)!))
+    const b = fitOf((r) => r.burstMs), m = fitOf((r) => r.burstMin), t = regress(emb.map((r) => [r.outputMP!]), emb.map((r) => r.clock.taa ?? 0))
     lines.push('## Render pixels against output pixels (embarcadero, every canvas size and scale)', '', `Least squares over ${emb.length} rows: burst = fixed + a x render MP + b x output MP.`, '', '| figure | fixed | per render MP | per output MP |', '|---|---|---|---|')
     if (b) lines.push(`| burst | ${f(b[0])} | ${f(b[1])} | ${f(b[2])} |`)
     if (m) lines.push(`| least burst | ${f(m[0])} | ${f(m[1])} | ${f(m[2])} |`)
@@ -183,16 +486,16 @@ export function renderLedger(l) {
     const b = a.baseline
     const passSummary = b.gpuPassMs ? ` Per-pass GPU (${b.gpuPassMs.mode ?? '-'}, total ${f(b.gpuPassMs.totalGpuMs)} ms): ${Object.entries(b.gpuPassMs).filter(([k, v]) => typeof v === 'number' && v > 0 && k !== 'totalGpuMs' && k !== 'marchMs' && k !== 'spanMs' && k !== 'stampedPasses').map(([k, v]) => `${k} ${f(v)}`).join(', ') || 'none'}.` : ''
     lines.push(`## Parts left out at ${a.at}${a.scale ? `, scale ${a.scale}` : ''}${a.racing ? ` (the grid held: ${a.racing.rivalsOnStreet} rivals, ${a.racing.cops} police)` : ''}`, '', `Baseline: burst ${f(b.burstMs)} ms (spread ${f(b.burstSpread)} over ${b.all.length} baselines${b.unsettled ? `, ${b.unsettled} of them unsettled` : ''}, this thread ${f(b.burstCpuMs)}), total GPU ${f(b.totalGpuMs ?? b.gpuPassMs?.totalGpuMs)}, march ${f(b.marchMs)}, at ${b.render?.join('x') ?? '?'} of ${b.canvas.join('x')}${b.look ? `, hour ${b.look.hour}, fog ${b.look.fog}, lights ${b.look.lights}` : ''}. Clock: ${Object.entries(b.clock).map(([k, v]) => `${k} ${f(v)}`).join(', ')}.${passSummary} Running: ${Object.entries(b.active).filter(([, v]) => v).map(([k, v]) => (v === true ? k : `${k} ${v}`)).join(', ')}. Overlay stages: ${b.overlay.stages.join(', ') || 'none'}.`, '', '| part left out | burst saved | spread | each repeat | march span saved | unsettled | this thread a frame without it |', '|---|---|---|---|---|---|---|')
-    for (const p of [...a.parts].sort((p, q) => q.burstDeltaMs - p.burstDeltaMs)) lines.push(`| ${p.part}${C(p)} | ${f(p.burstDeltaMs)} | ${f(p.burstDeltaSpread)} | ${p.reps.map((v) => f(v)).join(', ')} | ${f(p.marchDeltaMs)} | ${p.unsettled ?? '-'} | ${f(p.burstCpuMs)} |`)
+    for (const p of [...a.parts].sort((p, q) => q.burstDeltaMs! - p.burstDeltaMs!)) lines.push(`| ${p.part}${C(p)} | ${f(p.burstDeltaMs)} | ${f(p.burstDeltaSpread)} | ${p.reps.map((v) => f(v)).join(', ')} | ${f(p.marchDeltaMs)} | ${p.unsettled ?? '-'} | ${f(p.burstCpuMs)} |`)
     lines.push('')
   }
   if (x.march) {
     const m = x.march
     lines.push(`## The march in parts at ${m.at}`, '', `Baseline: ${m.baseline.map((b) => `${f(b.burstMs)} ms at scale ${b.scale} (${f(b.renderMP)} MP, spread ${f(b.burstSpread)} over ${b.n})`).join(', ')}; ${f(m.baselineFit.fixedMs)} + ${f(m.baselineFit.perMP)} x MP. A frozen pass is not run and what it last wrote stays bound, so the passes after it do the work they did; a \`cut:\` part is compiled out of the shading (march-shade.ts \`SHADE_CUT\`). Saved = fixed + per MP x render megapixels, from the two scales.`, '', `| part | ${m.scales.map((s) => `saved at ${s}`).join(' | ')} | spread | fixed | per render MP | share of the frame's per-MP cost |`, `|---|${m.scales.map(() => '---|').join('')}---|---|---|---|`)
-    for (const p of m.parts) lines.push(`| ${p.part}${p.contended ? ' C' : ''}${p.wrongPipeline ? ' (another pipeline drew)' : ''} | ${p.saved.map((v) => f(v)).join(' | ')} | ${p.spread.map((v) => f(v)).join(', ')} | ${f(p.fit.fixedMs)} | ${f(p.fit.perMP)} | ${f((100 * p.fit.perMP) / m.baselineFit.perMP, 0)}% |`)
+    for (const p of m.parts) lines.push(`| ${p.part}${p.contended ? ' C' : ''}${p.wrongPipeline ? ' (another pipeline drew)' : ''} | ${p.saved.map((v) => f(v)).join(' | ')} | ${p.spread.map((v) => f(v)).join(', ')} | ${f(p.fit.fixedMs)} | ${f(p.fit.perMP)} | ${f((100 * p.fit.perMP!) / m.baselineFit.perMP!, 0)}% |`)
     lines.push('')
   }
-  const pairedParts = (x.paired ?? []).filter((p) => Array.isArray(p?.scales))
+  const pairedParts = (x.paired ?? []).filter((p): p is PairedRow => Array.isArray(p?.scales))
   if (pairedParts.length) {
     const p0 = pairedParts[0]
     lines.push(`## Paired: each part as shipped (A) and switched (B) in turn at ${p0.at}`, '', `One page, one ordinary GPU turn, other work drawing beside it (${l.quiet}). A B A B, ${p0.pairs} pairs, a burst of ${p0.frames} frames each. A time alone says little here; the difference B - A is of two bursts seconds apart under the same load. For a shipped cut's switch turned off (\`wgsl:...=false\`), B - A is what the cut saves.`, '', '| part | scale | render MP | A median | B median | B - A median | least to most | a megapixel |', '|---|---|---|---|---|---|---|---|')
@@ -218,19 +521,19 @@ export function renderLedger(l) {
     for (const r of x.speed) lines.push(`| ${r.kmh}${C(r)} | ${r.rep + 1} | ${r.frames} | ${f(r.intervalMean, 1)} | ${f(r.intervalP95, 1)} | ${f(r.march)} | ${f(r.cpuWorkMean)} | ${f(r.cpuWorkP95)} | ${f(r.laps.steer)} | ${f(r.laps.street)} | ${f(r.laps.update)} | ${f(r.laps.tend)} | ${f(r.laps.draw)} | ${f(r.sunTilesAFrame)} | ${f(r.sunTileMs)} |`)
     lines.push('')
   }
-  for (const key of ['raceLocked', 'raceFree']) {
+  for (const key of ['raceLocked', 'raceFree'] as const) {
     const r = x[key]
     if (!r) continue
     lines.push(`## The piloted race, ${key === 'raceFree' ? 'every refresh drawn' : `locked at ${l.options.lock} fps`}${r.contended ? ' (C)' : ''}`, '', `${r.frames} frames at ${f(r.kmhMean, 0)} km/h mean (top ${r.kmhMax}), ${f(r.bodiesMean, 0)} bodies, scale ${r.scale}, ${r.render?.join('x')} of ${r.canvas.join('x')}. Interval mean ${f(r.intervalMean, 1)}, p50 ${f(r.intervalP50, 1)}, p95 ${f(r.intervalP95, 1)}; submit to done p50 ${f(r.doneP50, 1)}, p90 ${f(r.doneP90, 1)}; march ${f(r.clock.march)}; this thread's work ${f(r.cpuWorkMean)} (p95 ${f(r.cpuWorkP95)}).`, '', `Laps, mean: ${Object.entries(r.laps).map(([k, v]) => `${k} ${f(v)}`).join(', ')}.`, '')
   }
   if (x.cpuProfile) {
     lines.push('## The main thread in the race (CDP profile, self time)', '', `${x.cpuProfile.seconds} s, ${x.cpuProfile.frames} frames. ${x.cpuProfile.note}.`, '', '| file | ms a frame | share |', '|---|---|---|')
-    for (const r of x.cpuProfile.files.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share * 100)}% |`)
+    for (const r of x.cpuProfile.files.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share! * 100)}% |`)
     lines.push('', '| function | ms a frame | share |', '|---|---|---|')
-    for (const r of x.cpuProfile.functions.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share * 100)}% |`)
+    for (const r of x.cpuProfile.functions.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share! * 100)}% |`)
     lines.push('')
   }
-  const pairedSwitches = (x.paired ?? []).filter((r) => Array.isArray(r?.savesRange))
+  const pairedSwitches = (x.paired ?? []).filter((r): r is PairedSwitch => Array.isArray(r?.savesRange))
   if (pairedSwitches.length) {
     lines.push('## Paired switches (A: the page as it is, B: with the switch; interleaved in one page, on a shared GPU)', '', '| station | switch | saves (median of pairs) | range | A median | B median | pairs | load average |', '|---|---|---|---|---|---|---|---|')
     for (const r of pairedSwitches) lines.push(`| ${r.at} | ${r.switch} | ${r.savesMedianMs} | ${r.savesRange.join(' to ')} | ${r.aMedianMs} | ${r.bMedianMs} | ${r.pairs} | ${r.loadavg} |`)
@@ -243,12 +546,12 @@ export function renderLedger(l) {
 
 // ── page side ──
 /** Installs the probe: the frame's submit wrapped (doneMs), a tick a refresh (intervals, laps, the clock's readings), the rail. */
-function installLedgerProbe(rail) {
-  const e = globalThis.engine
+function installLedgerProbe(rail: Rail) {
+  const e = globalThis.engine as LedgerEngine
   if (globalThis.__ledger) return
   const q = e.gpu.device.queue, submit = q.submit.bind(q)
   const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
-  const L = { on: false, submits: 0, seen: 0, lastAt: 0, gaps: [] as number[], done: [] as number[], laps: [] as Float32Array<ArrayBuffer>[], march: [] as number[], marchWas: NaN, rows: [], pose: null, fly: null, row: null }
+  const L: ProbeState = { on: false, submits: 0, seen: 0, lastAt: 0, gaps: [], done: [], laps: [], march: [], marchWas: NaN, rows: [], pose: null, fly: null, row: null }
   q.submit = (buffers) => {
     submit(buffers)
     L.submits++
@@ -289,16 +592,16 @@ function installLedgerProbe(rail) {
   const pct = (a: number[], p: number) => { if (!a.length) return null; const s = Array.from(a).sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))] }
   /** The picture's canvas: the largest on the page (the HUD has small ones of its own). */
   const canvasSize = () => { let best = [0, 0]; for (const c of document.querySelectorAll('canvas')) if (c.width * c.height > best[0] * best[1]) best = [c.width, c.height]; return best }
-  const r3 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 1000) / 1000)
+  const r3 = (v: Num | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 1000) / 1000)
   globalThis.__ledger = {
     railAt,
     /** Frees the eye and stands it at a station (metres along the rail), or null to let it go. */
     stand(s: number | null) { if (s === null) { L.pose = null; L.fly = null; return } if (e.me?.on) e.me.walk(false); L.fly = null; L.pose = railAt(s); Object.assign(e.pose, L.pose) },
     /** Flies the rail from `from` metres at `mps` metres a second. */
-    fly(from, mps) { if (e.me?.on) e.me.walk(false); L.fly = { from, mps, began: performance.now(), at: from } },
+    fly(from: number, mps: number) { if (e.me?.on) e.me.walk(false); L.fly = { from, mps, began: performance.now(), at: from } },
     get flownTo() { return L.fly?.at ?? null },
-    begin(row) { L.gaps.length = 0; L.done.length = 0; L.laps.length = 0; L.march.length = 0; L.marchWas = e.gpuMs; L.rows = []; L.row = row ?? null; L.lastAt = 0; L.on = true },
-    end() {
+    begin(row?: RowOf) { L.gaps.length = 0; L.done.length = 0; L.laps.length = 0; L.march.length = 0; L.marchWas = e.gpuMs; L.rows = []; L.row = row ?? null; L.lastAt = 0; L.on = true },
+    end(): Reading {
       L.on = false
       const laps: Record<string, number | null> = {}
       LAPS.forEach((name, k) => { laps[name] = r3(mean(L.laps.map((r) => r[k]))) })
@@ -334,10 +637,10 @@ async function main() {
   const opt = parseLedgerArgs()
   if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); return 0 }
   const only = new Set(opt.paired ? ['paired', ...(opt.only.includes('census') && opt.only !== 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' ? ['census'] : [])] : opt.only.split(',').filter(Boolean))
-  const requestedBudgets = [
+  const requestedBudgets = ([
     ['vis', opt['budget-vis-per-mp']],
     ['shade', opt['budget-shade-per-mp']],
-  ].filter(([, v]) => v !== undefined)
+  ] as [part: string, ceiling: string | undefined][]).filter(([, v]) => v !== undefined)
   if (requestedBudgets.length && !opt.report) {
     for (const [partName, rawCeiling] of requestedBudgets) {
       const ceiling = Number(rawCeiling)
@@ -360,20 +663,21 @@ async function main() {
   const REPS = Number(opt.reps), LOCK = Number(opt.lock)
   const out = resolve(opt.out)
   mkdirSync(out, { recursive: true })
-  const rail = JSON.parse(readFileSync(join(root, 'scripts', 'frame-ledger-rail.json'), 'utf8'))
-  const { installRacePilot } = await import(join(root, 'scripts', 'race-pilot.ts'))
-  const kit = await import(join(engine, 'test', 'kit.mjs'))
+  const rail: Rail = JSON.parse(readFileSync(join(root, 'scripts', 'frame-ledger-rail.json'), 'utf8'))
+  const { installRacePilot }: typeof import('./race-pilot.ts') = await import(join(root, 'scripts', 'race-pilot.ts'))
+  const kit: GpuKit = await import(join(engine, 'test', 'kit.mjs'))
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length
-  const spread = (a) => Math.max(...a) - Math.min(...a)
-  const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 100) / 100)
+  // (A null, a figure that was not measured, adds as 0 here, in `spread` and in `fit`.)
+  const mean = (a: readonly Num[]) => a.reduce((x: number, y) => x + y!, 0) / a.length
+  const spread = (a: readonly Num[]) => Math.max(...a as number[]) - Math.min(...a as number[])
+  const r2 = (v: Num | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 100) / 100)
   /** Whoever else holds a GPU turn now (another lane drawing): a run beside one is CONTENDED. */
-  const others = () => kit.holders().filter((h: { pid: number }) => h.pid !== process.pid).map((h) => `pid ${h.pid} ${String(h.what).slice(0, 80)}`)
+  const others = () => kit.holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} ${String(h.what).slice(0, 80)}`)
 
-const ledger = { schema: 'voxelwright.frame-ledger/1', startedAt: new Date().toISOString(), options: opt, rail: { source: rail.source, stations: STATIONS }, machine: { cpus: os.cpus()[0]?.model, loadavg: os.loadavg().map(r2) }, contended: [], experiments: {} }
+const ledger: Ledger = { schema: 'voxelwright.frame-ledger/1', startedAt: new Date().toISOString(), options: opt, rail: { source: rail.source, stations: STATIONS }, machine: { cpus: os.cpus()[0]?.model, loadavg: os.loadavg().map(r2) }, contended: [], experiments: {} }
 const save = () => { writeFileSync(join(out, 'ledger.json'), `${JSON.stringify(ledger, null, 1)}\n`); writeFileSync(join(out, 'ledger.md'), renderLedger(ledger)) }
 
-let back = () => {}, stopServer = () => {}, browser = null, quietBack: (() => void) | null = null, heldSince = 0
+let back = () => {}, stopServer = () => {}, browser: Browser | null = null, quietBack: (() => void) | null = null, heldSince = 0
 const HOLD_MS = Number(opt['hold-min']) * 60_000, REST_MS = Number(opt['rest-min']) * 60_000
 // (A runner that has gone on for an hour and a half has gone wrong: it ends, and its turns with it.)
 setTimeout(() => { console.error('frame-ledger: still running after 90 minutes: ending'); process.exit(3) }, 90 * 60_000).unref()
@@ -388,16 +692,17 @@ try {
   }
   if (opt.shared) {
     // One ordinary turn, or none: two minutes is as long as a lane waits for the GPU.
-    const got = await Promise.race([kit.turn({ maxMs: 40 * 60_000 }), new Promise((done) => setTimeout(() => done(null), 120_000))])
+    const got = await Promise.race([kit.turn({ maxMs: 40 * 60_000 }), new Promise<null>((done) => setTimeout(() => done(null), 120_000))])
     if (!got) { console.error(`frame-ledger: no GPU turn within two minutes (held by: ${others().join('; ') || 'nobody'}): nothing measured`); process.exit(75) }
     back = got
   } else if (!quietBack) back = await kit.turn({ maxMs: 3 * 3600 * 1000 })
   heldSince = Date.now()
   ledger.quiet = opt.shared ? 'not asked for (--shared): one ordinary turn, beside whoever else drew; only paired differences mean anything' : quietBack ? `every GPU turn was held while measuring, in stretches of at most ${opt['hold-min']} min with ${opt['rest-min']} min between` : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}`
   say(`quiet: ${ledger.quiet}`)
-  const { resolveSfDist } = await import(join(engine, 'studio', 'game-hub.ts'))
+  const { resolveSfDist }: typeof import('../engine/studio/game-hub.ts') = await import(join(engine, 'studio', 'game-hub.ts'))
   const dist = await resolveSfDist(opt.dist, engine)
-  const site = opt.overlay
+  // (test/sf-overlay.mjs is JavaScript: this is what is used of either server.)
+  const site: Awaited<ReturnType<ServeFolder>> = opt.overlay
     ? await (await import(join(engine, 'test', 'sf-overlay.mjs'))).overlay(dist, engine)
     : await (await import(join(engine, 'player', 'serve.mjs'))).plain(dist, '127.0.0.1', 0)
   stopServer = site.stop
@@ -410,14 +715,15 @@ try {
   say(`opening ${address}`)
   await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 120_000 })
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
-  if (await page.evaluate(() => globalThis.engine.explore.state !== 'in')) await page.evaluate(() => globalThis.engine.explore.go())
+  if (await page.evaluate(() => globalThis.engine.explore!.state !== 'in')) await page.evaluate(() => globalThis.engine.explore!.go())
   await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet, null, { timeout: 180_000 })
   await page.evaluate(installLedgerProbe, rail)
-  ledger.page = await page.evaluate(() => ({ userAgent: navigator.userAgent, devicePixelRatio, screen: [screen.width, screen.height], tier: globalThis.engine.perf.tier, preset: globalThis.engine.graphics?.get?.() ?? globalThis.engine.graphics?.preset ?? null, canTime: globalThis.engine.gpu.canTime }))
+  // (The page's `graphics` has no `get`, so `preset` is what is read.)
+  ledger.page = await page.evaluate(() => ({ userAgent: navigator.userAgent, devicePixelRatio, screen: [screen.width, screen.height], tier: globalThis.engine.perf.tier, preset: (globalThis.engine.graphics as { get?(): string } | undefined)?.get?.() ?? globalThis.engine.graphics?.preset ?? null, canTime: globalThis.engine.gpu!.canTime }))
   ledger.display = await page.evaluate(() => new Promise<{ refreshMs: number }>((done) => { const d: number[] = []; let last = 0; const t = (now: number) => { if (last) d.push(now - last); last = now; if (d.length < 90) requestAnimationFrame(t); else { d.sort((a, b) => a - b); done({ refreshMs: Math.round(d[45] * 100) / 100 }) } }; requestAnimationFrame(t) }))
   say(`page ${JSON.stringify(ledger.page)}, display ${JSON.stringify(ledger.display)}`)
 
-  const settle = async (limitMs = 60_000) => page.waitForFunction(() => { const e = globalThis.engine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && (e.march.sun.undrawn ?? 0) === 0 }, null, { timeout: limitMs }).then(() => true, () => false)
+  const settle = async (limitMs = 60_000) => page.waitForFunction(() => { const e = globalThis.engine as LedgerEngine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && (e.march.sun.undrawn ?? 0) === 0 }, null, { timeout: limitMs }).then(() => true, () => false)
   const setOff = (names: string[]) => page.evaluate((names) => { const off = globalThis.engine.off; for (const n of Array.from(off)) off.delete(n); for (const n of names) off.add(n) }, names)
   /** One measurement at the view and settings the page has now: `wait` ms of frames as the page runs (the clock, the laps, the intervals), then three bursts. */
   const measure = async ({ wait = 1500, rows = false }: { wait?: number; rows?: boolean } = {}) => {
@@ -425,16 +731,17 @@ try {
     await sleep(400)
     await page.evaluate(() => globalThis.__ledger.begin())
     await sleep(wait)
-    const m = await page.evaluate(() => globalThis.__ledger.end())
+    // (Whole once its bursts are in, below.)
+    const m = await page.evaluate(() => globalThis.__ledger.end()) as Measurement
     if (!rows) delete m.rows
     // Pairs of a short and a long burst: a frame's time is the slope between them, which leaves out what a burst
     // costs whatever its length (`calibrate`). Something else drawing on the GPU for a second makes one slope wild
     // (a quiet GPU repeats within a few tenths of a ms), so pairs are taken until two in a row agree within 3%, six at
     // most: the frame's time is the mean of those two, and `burstClean` says whether any two agreed.
-    const slopes: number[] = [], cpus = []
+    const slopes: number[] = [], cpus: number[] = []
     let agreed: number | null = null
     for (let i = 0; i < 6 && agreed === null; i++) {
-      const [a, b] = await page.evaluate(async ([n1, n2]) => { const e = globalThis.engine; return [await e.burst(n1), await e.burst(n2)] }, BURST)
+      const [a, b] = await page.evaluate(async ([n1, n2]: number[]) => { const e = globalThis.engine; return [await e.burst(n1), await e.burst(n2)] }, BURST)
       // A lost device returns its bursts at once (main.ts `burst`): that is a fault to report, not a 0 ms frame (#704).
       if (a.lost || b.lost) throw new Error(`the GPU device was lost: ${a.lost || b.lost}`)
       const slope = (b.ms * b.frames - a.ms * a.frames) / (b.frames - a.frames), prev = slopes.at(-1)
@@ -442,7 +749,7 @@ try {
       slopes.push(slope); cpus.push(b.cpuMs)
     }
     const sorted = [...slopes].sort((x, y) => x - y)
-    m.burstMs = agreed ?? sorted[(sorted.length - 1) >> 1]; m.burstMin = sorted[0]; m.burstCpuMs = cpus.at(-1); m.burstClean = agreed !== null; m.burstPairs = slopes.length
+    m.burstMs = agreed ?? sorted[(sorted.length - 1) >> 1]; m.burstMin = sorted[0]; m.burstCpuMs = cpus.at(-1)!; m.burstClean = agreed !== null; m.burstPairs = slopes.length
     const beside = others()
     if (beside.length) { m.contended = beside; for (const b of beside) if (!ledger.contended.includes(b)) ledger.contended.push(b) }
     m.loadavg = r2(os.loadavg()[0])
@@ -451,24 +758,24 @@ try {
   const pin = (scale: number) => page.evaluate((s) => { globalThis.engine.scale = s }, scale)
   const stand = async (name: string) => { await page.evaluate((s) => globalThis.__ledger.stand(s), STATIONS[name]); await sleep(500); const ok = await settle(); await sleep(1500); if (!ok) say(`  ${name}: the world was still being made after 60 s`) }
   /** Least squares of y on x: y = fixed + per * x. */
-  const fit = (xs: (number | null)[] | number[], ys: (number | null)[]) => { const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0; for (let i = 0; i < xs.length; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2 } const per = sxx ? sxy / sxx : 0; return { fixedMs: r2(my - per * mx), perMP: r2(per) } }
+  const fit = (xs: readonly Num[], ys: readonly Num[]): Line => { const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0; for (let i = 0; i < xs.length; i++) { sxy += (xs[i]! - mx) * (ys[i]! - my); sxx += (xs[i]! - mx) ** 2 } const per = sxx ? sxy / sxx : 0; return { fixedMs: r2(my - per * mx), perMP: r2(per) } }
 
   /** The scale sweep at the stations given: per station and scale, REPS interleaved measurements. */
   const sweep = async (stations: string[], scales: number[]) => {
-    const rows = []
+    const rows: SweepRows = []
     for (const [k, station] of stations.entries()) {
       if (k) await breathe()
       await pin(scales[0]); await stand(station)
-      const at = {}
+      const at: Record<number, Measurement[]> = {}
       for (let rep = 0; rep < REPS; rep++) for (const scale of scales) {
         await pin(scale)
         ;(at[scale] ??= []).push(await measure())
       }
-      const mine = []
+      const mine: SweepRow[] = []
       for (const scale of scales) {
         const ms = at[scale], f = ms[0], mp = f.render ? (f.render[0] * f.render[1]) / 1e6 : (f.canvas[0] * f.canvas[1] * scale * scale) / 1e6
-        const totalGpus = ms.map((m) => m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu).filter((v) => typeof v === 'number' && Number.isFinite(v))
-        const row = { station, scale, canvas: f.canvas, render: f.render, renderMP: r2(mp), outputMP: r2((f.canvas[0] * f.canvas[1]) / 1e6), burstMs: r2(mean(ms.map((m) => m.burstMs))), burstSpread: r2(spread(ms.map((m) => m.burstMs))), burstMin: r2(Math.min(...ms.map((m) => m.burstMin))), burstCpuMs: r2(mean(ms.map((m) => m.burstCpuMs))), totalGpuMs: totalGpus.length ? r2(mean(totalGpus)) : null, marchMs: r2(mean(ms.map((m) => m.clock.march))), marchSpread: r2(spread(ms.map((m) => m.clock.march))), intervalMean: r2(mean(ms.map((m) => m.intervalMean))), doneP50: r2(mean(ms.map((m) => m.doneP50))), clock: f.clock, gpuPassMs: f.gpuPassMs ?? null, active: f.active, look: f.look, overlay: f.overlay, cpuWorkMs: r2(mean(ms.map((m) => m.cpuWorkMean))), laps: f.laps, contended: ms.some((m) => m.contended), unsettled: ms.filter((m) => !m.burstClean).length, reps: ms.map((m) => ({ burstMs: r2(m.burstMs), burstMin: r2(m.burstMin), pairs: m.burstPairs, totalGpu: r2(m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu), march: m.clock.march, taa: m.clock.taa, gi: m.clock.gi, loadavg: m.loadavg })) }
+        const totalGpus = ms.map((m) => m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+        const row: SweepRow = { station, scale, canvas: f.canvas, render: f.render, renderMP: r2(mp), outputMP: r2((f.canvas[0] * f.canvas[1]) / 1e6), burstMs: r2(mean(ms.map((m) => m.burstMs))), burstSpread: r2(spread(ms.map((m) => m.burstMs))), burstMin: r2(Math.min(...ms.map((m) => m.burstMin))), burstCpuMs: r2(mean(ms.map((m) => m.burstCpuMs))), totalGpuMs: totalGpus.length ? r2(mean(totalGpus)) : null, marchMs: r2(mean(ms.map((m) => m.clock.march))), marchSpread: r2(spread(ms.map((m) => m.clock.march))), intervalMean: r2(mean(ms.map((m) => m.intervalMean))), doneP50: r2(mean(ms.map((m) => m.doneP50))), clock: f.clock, gpuPassMs: f.gpuPassMs ?? null, active: f.active, look: f.look, overlay: f.overlay, cpuWorkMs: r2(mean(ms.map((m) => m.cpuWorkMean))), laps: f.laps, contended: ms.some((m) => m.contended), unsettled: ms.filter((m) => !m.burstClean).length, reps: ms.map((m) => ({ burstMs: r2(m.burstMs), burstMin: r2(m.burstMin), pairs: m.burstPairs, totalGpu: r2(m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu), march: m.clock.march, taa: m.clock.taa, gi: m.clock.gi, loadavg: m.loadavg })) }
         rows.push(row); mine.push(row)
         say(`  ${station} ${f.canvas[0]}x${f.canvas[1]} scale ${scale} (${row.renderMP} MP): burst ${row.burstMs} ms (spread ${row.burstSpread}, least ${row.burstMin}, cpu ${row.burstCpuMs}), totalGpu ${row.totalGpuMs}, march ${row.marchMs}, taa ${f.clock.taa}, gi ${f.clock.gi}, gtao ${f.clock.gtao}, interval ${row.intervalMean}, cpu work ${row.cpuWorkMs}${row.contended ? ' CONTENDED' : ''}${row.unsettled ? ` UNSETTLED x${row.unsettled}` : ''}`)
       }
@@ -507,13 +814,13 @@ try {
   }
   const experiment = async (name: string, run: () => Promise<void>) => {
     if (!only.has(name)) return
-    try { await breathe(); await run() } catch (error) { (ledger.failed ??= {})[name] = String(error?.message ?? error); say(`${name} FAILED: ${error?.message ?? error}`) }
+    try { await breathe(); await run() } catch (error) { (ledger.failed ??= {})[name] = String((error as Error | undefined)?.message ?? error); say(`${name} FAILED: ${(error as Error | undefined)?.message ?? error}`) }
     save()
   }
   const scales = opt.scales.split(',').map(Number)
   /** Parts left out in turn at the view the page is at now. Returns one row a part: its delta in burstMs and in the march's span. */
   const ablate = async (label: string, parts: string[]) => {
-    const base = [], rows = {}
+    const base: Measurement[] = [], rows: Record<string, { m: Measurement; before: number }[]> = {}
     const names = (part: string) => part.split('+')
     for (let rep = 0; rep < REPS; rep++) {
       for (let k = 0; k < parts.length; k++) {
@@ -526,24 +833,24 @@ try {
       await setOff([]); base.push(await measure({ wait: 1800 }))
     }
     await setOff([])
-    const result = []
+    const result: PartRow[] = []
     for (const part of parts) {
       const ds: number[] = [], dl: number[] = [], dm: number[] = []
       for (const { m, before } of rows[part]) {
         const b0 = base[before], b1 = base[Math.min(base.length - 1, before + 1)]
         ds.push((b0.burstMs + b1.burstMs) / 2 - m.burstMs)
         dl.push((b0.burstMin + b1.burstMin) / 2 - m.burstMin)
-        dm.push((b0.clock.march + b1.clock.march) / 2 - m.clock.march)
+        dm.push((b0.clock.march! + b1.clock.march!) / 2 - m.clock.march!)
       }
       const used = rows[part].flatMap(({ m, before }) => [m, base[before], base[Math.min(base.length - 1, before + 1)]])
       const row = { at: label, part, burstDeltaMs: r2(mean(ds)), burstDeltaSpread: r2(spread(ds)), unsettled: used.filter((m) => !m.burstClean).length, without: rows[part].map(({ m }) => r2(m.burstMs)), burstMinDeltaMs: r2(mean(dl)), marchDeltaMs: r2(mean(dm)), marchDeltaSpread: r2(spread(dm)), reps: ds.map(r2), contended: rows[part].some(({ m }) => m.contended), ranWithout: rows[part][0].m.active, overlayWithout: rows[part][0].m.overlay, burstCpuMs: r2(mean(rows[part].map(({ m }) => m.burstCpuMs))) }
       result.push(row)
-      const sign = (v: number | null) => `${v >= 0 ? 'saves ' : 'costs '}${Math.abs(v)}`
+      const sign = (v: Num) => `${v! >= 0 ? 'saves ' : 'costs '}${Math.abs(v!)}`
       say(`  ${label} without ${part}: ${sign(row.burstDeltaMs)} ms of burst (spread ${row.burstDeltaSpread}; ${row.reps.join(', ')}), march span ${sign(row.marchDeltaMs)} ms${row.contended ? ' CONTENDED' : ''}${row.unsettled ? ` UNSETTLED x${row.unsettled}` : ''}`)
     }
     const b = base[0]
-    const baseTotalGpus = base.map((m) => m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu).filter((v) => typeof v === 'number' && Number.isFinite(v))
-    const baseline = { look: b.look, burstMs: r2(mean(base.map((m) => m.burstMs))), burstSpread: r2(spread(base.map((m) => m.burstMs))), burstMin: r2(Math.min(...base.map((m) => m.burstMin))), burstCpuMs: r2(mean(base.map((m) => m.burstCpuMs))), totalGpuMs: baseTotalGpus.length ? r2(mean(baseTotalGpus)) : null, marchMs: r2(mean(base.map((m) => m.clock.march))), intervalMean: r2(mean(base.map((m) => m.intervalMean))), clock: b.clock, gpuPassMs: b.gpuPassMs ?? null, active: b.active, overlay: b.overlay, render: b.render, canvas: b.canvas, cpuWorkMs: b.cpuWorkMean, laps: b.laps, all: base.map((m) => r2(m.burstMs)), unsettled: base.filter((m) => !m.burstClean).length, pairs: base.map((m) => m.burstPairs) }
+    const baseTotalGpus = base.map((m) => m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+    const baseline: Baseline = { look: b.look, burstMs: r2(mean(base.map((m) => m.burstMs))), burstSpread: r2(spread(base.map((m) => m.burstMs))), burstMin: r2(Math.min(...base.map((m) => m.burstMin))), burstCpuMs: r2(mean(base.map((m) => m.burstCpuMs))), totalGpuMs: baseTotalGpus.length ? r2(mean(baseTotalGpus)) : null, marchMs: r2(mean(base.map((m) => m.clock.march))), intervalMean: r2(mean(base.map((m) => m.intervalMean))), clock: b.clock, gpuPassMs: b.gpuPassMs ?? null, active: b.active, overlay: b.overlay, render: b.render, canvas: b.canvas, cpuWorkMs: b.cpuWorkMean, laps: b.laps, all: base.map((m) => r2(m.burstMs)), unsettled: base.filter((m) => !m.burstClean).length, pairs: base.map((m) => m.burstPairs) }
     say(`  ${label} baseline: burst ${baseline.burstMs} ms (spread ${baseline.burstSpread} over ${base.length}, least ${baseline.burstMin}, cpu ${baseline.burstCpuMs}), march ${baseline.marchMs}, clock ${JSON.stringify(b.clock)}, active ${JSON.stringify(b.active)}`)
     return { at: label, baseline, parts: result }
   }
@@ -553,7 +860,7 @@ try {
   // the slower and a frame is several refreshes long, its mean interval is the same frame's time, come at another way.
   await experiment('calibrate', async () => {
     await pin(0.7); await stand('start')
-    const rows: { frames: number; totalMs: number | null; cpuTotalMs: number | null }[] = []
+    const rows: Calibration['rows'] = []
     for (let rep = 0; rep < REPS; rep++) for (const n of [6, 12, 24, 48]) {
       const b = await page.evaluate((n) => globalThis.engine.burst(n), n)
       rows.push({ frames: n, totalMs: r2(b.ms * n), cpuTotalMs: r2(b.cpuMs * n) })
@@ -579,8 +886,8 @@ try {
     await pin(scale); await stand(station)
     say(`chain at ${station}, scale ${scale}: ${steps.join(', then ')}`)
     const a = await ablate(station, steps.map((_, k) => steps.slice(0, k + 1).join('+')))
-    const rows = a.parts.map((p, k) => ({ step: steps[k], left: r2(a.baseline.burstMs - p.burstDeltaMs), stepSavesMs: r2(p.burstDeltaMs - (k ? a.parts[k - 1].burstDeltaMs : 0)), cumulativeSavesMs: p.burstDeltaMs, spread: p.burstDeltaSpread, unsettled: p.unsettled, burstCpuMs: p.burstCpuMs }))
-    ledger.experiments.chain = { at: station, scale, baseline: a.baseline, steps: rows, leftMs: rows.at(-1).left }
+    const rows = a.parts.map((p, k) => ({ step: steps[k], left: r2(a.baseline.burstMs! - p.burstDeltaMs!), stepSavesMs: r2(p.burstDeltaMs! - (k ? a.parts[k - 1].burstDeltaMs! : 0)), cumulativeSavesMs: p.burstDeltaMs, spread: p.burstDeltaSpread, unsettled: p.unsettled, burstCpuMs: p.burstCpuMs }))
+    ledger.experiments.chain = { at: station, scale, baseline: a.baseline, steps: rows, leftMs: rows.at(-1)!.left }
     for (const r of rows) say(`  then without ${r.step}: saves ${r.stepSavesMs} ms more (${r.left} ms left, spread ${r.spread})`)
   })
 
@@ -609,7 +916,7 @@ try {
         await pin(scale); await sleep(1200)
         // (Twice: the first asks for any pipeline the count needs, and may be traced by a stand-in.)
         await page.evaluate(() => globalThis.engine.stepsBy(true)); await sleep(1500)
-        const [asDrawn, plain] = await page.evaluate(async () => { const e = globalThis.engine; return [await e.stepsBy(true), await e.stepsBy(false)] })
+        const [asDrawn, plain] = await page.evaluate(async () => { const e = globalThis.engine; return [await e.stepsBy(true), await e.stepsBy(false)] as [StepCount, StepCount] })
         ledger.experiments.census.push({ station, scale, asDrawn, plain })
         say(`  census ${station} at ${scale}: ${asDrawn.mean} steps a pixel as drawn (filled ${Math.round(asDrawn.filled * 100)}%), ${plain.mean} plain; by distance ${asDrawn.bands.map((b) => `${b.to ?? 'further'}: ${Math.round(b.share * 100)}% px x ${b.mean} = ${Math.round(b.stepShare * 100)}%`).join(', ')}`)
       }
@@ -619,21 +926,21 @@ try {
   // The march in parts. A pass frozen keeps its last outputs, so it is frozen only once a frame at this scale has
   // been drawn whole; a cut is a shader of its own, and the timing waits until that shader is the one drawing.
   const FROZEN = ['beam', 'visCoarse', 'visFlat', 'visEdges', 'vis', 'gtao', 'refl', 'shade', 'glow']
-  const keyNow = () => page.evaluate(() => globalThis.engine.march.shadeDrawn)
+  const keyNow = () => page.evaluate(() => globalThis.engine.march!.shadeDrawn)
   /** The shading pipeline's key as the view is first drawn: a swap is done when that one draws again. */
-  let baseKey = null
+  let baseKey: string | null = null
   // What a part swaps in the shaders' text: `cut:<name>` a SHADE_CUT group, `wgsl:<NAME>=<value>[&...]` a switch's
   // const or override line in the shading or the trace (a cut of ours turned off: what it "saves" left out is, negated, what it buys).
-  const constsOf = (part: string | null) => (part?.startsWith('cut:') ? { SHADE_CUT: `${CUTS[part.slice(4)] ?? Number(part.slice(4))}u` } : part?.startsWith('wgsl:') ? Object.fromEntries(part.slice(5).split('&').map((kv) => kv.split('='))) : {})
+  const constsOf = (part: string | null): Record<string, string> => (part?.startsWith('cut:') ? { SHADE_CUT: `${CUTS[part.slice(4)] ?? Number(part.slice(4))}u` } : part?.startsWith('wgsl:') ? Object.fromEntries(part.slice(5).split('&').map((kv) => kv.split('='))) : {})
   let shaderNow = '{}'
-  const setShader = async (consts) => {
+  const setShader = async (consts: Record<string, string>) => {
     baseKey ??= (await keyNow()).key
     const want = JSON.stringify(consts)
     if (want === shaderNow) return true
-    await page.evaluate(async (consts: ArrayLike<unknown> | { [s: string]: unknown }) => {
+    await page.evaluate(async (consts) => {
       const met = new Set<string>()
       const swap = (w: string) => { for (const [name, value] of Object.entries(consts)) w = w.replace(new RegExp(`(const|override) ${name}: (\\w+) = [^;]+;`), (_, how, type) => { met.add(name); return `${how} ${name}: ${type} = ${value};` }); return w }
-      await globalThis.engine.march.reshade(swap, swap)
+      await globalThis.engine.march!.reshade(swap, swap)
       for (const name of Object.keys(consts)) if (!met.has(name)) throw new Error(`no \`const ${name}\` or \`override ${name}\` line in the march's shaders`)
     }, consts)
     shaderNow = want
@@ -658,14 +965,14 @@ try {
     if (!pairedParts.length) throw new Error('paired needs --paired <part[,part...]>')
     const station = opt['march-at'], sc = opt['march-scales'].split(',').map(Number), pairs = Math.max(1, Number(opt.pairs)), frames = Number(opt['paired-burst'])
     await pin(sc[0]); await stand(station)
-    const median = (a) => { const v = [...a].sort((x, y) => x - y); return v.length % 2 ? v[v.length >> 1] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2 }
+    const median = (a: readonly number[]) => { const v = [...a].sort((x, y) => x - y); return v.length % 2 ? v[v.length >> 1] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2 }
     const mp: number[] = []
     /** One visit to an arm: at each scale, a short burst thrown away (a pipeline just swapped in compiles as it first draws), then the burst that counts. */
     const arm = async (part: string | null) => {
       const out = []
       for (const [i, scale] of sc.entries()) {
         const ok = await set(part, scale)
-        const got = await page.evaluate(async (frames) => { const e = globalThis.engine; e.perf.rate = 0; await e.burst(6); const b = await e.burst(frames); const r = e.taa.stats?.().renderSize; return { ms: b.ms, cpuMs: b.cpuMs, render: r ? [r[0], r[1]] : null, tiled: Boolean(e.march?.shadeDrawn?.tiled) } }, frames)
+        const got = await page.evaluate(async (frames) => { const e = globalThis.engine; e.perf.rate = 0; await e.burst(6); const b = await e.burst(frames); const r = e.taa.stats?.()!.renderSize; return { ms: b.ms, cpuMs: b.cpuMs, render: r ? [r[0], r[1]] : null, tiled: Boolean(e.march?.shadeDrawn?.tiled) } }, frames)
         mp[i] = got.render ? (got.render[0] * got.render[1]) / 1e6 : mp[i]
         out.push({ ...got, ok })
       }
@@ -681,7 +988,7 @@ try {
         // Wait for all 5 background upgrade class pipelines to finish before timing Arm A, or both arms would measure monolith.
         for (let i = 0; i < 300; i++) {
           const ready = await page.evaluate(() => {
-            const m = globalThis.engine.march
+            const m = globalThis.engine.march!
             const d = m?.shadeDrawn
             return Boolean(d?.wanted && d.tiled && m.classPipelinesReady?.(d.key))
           })
@@ -689,7 +996,7 @@ try {
           await sleep(200)
         }
       }
-      const A = sc.map(() => []), B = sc.map(() => []), D = sc.map(() => [])
+      const A = sc.map((): number[] => []), B = sc.map((): number[] => []), D = sc.map((): number[] => [])
       let wrong = false, aTiledAll = true, bTiledAll = true, aTiledAny = false, bTiledAny = false
       try {
         for (let k = 0; k < pairs; k++) {
@@ -701,10 +1008,10 @@ try {
             wrong ||= !a[i].ok || !b[i].ok || (pairsClassShade && (!a[i].tiled || b[i].tiled))
           }
         }
-      } catch (error) { say(`  paired ${part} FAILED: ${String(error?.message ?? error).slice(0, 400)}`); shaderNow = '?'; continue }
+      } catch (error) { say(`  paired ${part} FAILED: ${String((error as Error | undefined)?.message ?? error).slice(0, 400)}`); shaderNow = '?'; continue }
       const diff = D.map((d) => r2(median(d)))
       const tiledFields = needsTiledWarm ? { aTiled: aTiledAll, bTiled: bTiledAny } : {}
-      const row = { part, at: station, scales: sc, renderMP: mp.map(r2), pairs, frames, a: A.map((v) => r2(median(v))), b: B.map((v) => r2(median(v))), diff, diffLeast: D.map((d) => r2(Math.min(...d))), diffMost: D.map((d) => r2(Math.max(...d))), diffs: D.map((d) => d.map(r2)), perMP: sc.length > 1 ? r2((diff.at(-1) - diff[0]) / (mp.at(-1) - mp[0])) : r2(diff[0] / mp[0]), beside: others(), wrongPipeline: wrong, ...tiledFields, loadavg: r2(os.loadavg()[0]) }
+      const row: PairedRow = { part, at: station, scales: sc, renderMP: mp.map(r2), pairs, frames, a: A.map((v) => r2(median(v))), b: B.map((v) => r2(median(v))), diff, diffLeast: D.map((d) => r2(Math.min(...d))), diffMost: D.map((d) => r2(Math.max(...d))), diffs: D.map((d) => d.map(r2)), perMP: sc.length > 1 ? r2((diff.at(-1)! - diff[0]!) / (mp.at(-1)! - mp[0])) : r2(diff[0]! / mp[0]), beside: others(), wrongPipeline: wrong, ...tiledFields, loadavg: r2(os.loadavg()[0]) }
       ledger.experiments.paired.push(row)
       const tiledSay = needsTiledWarm ? ` [shadeDrawn.tiled A=${row.aTiled} B=${row.bTiled}]` : ''
       say(`  paired ${part} at ${station}: ${sc.map((scale, i) => `scale ${scale}: A ${row.a[i]} ms, B ${row.b[i]} ms, B - A ${row.diff[i]} (${row.diffLeast[i]} to ${row.diffMost[i]} over ${pairs})`).join('; ')}; ${row.perMP} ms a megapixel${tiledSay}${wrong ? ' ANOTHER PIPELINE DREW' : ''}`)
@@ -717,7 +1024,7 @@ try {
     const station = opt['march-at'], sc = opt['march-scales'].split(',').map(Number)
     const parts = opt['march-parts'] ? opt['march-parts'].split(',') : [...FROZEN, ...Object.keys(CUTS).map((k) => `cut:${k}`)]
     await pin(sc[0]); await stand(station)
-    const base = sc.map(() => []), rows = {}
+    const base = sc.map((): Measurement[] => []), rows: Record<string, { m: Measurement; before: number; ok: boolean }[][]> = {}
     for (let rep = 0; rep < REPS; rep++) {
       if (rep) await breathe()
       for (let k = 0; k < parts.length; k++) {
@@ -727,28 +1034,28 @@ try {
           const got = []
           for (const [i, scale] of sc.entries()) { const ok = await set(parts[k], scale); got.push({ m: await measure({ wait: 1000 }), before: base[i].length - 1, ok }) }
           for (const [i, g] of got.entries()) ((rows[parts[k]] ??= sc.map(() => []))[i]).push(g)
-        } catch (error) { say(`  ${station} without ${parts[k]} FAILED: ${String(error?.message ?? error).slice(0, 400)}`); shaderNow = '?'; continue }
-        say(`  ${station} without ${parts[k]} (rep ${rep + 1}): ${sc.map((scale, i) => { const r = rows[parts[k]][i].at(-1); return `${r2(base[i][r.before].burstMs - r.m.burstMs)} ms at ${scale}${r.ok ? '' : ' (ANOTHER PIPELINE DREW)'}` }).join(', ')}`)
+        } catch (error) { say(`  ${station} without ${parts[k]} FAILED: ${String((error as Error | undefined)?.message ?? error).slice(0, 400)}`); shaderNow = '?'; continue }
+        say(`  ${station} without ${parts[k]} (rep ${rep + 1}): ${sc.map((scale, i) => { const r = rows[parts[k]][i].at(-1)!; return `${r2(base[i][r.before].burstMs - r.m.burstMs)} ms at ${scale}${r.ok ? '' : ' (ANOTHER PIPELINE DREW)'}` }).join(', ')}`)
       }
       for (const [i, scale] of sc.entries()) { await set(null, scale); base[i].push(await measure({ wait: 1000 })) }
     }
     await set(null, sc[0])
-    const mp = sc.map((_, i) => { const b = base[i][0]; return (b.render[0] * b.render[1]) / 1e6 })
-    const baseline = sc.map((scale, i) => ({ scale, renderMP: r2(mp[i]), burstMs: r2(mean(base[i].map((m) => m.burstMs))), burstSpread: r2(spread(base[i].map((m) => m.burstMs))), burstMin: r2(Math.min(...base[i].map((m) => m.burstMin))), n: base[i].length, all: base[i].map((m) => r2(m.burstMs)), contended: base[i].some((m) => m.contended) }))
-    const result = parts.filter((part) => rows[part]).map((part) => {
+    const mp = sc.map((_, i) => { const b = base[i][0]; return (b.render![0] * b.render![1]) / 1e6 })
+    const baseline: March['baseline'] = sc.map((scale, i) => ({ scale, renderMP: r2(mp[i]), burstMs: r2(mean(base[i].map((m) => m.burstMs))), burstSpread: r2(spread(base[i].map((m) => m.burstMs))), burstMin: r2(Math.min(...base[i].map((m) => m.burstMin))), n: base[i].length, all: base[i].map((m) => r2(m.burstMs)), contended: base[i].some((m) => m.contended) }))
+    const result = parts.filter((part) => rows[part]).map((part): MarchPart => {
       const ds = sc.map((_, i) => rows[part][i].map(({ m, before }) => (base[i][before].burstMs + base[i][Math.min(base[i].length - 1, before + 1)].burstMs) / 2 - m.burstMs))
       const saved = ds.map((d) => r2(mean(d)))
-      return { part, saved, spread: ds.map((d) => r2(spread(d))), reps: ds.map((d) => d.map(r2)), fit: sc.length > 1 ? fit(mp, saved) : { fixedMs: null, perMP: r2(saved[0] / mp[0]) }, contended: rows[part].some((at) => at.some(({ m }) => m.contended)), wrongPipeline: rows[part].some((at) => at.some(({ ok }) => !ok)), unsettled: rows[part].flat().filter(({ m }) => !m.burstClean).length }
+      return { part, saved, spread: ds.map((d) => r2(spread(d))), reps: ds.map((d) => d.map(r2)), fit: sc.length > 1 ? fit(mp, saved) : { fixedMs: null, perMP: r2(saved[0]! / mp[0]) }, contended: rows[part].some((at) => at.some(({ m }) => m.contended)), wrongPipeline: rows[part].some((at) => at.some(({ ok }) => !ok)), unsettled: rows[part].flat().filter(({ m }) => !m.burstClean).length }
     })
-    ledger.experiments.march = { at: station, scales: sc, shadeKey: baseKey, baseline, baselineFit: sc.length > 1 ? fit(mp, baseline.map((b) => b.burstMs)) : { fixedMs: null, perMP: r2(baseline[0].burstMs / mp[0]) }, look: base[0][0].look, active: base[0][0].active, parts: result }
+    ledger.experiments.march = { at: station, scales: sc, shadeKey: baseKey, baseline, baselineFit: sc.length > 1 ? fit(mp, baseline.map((b) => b.burstMs)) : { fixedMs: null, perMP: r2(baseline[0].burstMs! / mp[0]) }, look: base[0][0].look, active: base[0][0].active, parts: result }
     for (const p of result) say(`  march without ${p.part}: saves ${p.saved.join(' / ')} ms at ${sc.join(' / ')} = ${p.fit.fixedMs} + ${p.fit.perMP} x MP${p.contended ? ' CONTENDED' : ''}${p.wrongPipeline ? ' ANOTHER PIPELINE DREW' : ''}${p.unsettled ? ` UNSETTLED x${p.unsettled}` : ''}`)
-    const budgetChecks: { part: string | undefined; perMP: number | undefined | null; ceilingPerMP: number; ok: boolean; reason: string | undefined }[] = []
+    const budgetChecks: BudgetCheck[] = []
     for (const [partName, rawCeiling] of requestedBudgets) {
       const ceiling = Number(rawCeiling)
       const entry = result.find((p) => p.part === partName)
       const measured = entry?.fit?.perMP
-      const ok = Boolean(entry) && Number.isFinite(measured) && measured <= ceiling
-      budgetChecks.push({ part: partName, perMP: Number.isFinite(measured) ? measured : null, ceilingPerMP: ceiling, ok, reason: !entry ? 'part-missing' : !Number.isFinite(measured) ? 'non-finite-fit' : undefined })
+      const ok = Boolean(entry) && Number.isFinite(measured) && measured! <= ceiling
+      budgetChecks.push({ part: partName, perMP: Number.isFinite(measured) ? measured! : null, ceilingPerMP: ceiling, ok, reason: !entry ? 'part-missing' : !Number.isFinite(measured) ? 'non-finite-fit' : undefined })
       say(`  budget ${partName}: ${Number.isFinite(measured) ? `${measured} ms/MP` : 'UNMEASURED'} <= ${ceiling} ms/MP -> ${ok ? 'PASS' : 'FAIL'}`)
     }
     if (budgetChecks.length) {
@@ -771,7 +1078,7 @@ try {
       opened = await page.waitForFunction(() => globalThis.engine.features.get('racing').menu?.isOpen, null, { timeout: 15_000 }).then(() => true, () => false)
     }
     if (!opened) throw new Error('F6 did not open the Quick Race menu')
-    await page.evaluate((id) => globalThis.engine.features.get('racing').menu.select({ course: id }), opt.course)
+    await page.evaluate((id) => globalThis.engine.features.get('racing').menu!.select({ course: id }), opt.course)
     await page.keyboard.press('Enter')
     const counting = await page.waitForFunction(() => globalThis.engine.features.get('racing').state === 'countdown', null, { timeout: 180_000, polling: 16 }).then(() => true, () => false)
     if (!counting) throw new Error('the race never reached its countdown')
@@ -800,41 +1107,41 @@ try {
       await sleep(1500)
       const profiling = rate === 0
       if (profiling) await cdp.send('Profiler.start')
-      await page.evaluate(() => globalThis.__ledger.begin(() => { const e = globalThis.engine; return [Math.round(Math.abs(e.alive.telemetry?.kmh ?? 0)), e.overlayPasses.passes, typeof e.bodies === 'number' ? e.bodies : 0] }))
+      await page.evaluate(() => globalThis.__ledger.begin(() => { const e = globalThis.engine as LedgerEngine; return [Math.round(Math.abs(e.alive.telemetry?.kmh ?? 0)), e.overlayPasses.passes, typeof e.bodies === 'number' ? e.bodies : 0] }))
       await sleep(Number(opt['race-seconds']) * 500)
-      const m = await page.evaluate(() => globalThis.__ledger.end())
+      const m: FrameFigures = await page.evaluate(() => globalThis.__ledger.end())
       const beside = others()
       const key = profiling ? 'raceFree' : 'raceLocked'
-      const rowsOf = m.rows; delete m.rows
-      ledger.experiments[key] = { ...m, kmhMean: r2(mean(rowsOf.map((r) => r[0]))), kmhMax: Math.max(...rowsOf.map((r) => r[0])), bodiesMean: r2(mean(rowsOf.map((r) => r[2]))), contended: beside.length ? beside : undefined, pilot: await page.evaluate(() => globalThis.__racePilot?.status() ?? null) }
+      const rowsOf = m.rows!; delete m.rows
+      ledger.experiments[key] = { ...m, kmhMean: r2(mean(rowsOf.map((r) => r[0]))), kmhMax: Math.max(...rowsOf.map((r) => r[0])), bodiesMean: r2(mean(rowsOf.map((r) => r[2]))), contended: beside.length ? beside : undefined, pilot: await page.evaluate(() => (globalThis as PilotPage).__racePilot?.status() ?? null) }
       say(`race ${key} (rate ${rate}): ${m.frames} frames, interval mean ${m.intervalMean} p50 ${m.intervalP50} p95 ${m.intervalP95}, done p50 ${m.doneP50} p90 ${m.doneP90}, march ${m.clock.march}, cpu work ${m.cpuWorkMean} (p95 ${m.cpuWorkP95}), laps ${JSON.stringify(m.laps)}, ${ledger.experiments[key].kmhMean} km/h mean, ${ledger.experiments[key].bodiesMean} bodies${beside.length ? ' CONTENDED' : ''}`)
       if (profiling) {
-        const { profile } = await cdp.send('Profiler.stop')
+        const { profile } = await cdp.send('Profiler.stop') as { profile: CpuProfile }
         // Self time by file and by function: a sample is its node's, and its time the delta to the next.
         const byId = new Map(profile.nodes.map((nd) => [nd.id, nd]))
-        const files = new Map(), fns = new Map()
+        const files = new Map<string, number>(), fns = new Map<string, number>()
         let total = 0
         for (let i = 0; i < profile.samples.length; i++) {
-          const nd = byId.get(profile.samples[i]), dt = (profile.timeDeltas[i] ?? 0) / 1000
+          const nd = byId.get(profile.samples[i])!, dt = (profile.timeDeltas[i] ?? 0) / 1000
           const url = nd.callFrame.url ? nd.callFrame.url.replace(/^.*\/sf\//, '').replace(/\?.*/, '') : `(${nd.callFrame.functionName || 'native'})`
           total += dt
           files.set(url, (files.get(url) ?? 0) + dt)
           const fn = `${nd.callFrame.functionName || '(anonymous)'} ${url}:${nd.callFrame.lineNumber + 1}`
           fns.set(fn, (fns.get(fn) ?? 0) + dt)
         }
-        const top = (map, n: number) => [...map].sort((x, y) => y[1] - x[1]).slice(0, n).map(([name, ms]) => ({ name, ms: Math.round(ms), perFrameMs: r2(ms / m.frames), share: r2(ms / total) }))
+        const top = (map: Map<string, number>, n: number): ProfileLine[] => [...map].sort((x, y) => y[1] - x[1]).slice(0, n).map(([name, ms]) => ({ name, ms: Math.round(ms), perFrameMs: r2(ms / m.frames), share: r2(ms / total) }))
         ledger.experiments.cpuProfile = { seconds: r2(total / 1000), frames: m.frames, note: 'main thread only: self time by file and by function while the pilot raced with every refresh drawn; (idle) and (program) are the thread waiting and the browser\'s own work', files: top(files, 40), functions: top(fns, 40) }
         writeFileSync(join(out, 'race.cpuprofile'), JSON.stringify(profile))
-        for (const f of ledger.experiments.cpuProfile.files.slice(0, 16)) say(`    ${f.name}: ${f.perFrameMs} ms a frame (${Math.round(f.share * 100)}%)`)
+        for (const f of ledger.experiments.cpuProfile.files.slice(0, 16)) say(`    ${f.name}: ${f.perFrameMs} ms a frame (${Math.round(f.share! * 100)}%)`)
       }
       save()
     }
-    await page.evaluate(() => globalThis.__racePilot?.stop())
+    await page.evaluate(() => (globalThis as PilotPage).__racePilot?.stop())
   })
   await experiment('speed', async () => {
     say('speed: the rail from 100 m at set speeds, as the page runs')
     await pin(0.5)
-    const rows = []
+    const rows: SpeedRow[] = []
     for (let rep = 0; rep < REPS; rep++) for (const kmh of [0, 60, 120, 240]) {
       await page.evaluate(() => globalThis.__ledger.stand(100)); await sleep(400); await settle(30_000); await sleep(1200)
       await page.evaluate(() => { globalThis.engine.perf.rate = 0 })
@@ -842,8 +1149,8 @@ try {
       await sleep(Math.min(12, kmh ? 1300 / (kmh / 3.6) : 8) * 1000)
       const m = await page.evaluate(() => { const to = globalThis.__ledger.flownTo; const m = globalThis.__ledger.end(); m.flownTo = to; return m })
       const beside = others(), tiles = m.rows.map((r) => r[0])
-      rows.push({ kmh, rep, flownToM: Math.round(m.flownTo), frames: m.frames, intervalMean: m.intervalMean, intervalP95: m.intervalP95, doneP50: m.doneP50, march: m.clock.march, cpuWorkMean: m.cpuWorkMean, cpuWorkP95: m.cpuWorkP95, laps: m.laps, sunTilesAFrame: r2(mean(tiles)), sunTileMs: m.rows.length ? m.rows[m.rows.length - 1][1] : null, contended: beside.length ? beside : undefined })
-      say(`  ${kmh} km/h: interval mean ${m.intervalMean} p95 ${m.intervalP95}, march ${m.clock.march}, cpu work ${m.cpuWorkMean} (p95 ${m.cpuWorkP95}), update ${m.laps.update}, tend ${m.laps.tend}, street ${m.laps.street}, draw ${m.laps.draw}, sun tiles a frame ${r2(mean(tiles))} at ${rows.at(-1).sunTileMs} ms${beside.length ? ' CONTENDED' : ''}`)
+      rows.push({ kmh, rep, flownToM: Math.round(m.flownTo!), frames: m.frames, intervalMean: m.intervalMean, intervalP95: m.intervalP95, doneP50: m.doneP50, march: m.clock.march, cpuWorkMean: m.cpuWorkMean, cpuWorkP95: m.cpuWorkP95, laps: m.laps, sunTilesAFrame: r2(mean(tiles)), sunTileMs: m.rows.length ? m.rows[m.rows.length - 1][1] : null, contended: beside.length ? beside : undefined })
+      say(`  ${kmh} km/h: interval mean ${m.intervalMean} p95 ${m.intervalP95}, march ${m.clock.march}, cpu work ${m.cpuWorkMean} (p95 ${m.cpuWorkP95}), update ${m.laps.update}, tend ${m.laps.tend}, street ${m.laps.street}, draw ${m.laps.draw}, sun tiles a frame ${r2(mean(tiles))} at ${rows.at(-1)!.sunTileMs} ms${beside.length ? ' CONTENDED' : ''}`)
       ledger.experiments.speed = rows
     }
     await page.evaluate(() => globalThis.__ledger.stand(100))
@@ -860,7 +1167,8 @@ try {
       await sleep(2500)
       say(`sizes: ${size}`)
       // A canvas the page cannot draw (its device lost, or its frames failing) is written down, not measured as 0 ms.
-      const drew = await page.evaluate(async () => { const e = globalThis.engine, b = await e.burst(4); return { ms: b.ms, lost: b.lost ?? null, faults: (e.gpu.faults ?? []).slice(-3), failed: document.documentElement.dataset.failed ?? null, canvas: [e.gpu.context?.canvas?.width ?? 0, e.gpu.context?.canvas?.height ?? 0] } })
+      // (`gpu` has no `context` now, so `canvas` is [0, 0] here: it is only written into the reason below.)
+      const drew = await page.evaluate(async () => { const e = globalThis.engine as LedgerEngine & { gpu: { context?: GPUCanvasContext } }, b = await e.burst(4); return { ms: b.ms, lost: b.lost ?? null, faults: (e.gpu.faults ?? []).slice(-3), failed: document.documentElement.dataset.failed ?? null, canvas: [e.gpu.context?.canvas?.width ?? 0, e.gpu.context?.canvas?.height ?? 0] } })
       if (!(drew.ms > 0.5)) { (ledger.failed ??= {})[`sizes ${size}`] = `the page drew nothing at ${size}: ${JSON.stringify(drew)}`; say(`  ${size}: the page drew nothing (${JSON.stringify(drew)})`); break }
       ledger.experiments.sizes.push(...await sweep(['embarcadero'], scales.filter((x) => x < 1 || w * h < 3e6)))
       save()
@@ -874,9 +1182,9 @@ try {
   save()
   say(`wrote ${join(out, 'ledger.json')}${ledger.contended.length ? `; CONTENDED by ${ledger.contended.join('; ')}` : '; no other GPU turn was held'}${ledger.gpuFaults.length ? `; GPU faults: ${ledger.gpuFaults.join(' | ')}` : ''}`)
 } catch (error) {
-  ledger.error = String(error?.stack ?? error)
+  ledger.error = String((error as Error | undefined)?.stack ?? error)
   save()
-  say(`FAILED: ${error?.message ?? error}`)
+  say(`FAILED: ${(error as Error | undefined)?.message ?? error}`)
   process.exitCode = 1
   } finally {
     // The turns first: a browser that died can leave `close` waiting for good, and a runner that waits there with
