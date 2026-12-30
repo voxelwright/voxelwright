@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Core Audio Library & Workbench Service for Voxelwright.
 // Single source of truth used by:
 //   1. The Audio Workbench dev web app (`engine/sound/workbench/server.mjs`)
@@ -15,6 +14,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
+import type { LookupAddress, LookupOptions } from 'node:dns'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import {
   copyFileSync,
@@ -28,7 +28,7 @@ import {
 } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { isIP } from 'node:net'
+import { isIP, type LookupFunction } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -51,7 +51,15 @@ import {
   resolveApiKey,
   resolveFalKey,
 } from '../generate-ai-audio.ts'
-import { pruneAudioVariations, replaceAudioManifest, withAudioBankWrite } from '../bank-write.ts'
+import {
+  pruneAudioVariations,
+  replaceAudioManifest,
+  withAudioBankWrite,
+  type AudioManifest,
+  type BankRadioStation,
+  type BankRadioTrack,
+  type BankTrack,
+} from '../bank-write.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const soundDir = dirname(here)
@@ -65,7 +73,343 @@ export const DEFAULT_RUNTIME_PATH = join(homedir(), '.village', 'engine', 'sound
 export const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.webm', '.opus'])
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024 // 64 MiB
 
-export const BUILTIN_STATIONS = [
+export type SoundKind = 'sfx' | 'bed' | 'music' | 'radio'
+
+/** How a sound is made and finished. catalog.json keeps one for each item that somebody changed, and a draft has the one it was made with. */
+export interface SoundConfig {
+  title?: string
+  artist?: string
+  prompt?: string
+  /** `fal` or `gemini`; `upload` or `url` for a sound that came as a file. */
+  provider?: string
+  model?: string
+  durationSec?: number
+  promptInfluence?: number | null
+  variations?: number
+  loop?: boolean
+  lufs?: number
+  bitrate?: string
+  crossfadeSec?: number
+  bpm?: number | null
+  normalize?: boolean
+  sourceUrl?: string
+  originalFilename?: string
+  updatedAt?: string
+}
+
+/** What somebody asks to change. It comes from a request, and `updateConfig` turns each value into what it has to be. */
+export type SoundPatch = { [K in keyof SoundConfig]?: unknown }
+
+/** An item as the catalogue has it before anybody changed it. */
+export interface CatalogSound extends SoundConfig {
+  id: string
+  cue: string
+  kind: SoundKind
+  title: string
+  category: string
+  provider: string
+  model: string
+  prompt: string
+  durationSec: number
+  variations: number
+  loop: boolean
+  lufs: number
+  bitrate: string
+  crossfadeSec: number
+  builtin: boolean
+  /** A radio track only. */
+  stationId?: string
+  trackId?: string
+}
+
+/** A take that waits to be heard, and then saved or thrown away. */
+export interface SoundDraft {
+  draftId: string
+  targetId: string
+  action: 'regenerate' | 'upload' | 'url' | 'add-track'
+  createdAt: string
+  /** The one variation it replaces; null for all of them. */
+  variationIndex: number | null
+  /** The file that variation had when the draft was made. */
+  previousVariation?: string | null
+  stationId: string | null
+  trackId: string | null
+  trackTitle: string | null
+  trackArtist: string | null
+  config: SoundConfig
+  /** Under the staging folder. */
+  files: string[]
+  duration: number
+  estimatedCostUsd: number
+}
+
+/** A sound as it is listed: its catalogue entry, what the game has for it now, and its drafts. */
+export interface SoundItem {
+  id: string
+  cue: string
+  kind: SoundKind
+  title: string
+  category: string
+  provider: string
+  model: string
+  prompt: string
+  defaultPrompt: string
+  durationSec: number
+  promptInfluence: number | null
+  variations: number
+  loop: boolean
+  lufs: number
+  bitrate: string
+  crossfadeSec: number
+  bpm: number | null
+  sourceUrl: string | null
+  originalFilename: string | null
+  updatedAt: string | null
+  /** The model, the pack or the way the present files came. */
+  source: string
+  /** Seconds; 0 when there is no file. */
+  duration: number
+  sha256: string | null
+  /** The files that exist, under the bank's folder. */
+  files: string[]
+  exists: boolean
+  estimatedCostUsd: number
+  draftCount: number
+  drafts: SoundDraft[]
+  /** The rest is for a radio track only. */
+  artist?: string
+  trackId?: string
+  stationId?: string
+  stationName?: string
+  stationFreq?: string
+  stationAccent?: string
+}
+
+/** What a file sounds like, for the waveform. */
+export interface AudioAnalysis {
+  duration: number
+  sizeBytes: number
+  peakDb: number
+  rmsDb: number
+  /** 0 to 1, one for each bar. */
+  peaks: number[]
+}
+
+/** One file of a sound. It has the analysis when it was asked for and ffmpeg is there. */
+export interface AudioFileDetail extends Partial<AudioAnalysis> {
+  index: number
+  file: string
+  url: string
+  /** Left out of what a public listener gets. */
+  absPath?: string
+}
+
+export interface DraftDetail extends SoundDraft {
+  fileDetails: AudioFileDetail[]
+}
+
+/** One sound with every file it and its drafts have. */
+export interface SoundDetail extends SoundItem {
+  fileDetails: AudioFileDetail[]
+  drafts: DraftDetail[]
+}
+
+/** A sound as a public listener gets it: no drafts and no paths on the server. */
+export interface PublicSound extends SoundItem {
+  hasDraft: boolean
+  fileDetails?: AudioFileDetail[]
+}
+
+/** A track as catalog.json or the manifest has it. One written by hand may say how it was made. */
+interface StoredTrack extends BankRadioTrack, Pick<SoundConfig, 'provider' | 'model' | 'prompt' | 'lufs' | 'bitrate' | 'crossfadeSec'> {}
+
+interface StoredStation extends Partial<Omit<BankRadioStation, 'id' | 'tracks'>> {
+  id: string
+  tracks?: StoredTrack[]
+}
+
+/** `engine/sound/catalog.json` */
+interface CatalogStore {
+  version: 1
+  updatedAt: string
+  /** By item id. */
+  items: Record<string, SoundConfig>
+  /** Null until somebody changes a station: until then the manifest's stations count. */
+  stations: StoredStation[] | null
+}
+
+/** A song on a station, with what is known about its file. */
+export interface RadioTrack extends StoredTrack {
+  /** `radio/<station>/<track>` */
+  itemId: string
+  stationId: string
+  title: string
+  artist: string
+  exists: boolean
+  bpm: number
+  source: string
+  sha256: string | null
+  config: CatalogSound
+}
+
+export interface RadioStation {
+  id: string
+  name: string
+  freq: string
+  accent: string
+  subtitle: string
+  bpm: number
+  builtin: boolean
+  tracks: RadioTrack[]
+}
+
+/** What the library needs to know of a track and a station to write them down. */
+interface TrackToWrite extends Omit<BankRadioTrack, 'bpm'> {
+  bpm?: number | null
+}
+
+interface StationToWrite extends Omit<RadioStation, 'tracks'> {
+  tracks: TrackToWrite[]
+}
+
+/** A station's song as it is listed: where to hear it, and its drafts. */
+export interface ListedTrack extends RadioTrack {
+  /** Null when there is no file. */
+  url: string | null
+  drafts: SoundDraft[]
+}
+
+export interface ListedStation extends Omit<RadioStation, 'tracks'> {
+  tracks: ListedTrack[]
+  totalDuration: number
+  /** Drafts of songs that the station does not have yet. */
+  pendingNewTracks: SoundDraft[]
+}
+
+/** What somebody asks a station to be. It comes from a request, and the library turns each value into what it has to be. */
+export type StationPatch = { [K in 'name' | 'freq' | 'accent' | 'subtitle' | 'bpm']?: unknown }
+
+/** Who is asking, as the workshop's server found it. */
+export interface AudioAuth {
+  mode: 'local' | 'access'
+  authenticated: boolean
+  canEdit: boolean
+  email: string | null
+  loginUrl: string | null
+  logoutUrl: string | null
+}
+
+export interface LibraryStatus {
+  counts: { total: number; sfx: number; beds: number; music: number; radioTracks: number; radioStations: number; drafts: number }
+  providers: { falKeyPresent: boolean; geminiKeyPresent: boolean }
+  tools: { ffmpeg: boolean; ffprobe: boolean; ytDlp: boolean }
+  /** Left out of what a public listener or a hosted page gets. */
+  paths?: { outDir: string; catalogPath: string; stagingDir: string }
+  serverUrl?: string
+  /** The server adds this. */
+  auth?: AudioAuth
+}
+
+/** The whole library as a page without a server reads it. */
+export interface PublicSnapshot {
+  version: 1
+  generatedAt: string
+  status: LibraryStatus
+  items: PublicSound[]
+  stations: ListedStation[]
+  drafts: SoundDraft[]
+  /** By item id. */
+  details: Record<string, PublicSound>
+}
+
+/** Tells a listener what changed. */
+export interface LibraryEvent {
+  type: 'config-updated' | 'draft-created' | 'draft-saved' | 'draft-discarded' | 'radio-updated'
+  at: string
+  /** The item's. */
+  id?: string
+  draftId?: string
+  stationId?: string
+  trackId?: string
+  action?: string
+}
+
+/** How to finish a raw file. What is left out is as the item has it. */
+export interface FinishOptions {
+  loop?: boolean
+  lufs?: number
+  bitrate?: string
+  crossfadeSec?: number
+  normalize?: boolean
+  durationSec?: number
+  trimSec?: number
+}
+
+/** What a caller may say about a new take. A request's body comes here as it was sent, so the code still turns each number into one. */
+export interface TakeOptions extends FinishOptions {
+  prompt?: string
+  provider?: string
+  model?: string
+  promptInfluence?: number
+  variations?: number
+  bpm?: number
+  variationIndex?: number | null
+  falKey?: string
+  apiKey?: string
+  /** Save the draft at once. */
+  save?: boolean
+}
+
+export interface AddTrackOptions extends TakeOptions {
+  sourceType?: 'generate' | 'upload' | 'url' | 'existing'
+  title?: string
+  artist?: string
+  trackId?: string
+  url?: string
+  /** The item to copy, for `existing`. */
+  sourceId?: string
+  filename?: string
+  bytes?: unknown
+  filePath?: string
+}
+
+/** What making a take answers. The draft is gone again when it was saved. */
+export interface TakeResult {
+  saved: boolean
+  draft: SoundDraft & { fileDetails?: AudioFileDetail[] }
+  item: SoundDetail | null
+}
+
+export interface AddTrackResult {
+  saved: boolean
+  station: ListedStation | undefined
+  trackId: string
+  /** When it was saved. */
+  item?: SoundDetail | null
+  /** When it was not. */
+  draft?: SoundDraft
+}
+
+export interface AudioLibraryOptions {
+  outDir?: string
+  catalogPath?: string
+  stagingDir?: string
+  fetchImpl?: typeof fetch
+  keyFile?: string | null
+  falKeyFile?: string | null
+  onChange?: ((event: LibraryEvent) => void) | null
+  /** Refuse addresses on this network, and files on this machine: for a server that others can reach. */
+  blockPrivateUrls?: boolean
+}
+
+/** What `fetchWithPinnedDns` answers: as much of a `Response` as the download reads, with the bytes already here. */
+interface PinnedResponse extends Pick<Response, 'status' | 'statusText' | 'ok' | 'headers'>, Partial<Pick<Response, 'body' | 'arrayBuffer'>> {
+  buffer: Buffer
+}
+
+type LookupDone = Parameters<LookupFunction>[2]
+
+export const BUILTIN_STATIONS: Omit<RadioStation, 'tracks'>[] = [
   {
     id: 'baydrive',
     name: 'Bay Drive FM',
@@ -95,7 +439,7 @@ export const BUILTIN_STATIONS = [
   },
 ]
 
-const MUSIC_LABELS = {
+const MUSIC_LABELS: Record<string, string> = {
   town: 'Town Streets',
   coast: 'Pacific Coast',
   sea: 'Under the Sea',
@@ -109,7 +453,7 @@ const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 
 const sha256 = (buf: NonSharedBuffer) => createHash('sha256').update(buf).digest('hex')
 
-export function slugify(raw: string, fallback = 'item') {
+export function slugify(raw: unknown, fallback = 'item') {
   const s = String(raw ?? '')
     .toLowerCase()
     .trim()
@@ -159,7 +503,7 @@ export function humanizeCue(cue: string) {
     .replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
-export function estimateItemCostUsd({ provider, model, durationSec = 1, variations = 1 }) {
+export function estimateItemCostUsd({ provider, model, durationSec = 1, variations = 1 }: Pick<SoundConfig, 'provider' | 'model' | 'durationSec' | 'variations'>): number {
   const m = model || (provider === 'fal' ? MODELS.falSfx : MODELS.clip)
   if (provider === 'fal' || m === MODELS.falSfx || String(m).startsWith('fal-ai/')) {
     const secs = Math.min(30, Math.max(0.5, Number(durationSec) || 1)) * Math.max(1, Number(variations) || 1)
@@ -199,12 +543,12 @@ export function processCleanTrack(inputPath: string, outputPath: string, { lufs 
  * Analyzes an audio file via ffmpeg/ffprobe into compact waveform peaks + peak/RMS dB + duration.
  * Cached by path + mtimeMs + size for instant repeat reads.
  */
-const analysisCache = new Map<string, { duration: number; sizeBytes: number; peakDb: number; rmsDb: number; peaks: number[] }>()
-export function analyzeAudioFile(filePath: string, bars = 80) {
+const analysisCache = new Map<string, AudioAnalysis>()
+export function analyzeAudioFile(filePath: string, bars = 80): AudioAnalysis | null {
   if (!existsSync(filePath)) return null
   const st = statSync(filePath)
   const key = `${filePath}|${st.mtimeMs}|${st.size}|${bars}`
-  if (analysisCache.has(key)) return analysisCache.get(key)
+  if (analysisCache.has(key)) return analysisCache.get(key)!
 
   const duration = probeDuration(filePath)
   const sr = 8000
@@ -346,7 +690,7 @@ function isBlockedUrl(urlObj: URL, { blockPrivate = false }: { blockPrivate?: bo
   return null
 }
 
-export async function assertSafeRemoteUrl(rawUrl: string, { blockPrivate = true, lookupImpl = dnsLookup } = {}) {
+export async function assertSafeRemoteUrl(rawUrl: unknown, { blockPrivate = true, lookupImpl = dnsLookup } = {}) {
   let urlObj: URL
   try {
     urlObj = new URL(String(rawUrl).trim())
@@ -357,7 +701,7 @@ export async function assertSafeRemoteUrl(rawUrl: string, { blockPrivate = true,
   if (blocked) throw new Error(blocked)
   const host = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
   if (blockPrivate && !isIP(host)) {
-    let records: import('node:dns').LookupAddress[]
+    let records: LookupAddress[]
     try {
       records = await lookupImpl(host, { all: true, verbatim: true })
     } catch {
@@ -378,7 +722,7 @@ export async function assertSafeRemoteUrl(rawUrl: string, { blockPrivate = true,
 /** Performs a single HTTP(S) GET with socket-level DNS IP validation (no TOCTOU rebinding) and timeout. */
 function fetchWithPinnedDns(urlObj: URL, { lookupImpl = dnsLookup, timeoutMs = 30_000, maxBytes = MAX_UPLOAD_BYTES } = {}) {
   const requester = urlObj.protocol === 'https:' ? httpsRequest : httpRequest
-  const safeLookup = (hostname: string, opts, cb) => {
+  const safeLookup = (hostname: string, opts: LookupOptions | LookupDone, cb: LookupDone) => {
     const callback = typeof opts === 'function' ? opts : cb
     const wantAll = typeof opts === 'object' && opts !== null && Boolean(opts.all)
     Promise.resolve(lookupImpl(hostname, { all: true, verbatim: true }))
@@ -394,12 +738,12 @@ function fetchWithPinnedDns(urlObj: URL, { lookupImpl = dnsLookup, timeoutMs = 3
         if (wantAll) callback(null, records)
         else callback(null, records[0].address, records[0].family || (isIP(records[0].address) || 4))
       })
-      .catch((err) => callback(err))
+      .catch((err) => (callback as (err: unknown) => void)(err)) // With an error Node reads nothing else, though its type asks for an address.
   }
 
-  return new Promise((resolveReq, rejectReq) => {
+  return new Promise<PinnedResponse>((resolveReq, rejectReq) => {
     let settled = false
-    const done = (fn, val: Error | { status: number; statusText: string; ok: boolean; headers: Headers; buffer: Buffer<ArrayBuffer> }) => {
+    const done = <T>(fn: (val: T) => void, val: T) => {
       if (settled) return
       settled = true
       fn(val)
@@ -424,9 +768,9 @@ function fetchWithPinnedDns(urlObj: URL, { lookupImpl = dnsLookup, timeoutMs = 3
           res.resume()
           return done(resolveReq, { status, statusText, ok: false, headers, buffer: Buffer.alloc(0) })
         }
-        const chunks = []
+        const chunks: Buffer[] = []
         let total = 0
-        res.on('data', (chunk) => {
+        res.on('data', (chunk: Buffer) => {
           total += chunk.length
           if (total > maxBytes) {
             req.destroy()
@@ -454,12 +798,13 @@ function fetchWithPinnedDns(urlObj: URL, { lookupImpl = dnsLookup, timeoutMs = 3
  * Downloads an audio file from an HTTP(S) URL into `destPath`.
  * Handles direct audio links natively via fetch(), and falls back to `yt-dlp` in local mode when installed.
  */
-export async function downloadAudioFromUrl(rawUrl: string, destDir: string, { fetchImpl = fetch, blockPrivate = false, lookupImpl = dnsLookup } = {}) {
+export async function downloadAudioFromUrl(rawUrl: unknown, destDir: string, { fetchImpl = fetch, blockPrivate = false, lookupImpl = dnsLookup } = {}) {
   let urlObj = await assertSafeRemoteUrl(rawUrl, { blockPrivate, lookupImpl })
 
   mkdirSync(destDir, { recursive: true })
-  let res
-  let preloadedBuf = null
+  // The loop below runs at least once, so both ways set it.
+  let res!: Response | PinnedResponse
+  let preloadedBuf: Buffer | null = null
   if (blockPrivate) {
     const maxRedirects = 5
     for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -522,7 +867,7 @@ export async function downloadAudioFromUrl(rawUrl: string, destDir: string, { fe
 
   let bytes = preloadedBuf
   if (!bytes) {
-    const chunks = []
+    const chunks: Buffer[] = []
     let total = 0
     if (res.body && typeof res.body.getReader === 'function') {
       const reader = res.body.getReader()
@@ -535,7 +880,7 @@ export async function downloadAudioFromUrl(rawUrl: string, destDir: string, { fe
       }
       bytes = Buffer.concat(chunks)
     } else {
-      const buf = Buffer.from(await res.arrayBuffer())
+      const buf = Buffer.from(await res.arrayBuffer!()) // Without bytes yet, it is what fetch answered.
       if (buf.length > MAX_UPLOAD_BYTES) throw new Error(`Remote audio exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB limit`)
       bytes = buf
     }
@@ -570,7 +915,7 @@ export async function downloadAudioFromUrl(rawUrl: string, destDir: string, { fe
 
 /** Builds default catalog records from `ai-catalog.ts`. */
 function buildDefaultCatalogMap() {
-  const map = new Map()
+  const map = new Map<string, CatalogSound>()
 
   for (const item of MUSIC_ITEMS) {
     map.set(item.id, {
@@ -664,6 +1009,19 @@ function buildDefaultCatalogMap() {
 }
 
 export class AudioLibraryService {
+  declare outDir: string
+  declare catalogPath: string
+  declare stagingDir: string
+  declare fetchImpl: typeof fetch
+  declare keyFile: string | null
+  declare falKeyFile: string | null
+  declare onChange: ((event: LibraryEvent) => void) | null
+  declare blockPrivateUrls: boolean
+  declare defaults: Map<string, CatalogSound>
+  declare _hasFfmpeg: boolean
+  declare _hasFfprobe: boolean
+  declare _hasYtDlp: boolean
+
   constructor({
     outDir = DEFAULT_OUT_DIR,
     catalogPath = DEFAULT_CATALOG_PATH,
@@ -673,7 +1031,7 @@ export class AudioLibraryService {
     falKeyFile = null,
     onChange = null,
     blockPrivateUrls = false,
-  } = {}) {
+  }: AudioLibraryOptions = {}) {
     this.outDir = resolve(outDir)
     this.catalogPath = resolve(catalogPath)
     this.stagingDir = resolve(stagingDir)
@@ -688,7 +1046,7 @@ export class AudioLibraryService {
     this._hasYtDlp = hasBinary('yt-dlp')
   }
 
-  emit(type: string, detail = {}) {
+  emit(type: LibraryEvent['type'], detail: Omit<LibraryEvent, 'type' | 'at'> = {}) {
     try {
       this.onChange?.({ type, at: new Date().toISOString(), ...detail })
     } catch {
@@ -698,10 +1056,11 @@ export class AudioLibraryService {
 
   // ── Persistent dev catalog (`engine/sound/catalog.json`) ──────────────────
 
-  loadCatalogStore() {
+  loadCatalogStore(): CatalogStore {
     if (existsSync(this.catalogPath)) {
       try {
-        const parsed = JSON.parse(readFileSync(this.catalogPath, 'utf8'))
+        // Beyond the version, it is taken as `saveCatalogStore` wrote it.
+        const parsed: Partial<CatalogStore> | null = JSON.parse(readFileSync(this.catalogPath, 'utf8'))
         if (parsed && parsed.version === 1) {
           return {
             version: 1,
@@ -722,7 +1081,7 @@ export class AudioLibraryService {
     }
   }
 
-  saveCatalogStore(store) {
+  saveCatalogStore(store: CatalogStore) {
     mkdirSync(dirname(this.catalogPath), { recursive: true })
     store.updatedAt = new Date().toISOString()
     writeFileSync(this.catalogPath, JSON.stringify(store, null, 2) + '\n')
@@ -730,13 +1089,13 @@ export class AudioLibraryService {
 
   // ── Manifest (`engine/page/sound/ai/manifest.json`) ───────────────────────
 
-  loadFullManifest() {
+  loadFullManifest(): AudioManifest {
     const base = loadManifest(this.outDir)
     const path = join(this.outDir, 'manifest.json')
-    let stations = null
+    let stations: BankRadioStation[] | null = null
     if (existsSync(path)) {
       try {
-        const raw = JSON.parse(readFileSync(path, 'utf8'))
+        const raw: Partial<AudioManifest> = JSON.parse(readFileSync(path, 'utf8'))
         if (Array.isArray(raw.stations)) stations = raw.stations
       } catch {
         // Ignore.
@@ -751,25 +1110,26 @@ export class AudioLibraryService {
     return join(this.stagingDir, 'drafts.json')
   }
 
-  loadDrafts() {
+  loadDrafts(): SoundDraft[] {
     const p = this._draftsIndexPath()
     if (!existsSync(p)) return []
     try {
-      const parsed = JSON.parse(readFileSync(p, 'utf8'))
+      // Beyond its files, a draft is taken as `_createDraftRecord` wrote it.
+      const parsed: SoundDraft[] | null = JSON.parse(readFileSync(p, 'utf8'))
       if (!Array.isArray(parsed)) return []
       // Drop drafts whose files no longer exist on disk.
-      return parsed.filter((d) => d && Array.isArray(d.files) && d.files.every((f: string) => existsSync(join(this.stagingDir, f))))
+      return parsed.filter((d) => d && Array.isArray(d.files) && d.files.every((f) => existsSync(join(this.stagingDir, f))))
     } catch {
       return []
     }
   }
 
-  saveDrafts(drafts) {
+  saveDrafts(drafts: SoundDraft[]) {
     mkdirSync(this.stagingDir, { recursive: true })
     writeFileSync(this._draftsIndexPath(), JSON.stringify(drafts, null, 2) + '\n')
   }
 
-  getDraft(draftId) {
+  getDraft(draftId: string) {
     return this.loadDrafts().find((d) => d.draftId === draftId) ?? null
   }
 
@@ -781,14 +1141,14 @@ export class AudioLibraryService {
    *   - `catalog.json` station definitions (if present)
    *   - `manifest.json` `stations[]` and `radio{}` audio entries
    */
-  resolveStations() {
+  resolveStations(): RadioStation[] {
     const manifest = this.loadFullManifest()
     const store = this.loadCatalogStore()
 
     // Base station definitions: start from store.stations if persisted, else manifest.stations, else BUILTIN_STATIONS.
-    const rawStations = store.stations ?? manifest.stations ?? BUILTIN_STATIONS.map((s) => ({ ...s, tracks: [] }))
-    const stations = []
-    const seen = new Set()
+    const rawStations: StoredStation[] = store.stations ?? manifest.stations ?? BUILTIN_STATIONS.map((s) => ({ ...s, tracks: [] }))
+    const stations: RadioStation[] = []
+    const seen = new Set<string>()
 
     for (const s of rawStations) {
       if (!s?.id || seen.has(s.id)) continue
@@ -798,7 +1158,7 @@ export class AudioLibraryService {
       const manifestStation = manifest.stations?.find((ms) => ms.id === s.id)
 
       // Determine tracks list from store -> manifest.stations -> manifest.radio.tracks -> legacy single manifest.radio[id]
-      let tracks = []
+      let tracks: StoredTrack[] = []
       if (Array.isArray(s.tracks) && s.tracks.length > 0) {
         tracks = s.tracks
       } else if (Array.isArray(manifestStation?.tracks) && manifestStation.tracks.length > 0) {
@@ -837,7 +1197,7 @@ export class AudioLibraryService {
         ]
       }
 
-      const hydratedTracks = tracks.map((t) => {
+      const hydratedTracks = tracks.map((t): RadioTrack => {
         const itemId = `radio/${s.id}/${t.id}`
         const cfg = this._mergedConfig(itemId, {
           id: itemId,
@@ -873,7 +1233,7 @@ export class AudioLibraryService {
           artist: cfg.artist ?? t.artist ?? '',
           file: t.file,
           exists: fileExists,
-          duration: mTrack?.duration ?? t.duration ?? (fileExists ? Number(probeDuration(absFile).toFixed(2)) : 0),
+          duration: mTrack?.duration ?? t.duration ?? (fileExists ? Number(probeDuration(absFile!).toFixed(2)) : 0),
           bpm: cfg.bpm ?? t.bpm ?? s.bpm ?? 110,
           source: mTrack?.source ?? t.source ?? cfg.model ?? cfg.provider,
           sha256: mTrack?.sha256 ?? t.sha256 ?? null,
@@ -906,11 +1266,11 @@ export class AudioLibraryService {
   }
 
   /** Syncs stations list into both `catalog.json` and `manifest.json` cleanly. */
-  _persistStations(stations) {
+  _persistStations(stations: StationToWrite[]) {
     return withAudioBankWrite(this.outDir, () => this._writeStations(stations))
   }
 
-  _writeStations(stations) {
+  _writeStations(stations: StationToWrite[]) {
     const store = this.loadCatalogStore()
     const cleanStationsForStore = stations.map((s) => ({
       id: s.id,
@@ -942,10 +1302,10 @@ export class AudioLibraryService {
       subtitle: s.subtitle,
       bpm: s.bpm,
       builtin: s.builtin,
-      tracks: s.tracks.filter((t: { file: string }) => t.file && existsSync(join(this.outDir, t.file))),
+      tracks: s.tracks.filter((t) => t.file && existsSync(join(this.outDir, t.file))),
     }))
 
-    const nextRadio = {}
+    const nextRadio: Record<string, BankTrack> = {}
     for (const s of manifestStations) {
       if (!s.tracks.length) continue
       const first = s.tracks[0]
@@ -970,7 +1330,9 @@ export class AudioLibraryService {
 
   // ── Item Resolution ───────────────────────────────────────────────────────
 
-  _mergedConfig(id: string, fallback = null) {
+  /** What the catalogue has for an item (or `fallback`, when it has nothing) under what catalog.json changes. */
+  _mergedConfig(id: string, fallback: CatalogSound): CatalogSound
+  _mergedConfig(id: string, fallback: CatalogSound | null = null): (SoundConfig & { id: string }) | null {
     const store = this.loadCatalogStore()
     const def = this.defaults.get(id) ?? fallback ?? null
     const override = store.items[id] ?? null
@@ -982,7 +1344,7 @@ export class AudioLibraryService {
     }
   }
 
-  normalizeItemId(rawId: string) {
+  normalizeItemId(rawId: string | null | undefined) {
     const id = String(rawId ?? '').trim()
     if (!id) return ''
     if (this.defaults.has(id)) return id
@@ -1006,26 +1368,26 @@ export class AudioLibraryService {
   }
 
   /** Lists all audio items (SFX, beds, place music, radio tracks) merged with live manifest + draft status. */
-  listItems({ kind = 'all', category = '', provider = '', query = '', hasDraft = null, stationId = '' }: { kind?: string; category?: string; provider?: string; query?: string; stationId?: string; hasDraft?: boolean | null } = {}) {
+  listItems({ kind = 'all', category = '', provider = '', query = '', hasDraft = null, stationId = '' }: { kind?: string; category?: string; provider?: string; query?: string; stationId?: string; hasDraft?: boolean | null } = {}): SoundItem[] {
     const manifest = this.loadFullManifest()
     const drafts = this.loadDrafts()
-    const draftsByTarget = new Map()
+    const draftsByTarget = new Map<string, SoundDraft[]>()
     for (const d of drafts) {
       const arr = draftsByTarget.get(d.targetId) ?? []
       arr.push(d)
       draftsByTarget.set(d.targetId, arr)
     }
 
-    const items = []
+    const items: SoundItem[] = []
 
-    const pushNonRadio = (def: null | undefined) => {
+    const pushNonRadio = (def: CatalogSound) => {
       const cfg = this._mergedConfig(def.id, def)
       const bucket = def.kind === 'bed' ? 'beds' : def.kind
       const mEntry = manifest[bucket]?.[def.cue] ?? null
       const files = def.kind === 'sfx'
         ? (mEntry?.files ?? [])
         : (mEntry?.file ? [mEntry.file] : [])
-      const existingFiles = files.filter((f: string) => existsSync(join(this.outDir, f)))
+      const existingFiles = files.filter((f) => existsSync(join(this.outDir, f)))
       const itemDrafts = draftsByTarget.get(def.id) ?? []
 
       items.push({
@@ -1137,7 +1499,7 @@ export class AudioLibraryService {
   }
 
   /** Gets full detail + waveform analysis for a single item and all its staged drafts. */
-  getItem(rawId: string, { includeWaveform = true }: { includeWaveform?: boolean } = {}) {
+  getItem(rawId: string | null | undefined, { includeWaveform = true }: { includeWaveform?: boolean } = {}): SoundDetail | null {
     const id = this.normalizeItemId(rawId)
     const item = this.listItems().find((x) => x.id === id)
     if (!item) return null
@@ -1154,9 +1516,9 @@ export class AudioLibraryService {
       }
     })
 
-    const draftDetails = item.drafts.map((d: { files: string[] }) => ({
+    const draftDetails = item.drafts.map((d) => ({
       ...d,
-      fileDetails: d.files.map((rel: string, index) => {
+      fileDetails: d.files.map((rel, index) => {
         const abs = join(this.stagingDir, rel)
         const analysis = includeWaveform && this._hasFfmpeg && this._hasFfprobe ? analyzeAudioFile(abs) : null
         return {
@@ -1177,7 +1539,7 @@ export class AudioLibraryService {
   }
 
   /** Returns workbench status (counts, key presence booleans — NEVER raw secrets, tool availability). */
-  getStatus({ serverUrl = null } = {}) {
+  getStatus({ serverUrl = null }: { serverUrl?: string | null } = {}): LibraryStatus {
     const all = this.listItems()
     const stations = this.resolveStations()
     const drafts = this.loadDrafts()
@@ -1213,16 +1575,16 @@ export class AudioLibraryService {
 
   // ── Config Editing ────────────────────────────────────────────────────────
 
-  updateConfig(rawId: string, patch = {}) {
+  updateConfig(rawId: string, patch: SoundPatch = {}) {
     const id = this.normalizeItemId(rawId)
     const existing = this.getItem(id, { includeWaveform: false })
     if (!existing) throw new Error(`Unknown audio item: ${rawId}`)
 
     const store = this.loadCatalogStore()
     const prev = store.items[id] ?? {}
-    const next = { ...prev }
+    const next: SoundConfig = { ...prev }
 
-    const copyIf = (key: string, transform = (v) => v) => {
+    const copyIf = <K extends keyof SoundConfig>(key: K, transform: (v: unknown) => SoundConfig[K] = (v) => v as SoundConfig[K]) => {
       if (patch[key] !== undefined) next[key] = transform(patch[key])
     }
     copyIf('title', (v) => String(v).trim().slice(0, 120))
@@ -1245,7 +1607,7 @@ export class AudioLibraryService {
 
     // If this is a radio track and title/artist/bpm changed, sync station metadata too.
     if (existing.kind === 'radio' && existing.stationId && (patch.title !== undefined || patch.artist !== undefined || patch.bpm !== undefined)) {
-      const stations = this.resolveStations()
+      const stations: StationToWrite[] = this.resolveStations()
       const st = stations.find((s) => s.id === existing.stationId)
       const tr = st?.tracks.find((t) => t.id === existing.trackId)
       if (tr) {
@@ -1262,7 +1624,20 @@ export class AudioLibraryService {
 
   // ── Draft Creation Helpers ────────────────────────────────────────────────
 
-  _createDraftRecord({ targetId, action, config, stagedFiles, duration, variationIndex = null, previousVariation, estimatedCostUsd = 0, stationId = null, trackId = null, trackTitle = null, trackArtist = null }) {
+  _createDraftRecord({ targetId, action, config, stagedFiles, duration, variationIndex = null, previousVariation, estimatedCostUsd = 0, stationId = null, trackId = null, trackTitle = null, trackArtist = null }: {
+    targetId: string
+    action: SoundDraft['action']
+    config: SoundConfig
+    stagedFiles: string[]
+    duration: number
+    variationIndex?: number | null
+    previousVariation?: string | null
+    estimatedCostUsd?: number
+    stationId?: string | null
+    trackId?: string | null
+    trackTitle?: string | null
+    trackArtist?: string | null
+  }): SoundDraft {
     const draftId = `dr_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`
     const draft = {
       draftId,
@@ -1286,7 +1661,7 @@ export class AudioLibraryService {
     return draft
   }
 
-  _processRawForItem(item, rawPath: string, outPath: string, opts = {}) {
+  _processRawForItem(item: SoundItem, rawPath: string, outPath: string, opts: FinishOptions = {}) {
     const loop = opts.loop !== undefined ? Boolean(opts.loop) : Boolean(item.loop)
     const lufs = opts.lufs !== undefined ? Number(opts.lufs) : Number(item.lufs ?? (item.kind === 'bed' ? -22 : -18))
     const bitrate = opts.bitrate || item.bitrate || (item.kind === 'sfx' ? '80k' : item.kind === 'bed' ? '64k' : '112k')
@@ -1319,7 +1694,7 @@ export class AudioLibraryService {
 
   // ── AI Regeneration ───────────────────────────────────────────────────────
 
-  async regenerate(rawId: string, opts = {}) {
+  async regenerate(rawId: string, opts: TakeOptions = {}): Promise<TakeResult> {
     const id = this.normalizeItemId(rawId)
     const item = this.getItem(id, { includeWaveform: false })
     if (!item) throw new Error(`Unknown audio item: ${rawId}`)
@@ -1420,14 +1795,14 @@ export class AudioLibraryService {
 
     return {
       saved: false,
-      draft: this.getItem(id)?.drafts.find((d: { draftId: string }) => d.draftId === draft.draftId) ?? draft,
+      draft: this.getItem(id)?.drafts.find((d) => d.draftId === draft.draftId) ?? draft,
       item: this.getItem(id),
     }
   }
 
   // ── File Upload & Local File Import ───────────────────────────────────────
 
-  importBuffer(rawId: string, { bytes, filename = 'upload.mp3', ...opts }) {
+  importBuffer(rawId: string, { bytes, filename = 'upload.mp3', ...opts }: TakeOptions & { bytes: unknown; filename?: string }): TakeResult {
     const id = this.normalizeItemId(rawId)
     const item = this.getItem(id, { includeWaveform: false })
     if (!item) throw new Error(`Unknown audio item: ${rawId}`)
@@ -1496,7 +1871,7 @@ export class AudioLibraryService {
       }
       return {
         saved: false,
-        draft: this.getItem(id)?.drafts.find((d: { draftId: string }) => d.draftId === draft.draftId) ?? draft,
+        draft: this.getItem(id)?.drafts.find((d) => d.draftId === draft.draftId) ?? draft,
         item: this.getItem(id),
       }
     } catch (err) {
@@ -1505,7 +1880,7 @@ export class AudioLibraryService {
     }
   }
 
-  importLocalFile(rawId: string, filePath, opts = {}) {
+  importLocalFile(rawId: string, filePath: string, opts: TakeOptions = {}) {
     if (this.blockPrivateUrls) throw new Error('Server filePath import is disabled in hosted mode; upload bytes instead')
     const abs = resolve(String(filePath))
     if (!existsSync(abs)) throw new Error(`Audio file not found: ${abs}`)
@@ -1513,7 +1888,7 @@ export class AudioLibraryService {
     return this.importBuffer(rawId, { bytes, filename: basename(abs), ...opts })
   }
 
-  async importFromUrl(rawId: string, url: string, opts = {}) {
+  async importFromUrl(rawId: string, url: string, opts: TakeOptions = {}): Promise<TakeResult> {
     const id = this.normalizeItemId(rawId)
     const item = this.getItem(id, { includeWaveform: false })
     if (!item) throw new Error(`Unknown audio item: ${rawId}`)
@@ -1572,7 +1947,7 @@ export class AudioLibraryService {
       }
       return {
         saved: false,
-        draft: this.getItem(id)?.drafts.find((d: { draftId: string }) => d.draftId === draft.draftId) ?? draft,
+        draft: this.getItem(id)?.drafts.find((d) => d.draftId === draft.draftId) ?? draft,
         item: this.getItem(id),
       }
     } catch (err) {
@@ -1624,8 +1999,8 @@ export class AudioLibraryService {
       }
 
       const avgDur = finalFiles.reduce((acc, f) => acc + probeDuration(join(this.outDir, f)), 0) / Math.max(1, finalFiles.length)
-      // Hold loop points belong to the first clip: they stay while an edit leaves that slot alone.
-      const loop = draft.variationIndex > 0 ? manifest.sfx[item.cue]?.loop : undefined
+      // Hold loop points belong to the first clip: they stay while an edit leaves that slot alone. A draft of every slot has null, which is not above 0.
+      const loop = draft.variationIndex! > 0 ? manifest.sfx[item.cue]?.loop : undefined
       manifest.sfx[item.cue] = {
         files: finalFiles,
         duration: Number(avgDur.toFixed(3)),
@@ -1654,7 +2029,7 @@ export class AudioLibraryService {
       replaceAudioManifest(this.outDir, manifest)
     })
     else if (draft.stationId && draft.trackId) withAudioBankWrite(this.outDir, () => {
-      const stations = this.resolveStations()
+      const stations: StationToWrite[] = this.resolveStations()
       const st = stations.find((s) => s.id === draft.stationId)
       if (!st) throw new Error(`Radio station not found: ${draft.stationId}`)
       let tr = st.tracks.find((t) => t.id === draft.trackId)
@@ -1675,8 +2050,8 @@ export class AudioLibraryService {
         tr.sha256 = digest
       } else {
         tr = {
-          id: draft.trackId,
-          title: draft.trackTitle || draft.config.title || humanizeCue(draft.trackId),
+          id: draft.trackId!,
+          title: draft.trackTitle || draft.config.title || humanizeCue(draft.trackId!),
           artist: draft.trackArtist ?? draft.config.artist ?? srcLabel,
           file: relOut,
           duration: Number(dur.toFixed(2)),
@@ -1728,8 +2103,8 @@ export class AudioLibraryService {
   saveAllDrafts() {
     // Save the newest draft per targetId (discard older takes for the same target).
     const drafts = this.loadDrafts()
-    const latestByTarget = new Map()
-    const stale = []
+    const latestByTarget = new Map<string, SoundDraft>()
+    const stale: SoundDraft[] = []
     for (const d of drafts) {
       if (!latestByTarget.has(d.targetId)) latestByTarget.set(d.targetId, d)
       else stale.push(d)
@@ -1744,7 +2119,7 @@ export class AudioLibraryService {
     return { savedCount: saved.length, targetIds: saved.map((s) => s.targetId) }
   }
 
-  _removeDraftFiles(draft) {
+  _removeDraftFiles(draft: SoundDraft) {
     for (const rel of draft.files ?? []) {
       const folder = dirname(join(this.stagingDir, rel))
       if (folder !== this.stagingDir && folder.startsWith(this.stagingDir)) {
@@ -1757,7 +2132,7 @@ export class AudioLibraryService {
 
   // ── Radio Station & Playlist Management ───────────────────────────────────
 
-  listRadioStations() {
+  listRadioStations(): ListedStation[] {
     const drafts = this.loadDrafts()
     return this.resolveStations().map((st) => ({
       ...st,
@@ -1771,7 +2146,7 @@ export class AudioLibraryService {
     }))
   }
 
-  addRadioStation({ id, name, freq = '101.5', accent = '#6c7bff', subtitle = 'Custom FM Station', bpm = 112 } = {}) {
+  addRadioStation({ id, name, freq = '101.5', accent = '#6c7bff', subtitle = 'Custom FM Station', bpm = 112 }: StationPatch & { id?: unknown } = {}) {
     const cleanName = String(name ?? '').trim()
     if (!cleanName) throw new Error('Station name is required')
     const slug = assertSlug(id ? String(id).trim().toLowerCase() : slugify(cleanName, 'station'), 'station id')
@@ -1783,7 +2158,7 @@ export class AudioLibraryService {
       throw new Error(`Radio station "${slug}" already exists`)
     }
 
-    const station = {
+    const station: RadioStation = {
       id: slug,
       name: cleanName.slice(0, 64),
       freq: String(freq ?? '').trim().slice(0, 12) || '101.5',
@@ -1799,7 +2174,7 @@ export class AudioLibraryService {
     return this.listRadioStations().find((s) => s.id === slug)
   }
 
-  updateRadioStation(stationId: string, patch = {}) {
+  updateRadioStation(stationId: string, patch: StationPatch = {}) {
     const stations = this.resolveStations()
     const st = stations.find((s) => s.id === stationId)
     if (!st) throw new Error(`Radio station not found: ${stationId}`)
@@ -1815,7 +2190,7 @@ export class AudioLibraryService {
     return this.listRadioStations().find((s) => s.id === stationId)
   }
 
-  _pruneRadioFiles(stations, candidates) {
+  _pruneRadioFiles(stations: StationToWrite[], candidates: readonly string[]) {
     const used = new Set(stations.flatMap((station) => station.tracks.map((track) => track.file)))
     for (const file of candidates) {
       if (file?.startsWith('radio/') && !used.has(file)) rmSync(join(this.outDir, file), { force: true })
@@ -1853,7 +2228,7 @@ export class AudioLibraryService {
    *   - `sourceType: 'url'` (`url`)
    *   - `sourceType: 'existing'` (`sourceId`, e.g. `music/town` or another radio track)
    */
-  async addRadioTrack(stationId: string, opts = {}) {
+  async addRadioTrack(stationId: string, opts: AddTrackOptions = {}): Promise<AddTrackResult> {
     const stations = this.resolveStations()
     const st = stations.find((s) => s.id === stationId)
     if (!st) throw new Error(`Radio station not found: ${stationId}`)
@@ -1862,7 +2237,7 @@ export class AudioLibraryService {
     const rawTitle = String(opts.title ?? '').trim() || (opts.filename ? basename(opts.filename, extname(opts.filename)) : `Track ${st.tracks.length + 1}`)
     let trackId = opts.trackId ? assertSlug(String(opts.trackId).trim().toLowerCase(), 'track id') : slugify(rawTitle, 'track')
     // Ensure uniqueness within this station.
-    if (st.tracks.some((t: { id: string }) => t.id === trackId)) {
+    if (st.tracks.some((t) => t.id === trackId)) {
       trackId = `${trackId}_${randomBytes(2).toString('hex')}`
     }
 
@@ -1881,7 +2256,7 @@ export class AudioLibraryService {
     const procOut = join(this.stagingDir, procRel)
 
     let dur = 0
-    let cfg = {}
+    let cfg: SoundConfig = {}
     let cost = 0
 
     try {
@@ -2046,7 +2421,7 @@ export class AudioLibraryService {
       const stations = this.resolveStations()
       const st = stations.find((s) => s.id === stationId)
       if (!st) throw new Error(`Radio station not found: ${stationId}`)
-      const idx = st.tracks.findIndex((t: { id: string; itemId: string }) => t.id === trackId || t.itemId === trackId)
+      const idx = st.tracks.findIndex((t) => t.id === trackId || t.itemId === trackId)
       if (idx < 0) throw new Error(`Track "${trackId}" not found on station "${stationId}"`)
       const [removed] = st.tracks.splice(idx, 1)
 
@@ -2062,14 +2437,15 @@ export class AudioLibraryService {
     })
   }
 
-  reorderRadioTracks(stationId: string, trackIds) {
+  /** Puts the tracks in the order of `trackIds`. An id that the station does not have is passed over. */
+  reorderRadioTracks(stationId: string, trackIds: string[]) {
     if (!Array.isArray(trackIds)) throw new Error('trackIds must be an array')
     const stations = this.resolveStations()
     const st = stations.find((s) => s.id === stationId)
     if (!st) throw new Error(`Radio station not found: ${stationId}`)
 
     const byId = new Map(st.tracks.map((t) => [t.id, t]))
-    const next = []
+    const next: RadioTrack[] = []
     for (const tid of trackIds) {
       const found = byId.get(tid)
       if (found) {
@@ -2086,11 +2462,11 @@ export class AudioLibraryService {
   }
 
   /** Produces a sanitized read-only snapshot (no drafts, no local paths, no key flags) for static edge fallback. */
-  exportPublicSnapshot({ includeWaveforms = true }: { includeWaveforms?: boolean } = {}) {
+  exportPublicSnapshot({ includeWaveforms = true }: { includeWaveforms?: boolean } = {}): PublicSnapshot {
     const items = this.listItems().map((it) => sanitizeItemForPublic(it))
     const stations = this.listRadioStations().map((st) => sanitizeStationForPublic(st))
     const status = sanitizeStatusForPublic(this.getStatus())
-    const details = {}
+    const details: Record<string, PublicSound> = {}
     for (const item of items) {
       const full = this.getItem(item.id, { includeWaveform: includeWaveforms })
       if (full) details[item.id] = sanitizeItemForPublic(full)
@@ -2108,7 +2484,7 @@ export class AudioLibraryService {
 }
 
 /** Strips internal filesystem paths, key availability, and draft counts for unauthenticated public listeners. */
-export function sanitizeStatusForPublic(status, auth = null) {
+export function sanitizeStatusForPublic(status: LibraryStatus | null | undefined, auth: AudioAuth | null = null): LibraryStatus {
   return {
     counts: {
       total: status?.counts?.total ?? 0,
@@ -2133,9 +2509,11 @@ export function sanitizeStatusForPublic(status, auth = null) {
 }
 
 /** Strips unpublished drafts and local filesystem paths from an item before sending to public listeners. */
-export function sanitizeItemForPublic(item) {
+export function sanitizeItemForPublic(item: SoundItem | SoundDetail): PublicSound
+export function sanitizeItemForPublic(item: SoundItem | SoundDetail | null | undefined): PublicSound | null
+export function sanitizeItemForPublic(item: (SoundItem & { fileDetails?: AudioFileDetail[] }) | null | undefined): PublicSound | null {
   if (!item) return null
-  const out = {
+  const out: PublicSound = {
     ...item,
     hasDraft: false,
     draftCount: 0,
@@ -2148,7 +2526,9 @@ export function sanitizeItemForPublic(item) {
 }
 
 /** Strips unpublished drafts and staged pending tracks from a radio station for public listeners. */
-export function sanitizeStationForPublic(station) {
+export function sanitizeStationForPublic(station: ListedStation): ListedStation
+export function sanitizeStationForPublic(station: ListedStation | null | undefined): ListedStation | null
+export function sanitizeStationForPublic(station: ListedStation | null | undefined): ListedStation | null {
   if (!station) return null
   return {
     ...station,

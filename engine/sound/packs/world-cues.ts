@@ -1,13 +1,40 @@
 // Source selections for the world mix. Patterns match WAV basenames in the committed inventory.
 // Sonniss takes are addressed by ZIP CRC so the local source name need not reach shipped metadata.
-const nox = (name: string) => ({ pack: 'nox', name: new RegExp(name + '\\.wav$', 'i') })
-const sonniss = (crc: string) => ({ pack: 'sonniss', crc })
-const shot = (name: string, duration: number, options: { count?: number; level?: number; filter?: string; sustain?: { from: number; to: number; seconds: number; fade: number } } = {}) => ({ take: nox(name), duration, count: 3, ...options })
+/** One recording in the inventory: by its file's name, or by its checksum in the ZIP. */
+export type WorldTake =
+  | { pack: 'nox'; name: RegExp; crc?: undefined }
+  | { pack: 'sonniss'; crc: string; name?: undefined }
+
+/** How a cue or a bed is cut from its recordings. Times are seconds. */
+export interface WorldRecipe {
+  take: WorldTake
+  duration: number
+  /** How many clips the cue has. A bed has one. */
+  count?: number
+  /** Loudness of the finished clip, in dBFS, where world-levels.json has none. */
+  level?: number
+  /** One more ffmpeg audio filter. */
+  filter?: string
+  /** Where in the take to begin. */
+  start?: number
+  /** Find the loud moments in one take, `gap` apart, and begin each clip `lead` before its own. */
+  hits?: boolean
+  gap?: number
+  lead?: number
+  /** The loud moment is a rise and fall and has no attack. */
+  swell?: boolean
+  /** Repeat the steady part between `from` and `to`, so the player can hold the sound. */
+  sustain?: { from: number; to: number; seconds: number; fade: number }
+}
+
+const nox = (name: string): WorldTake => ({ pack: 'nox', name: new RegExp(name + '\\.wav$', 'i') })
+const sonniss = (crc: string): WorldTake => ({ pack: 'sonniss', crc })
+const shot = (name: string, duration: number, options: Pick<WorldRecipe, 'count' | 'level' | 'filter' | 'sustain'> = {}): WorldRecipe => ({ take: nox(name), duration, count: 3, ...options })
 const step = (name: string) => shot('Footsteps_' + name, 0.34, { count: 4, level: -20 })
 const land = (name: string, count = 3) => shot('Footsteps_' + name, 0.48, { level: -16, count })
-const bed = (name: string) => ({ take: nox('Ambiance_' + name + '_Loop_(Mono|Stereo)'), duration: 12 })
+const bed = (name: string): WorldRecipe => ({ take: nox('Ambiance_' + name + '_Loop_(Mono|Stereo)'), duration: 12 })
 
-export const WORLD_PACK_SFX = {
+export const WORLD_PACK_SFX: Record<string, WorldRecipe> = {
   world_step: step('Tile_Walk_\\d+'),
   world_step_soft: step('DirtyGround_Walk_\\d+'),
   world_step_loose: step('Gravel_Walk_\\d+'),
@@ -79,7 +106,7 @@ export const WORLD_PACK_SFX = {
   world_jet_off: { take: sonniss('bf2b02df'), start: 10.1, duration: 1.7, count: 1, level: -22 },
 }
 
-export const WORLD_PACK_BEDS = {
+export const WORLD_PACK_BEDS: Record<string, WorldRecipe> = {
   rain: bed('Rain_Strong'),
   wind: bed('Wind_Calm'),
   fire: { ...bed('Fire_Big'), duration: 8 },

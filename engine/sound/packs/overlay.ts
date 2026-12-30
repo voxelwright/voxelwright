@@ -1,9 +1,36 @@
-// @ts-nocheck
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from './world-cues.ts'
+import type { RecordedBank } from '../bank-write.ts'
+import { WORLD_PACK_BEDS, WORLD_PACK_SFX, type WorldTake } from './world-cues.ts'
+
+/** A cue that a complete overlay has, and how many clips of it. */
+export interface RequiredCue {
+  kind: keyof RecordedBank
+  cue: string
+  count: number
+  source: WorldTake['pack']
+}
+
+/** What `preflightRecordedOverlay` found. */
+export interface OverlayPreflight {
+  ok: boolean
+  status: 'ok' | 'missing-root' | 'missing-manifest' | 'invalid-manifest' | 'partial'
+  root: string
+  missingCues: string[]
+  invalidCues: string[]
+  presentCues: string[]
+  requiredCount: number
+  message: string
+}
+
+/** An entry as it may be on disk, with any part of it missing. */
+interface FoundEntry {
+  file?: string
+  files?: string[]
+  source?: string
+}
 
 const defaultLocalOverlayDir = resolve(fileURLToPath(new URL('../../.recorded-sound', import.meta.url)))
 export const overlayClip = /^recorded\/(?:sfx|beds)\/[a-z0-9_]+-[a-f0-9]{16}\.mp3$/
@@ -27,7 +54,7 @@ function resolveMainOverlayDir(localDir = defaultLocalOverlayDir) {
  * Checks VOXELWRIGHT_RECORDED_SOUND, then this worktree's `engine/.recorded-sound`,
  * then the main checkout's shared `engine/.recorded-sound`.
  */
-export function resolveOverlayDir({ env = process.env, localDir = defaultLocalOverlayDir, mainDir } = {}) {
+export function resolveOverlayDir({ env = process.env, localDir = defaultLocalOverlayDir, mainDir }: { env?: NodeJS.ProcessEnv; localDir?: string; mainDir?: string | null } = {}) {
   const configured = env.VOXELWRIGHT_RECORDED_SOUND?.trim()
   if (configured) return resolve(configured)
   const local = resolve(localDir)
@@ -42,7 +69,7 @@ export const overlayDir = resolveOverlayDir()
 
 /** Required Sonniss cues and beds expected in a complete local recording overlay. */
 export function requiredRecordedOverlayCues() {
-  const required: { kind: string; cue: string; count: number; source: string }[] = []
+  const required: RequiredCue[] = []
   for (const [cue, recipe] of Object.entries(WORLD_PACK_SFX)) {
     if (recipe.take.pack === 'sonniss') {
       required.push({ kind: 'sfx', cue, count: recipe.count ?? 1, source: recipe.take.pack })
@@ -60,11 +87,11 @@ export function requiredRecordedOverlayCues() {
  * Validate a local recording overlay root without mutating files.
  * Distinguishes a missing overlay root/manifest from a partial overlay and names missing cues explicitly.
  */
-export function preflightRecordedOverlay(root = overlayDir) {
+export function preflightRecordedOverlay(root = overlayDir): OverlayPreflight {
   const dir = resolve(root)
   const required = requiredRecordedOverlayCues()
   const hint = 'run "node engine/sound/packs/build-world.ts --local" or set VOXELWRIGHT_RECORDED_SOUND'
-  const fail = (status: string, message: string, extra: { missingCues?: string[]; invalidCues?: string[]; presentCues?: string[] } = {}) => ({
+  const fail = (status: OverlayPreflight['status'], message: string, extra: Partial<Pick<OverlayPreflight, 'missingCues' | 'invalidCues' | 'presentCues'>> = {}) => ({
     ok: false,
     status,
     root: dir,
@@ -79,11 +106,12 @@ export function preflightRecordedOverlay(root = overlayDir) {
   const manifestPath = join(dir, 'manifest.json')
   if (!existsSync(manifestPath)) return fail('missing-manifest', `missing local recording overlay manifest at ${manifestPath}; ${hint}`)
 
-  let bank
+  // Anything may be missing from the file: the loop below checks each entry it needs.
+  let bank: Partial<Record<keyof RecordedBank, Record<string, FoundEntry>>> | null
   try {
     bank = JSON.parse(readFileSync(manifestPath, 'utf8'))
   } catch (error) {
-    return fail('invalid-manifest', `invalid local recording overlay manifest at ${manifestPath}: ${error.message}`)
+    return fail('invalid-manifest', `invalid local recording overlay manifest at ${manifestPath}: ${(error as Error).message}`)
   }
   if (!bank || typeof bank !== 'object') {
     return fail('invalid-manifest', `invalid local recording overlay manifest at ${manifestPath}: expected JSON object`)
@@ -134,16 +162,17 @@ export function preflightRecordedOverlay(root = overlayDir) {
   }
 }
 
-export function readRecordedOverlay(root = overlayDir) {
+/** The local recordings, or none when the folder has no manifest. The file is taken as `build-world.ts` wrote it. */
+export function readRecordedOverlay(root = overlayDir): RecordedBank {
   try {
     return JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return { sfx: {}, beds: {} }
   }
 }
 
-export function withRecordedOverlay(manifest, root = overlayDir) {
+export function withRecordedOverlay<T extends RecordedBank>(manifest: T, root = overlayDir) {
   const overlay = readRecordedOverlay(root)
   return { ...manifest, sfx: { ...manifest.sfx, ...overlay.sfx }, beds: { ...manifest.beds, ...overlay.beds } }
 }
