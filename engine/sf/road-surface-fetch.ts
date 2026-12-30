@@ -1,10 +1,39 @@
-// @ts-nocheck
 // Refresh the offline municipal inputs to SF roads. Only derived, public street
 // attributes and transit polylines in engine cells go into the repository.
 // node engine/sf/road-surface-fetch.ts [--out FILE]
 import { writeFileSync } from 'node:fs'
 import { place } from '../page/bay.ts'
 import { DEFAULT_ROAD_SURFACE_URL, normalizeStreetName } from './road-surface.ts'
+import type { Heading, Point } from './road-surface.ts'
+
+// ── What this reads of the city's downloads. DataSF leaves out a field that has no value. ──
+export interface PavementRow { cnn?: string; street_name?: string; pci_score?: string; pci_change_date?: string }
+export interface TransitRow {
+  st_name: string
+  direction?: string
+  status: string
+  redlane?: string
+  taxi?: string
+  shape?: { type: string; coordinates: [lon: number, lat: number][] }
+}
+export interface BikeRow {
+  attributes: { CNN: number | null; STREETNAME: string | null; FACILITY_T: string | null; DIR: string | null; SURFACE_TR: string | null }
+}
+
+// ── What it makes of them (road-surface-data.json). Streets are named as `normalizeStreetName` has them. ──
+/** `pci` is the pavement's condition, 0 to 100, and `inspected` a date, as in 2025-08-17. */
+export type PavementRecord = [name: string, pci: number, inspected?: string]
+export type BikeRecord = [name: string, dir: Heading, green: boolean]
+/** A street's transit lanes, as a line in cells. `dir` is '*' where they run both ways. */
+export interface TransitRoute { name: string; dir: Heading | '*'; red: boolean; taxi: boolean; line: Point[] }
+/** The records of blocks are by CNN, the city's number for a street segment. */
+export interface CityRoadData {
+  version?: number
+  sources?: typeof sources
+  pavement: Record<string, PavementRecord>
+  bikes: Record<string, BikeRecord[]>
+  transit: TransitRoute[]
+}
 
 const sources = {
   pavement: 'https://data.sf.gov/resource/78va-8dhi.json',
@@ -12,15 +41,16 @@ const sources = {
   bikes: 'https://services.sfmta.com/arcgis/rest/services/DataSF/master/MapServer/37',
 }
 
-async function fetchJson(url: string) {
+/** The answer is taken for the `T` that its caller names: what they check of it is below. */
+async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { headers: { 'User-Agent': 'village-engine' } })
   if (!res.ok) throw new Error(`${res.status} fetching ${url}`)
-  return res.json()
+  return res.json() as Promise<T>
 }
 
-export function deriveRoadData(pciRows, transitRows, bikeRows: { attributes: { CNN: number; STREETNAME: string; FACILITY_T: string; DIR: string; SURFACE_TR: string } }[]) {
+export function deriveRoadData(pciRows: readonly PavementRow[], transitRows: readonly TransitRow[], bikeRows: readonly BikeRow[]): CityRoadData {
   // Undated records can sort after the newest inspection in DataSF.
-  const latest = new Map()
+  const latest = new Map<string, { name: string; pci: number; date: string }>()
   for (const { cnn, street_name, pci_score, pci_change_date: date } of pciRows) {
     if (!cnn || !street_name || !date || !String(pci_score ?? '').trim()) continue
     const pci = Math.round(Number(pci_score))
@@ -29,31 +59,33 @@ export function deriveRoadData(pciRows, transitRows, bikeRows: { attributes: { C
     if (!prev || date > prev.date || (date === prev.date && pci > prev.pci))
       latest.set(cnn, { name: normalizeStreetName(street_name), pci, date })
   }
-  const pavement = {}
+  const pavement: Record<string, PavementRecord> = {}
   for (const [cnn, r] of latest) pavement[cnn] = [r.name, r.pci, r.date.slice(0, 10)]
 
   // Direction belongs to the facility, not the block. A sharrow going
   // the other way must not inherit the protected lane.
-  const bikes = {}
+  const bikes: Record<string, BikeRecord[]> = {}
   for (const { attributes: a } of bikeRows) {
-    const dir = a.DIR?.trim().toUpperCase()
-    if (!a.CNN || !a.STREETNAME || !/^[NSEW]$/.test(dir) || !['CLASS II', 'CLASS IV'].includes(a.FACILITY_T?.trim().toUpperCase())) continue
+    // The next line lets only these four through, and neither test there passes a missing value.
+    const dir = a.DIR?.trim().toUpperCase() as Heading
+    if (!a.CNN || !a.STREETNAME || !/^[NSEW]$/.test(dir) || !['CLASS II', 'CLASS IV'].includes(a.FACILITY_T?.trim().toUpperCase() as string)) continue
     const name = normalizeStreetName(a.STREETNAME)
     const rows = bikes[a.CNN] ??= []
     const green = a.SURFACE_TR?.toUpperCase().includes('GREEN PAINT') ?? false
-    if (!rows.some((r: boolean[]) => r[0] === name && r[1] === dir && r[2] === green)) rows.push([name, dir, green])
+    if (!rows.some((r) => r[0] === name && r[1] === dir && r[2] === green)) rows.push([name, dir, green])
   }
   for (const rows of Object.values(bikes)) rows.sort()
 
   // These records have no block ID. Keep the route geometry so that a
   // street name alone can never paint the blocks past a terminus.
-  const transit = []
+  const transit: TransitRoute[] = []
   for (const r of transitRows) {
     if (!/^(existing|implemented)/i.test(r.status) || /future/i.test(r.status)) continue
-    const dir = { both: '*', eastbound: 'E', westbound: 'W', northbound: 'N', southbound: 'S' }[r.direction?.trim().toLowerCase()]
+    // Any other word gives undefined, which the next line drops.
+    const dir = ({ both: '*', eastbound: 'E', westbound: 'W', northbound: 'N', southbound: 'S' } as Record<string, Heading | '*' | undefined>)[r.direction?.trim().toLowerCase() as string]
     if (!dir) continue
     if (r.shape?.type !== 'LineString' || r.shape.coordinates.length < 2) throw new Error(`No geometry for ${r.st_name}`)
-    const line = r.shape.coordinates.map(([lon, lat]) => {
+    const line = r.shape.coordinates.map(([lon, lat]): Point => {
       const { x, z } = place(lat, lon)
       return [x, z]
     })
@@ -66,10 +98,10 @@ export function deriveRoadData(pciRows, transitRows, bikeRows: { attributes: { C
 
 if (import.meta.main) {
   const [pciRows, counts, transitRows, bikeResp] = await Promise.all([
-    fetchJson(sources.pavement + '?$select=cnn,street_name,pci_score,pci_change_date&$order=cnn,pci_change_date,pci_score&$limit=500000'),
-    fetchJson(sources.pavement + '?$select=count(*)'),
-    fetchJson(sources.transit + '?$limit=500'),
-    fetchJson(sources.bikes + '/query?where=1%3D1&outFields=CNN,STREETNAME,FACILITY_T,DIR,DIRECT,SURFACE_TR&returnGeometry=false&f=json'),
+    fetchJson<PavementRow[]>(sources.pavement + '?$select=cnn,street_name,pci_score,pci_change_date&$order=cnn,pci_change_date,pci_score&$limit=500000'),
+    fetchJson<{ count: string }[]>(sources.pavement + '?$select=count(*)'),
+    fetchJson<TransitRow[]>(sources.transit + '?$limit=500'),
+    fetchJson<{ features?: BikeRow[]; error?: unknown; exceededTransferLimit?: boolean }>(sources.bikes + '/query?where=1%3D1&outFields=CNN,STREETNAME,FACILITY_T,DIR,DIRECT,SURFACE_TR&returnGeometry=false&f=json'),
   ])
   if (!bikeResp.features?.length || bikeResp.error || bikeResp.exceededTransferLimit) throw new Error('Incomplete bikeway response')
   if (!pciRows.length || pciRows.length !== Number(counts[0].count) || !transitRows.length || transitRows.length >= 500)
