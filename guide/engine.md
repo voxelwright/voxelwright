@@ -30,7 +30,7 @@ flowchart LR
   subgraph Server["World server (engine/serve.mjs --world)"]
     Proc["world.mjs<br/>world process"]
     Rules["rules/<br/>one QuickJS thread per rule"]
-    Plugins["plugins/&lt;name&gt;/world.mjs"]
+    Plugins["plugins/&lt;name&gt;/world.ts"]
   end
   Core --> Worker
   Core --> Mover
