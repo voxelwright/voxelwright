@@ -421,11 +421,12 @@ export const OUTSIDE_RUNNERS = {
 }
 
 const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']
+const stem = (f) => f.replace(/\.(mjs|ts)$/, '')
 /** The scripts directly under test/ whose text names `what`, the runners and this map aside. */
 const naming = (what, but = '') => {
   const needles = Array.isArray(what) ? what : [what]
   return [tests, join(here, '../kits/test'), join(here, '../games/voxels-world/test')].flatMap(dir => readdirSync(dir).filter(f => {
-    if (!f.endsWith('.mjs') || f === but || KIT.includes(f)) return false
+    if (!/\.(mjs|ts)$/.test(f) || stem(f) === but || KIT.includes(f.replace(/ts$/, 'mjs'))) return false
     const source = readFileSync(join(dir, f), 'utf8')
     return needles.some(n => source.includes(n))
   }))
@@ -434,10 +435,10 @@ const naming = (what, but = '') => {
 const script = (name, seen = new Set()) => {
   if (seen.has(name)) return []
   seen.add(name)
-  return [name, ...naming([`'./${name}.mjs'`, `"./${name}.mjs"`, `../../engine/test/${name}.mjs`], `${name}.mjs`).flatMap((f) => script(f.slice(0, -4), seen))]
+  return [name, ...naming(['mjs', 'ts'].flatMap((x) => [`'./${name}.${x}'`, `"./${name}.${x}"`, `../../engine/test/${name}.${x}`]), name).flatMap((f) => script(stem(f), seen))]
 }
 /** A file under test/ that is not a script there (made-cars/hatchback.json, mind-kept.json): the checks of the scripts that name it; everything if none does. */
-const readers = (path) => { const by = naming(path); return by.length ? [...new Set(by.flatMap((f) => script(f.slice(0, -4))))] : EVERY }
+const readers = (path) => { const by = naming(path); return by.length ? [...new Set(by.flatMap((f) => script(stem(f))))] : EVERY }
 
 /** The files changed against `base`, committed or not, from the repo's root; null where git cannot say. */
 export function changedFiles(base = 'origin/main') {
@@ -456,8 +457,10 @@ export function changedFiles(base = 'origin/main') {
 /** For each file, the rule it went by and the checks it names; and every check named (EVERY among them if any file is unsure). */
 export function covering(files) {
   const why = files.map((file) => {
+    // A module renamed to TypeScript (#2877) still goes by the rule that names it `.mjs` or `.js`.
+    const names = file.endsWith('.ts') ? [file, file.replace(/ts$/, 'mjs'), file.replace(/ts$/, 'js')] : [file]
     for (const [pattern, what, checks] of RULES) {
-      const m = pattern.exec(file)
+      const m = names.reduce((found, name) => found ?? pattern.exec(name), null)
       if (m) return { file, what, checks: typeof checks === 'function' ? [checks(m)].flat().filter(Boolean) : checks === EVERY ? [EVERY] : checks }
     }
     return { file, what: 'no rule says', checks: [EVERY] }

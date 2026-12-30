@@ -16,6 +16,7 @@
 // `--carry <dir>` an earlier output folder. Every world build writes /build.json, the live commit and the builds served.
 //
 //   node deploy/assemble.mjs [--realm engine/dist-sf] [--site site/dist] [--dev] [--world-only | --site-only] [--carry-from <origin> | --carry <dir>]
+import { stripTypeScriptTypes } from 'node:module'
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -76,6 +77,11 @@ const BROTLI_ONLY_BINARY = (path) => SENT_BY_WORKER(path) && /\.(bay|far|bin|pac
 // releases/<pin>/graph/: the street graphs, plain and .br. No page code reads them (engine/page has no reference).
 const UNUSED = (path) => /^releases\/[^/]+\/graph\//.test(path)
 const worldFiles = new Map()
+/** A script a browser fetches: the file, or, once it is TypeScript (#2877), its text with the types stripped. */
+const browserScript = (dir, name) => {
+  const file = join(dir, name), typed = file.replace(/m?js$/, 'ts')
+  return !existsSync(file) && existsSync(typed) ? { text: stripTypeScriptTypes(readFileSync(typed, 'utf8')) } : file
+}
 const placeWorld = (from, path) => {
   if (worldFiles.has(path)) fail(`/${path} comes from both ${relative(repo, worldFiles.get(path))} and ${relative(repo, from)}`)
   worldFiles.set(path, from)
@@ -109,9 +115,8 @@ const manifest = JSON.parse(readFileSync(join(here, 'manifest.webmanifest'), 'ut
 // The public release omits street racing. Keep its installed shortcuts in step with racing-boot.
 if (!dev) manifest.shortcuts = manifest.shortcuts.filter(s => s.url !== '/?race=quick')
 placeWorld({ text: JSON.stringify(manifest) }, 'manifest.webmanifest')
-for (const file of ['index.html', 'transfer.mjs']) {
-  placeWorld(join(here, 'save-transfer', file), `save-transfer/${file}`)
-}
+placeWorld(join(here, 'save-transfer', 'index.html'), 'save-transfer/index.html')
+placeWorld(browserScript(join(here, 'save-transfer'), 'transfer.mjs'), 'save-transfer/transfer.mjs')
 for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
   placeWorld(join(here, 'icons', icon), `icons/${icon}`)
 }
@@ -390,7 +395,7 @@ function assemble(folder, entries, headers, world) {
       if (parts.length !== 2) fail(`sw.js has ${parts.length - 1} copies of ${placeholder}, expected exactly 1`)
       return parts.join(value)
     }
-    let swSource = readFileSync(join(here, 'sw.js'), 'utf8')
+    let swSource = browserScript(here, 'sw.js').text ?? readFileSync(join(here, 'sw.js'), 'utf8')
     swSource = fill(swSource, "/*SHELL_VERSION*/'dev'", JSON.stringify(shellVersion))
     swSource = fill(swSource, "/*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']", JSON.stringify(precacheUrls))
     writeFileSync(join(out, 'sw.js'), swSource)

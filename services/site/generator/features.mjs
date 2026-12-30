@@ -17,12 +17,15 @@ export async function loadFeatures(site, { featuresDir, dev = false }) {
       errors.push(`Flag "${name}" is on, but there is no features/${name}/ folder.`);
       continue;
     }
-    const file = path.join(dir, "feature.mjs");
+    // feature.mjs, or the same written in TypeScript (#2877): one of them.
+    const written = ["feature.mjs", "feature.ts"].filter((f) => fs.existsSync(path.join(dir, f)));
+    if (written.length > 1) errors.push(`features/${name}/ has both ${written.join(" and ")}: delete one.`);
+    const file = written.length === 1 ? path.join(dir, written[0]) : null;
     let hooks = {};
-    if (fs.existsSync(file)) {
+    if (file) {
       hooks = (await import(pathToFileURL(file).href)).default ?? {};
       for (const key of Object.keys(hooks)) {
-        if (!["head", "bodyEnd", "pages"].includes(key) || typeof hooks[key] !== "function") errors.push(`features/${name}/feature.mjs: "${key}" is not a hook. Hooks are the functions head, bodyEnd and pages.`);
+        if (!["head", "bodyEnd", "pages"].includes(key) || typeof hooks[key] !== "function") errors.push(`features/${name}/${written[0]}: "${key}" is not a hook. Hooks are the functions head, bodyEnd and pages.`);
       }
     }
     const staticDir = path.join(dir, "static");

@@ -15,6 +15,7 @@ import { robotsTxt } from "./feeds.mjs";
 import { buildPublishRenderer } from "./publish-renderer.mjs";
 import { markdownTwin, postPath, normalizeBase, isMounted, sitePath, mountHeaders, frontTwin } from "../lib/paths.mjs";
 import { loadFeatures, inject } from "./features.mjs";
+import { plainScripts } from "./scripts.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -99,6 +100,7 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
     recursive: true,
     filter: (src) => src !== path.join(ROOT, "static/landing/eggs") && !inlined.includes(src),
   });
+  plainScripts(path.join(ROOT, "static"), siteDir);
   const vendor = path.join(siteDir, "vendor/village");
   await buildKit(vendor);
   const kitCss = hashRename(path.join(vendor, "kit"), "voxelmorphism.css");
@@ -158,7 +160,10 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
       // _headers, _redirects, .assetsignore and their kind are read by the host as rules for the whole site
       if (/^[._]/.test(rel.split(path.sep)[0])) taken.push(`features/${f.name}/static/${rel}: a name that starts with "." or "_" at the top of the site is configuration for the host, not a file to publish.`);
     }
-    if (!taken.length) fs.cpSync(f.staticDir, siteDir, { recursive: true });
+    if (!taken.length) {
+      fs.cpSync(f.staticDir, siteDir, { recursive: true });
+      plainScripts(f.staticDir, siteDir);
+    }
   }
   if (taken.length) throw new ContentError(`Build failed:\n  ${taken.join("\n  ")}`);
 

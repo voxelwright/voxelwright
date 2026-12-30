@@ -156,7 +156,7 @@ A static page also has a realm of its own, with no server: a `realm.json` that t
 
 | File | Contract |
 | --- | --- |
-| `world.mjs` | `export default (world) => ({ does, dropped, state, close, recored })`. Each entry of `does` is `name(rule, want, now, wrong)`, and a rule calls it as `world.<name>({...})`. Treat every field of `want` as a stranger's. The return value is ignored. To refuse, call `wrong(why)`: the rule hears `refused` and `GET /world/rules` shows the reason. A throw is caught and reported the same way. `recored` is called after the core is swapped. One file: it may import engine modules, but no file from its own folder. |
+| `world.mjs` | `export default (world) => ({ does, dropped, state, close, recored })`. Each entry of `does` is `name(rule, want, now, wrong)`, and a rule calls it as `world.<name>({...})`. Treat every field of `want` as a stranger's. The return value is ignored. To refuse, call `wrong(why)`: the rule hears `refused` and `GET /world/rules` shows the reason. A throw is caught and reported the same way. `recored` is called after the core is swapped. One file: it may import engine modules, but no file from its own folder. `world.ts` and `check.ts` work too, never beside their `.mjs`. |
 | `page.ts` | Optional. `export default ({ engine, link }) => ({ state, once, close })`, typed as `PagePlugin` in [page plugin types](/plugin-types). To draw, add a pass to `engine.draws` and remove it in `close` ([drawing from a page plugin](/render-passes)). |
 | `guide.txt` | The plugin's lines of the guide. No blank lines, no lines in capitals only, and no lines that start with `GET` or `POST`. At most `GUIDE_MOST` characters. |
 | `check.mjs` | Its check against a real server, built on `engine/test/plugkit.mjs`. |

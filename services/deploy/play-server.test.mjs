@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { HERE } from './play-server/update.mjs'
@@ -152,4 +152,27 @@ test('a deploy publishes its server where the updater looks for it', () => {
   assert.ok(flow.indexOf(`gh release upload ${tag} server/*.tar.gz`) < flow.indexOf(`gh release upload ${tag} server/*.json`), 'the archive before the file that names it')
   assert.ok(packages.includes('join(OUT, `voxelwright-server-${version}-${p}.json`)'), 'each by its commit: the site can go back to an earlier one')
   assert.ok(packages.includes("core: readFileSync(join(engine, 'page', 'core.wasm'))") && packages.includes('JSON.stringify(offerOf(version, PROTO, one, one.core))'), 'and says which core is in it')
+})
+
+test('the packaged server holds the same files once its modules are renamed to TypeScript (#2877)', async (t) => {
+  const { serverFiles } = await import('../../scripts/packages.mjs')
+  const engine = fileURLToPath(new URL('../../engine', import.meta.url)), was = serverFiles()
+  const dir = mkdtempSync(join(tmpdir(), 'vw-packages-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const renamed = (f) => (f === 'server.mjs' || /^plugins\/[^/]+\/world\.mjs$/.test(f) ? f.replace(/mjs$/, 'ts') : f)
+  for (const f of was) {
+    if (f === 'page/core.wasm' || f === 'page/brotli.wasm') continue
+    mkdirSync(dirname(join(dir, renamed(f))), { recursive: true })
+    copyFileSync(join(engine, f), join(dir, renamed(f)))
+  }
+  assert.ok(was.some((f) => renamed(f) !== f), 'something was renamed')
+  assert.deepEqual(serverFiles(dir, new Set(was.map(renamed))), was.map(renamed).sort())
+})
+
+test("the city's cache keys still hash a module renamed to TypeScript (#2877)", () => {
+  const flow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
+  for (const line of flow.split('\n').filter((l) => /key: sf-(br|landing)-/.test(l))) {
+    for (const [, name] of line.matchAll(/(?<!!)'([\w./-]+)\.mjs'/g)) assert.ok(line.includes(`'${name}.ts'`), `${name}.ts is hashed beside ${name}.mjs`)
+  }
+  assert.ok(flow.includes("'services/site/lib/egg-overlay.*s'"), 'egg-overlay under either extension')
 })

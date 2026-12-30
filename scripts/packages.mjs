@@ -28,7 +28,6 @@ import { PROTO } from '../engine/page/wire.ts'
 import { offerOf } from '../services/deploy/play-server/update.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), ENGINE = join(ROOT, 'engine'), OUT = join(ROOT, 'dist-packages'), CACHE = join(OUT, '.cache')
-const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' }, 'built-core': { type: 'boolean', default: false } } })
 const run = (cmd, argv, opts = {}) => (execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }) ?? '').trim()
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
@@ -74,7 +73,7 @@ const BUILT = ['page/core.wasm', 'page/brotli.wasm']
 /** Named by address in modules the page shares with the server: its GPU workers and its sounds. */
 const PAGE_ONLY = /^page\/(?:worker\.ts|sound\/)/
 /** Every plugin folder's files a server reads (plugins.mjs `found`): its world side, its guide, and its page side, which only versions it here. */
-const PLUGIN_FILES = ['world.mjs', 'guide.txt', 'page.ts']
+const PLUGIN_FILES = ['world.mjs', 'world.ts', 'guide.txt', 'page.ts']
 /**
  * The modules the server asks for only when it needs them (`import()`), by the file that asks. Every other `import()`
  * under engine/ is the page's, the Studio's or a developer tool's (serve.mjs offers those from a checkout), and is left out:
@@ -90,19 +89,23 @@ const SPECIFIERS = [new RegExp(String.raw`^\s*(?:import|export)\s(?!type\s)${CLA
 const BESIDE = /new\s+URL\(\s*['"](\.[^'"\n]*)['"]\s*,\s*import\.meta\.url/g
 
 /** The engine's files a dedicated server needs: everything server.mjs and the plugins import, followed to the end, and DATA. Fails on anything it cannot account for. */
-function serverFiles() {
-  const tracked = new Set(run('git', ['ls-files', '-z', 'engine'], { cwd: ROOT }).split('\0').filter(Boolean).map((f) => f.slice('engine/'.length)))
-  const plugins = readdirSync(join(ENGINE, 'plugins')).filter((p) => statSync(join(ENGINE, 'plugins', p)).isDirectory()).sort()
+export function serverFiles(engine = ENGINE, tracked = new Set(run('git', ['ls-files', '-z', 'engine'], { cwd: ROOT }).split('\0').filter(Boolean).map((f) => f.slice('engine/'.length)))) {
+  const plugins = readdirSync(join(engine, 'plugins')).filter((p) => statSync(join(engine, 'plugins', p)).isDirectory()).sort()
+  /** A module by the name it had as `.mjs`, or the `.ts` it was renamed to (#2877). */
+  const renamed = (f) => (!tracked.has(f) && tracked.has(f.replace(/mjs$/, 'ts')) ? f.replace(/mjs$/, 'ts') : f)
   const files = new Set(), packages = new Set(), wrong = []
-  const todo = ['server.mjs', ...plugins.map((p) => `plugins/${p}/world.mjs`).filter((f) => tracked.has(f))]
+  const todo = [renamed('server.mjs'), ...plugins.map((p) => renamed(`plugins/${p}/world.mjs`)).filter((f) => tracked.has(f))]
+  for (const p of plugins) if (tracked.has(`plugins/${p}/world.mjs`) && tracked.has(`plugins/${p}/world.ts`)) wrong.push(`plugins/${p} has both world.mjs and world.ts: delete one`)
   while (todo.length) {
     const file = todo.pop()
     if (files.has(file)) continue
     files.add(file)
-    const source = readFileSync(join(ENGINE, file), 'utf8')
+    const source = readFileSync(join(engine, file), 'utf8')
+    // LAZY names each file as it was before any rename to `.ts`.
+    const lazies = (LAZY[file.replace(/ts$/, 'mjs')] ?? []).map((lazy) => (source.includes(`import('${lazy}')`) ? lazy : lazy.replace(/mjs$/, 'ts')))
     const beside = [...source.matchAll(BESIDE)].map((m) => m[1])
-    const named = [...SPECIFIERS.flatMap((re) => [...source.matchAll(re)].map((m) => m[1])), ...(LAZY[file] ?? []), ...beside]
-    for (const lazy of LAZY[file] ?? []) if (!source.includes(`import('${lazy}')`)) wrong.push(`${file} no longer asks for ${lazy}: take it out of LAZY`)
+    const named = [...SPECIFIERS.flatMap((re) => [...source.matchAll(re)].map((m) => m[1])), ...lazies, ...beside]
+    for (const lazy of lazies) if (!source.includes(`import('${lazy}')`)) wrong.push(`${file} no longer asks for ${lazy}: take it out of LAZY`)
     for (const spec of named) {
       if (spec.startsWith('node:')) continue
       if (!spec.startsWith('.')) { packages.add(spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/')); continue }
@@ -117,7 +120,7 @@ function serverFiles() {
   }
   for (const p of plugins) for (const f of PLUGIN_FILES) if (tracked.has(`plugins/${p}/${f}`)) files.add(`plugins/${p}/${f}`)
   for (const f of Object.keys(DATA)) { if (!BUILT.includes(f) && !tracked.has(f)) wrong.push(`${f} is not held by git`); files.add(f) }
-  const dependencies = Object.keys(JSON.parse(readFileSync(join(ENGINE, 'package.json'), 'utf8')).dependencies)
+  const dependencies = Object.keys(JSON.parse(readFileSync(join(engine, 'package.json'), 'utf8')).dependencies)
   for (const p of packages) if (!dependencies.includes(p)) wrong.push(`the server imports ${p}, which is not one of engine/package.json's dependencies`)
   if (wrong.length) throw new Error(`the server's files do not add up:\n  ${wrong.join('\n  ')}`)
   return [...files].sort()
@@ -204,6 +207,7 @@ function master(platform, version, epoch) {
 
 // ── The dedicated server ────────────────────────────────────────────────
 async function server(platform, version, epoch, files) {
+  const entry = files.includes('server.ts') ? 'server.ts' : 'server.mjs'
   const { npm, datachannel } = PLATFORMS[platform]
   const name = `voxelwright-server-${version}-${platform}`, stage = join(OUT, '.stage', name), engine = join(stage, 'engine')
   rmSync(stage, { recursive: true, force: true }); mkdirSync(engine, { recursive: true })
@@ -239,7 +243,7 @@ async function server(platform, version, epoch, files) {
     'self=$0',
     'while [ -L "$self" ]; do link=$(readlink "$self"); case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac; done',
     'here=$(cd "$(dirname "$self")/.." && pwd -P)',
-    'exec "$here/node/bin/node" "$here/engine/server.mjs" "$@"', '',
+    `exec "$here/node/bin/node" "$here/engine/${entry}" "$@"`, '',
   ].join('\n'))
   common(stage)
   // What else is in it: npm packages (each folder keeps its own licence file), Node, and the native library's parts.
@@ -280,24 +284,27 @@ async function starts(stage) {
 }
 
 // ── Build ───────────────────────────────────────────────────────────────
-const platforms = args.platforms.split(',')
-for (const p of platforms) if (!PLATFORMS[p]) throw new Error(`no platform ${p}: ${Object.keys(PLATFORMS).join(', ')}`)
-const commit = run('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: ROOT }), dirty = run('git', ['status', '--porcelain', '--', 'engine', 'services/master', 'guide/hosting.md', 'LICENSE', 'NOTICE'], { cwd: ROOT }) !== ''
-const version = dirty ? `${commit}-dirty` : commit, epoch = Number(run('git', ['log', '-1', '--format=%ct'], { cwd: ROOT }))
-if (dirty) console.warn(`engine/, master/ or the page have changes not committed: the archives are named ${version} and are not that commit`)
-mkdirSync(OUT, { recursive: true })
-const made = []
-if (args.only !== 'server') for (const p of platforms) made.push(master(p, version, epoch))
-if (args.only !== 'master') {
-  if (!args['built-core']) run('node', ['core/build.mjs', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
-  const files = serverFiles()
-  console.log(`the server's engine files: ${files.length}`)
-  for (const p of platforms) {
-    const one = await server(p, version, epoch, files)
-    made.push(one)
-    writeFileSync(join(OUT, `voxelwright-server-${version}-${p}.json`), `${JSON.stringify(offerOf(version, PROTO, one, one.core))}\n`)
+if (import.meta.main) {
+  const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' }, 'built-core': { type: 'boolean', default: false } } })
+  const platforms = args.platforms.split(',')
+  for (const p of platforms) if (!PLATFORMS[p]) throw new Error(`no platform ${p}: ${Object.keys(PLATFORMS).join(', ')}`)
+  const commit = run('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: ROOT }), dirty = run('git', ['status', '--porcelain', '--', 'engine', 'services/master', 'guide/hosting.md', 'LICENSE', 'NOTICE'], { cwd: ROOT }) !== ''
+  const version = dirty ? `${commit}-dirty` : commit, epoch = Number(run('git', ['log', '-1', '--format=%ct'], { cwd: ROOT }))
+  if (dirty) console.warn(`engine/, master/ or the page have changes not committed: the archives are named ${version} and are not that commit`)
+  mkdirSync(OUT, { recursive: true })
+  const made = []
+  if (args.only !== 'server') for (const p of platforms) made.push(master(p, version, epoch))
+  if (args.only !== 'master') {
+    if (!args['built-core']) run('node', ['core/build.mjs', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
+    const files = serverFiles()
+    console.log(`the server's engine files: ${files.length}`)
+    for (const p of platforms) {
+      const one = await server(p, version, epoch, files)
+      made.push(one)
+      writeFileSync(join(OUT, `voxelwright-server-${version}-${p}.json`), `${JSON.stringify(offerOf(version, PROTO, one, one.core))}\n`)
+    }
   }
+  rmSync(join(OUT, '.stage'), { recursive: true, force: true })
+  writeFileSync(join(OUT, 'SHA256SUMS'), made.map((m) => `${m.sha256}  ${m.file}\n`).join(''))
+  for (const m of made) console.log(`${m.file}  ${(m.size / 1e6).toFixed(1)} MB  sha256 ${m.sha256}`)
 }
-rmSync(join(OUT, '.stage'), { recursive: true, force: true })
-writeFileSync(join(OUT, 'SHA256SUMS'), made.map((m) => `${m.sha256}  ${m.file}\n`).join(''))
-for (const m of made) console.log(`${m.file}  ${(m.size / 1e6).toFixed(1)} MB  sha256 ${m.sha256}`)

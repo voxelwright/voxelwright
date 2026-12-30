@@ -7,7 +7,7 @@ flags sit in the build.
 
 A feature folder may hold:
 
-- `feature.mjs`, whose default export is an object with any of these functions:
+- `feature.mjs` (the same in TypeScript works too, never both), whose default export is an object with any of these functions:
   - `head(page, site)` returns HTML added before `</head>` on every page (return `""` to skip one);
   - `bodyEnd(page, site)` returns HTML added before `</body>` on every page;
   - `pages(site, { posts })` returns extra pages, each `{ path, kind, title, description, html, markdown }`
