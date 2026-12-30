@@ -16,7 +16,7 @@
 //   - Multi-pass (`sparseVis: true`) matches single-pass (`sparseVis: false`).
 import { readFileSync } from 'node:fs'
 import { CHROME, launchChrome, serve } from './kit.mjs'
-import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 import {
   BRIDGE_BIN, BRIDGE_HEAD, BRIDGE_PIER, BRIDGE_REACH, BRIDGE_SEG, BRIDGE_SIDE, BRIDGE_SLOTS, BRIDGE_WORDS,
 } from '../page/bridge-surface.ts'

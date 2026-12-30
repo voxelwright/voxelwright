@@ -4,7 +4,7 @@
 // of it. The sums of it, over many places, are map-people.mjs's.
 //
 //   node test/together-map.mjs [--out <dir>] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 import { still } from './kit.mjs'
 import { cameraMatrices, projectMapPoint } from '../page/map-gpu.ts'
 

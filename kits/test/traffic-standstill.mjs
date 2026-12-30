@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { JunctionRouter, readJunctionGraph } from '../../engine/page/junction-graph.ts'
-import { countReads, mapIn } from '../../engine/test/lib/reads.mjs'
+import { countReads, mapIn } from '../../engine/test/lib/reads.ts'
 import { street } from '../open-world/street/index.ts'
 
 const arg = (name, or) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? or : process.argv[i + 1] }

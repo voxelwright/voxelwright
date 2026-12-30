@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import { arg, chrome, has, still } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { mirrorPage } from './lib/mirror.mjs'
-import { builtGame } from './lib/together.mjs'
+import { builtGame } from './lib/together.ts'
 import { doorOpenRad } from '../page/car-entry.ts'
 
 const out = resolve(arg('out', join(homedir(), '.village', 'engine', 'car-doors')))

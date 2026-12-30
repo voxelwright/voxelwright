@@ -3,7 +3,7 @@
 // in the frame between the mover's making the body and its saying where that is.
 //
 //   node ../kits/test/getting-out.mjs
-import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from '../../engine/test/lib/drive-lab.mjs'
+import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from '../../engine/test/lib/drive-lab.ts'
 
 const stubElement = () => ({ firstChild: { data: '' }, hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, append() {}, appendChild() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, querySelector: () => stubElement(), querySelectorAll: () => Array.from({ length: 24 }, stubElement), checkVisibility: () => true })
 globalThis.document ??= { documentElement: stubElement(), head: stubElement(), body: stubElement(), createElement: stubElement, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, hidden: false }

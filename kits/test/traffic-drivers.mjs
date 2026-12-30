@@ -19,7 +19,7 @@ import { SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 import { ROBOTAXI_SERVICES } from '../../engine/page/robotaxi-services.ts'
 import { detectPedestrianGlitches } from '../../engine/page/recorder.ts'
 import { raycastFolkBones } from '../../engine/page/ragdoll-live.ts'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 
 const failures = []
 const check = (ok, what) => {

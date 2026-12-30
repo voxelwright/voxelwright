@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { arg, has } from './kit.mjs'
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'together-sky-')), secret = join(scratch, 'admin'), PASSWORD = 'amber-lantern-42'
 writeFileSync(secret, PASSWORD)

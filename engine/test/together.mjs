@@ -1,8 +1,8 @@
-// Two people in one shared San Francisco see each other where they are (#2447): the smallest use of lib/together.mjs,
+// Two people in one shared San Francisco see each other where they are (#2447): the smallest use of lib/together.ts,
 // and the check that the rig itself stands.
 //
 //   node test/together.mjs [--out <dir>] [--spot x,z] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const t = await together(['Ada', 'Bram'])
 try {

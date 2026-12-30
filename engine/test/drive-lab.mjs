@@ -1,4 +1,4 @@
-// The drive lab's own check, and the lab at a prompt (#2017). What it drives with is in lib/drive-lab.mjs.
+// The drive lab's own check, and the lab at a prompt (#2017). What it drives with is in lib/drive-lab.ts.
 //
 //   node engine/test/drive-lab.mjs                           what a car is told reaches the core, and a replay repeats
 //   node engine/test/drive-lab.mjs --table [--car saloon]    every standing drive, the five launch cars or those named
@@ -16,7 +16,7 @@ import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { controlsOf } from '../page/living/types.ts'
 import { KEPT } from '../rules/kept.mjs'
-import { airOf, ASPHALT, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, rotate, slideOf, SPEC, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
+import { airOf, ASPHALT, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, rotate, slideOf, SPEC, stopOf, WIDE_PAD } from './lib/drive-lab.ts'
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (name) => process.argv.includes(`--${name}`)

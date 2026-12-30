@@ -29,7 +29,7 @@ import { SCULPTED_BONE, SCULPTED_PART_ID, SCULPTED_VERTEX_STRIDE } from '../page
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
-import { clamp, crumpled, fract, isRigid, scrape, smoothstep, withPanelFold } from './lib/crumple-mirror.mjs'
+import { clamp, crumpled, fract, isRigid, scrape, smoothstep, withPanelFold } from './lib/crumple-mirror.ts'
 
 const ok = (msg) => console.log(`  ok   ${msg}`)
 const RUN_GPU = process.argv.includes('--gpu')

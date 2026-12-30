@@ -40,7 +40,7 @@ const from = (path) => import(pathToFileURL(join(ROOT, path)))
 const { street } = await from('kits/open-world/street/index.ts')
 const { createNeighborhood } = await from('games/voxels-world/src/neighborhood.ts')
 const { JunctionRouter, readJunctionGraph } = await from('engine/page/junction-graph.ts')
-const { countReads, mapIn } = await from('engine/test/lib/reads.mjs')
+const { countReads, mapIn } = await from('engine/test/lib/reads.ts')
 const { device, SIZE, COM } = await from('games/voxels-world/test/lib/struck.mjs')
 
 const json = (path) => JSON.parse(readFileSync(path, 'utf8')), release = json(join(dist, 'sf/current.json')), manifest = join(dist, 'sf', release.manifest)

@@ -3,7 +3,7 @@
 // swings, the figure's hand is on it, and nobody is in the seat before they have climbed in or away from it in one frame.
 //
 //   node heavy.mjs submit gpu --ram 9500 --label doors-2p -- node test/together-doors.mjs [--out <dir>] [--built] [--car saloon]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const car = process.argv.includes('--car') ? process.argv[process.argv.indexOf('--car') + 1] : 'saloon'
 const t = await together(['Ada', 'Bram'], { query: '&street=0&quality=med' })

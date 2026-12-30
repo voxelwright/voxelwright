@@ -4,7 +4,7 @@
 // stop them, and a stoop is run up, not round. The page's person over a core of its own, with W held and nothing else.
 //
 //   node test/run-round.mjs
-import { createLab, FLAT_STRIP, openCore, PAD_Y } from './lib/drive-lab.mjs'
+import { createLab, FLAT_STRIP, openCore, PAD_Y } from './lib/drive-lab.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

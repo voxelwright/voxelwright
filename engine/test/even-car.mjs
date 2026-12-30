@@ -4,7 +4,7 @@
 // the eye behind it, of a centimetre a frame. The picture's own places now come with what those bits leave out.
 //
 //   node test/even-car.mjs
-import { ASPHALT, createLab, loadCar, openCore, PAD_Y } from './lib/drive-lab.mjs'
+import { ASPHALT, createLab, loadCar, openCore, PAD_Y } from './lib/drive-lab.ts'
 import { createToldScratch, extrapolatePose, readInto } from '../page/told.ts'
 
 const failures = []

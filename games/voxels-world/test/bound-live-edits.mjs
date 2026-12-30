@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { boundTo } from '../../../engine/test/lib/bound-city.mjs'
+import { boundTo } from '../../../engine/test/lib/bound-city.ts'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 const origin = 'https://example.test/', rules = Uint8Array.of(42), CORE = 'the core it was built with', BUILT = '/assets/core-1.wasm'

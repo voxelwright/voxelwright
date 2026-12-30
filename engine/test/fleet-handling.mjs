@@ -9,7 +9,7 @@
 //
 //   node engine/test/fleet-handling.mjs [--report-only]
 import { buildDeliveryScooter, defaultUpgrades, getVehicleDef } from '../page/delivery-vehicles.ts'
-import { ASPHALT, createLab, DT, FLAT_STRIP, loadCar, openCore, PAD_Y, rotate as rotateVec, SKIDPAD } from './lib/drive-lab.mjs'
+import { ASPHALT, createLab, DT, FLAT_STRIP, loadCar, openCore, PAD_Y, rotate as rotateVec, SKIDPAD } from './lib/drive-lab.ts'
 
 const loadFleetVehicle = (id, upgrades = defaultUpgrades()) => (id === 'scooter' ? { id, ...buildDeliveryScooter(upgrades) } : loadCar(id))
 

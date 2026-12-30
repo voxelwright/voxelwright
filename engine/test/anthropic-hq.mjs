@@ -11,7 +11,7 @@
 //
 //   node test/anthropic-hq.mjs [--dist <a built realm>]      (default: engine/dist-sf)
 import { createLandmarkLamps } from '../page/landmark-lamps.ts'
-import { columnOf, openCity, walk } from './lib/city.mjs'
+import { columnOf, openCity, walk } from './lib/city.ts'
 
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const failures = []

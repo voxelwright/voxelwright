@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import { boundTo } from './lib/bound-city.mjs'
+import { boundTo } from './lib/bound-city.ts'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 const origin = 'https://example.test/'

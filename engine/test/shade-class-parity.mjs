@@ -621,7 +621,7 @@ function testFrameLedgerPairingContract() {
 // ── GPU Test (--gpu): Live WebGPU pixel parity (5-bucket tiled vs monolith) across day, night, rain, non-mod-16 & dynamic-res ──
 async function runGpuSyntheticParity() {
   const { start } = await import('./kit.mjs')
-  const { servePagedSectors } = await import('./lib/paged-sectors.mjs')
+  const { servePagedSectors } = await import('./lib/paged-sectors.ts')
   const { url, page: open, check, finish } = await start()
 
   try {
