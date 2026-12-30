@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The portraits a player picks their body from (#2447): head and shoulders of every body in player-look.ts `SKINS`, in the
 // game's own character renderer, under one light and in one frame, see-through behind, so that the console's own glass is
 // their backdrop. Written where the chooser loads them (page/faces/<slug>.webp, face-chooser.ts); test/face-chooser.mjs
@@ -14,6 +13,16 @@ import { join, resolve } from 'node:path'
 import { arg, chrome, here, serve } from '../../engine/test/kit.mjs'
 import { SF_PLAYER_SKIN } from '../../engine/page/sf-resident-roster.ts'
 import { FACES } from '../../engine/page/driver.ts'
+import type { Browser } from 'playwright'
+import type { Marcher, View } from '../../engine/page/march.ts'
+import type { Gpu } from '../../engine/probe/gpu.ts'
+
+/** A body as the page drew it: the row its hair begins at, the column of its head's middle, and the frame's size and pixels (RGBA, base64). */
+interface Portrait { top: number; across: number; w: number; h: number; px: string }
+declare global {
+  /** Draws one body, once the page is set up for it. */
+  var portrait: (slug: string) => Promise<Portrait>
+}
 
 /** A portrait's own pixels: twice what the card shows it at on a phone, and a little over a 1080p desk's. */
 const SIZE = [240, 280]
@@ -24,25 +33,26 @@ const OVER = 4
 
 const out = resolve(arg('out', join(here, 'page', 'faces'))), sheet = arg('sheet', '')
 const asked = process.argv.slice(2).filter((a, i, all) => !a.startsWith('--') && !['--out', '--sheet'].includes(all[i - 1]))
-for (const slug of asked) if (!FACES.includes(slug)) throw new Error(`"${slug}" is not a body a player can wear: ${FACES.join(', ')}`)
+for (const slug of asked) if (!(FACES as readonly string[]).includes(slug)) throw new Error(`"${slug}" is not a body a player can wear: ${FACES.join(', ')}`)
 const slugs = asked.length ? asked : [...FACES]
-const magick = (args: string[], input) => { const r = spawnSync('magick', args, { input, maxBuffer: 1 << 28 }); if (r.status !== 0) throw new Error(`magick: ${r.stderr}`); return r.stdout }
+const magick = (args: string[], input?: Uint8Array) => { const r = spawnSync('magick', args, { input, maxBuffer: 1 << 28 }); if (r.status !== 0) throw new Error(`magick: ${r.stderr}`); return r.stdout }
 
-const site = await serve(), browser = await chrome(), scratch = mkdtempSync(join(tmpdir(), 'engine-faces-'))
+const site = await serve(), browser = await chrome() as Browser, scratch = mkdtempSync(join(tmpdir(), 'engine-faces-'))
 try {
   const page = await browser.newPage()
   page.on('pageerror', (e) => { throw e })
   await page.route('**/face-portraits', (r) => r.fulfill({ contentType: 'text/html', body: '<title>Portraits</title>' }))
   await page.goto(`${site.url}/face-portraits`)
   await page.evaluate(async ({ first, size, tall, over }) => {
-    const { createCharacterRenderer } = await import('/kits/characters/characters.ts')
-    const { GLOBALS_LIGHT_SUN_F32: sun, GLOBALS_BYTES } = await import('/page/march.ts')
-    const { offscreen } = await import('/probe/gpu.ts')
-    const d = await (await navigator.gpu.requestAdapter()).requestDevice()
+    // (The page's own addresses: a string to the type checker, and each is the module its type names.)
+    const { createCharacterRenderer } = await import('/kits/characters/characters.ts' as string) as typeof import('./characters.ts')
+    const { GLOBALS_LIGHT_SUN_F32: sun, GLOBALS_BYTES } = await import('/page/march.ts' as string) as typeof import('../../engine/page/march.ts')
+    const { offscreen } = await import('/probe/gpu.ts' as string) as typeof import('../../engine/probe/gpu.ts')
+    const d = await (await navigator.gpu.requestAdapter())!.requestDevice()
     // Wider and taller than the portrait: each is cut from it round their own head, so that all sit in one frame.
     const w = size[0] * over * 2, h = size[1] * over * 2, span = tall * 2, middle = 14.5
-    const view = { eye: [0, middle, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], tanHalf: span / 2 / 40 }
-    const to = offscreen({ device: d }, [w, h], 'rgba8unorm')
+    const view: View = { eye: [0, middle, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], tanHalf: span / 2 / 40 }
+    const to = offscreen({ device: d } as Gpu, [w, h], 'rgba8unorm') // it takes only the device where a format is given
     const motion = d.createTexture({ size: [w, h], format: 'rg16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
     const uniform = () => d.createBuffer({ size: 65536, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const depth = d.createTexture({ size: [1, 1, 2], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -57,7 +67,8 @@ try {
     g.set([0.86, 0.8, 0.73, 1, 0.44, 0.47, 0.52, 1], sun)
     d.queue.writeBuffer(march.globals, 0, g)
     const read = d.createBuffer({ size: w * h * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-    const renderer = createCharacterRenderer(d, march, { computeSkinning: false })
+    // Only the parts of a march that the character pass reads.
+    const renderer = createCharacterRenderer(d, march as unknown as Marcher, { computeSkinning: false })
     // (The first body lends the others the way they stand, as it does in the game.)
     await renderer.load(`/characters/${first}.chr`)
     globalThis.portrait = async (slug) => {
@@ -68,7 +79,7 @@ try {
         if (drawn !== 'skinned') throw new Error(`${slug} is not drawn: ${drawn}`)
         renderer.prepare(to, view, { prevView: view, prevAspect: w / h, writeVelocity: true, ndcJitter: [0, 0] })
         const e = d.createCommandEncoder()
-        const pass = e.beginRenderPass({ colorAttachments: [to.color, motion.createView()].map((v) => ({ view: v, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' })), depthStencilAttachment: { view: to.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+        const pass = e.beginRenderPass({ colorAttachments: [to.color, motion.createView()].map((v): GPURenderPassColorAttachment => ({ view: v, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' })), depthStencilAttachment: { view: to.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
         renderer.record(pass)
         pass.end()
         if (t === 29) e.copyTextureToBuffer({ texture: to.texture }, { buffer: read, bytesPerRow: w * 4 }, [w, h])

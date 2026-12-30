@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Pictures of the Bay (#373) from a page server that holds its packs, for looking at.
 //   node serve.mjs --port 5920 &   then
 //   node bay/shot.ts --name first [--views "x,y,z,yaw,pitch;..."] [--hour 15] [--size 1280x720] [--where] [--query "&walk=1"]      (metres, degrees)
@@ -8,6 +7,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { arg, chrome, has } from '../test/kit.mjs'
+import type { Browser } from 'playwright'
 
 const out = join(homedir(), '.village', 'engine', 'bay', 'shots')
 mkdirSync(out, { recursive: true })
@@ -27,17 +27,18 @@ for (const v of arg('views', '51950,+1.7,66115,64,4').split(';').map((v: string)
   const under = v[1].startsWith('+') ? (has('frame') ? await elsewhere(Number(v[0]), Number(v[2])) : ground(Number(v[0]), Number(v[2]))) : 0
   views.push([Number(v[0]), v[1].startsWith('+') ? Math.round((under + Number(v[1])) * 100) / 100 : Number(v[1]), Number(v[2]), Number(v[3]), Number(v[4])])
 }
-const browser = await chrome(), page = await (await browser.newContext({ viewport: { width: Number(arg('size', '1280x720').split('x')[0]), height: Number(arg('size', '1280x720').split('x')[1]) }, deviceScaleFactor: 1 })).newPage()
+const browser = await chrome() as Browser, page = await (await browser.newContext({ viewport: { width: Number(arg('size', '1280x720').split('x')[0]), height: Number(arg('size', '1280x720').split('x')[1]) }, deviceScaleFactor: 1 })).newPage()
 page.on('pageerror', (e) => console.log('page error:', e.message))
 page.on('console', (m) => { if (m.type() === 'error') console.log('console:', m.text().slice(0, 300)) })
 for (const [n, v] of views.entries()) {
   await page.goto(`${arg('server', 'http://127.0.0.1:5920')}/city?bay=${arg('bay', '1')}&fly=0&sound=0&scale=1&hour=${arg('hour', '15')}${has('bare') ? '' : `&at=${v[0]},${v[1]},${v[2]}&look=${v[3]},${v[4]}`}${arg('query', '')}`)
-  await page.waitForFunction(() => globalThis.engine?.world.stats.ready > 0, null, { timeout: 120_000 })
+  // (The world is taken as there once `engine` is. Where it is not yet, this throws and the run ends.)
+  await page.waitForFunction(() => globalThis.engine?.world!.stats.ready > 0, null, { timeout: 120_000 })
   const began = Date.now()
-  await page.waitForFunction(() => { const s = engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 120_000 }).catch(() => console.log('not all made in two minutes'))
+  await page.waitForFunction(() => { const s = engine.world!.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 120_000 }).catch(() => console.log('not all made in two minutes'))
   const made = Date.now() - began
   await page.waitForTimeout(Number(arg('wait', '3000')))
-  const said = await page.evaluate(() => { const s = engine.world.stats; return { sectors: s.made, makeMs: Math.round(s.makeMs), poolMb: Math.round(s.poolUsed * 4 / (1 << 20)), boxes: s.boxes.map((b) => `${b.made}:${Math.round(b.ms)}`).join(' ') } })
+  const said = await page.evaluate(() => { const s = engine.world!.stats; return { sectors: s.made, makeMs: Math.round(s.makeMs), poolMb: Math.round(s.poolUsed * 4 / (1 << 20)), boxes: s.boxes.map((b) => `${b.made}:${Math.round(b.ms)}`).join(' ') } })
   await page.addStyleTag({ content: `#hud, #aim, #boom, #tools, #over${has('where') ? '' : ', #where'} { display: none }` })
   await page.screenshot({ path: join(out, `${arg('name', 'shot')}-${n}.png`) })
   console.log(`${arg('name', 'shot')}-${n}: ${v.join(',')}  made in ${made} ms`, JSON.stringify(said))

@@ -1,7 +1,6 @@
-// @ts-nocheck
 // Layer 2 Kit (`kits/geo-bake`): Place-agnostic geospatial-to-voxel pack format contracts
 // and manifest validation helpers (#1508). Imports strictly from `engine/`; zero `games/` imports.
-import { parsePlaceManifest } from '../../engine/runtime/place-manifest.ts'
+import { parsePlaceManifest, type PlaceManifest } from '../../engine/runtime/place-manifest.ts'
 
 /** Canonical streamed binary pack formats produced by geo-bake pipelines and read by `engine/core`. */
 export const GEO_BAKE_FORMATS = Object.freeze({
@@ -21,7 +20,7 @@ export const GEO_BAKE_FORMATS = Object.freeze({
  * Validates that a raw `place.json` object satisfies the engine's `PlaceManifest` contract
  * and has a local `[0, 0, 0]` voxel origin ready for geo-bake consumption.
  */
-export function validateGeoBakeManifest(rawManifest) {
+export function validateGeoBakeManifest(rawManifest: unknown): PlaceManifest {
   const manifest = parsePlaceManifest(rawManifest)
   const [ox, oy, oz] = manifest.origin.local
   if (ox !== 0 || oy !== 0 || oz !== 0) {

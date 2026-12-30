@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Real shipped rigs and renderer, isolated lighting so only fabric exposure
 // changes between wet and dry. Set CHARACTER_BASE to a local git revision to
 // time the matching character pass before and after in one WebGPU session.
@@ -6,8 +5,17 @@ import { execFileSync } from 'node:child_process'
 import { stripTypeScriptTypes } from 'node:module'
 import { characterSurfaceWgsl } from '../../engine/shader/character/build.ts'
 import { CHARACTER_SURFACE } from '../../engine/page/character-surface.ts'
+import type { Page } from 'playwright'
+import type { VoxelGIPass } from '../../engine/page/gi.ts'
+import type { Marcher, OverlayTemporal, View } from '../../engine/page/march.ts'
+import type { Person } from '../../engine/page/people.ts'
+import type { Gpu } from '../../engine/probe/gpu.ts'
+import type { CharacterRenderer } from './characters.ts'
 
-export async function checkCharacters(page, url: string, check: (arg0: boolean, arg1: string) => void) {
+/** Medians of the character pass on the GPU, in milliseconds: the earlier commit's, this one's, and this one's with compute skinning. */
+interface PassTiming { before: number; after: number; delta: number; computePlusDraw: number; computeDelta: number }
+
+export async function checkCharacters(page: Page, url: string, check: (ok: boolean, what: string) => void) {
   check(CHARACTER_SURFACE === '\n' + characterSurfaceWgsl + '\n', 'published character layers match the offline compiler')
   await page.route('**/character-proof', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Character light</title>' }))
   await page.goto(url + '/character-proof')
@@ -23,19 +31,20 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
     await page.route('**/page/character-base.ts', (route) => route.fulfill({ contentType: 'text/javascript', body: stripTypeScriptTypes(source) }))
   }
   const result = await page.evaluate(async (compare) => {
-    const { CHARACTER_SURFACE } = await import('/page/character-surface.ts')
-    const { createComputePipelineAsync } = await import('/page/pipeline-registry.ts')
-    const { createCharacterRenderer } = await import('/kits/characters/characters.ts')
-    const { GLOBALS_LIGHT_SUN_F32: sun, GLOBALS_BYTES } = await import('/page/march.ts')
-    const { offscreen } = await import('/probe/gpu.ts')
-    const adapter = await navigator.gpu.requestAdapter()
+    // (The page's own addresses: a string to the type checker, and each is the module its type names.)
+    const { CHARACTER_SURFACE } = await import('/page/character-surface.ts' as string) as typeof import('../../engine/page/character-surface.ts')
+    const { createComputePipelineAsync } = await import('/page/pipeline-registry.ts' as string) as typeof import('../../engine/page/pipeline-registry.ts')
+    const { createCharacterRenderer } = await import('/kits/characters/characters.ts' as string) as typeof import('./characters.ts')
+    const { GLOBALS_LIGHT_SUN_F32: sun, GLOBALS_BYTES } = await import('/page/march.ts' as string) as typeof import('../../engine/page/march.ts')
+    const { offscreen } = await import('/probe/gpu.ts' as string) as typeof import('../../engine/probe/gpu.ts')
+    const adapter = (await navigator.gpu.requestAdapter())!
     const clock = adapter.features.has('timestamp-query')
     const d = await adapter.requestDevice({ requiredFeatures: clock ? ['timestamp-query'] : [] })
     d.pushErrorScope('validation')
-    const size = [1280, 720]
-    const view = { eye: [0, 9, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], tanHalf: 0.55 }
-    const temporal = { prevView: view, prevAspect: size[0] / size[1], writeVelocity: true, ndcJitter: [0, 0] }
-    const to = offscreen({ device: d }, size, 'rgba8unorm')
+    const size: [number, number] = [1280, 720]
+    const view: View = { eye: [0, 9, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], tanHalf: 0.55 }
+    const temporal: OverlayTemporal = { prevView: view, prevAspect: size[0] / size[1], writeVelocity: true, ndcJitter: [0, 0] }
+    const to = offscreen({ device: d } as Gpu, size, 'rgba8unorm') // it takes only the device where a format is given
     const motion = d.createTexture({ size, format: 'rg16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
     const uniform = () => d.createBuffer({ size: 65536, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const depth = d.createTexture({ size: [1, 1, 2], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -83,7 +92,7 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
     read.unmap()
     const packs = ['resident-01-tech-founder', 'resident-06-mission-muralist', 'style-c']
     const meshes = await Promise.all(packs.map(async id => (await fetch('/characters/' + id + '.chr?shipped=1')).arrayBuffer()))
-    let textures = 0, jobs = 0, frame: GPUBuffer, instances: GPUBuffer, pigment, probe = null
+    let textures = 0, jobs = 0, frame: GPUBuffer, instances: GPUBuffer | undefined, pigment: Float32Array<ArrayBuffer> | undefined, probe: VoxelGIPass | null = null
     const texture = d.createTexture.bind(d), buffer = d.createBuffer.bind(d)
     d.createTexture = desc => { textures++; return texture(desc) }
     d.createBuffer = desc => {
@@ -95,17 +104,18 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
     }
     const write = d.queue.writeBuffer.bind(d.queue)
     d.queue.writeBuffer = (dest, offset, data, ...range) => {
-      if (dest === instances && !offset) pigment = data.slice(37, 39)
+      if (dest === instances && !offset) pigment = (data as Float32Array<ArrayBuffer>).slice(37, 39) // the renderer writes its instances as floats
       write(dest, offset, data, ...range)
     }
-    async function make(create, computeSkinning: boolean) {
-      const renderer = create(d, march, { computeSkinning })
+    async function make(create: typeof createCharacterRenderer, computeSkinning: boolean) {
+      // Only the parts of a march that the character pass reads.
+      const renderer = create(d, march as unknown as Marcher, { computeSkinning })
       for (const [i, id] of packs.entries()) await renderer.loadBuffer(id, meshes[i].slice(0))
-      return renderer
+      return renderer as CharacterRenderer & { destroy(): void } // the page's contract lets one do without it, and this one has it
     }
     const vertex = await make(createCharacterRenderer, false)
     const stock = textures
-    function stage(renderer, count: number, person = {}, t = 0) {
+    function stage(renderer: CharacterRenderer, count: number, person: Partial<Person> = {}, t = 0) {
       renderer.beginFrame([0, 0, 0], t, view.tanHalf)
       for (let i = 0; i < count; i++) {
         const z = count === 1 ? 26 : 65 + 65 * Math.floor(i / 12)
@@ -118,15 +128,15 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
       }
       renderer.prepare(to, view, temporal)
     }
-    const attachments = [to.color, motion.createView()].map(view => ({ view, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }))
-    function draw(encoder: GPUCommandEncoder, renderer, timestampWrites?: { querySet: GPUQuerySet; beginningOfPassWriteIndex: number; endOfPassWriteIndex: number }) {
+    const attachments = [to.color, motion.createView()].map((view): GPURenderPassColorAttachment => ({ view, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }))
+    function draw(encoder: GPUCommandEncoder, renderer: CharacterRenderer, timestampWrites?: GPURenderPassTimestampWrites) {
       renderer.recordGiProbe(encoder, probe)
       const pass = encoder.beginRenderPass({ colorAttachments: attachments, timestampWrites, depthStencilAttachment: {
         view: to.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
       renderer.record(pass)
       pass.end()
     }
-    async function pixels(renderer, velocity = false) {
+    async function pixels(renderer: CharacterRenderer, velocity = false) {
       const encoder = d.createCommandEncoder()
       draw(encoder, renderer)
       for (const [i, texture] of (velocity ? [to.texture, motion] : [to.texture]).entries()) {
@@ -138,7 +148,7 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
       read.unmap()
       return data
     }
-    function diff(a: Uint8Array<ArrayBuffer>, b: Uint8Array<ArrayBuffer>) {
+    function diff(a: Uint8Array, b: Uint8Array) {
       let peak = 0, changed = 0
       for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) {
         peak = Math.max(peak, Math.abs(a[i] - b[i]))
@@ -180,11 +190,11 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
     const variants = new Set<number>()
     const pigments = Array.from({ length: 8 }, (_, i) => {
       stage(vertex, 1, { seed: 81 + i })
-      return pigment
+      return pigment! // the stage has written its instances
     })
     stage(vertex, 1)
     for (const colour of pigments) {
-      d.queue.writeBuffer(instances, 37 * 4, colour)
+      d.queue.writeBuffer(instances!, 37 * 4, colour)
       variants.add((await pixels(vertex)).reduce((hash, v) => Math.imul(hash ^ v, 16777619), 0))
     }
     const growth = textures - stock
@@ -198,7 +208,7 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
     params.set([4, 4, 4, 0, 32, 32, 32], 12)
     d.queue.writeBuffer(specularParams, 0, params)
     probe = { cascadeViews: Array(3).fill(volume.createView()), specularParams,
-      cascadeSampler: d.createSampler({ addressModeU: 'repeat', addressModeW: 'repeat' }) }
+      cascadeSampler: d.createSampler({ addressModeU: 'repeat', addressModeW: 'repeat' }) } as unknown as VoxelGIPass // what the ambient probe binds of it
     stage(vertex, 1, { own: true, avatar: packs[0] })
     for (let i = 0; i < 120 && !vertex.stats().giProbed; i++) {
       await pixels(vertex)
@@ -217,7 +227,7 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
     vertex.destroy()
     const direct = await make(createCharacterRenderer, false)
     const compute = await make(createCharacterRenderer, true)
-    async function move(r) {
+    async function move(r: CharacterRenderer) {
       stage(r, 96)
       await pixels(r)
       stage(r, 96, {}, 0.08)
@@ -227,9 +237,9 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
     const rgb = diff(a.subarray(0, bytes), b.subarray(0, bytes))
     const velocity = diff(a.subarray(bytes), b.subarray(bytes))
     const moving = a.subarray(bytes).some(v => v)
-    let timing: { before: number; after: number; delta: number; computePlusDraw: number; computeDelta: number }
+    let timing: PassTiming | undefined
     if (compare && clock) {
-      const old = await make((await import('/page/character-base.ts')).createCharacterRenderer, false)
+      const old = await make((await import('/page/character-base.ts' as string) as typeof import('./characters.ts') /* the same module of an earlier commit */).createCharacterRenderer, false)
       await move(old)
       // Rotate pass order each time, average each complete cycle
       // before taking medians to cancel first-pass and attachment costs.
@@ -276,11 +286,11 @@ export async function checkCharacters(page, url: string, check: (arg0: boolean, 
   const { warm, wet, lod, mid, variants, growth, jobs, rgb, velocity, moving, timing } = result
   check(wet[0] > 1000 && wet.slice(1, 4).every((n) => !n), 'rain changes exposed fabric only (open, umbrella, awning, cabin): ' + wet.slice(0, 4))
   check(wet[4] > 1000 && !wet[5], 'player sky probe (open, roof): ' + wet.slice(4))
-  check(lod.every((n: number) => n <= 1), 'LOD 12/25/38/50 m crossing within one display step: ' + lod)
+  check(lod.every((n) => n <= 1), 'LOD 12/25/38/50 m crossing within one display step: ' + lod)
   check(mid > 100, 'low drops close shading by 15 m: ' + mid + ' channels differ from high')
   check(warm === 6, 'ochre, rust and brown stay warm and in range at both dye extremes: ' + warm + '/6')
   check(variants === 8 && !growth, 'distinct dyed outfits with no texture allocation: ' + variants + ', allocations ' + growth)
   check(jobs === 2 && moving && rgb.changed / (1280 * 720 * 4) < 0.001 && velocity.changed / (1280 * 720 * 4) < 0.001,
     '96 animated bodies, two compute batches match vertex colour and motion: ' + JSON.stringify({ jobs, moving, rgb, velocity }))
-  if (base) check(timing?.before > 0 && timing.after > 0 && timing.delta <= 0.35 && timing.computeDelta <= 0.35, '96-character paired GPU ms: ' + JSON.stringify(timing))
+  if (base) check(timing?.before! > 0 && timing!.after > 0 && timing!.delta <= 0.35 && timing!.computeDelta <= 0.35, '96-character paired GPU ms: ' + JSON.stringify(timing))
 }
