@@ -27,6 +27,9 @@ export function analyzeDamageRun(raw, budgets = {}) {
   if (!impacts.length) missing.push('no impacts')
   if (demolition && (demolition.fired !== 50 || !(demolition.blasts >= 25) ||
       demolition.blasts !== impacts.length || demolition.inFlight !== 0)) missing.push('incomplete volley or unmatched blasts')
+  for (const alert of ['worker_lost', 'paged_stall', 'asleep_unsupported']) {
+    if (demolition?.alerts?.includes(alert)) failures.push('demolition reported ' + alert)
+  }
   const stages = { impactToFirstPresentedMs: [], impactToConfirmedPresentedMs: [],
     impactToWorkerPostMs: [], workerTurnMs: [], returnToPageMs: [] }
   const seen = new Set()
@@ -98,7 +101,7 @@ export function analyzeDamageRun(raw, budgets = {}) {
   if (unresolvedAtEnd === null) missing.push('no worker sample after the last impact')
   if (unresolvedAtEnd) failures.push('support or simulation backlog unresolved at end')
   if (recoveryMs > recoveryLimit) failures.push('recovery exceeds ' + recoveryLimit + ' ms')
-  return { verdict: failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
+  return { verdict: raw.errors?.length ? 'INCOMPLETE' : failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
     reasons: [...new Set([...failures, ...missing])], presentationSource,
     impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd }
 }
@@ -109,9 +112,16 @@ export function analyzeDamageRun(raw, budgets = {}) {
 function workerProbe(url, fields) {
   Object.defineProperty(self, 'location', { value: new URL(url) })
   const actions = new Set(['blast', 'release', 'cleave', 'combat', 'ball'])
+  // One survey can defer an impact for several turns. Count the whole
+  // wait from the command's first arrival to its eventual reaction.
+  const arrived = new Map()
   let started, core
   self.addEventListener('message', ({ data }) => {
-    if (data?.type === 'paged') started = performance.now()
+    if (data?.type !== 'paged') return
+    started = performance.now()
+    for (const c of data.commands) {
+      if (c.request?.impact && !arrived.has(c.intent)) arrived.set(c.intent, started)
+    }
   })
   // mover.ts only includes step work on slow replies. Read the existing
   // counters even on fast steps, where recovery is most likely to happen.
@@ -124,11 +134,17 @@ function workerProbe(url, fields) {
   } })
   const post = self.postMessage
   self.postMessage = function (message, ...rest) {
-    if (message.reactions?.length) message.perfTurn = [performance.timeOrigin, started, performance.now()]
+    if (message.reactions?.length) {
+      const done = performance.now()
+      for (const reaction of message.reactions) {
+        reaction.perfTurn = [performance.timeOrigin, arrived.get(reaction.intent) ?? started, done]
+        arrived.delete(reaction.intent)
+      }
+    }
     if (core && (message.step || actions.has(message.timing?.kind))) {
       const ptr = core.bodies_step_stats()
       if (ptr) {
-        const words = new Uint32Array(core.memory.buffer, ptr, fields.length)
+        const words = new Uint32Array(core.memory.buffer, ptr >>> 0, fields.length)
         message.perfStep = [words[fields.support], words[fields.forced]]
       }
     }
@@ -156,12 +172,12 @@ function installDamage(probe, fields) {
       this.addEventListener('message', ({ data }) => {
         if (!active) return
         const atMs = now()
-        if (data.perfTurn) {
-          const [origin, start, end] = data.perfTurn, offset = origin - performance.timeOrigin
-          const workerStartMs = start + offset, workerDoneMs = end + offset
-          for (const { intent } of data.reactions) {
+        if (data.reactions) {
+          for (const { intent, perfTurn } of data.reactions) {
             const row = intents.get(intent)
-            if (row) Object.assign(row, { workerStartMs, workerDoneMs, replyMs: atMs })
+            if (!row || !perfTurn) continue
+            const [origin, start, end] = perfTurn, offset = origin - performance.timeOrigin
+            Object.assign(row, { workerStartMs: start + offset, workerDoneMs: end + offset, replyMs: atMs })
           }
         }
         if (data.perfStep && !data.step) {
@@ -222,7 +238,7 @@ function installDamage(probe, fields) {
     globalThis.__perfFrame = submittedMs => {
       const visible = []
       // A prediction being accepted does not mean it reached a frame.
-      if (pages.prediction.gpuApplied) {
+      if (pages.prediction.gpuApplied && !pages.prediction.dirty) {
         for (const { seq } of pages.prediction.ring) {
           const row = intents.get(seq)
           if (row && row.predictedSubmitMs === undefined) {
@@ -255,13 +271,14 @@ export function damageInitScript() {
 }
 
 async function run({ scene = 'drive', dist, recovery = '30' }) {
-  if (!valid(+recovery) || !recovery.trim()) throw Error(usage)
+  if (!Number.isFinite(+recovery) || +recovery <= 0) throw Error('--recovery must be positive')
   return withSF({ scene, dist, init: { content: damageInitScript() } }, async ({ page, drive, fire, errors }) => {
     await page.evaluate(() => globalThis.__damage.begin())
     await fire()
     const route = scene === 'drive' ? await drive(30) : null
     // Use the page clock. A drive may end before or well after shot 50.
     await page.waitForFunction(seconds => {
+      if (globalThis.__perfGpuErrors().length) return true
       const rocket = engine.combat.state().rocket
       const last = globalThis.__damage.impacts.at(-1)
       return rocket.fired >= 50 && !rocket.inFlight && last && performance.now() - last.impactMs >= seconds * 1000

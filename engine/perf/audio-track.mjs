@@ -8,6 +8,8 @@ import { withSF } from './readiness.mjs'
 
 export function normalizeAudioTrack(rawEvents) {
   if (!Array.isArray(rawEvents)) throw Error('expected audio events')
+  // One missing cue shifts later ordinals of that kind. Interpret timing
+  // shifts only when droppedEvents === 0 && added.length === 0.
   const ordinals = new Map()
   const events = rawEvents.map(({ id, kind, scheduledMs, travelMs, pos }) => {
     const ordinal = (ordinals.get(kind) ?? 0) + 1
@@ -49,7 +51,9 @@ function install({ armed = true, originSec = 0 }) {
     const start = proto.start
     proto.start = function (when = 0, ...rest) {
       const result = start.call(this, when, ...rest)
-      if (armed) {
+      // Outside a voice call the source may be an asynchronously loaded
+      // ambience bed or radio track. Only standalone Web Audio uses "buffer".
+      if (armed && (!voice || current)) {
         const onset = Math.max(when, this.context?.currentTime ?? 0)
         emit(onset, current, 'buffer')
         if (current) current.sampled = true
@@ -78,8 +82,9 @@ function install({ armed = true, originSec = 0 }) {
     originSec = voice.context.currentTime
     events.length = 0
     armed = true
-    for (const method of ['play', 'head', 'hold']) {
+    for (const method of ['play', 'head', 'hold', 'holdSample']) {
       const original = voice[method]
+      if (!original) continue
       voice[method] = function (patch, how = {}, ...args) {
         const previous = current
         const meta = current = {
@@ -88,7 +93,7 @@ function install({ armed = true, originSec = 0 }) {
           travels: method !== 'head' && how.at && how.travels !== false,
           emission: how.when ?? voice.context.currentTime + (how.after ?? 0),
         }
-        pending.push(meta)
+        if (method !== 'holdSample') pending.push(meta)
         let accepted
         try {
           accepted = original.call(this, patch, how, ...args)
@@ -99,10 +104,13 @@ function install({ armed = true, originSec = 0 }) {
         }
       }
     }
-    const playSfx = voice.ai.playSfx
-    voice.ai.playSfx = function (cue, ...args) {
-      if (current) current.kind = cue
-      return playSfx.call(this, cue, ...args)
+    for (const method of ['playSfx', 'holdSfx']) {
+      const original = voice.ai?.[method]
+      if (!original) continue
+      voice.ai[method] = function (cue, ...args) {
+        if (current) current.kind = cue
+        return original.call(this, cue, ...args)
+      }
     }
   }
   globalThis.__audioTrack = { events, begin, finish() {
@@ -152,18 +160,25 @@ const usage = `node engine/perf/audio-track.mjs <command> [--json]
 FILE contains {version:1, events:[{id,kind,scheduledMs,travelMs,pos}]}.
 Use FILE.events.json with tape verify --audio-base or --audio-cand.
 Times are relative to recording start on the page audio clock. Compare
-matching scenes and durations. Added or dropped events always fail.`
+matching scenes and durations. Added or dropped events always fail and can
+shift later ordinals. Interpret timing shifts only when droppedEvents === 0
+and added.length === 0. Exit 0 on success, 1 on mismatch, 2 on error.`
 async function main() {
-  const [command, ...args] = process.argv.slice(2)
+  const args = process.argv.slice(2)
+  const command = args.splice(args[0] === '--json' ? 1 : 0, 1)[0]
   if (command === '--help' || args.includes('--help')) return console.log(usage)
   const str = { type: 'string' }, json = { type: 'boolean' }
   let result, opts
   if (command === 'record') {
     opts = parseArgs({ args, options: { out: str, dist: str, seconds: str, route: str, demolition: str, json } }).values
     result = await record(opts)
+    if (result.errors) throw Error(result.errors.join('\n'))
   } else if (command === 'compare') {
     opts = parseArgs({ args, options: { base: str, cand: str, 'max-shift-ms': str, 'max-p99-ms': str, json } }).values
     if (!opts.base || !opts.cand) throw Error(usage)
+    for (const flag of ['max-shift-ms', 'max-p99-ms']) {
+      if (opts[flag] !== undefined && !opts[flag].trim()) throw Error('empty --' + flag)
+    }
     const read = async path => JSON.parse(await readFile(path, 'utf8'))
     result = compareAudioTracks(await read(opts.base), await read(opts.cand), {
       maxShiftMs: Number(opts['max-shift-ms'] ?? 10), maxP99Ms: Number(opts['max-p99-ms'] ?? 10),

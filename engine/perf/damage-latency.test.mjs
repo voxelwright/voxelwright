@@ -111,14 +111,19 @@ test('page hook associates worker and frame clocks with the right intent, ignore
   canvas.getCurrentTexture()
   queue.submit()
   assert.equal(frames.length, 0)
-  time = 5
   prediction.gpuApplied = true
+  prediction.dirty = true
+  canvas.getCurrentTexture()
+  queue.submit()
+  assert.equal(frames.length, 0, 'old GPU prediction must not present the dirty ring')
+  prediction.dirty = false
+  time = 5
   canvas.getCurrentTexture()
   queue.submit()
   time = 9
   frames.shift()()
   time = 12
-  worker.receive({ reactions: [{ intent: 17 }], perfTurn: [1001, 2, 9] })
+  worker.receive({ reactions: [{ intent: 17, perfTurn: [1001, 2, 9] }] })
   hooks.receive({ intent: 17 })
   prediction.gpuApplied = false
   time = 15
@@ -150,4 +155,48 @@ test('CLI analyze round-trips raw JSON and returns distinct verdict codes', asyn
     assert.equal(result.status, status, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), analyzeDamageRun(data))
   }
+})
+
+test('worker keeps the arrival time of each impact through deferred survey turns', async () => {
+  const blobs = []
+  class Worker { addEventListener() {} }
+  const page = { Worker, Blob, URL: class extends URL { static createObjectURL(blob) { blobs.push(blob); return 'blob:test' } },
+    location: { href: 'https://localhost/' }, GPUQueue: class {}, GPUCanvasContext: class {} }
+  runInNewContext(damageInitScript(), page)
+  new page.Worker('/paged-worker.js')
+  let now = 1, receive, reply
+  const self = { addEventListener(_, fn) { receive = fn }, postMessage(data) { reply = data } }
+  runInNewContext(await blobs[0].text(), { self, URL, performance: { timeOrigin: 1000, now: () => now } })
+  const turn = (...ids) => receive({ data: { type: 'paged', commands: ids.map(intent => ({ intent, request: { impact: {} } })) } })
+  turn(7)
+  self.postMessage({ reactions: [] })
+  now = 8
+  turn(8)
+  now = 15
+  turn()
+  now = 19
+  self.postMessage({ reactions: [{ intent: 7 }, { intent: 8 }] })
+  assert.deepEqual(structuredClone(reply.reactions.map(r => r.perfTurn)), [[1000, 1, 19], [1000, 8, 19]])
+  now = 30
+  turn()
+  self.postMessage({ reactions: [{ intent: 7 }] })
+  assert.deepEqual(structuredClone(reply.reactions[0].perfTurn), [1000, 30, 30])
+})
+
+test('device faults invalidate even over-budget evidence, and demolition alerts prevent a pass', () => {
+  const fault = analyzeDamageRun({ ...run([impact(0, 150)]), errors: ['GPU device lost'] })
+  assert.equal(fault.verdict, 'INCOMPLETE')
+  assert.ok(fault.reasons.includes('GPU device lost'))
+  const data = run(Array.from({ length: 50 }, (_, i) => impact(i)))
+  for (const alert of ['worker_lost', 'paged_stall', 'asleep_unsupported']) {
+    const result = analyzeDamageRun({ ...data, demolition: { fired: 50, blasts: 50, inFlight: 0, alerts: [alert] } })
+    assert.notEqual(result.verdict, 'PASS')
+    assert.ok(result.reasons.some(reason => reason.includes(alert)))
+  }
+})
+
+test('zero recovery is rejected before opening SF', () => {
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), 'run', '--recovery', '0', '--dist', '/missing', '--json'], { encoding: 'utf8' })
+  assert.equal(result.status, 2)
+  assert.match(JSON.parse(result.stdout).error, /recovery/)
 })

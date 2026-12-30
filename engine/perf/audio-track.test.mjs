@@ -127,3 +127,42 @@ test('tape verify accepts the recorder companion files with no conversion', asyn
     assert.equal(JSON.parse(result.stdout).audio.maxShiftMs, shift)
   }
 })
+
+test('a voice recording ignores asynchronous bed and radio starts and still captures held samples', async () => {
+  class AudioBufferSourceNode { start() {} }
+  const source = new AudioBufferSourceNode()
+  const voice = {
+    context: { currentTime: 2 }, flush() {}, ai: {},
+    holdSample() { source.start(2.5); return 1 },
+  }
+  const page = { AudioBufferSourceNode, engine: { ears: { voice } } }
+  runInNewContext(audioRecorderInitScript(), page)
+  page.__audioTrack.begin()
+  voice.holdSample({ how: 'struck', shape: 'bell', pitch: 330 })
+  await Promise.resolve()
+  source.start(2.75)
+  source.start()
+  assert.deepEqual(structuredClone(page.__audioTrack.finish()), [
+    { kind: 'struck/bell/330', scheduledMs: 500, travelMs: 0, pos: [0, 0, 0] },
+  ])
+})
+
+test('voice recording also works with no AI sample layer', () => {
+  const voice = { context: { currentTime: 1 }, flush() {} }
+  const page = { engine: { ears: { voice } } }
+  runInNewContext(audioRecorderInitScript(), page)
+  page.__audioTrack.begin()
+  assert.equal(page.__audioTrack.finish().length, 0)
+})
+
+test('audio CLI accepts leading --json and rejects empty thresholds', async t => {
+  const dir = await temp(t)
+  const { path } = await writeAudioTrack(join(dir, 'a.json'), base)
+  const compare = ['compare', '--base', path, '--cand', path]
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'audio-track.mjs'), '--json', ...compare], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).verdict, 'PASS')
+  for (const flag of ['--max-shift-ms', '--max-p99-ms']) {
+    assert.equal(cli('audio-track', ...compare, flag, '').status, 2)
+  }
+})

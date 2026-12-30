@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { evaluateReadiness, readinessInitScript, READINESS_CAMERAS, READINESS_PHASES } from './readiness.mjs'
+import { driveRoute, ROUTES } from '../test/play-route.mjs'
+import { evaluateReadiness, measurementDriver, readinessInitScript, READINESS_CAMERAS, READINESS_PHASES } from './readiness.mjs'
 
 function sweep() {
   return { transitions: READINESS_PHASES.flatMap(({ name }) => READINESS_CAMERAS.map(camera => ({
@@ -105,4 +106,66 @@ test('CLI lists the matrix and judges saved reports with distinct exit codes', a
     data.transitions.pop()
     if (status === 0) data.transitions.push({ ...sweep().transitions.at(-1), coldDraws: 1 })
   }
+})
+
+test('only primary scene canvas submissions count, and a lost car leaves the view unobserved', () => {
+  class GPUQueue { submit() {} }
+  class GPUCanvasContext { getCurrentTexture() { return {} } }
+  const scene = new GPUCanvasContext(), map = new GPUCanvasContext(), queue = new GPUQueue()
+  scene.canvas = {}
+  map.canvas = {}
+  const document = { querySelector(selector) { assert.equal(selector, 'body > canvas'); return scene.canvas } }
+  const alive = { riding: {}, inside: false, telemetry: { cam: 'close' }, setSeat() {}, driveCam: { setMode() {} } }
+  const pipelines = { playCompilesStarted: 0, latePipelineCompiles: 0, coldDrawCount: 0 }
+  let time = 0
+  const page = { GPUQueue, GPUCanvasContext, document, engine: { alive, pipelines }, performance: { now: () => time } }
+  runInNewContext(readinessInitScript(), page)
+  page.__startSweep({ phases: READINESS_PHASES.slice(0, 1), cameras: ['close', 'far'] })
+  for (let i = 0; i <= 48; i++) {
+    if (i === 24) { alive.riding = null; alive.driveCam = null }
+    time += 16
+    scene.getCurrentTexture()
+    queue.submit()
+    map.getCurrentTexture()
+    queue.submit()
+    if (i < 48) assert.equal(page.__readiness, undefined)
+  }
+  assert.equal(page.__readiness.transitions.length, 2)
+  assert.equal(page.__readiness.transitions[1].observed, false)
+})
+
+test('WebGPU errors, device loss and recovery invalidate even a complete sweep', async () => {
+  const loss = Promise.withResolvers()
+  const device = new EventTarget()
+  device.lost = loss.promise
+  class GPUAdapter { async requestDevice() { return device } }
+  const page = { GPUAdapter, GPUCanvasContext: class {}, GPUQueue: class {}, engine: { recoveryCount: () => 1 } }
+  runInNewContext(readinessInitScript(), page)
+  assert.equal(await new GPUAdapter().requestDevice(), device)
+  device.dispatchEvent(Object.assign(new Event('uncapturederror'), { error: { message: 'validation failed' } }))
+  loss.resolve({ reason: 'unknown', message: 'reset' })
+  await loss.promise
+  const errors = page.__perfGpuErrors()
+  assert.match(errors.join(' '), /validation failed/)
+  assert.match(errors.join(' '), /device lost/)
+  assert.match(errors.join(' '), /recovery/)
+  const data = sweep()
+  data.transitions[0].coldDraws = 1
+  assert.equal(evaluateReadiness({ ...data, errors }).verdict, 'INCOMPLETE')
+})
+
+test('finishing a sweep stops the real route driver before street arrival', async () => {
+  let stopped = false
+  const realm = { engine: { rain: 0 }, performance, setInterval: () => 42, clearInterval(id) { stopped = id === 42 } }
+  const page = {
+    evaluate(fn) { return runInNewContext(typeof fn === 'string' ? fn : '(' + fn + ')()', realm) },
+    waitForFunction(predicate) {
+      assert.equal(this.evaluate(predicate), false)
+      realm.__readiness = {}
+      assert.equal(this.evaluate(predicate), true)
+    },
+  }
+  const route = await driveRoute(measurementDriver(page, () => !!globalThis.__readiness), ROUTES.clay, { seconds: 90 })
+  assert.equal(route.arrivedAtS, null)
+  assert.ok(stopped)
 })

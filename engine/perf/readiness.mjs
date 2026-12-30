@@ -1,5 +1,6 @@
 // node engine/perf/readiness.mjs list | run [--dist DIR --out DIR --phases 6 --cameras 6] | judge report.json
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { lstat, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -43,8 +44,33 @@ export function evaluateReadiness({ transitions = [], before, errors = [] }) {
     add(row, key)
   }
   if (missing.size) reasons.push('missing transitions: ' + [...missing].join(', '))
-  return { verdict: failures.length ? 'FAIL' : reasons.length ? 'INCOMPLETE' : 'PASS',
+  return { verdict: errors.length ? 'INCOMPLETE' : failures.length ? 'FAIL' : reasons.length ? 'INCOMPLETE' : 'PASS',
     before, transitions, totals, failures, reasons, errors }
+}
+
+// The overlay serves page code live. The linked release still owns SF and
+// Bay assets, which can predate this branch's inputs.
+async function warnStaleBuild(dist, here) {
+  try {
+    if (!(await lstat(dist)).isSymbolicLink()) return
+    const { mtimeMs } = await stat(resolve(dist, 'sf/current.json'))
+    const last = execFileSync('git', ['log', '-1', '--format=%ct', '--', 'sf', 'bay'],
+      { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    if (Number(last) * 1000 > mtimeMs) {
+      console.error('Warning: linked ' + dist + ' predates changes to engine/sf or engine/bay. Pass --dist with a current SF build.')
+    }
+  } catch { /* Outside a checkout the build age is unknown. The overlay checks required files. */ }
+}
+
+// driveRoute normally waits for the end of the street. Let its own stop()
+// release the keys and collect route stats as soon as the measurement ends.
+export function measurementDriver(page, finished) {
+  return {
+    evaluate: page.evaluate.bind(page),
+    waitForFunction(done, arg, options) {
+      return page.waitForFunction(`(${done})() || (${finished})()`, arg, { ...options, polling: 'raf' })
+    },
+  }
 }
 
 // Shared SF session for the three page instruments. Keep Playwright and SF
@@ -59,13 +85,16 @@ export async function withSF({ dist, route = 'clay', scene = 'drive', init }, me
   if (!Object.hasOwn(ROUTES, route)) throw Error('unknown route ' + route)
   const shots = scene === 'drive' ? null : demolitionShots(scene)
   const street = ROUTES[route], weather = { hour: 18, rain: 0 }
-  const release = await turn()
-  let browser, site
+  const build = resolve(dist ?? process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf'))
+  await warnStaleBuild(build, here)
+  const release = await turn(), errors = []
+  let browser, site, page, crashed = false
+  const gpuErrors = () => page.evaluate(() => globalThis.__perfGpuErrors?.() ?? [])
   try {
-    site = await overlay(resolve(dist ?? process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf')), here)
+    site = await overlay(build, here)
     browser = await launchChrome()
-    const page = await browser.newPage({ bypassCSP: true })
-    const errors = []
+    page = await browser.newPage({ bypassCSP: true })
+    page.on('crash', () => { crashed = true; errors.push('renderer crashed') })
     page.on('pageerror', e => errors.push(e.message.slice(0, 300)))
     await page.addInitScript(init)
     const query = shots ? 'arrival=0&first=0&walk=0&at=' + shots[0].eye.map(n => n / 10).join(',') : routeQuery(street, weather)
@@ -82,13 +111,26 @@ export async function withSF({ dist, route = 'clay', scene = 'drive', init }, me
     if (shots) {
       await page.evaluate(() => engine.realmControls?.fold?.(true))
       await prepareDemolition(page, shots)
-    } else await setupRoute(page, street, weather)
-    const drive = async seconds => {
-      const result = await driveRoute(page, street, { seconds })
+    } else {
+      if (!await page.evaluate(() => engine.carSummon?.models?.length)) {
+        throw Error('No drivable cars. Pass --dist with a current SF build.')
+      }
+      await setupRoute(page, street, weather)
+    }
+    const drive = async (seconds, finished) => {
+      const result = await driveRoute(finished ? measurementDriver(page, finished) : page, street, { seconds })
       if (result.error || result.leftCar) errors.push(result.error ?? 'driver left car')
       return result
     }
-    return await measure({ page, drive, fire: () => page.evaluate(startDemolition, shots), errors })
+    const data = await measure({ page, drive, fire: () => page.evaluate(startDemolition, shots), errors })
+    errors.push(...await gpuErrors())
+    return data
+  } catch (error) {
+    // A renderer crash can reject the Playwright call before it returns any
+    // measurements. Preserve the fault for the offline judge in that case.
+    const faults = page && !crashed ? await gpuErrors().catch(() => []) : []
+    if (!crashed && !faults.length) throw error
+    return { errors: [...errors, ...faults] }
   } finally {
     try { await browser?.close() } finally {
       try { await site?.stop() } finally { release() }
@@ -99,10 +141,27 @@ export async function withSF({ dist, route = 'clay', scene = 'drive', init }, me
 // Only count submits for a canvas frame, excluding uploads and readbacks.
 export function watchFrames() {
   const texture = GPUCanvasContext.prototype.getCurrentTexture, submit = GPUQueue.prototype.submit
+  const faults = []
+  const report = message => { if (faults.length < 8) faults.push(message.slice(0, 300)) }
+  const adapter = globalThis.GPUAdapter?.prototype
+  if (adapter) {
+    const request = adapter.requestDevice
+    adapter.requestDevice = async function (...args) {
+      const device = await request.apply(this, args)
+      device.addEventListener('uncapturederror', e => report('GPU error: ' + e.error.message))
+      device.lost.then(info => report('GPU device lost: ' + info.reason + ' ' + info.message))
+      return device
+    }
+  }
+  globalThis.__perfGpuErrors = () => {
+    const recovered = globalThis.engine?.recoveryCount?.() ?? 0
+    return recovered > 0 ? [...faults, 'GPU recovery count: ' + recovered] : faults
+  }
   let drawing = false
   GPUCanvasContext.prototype.getCurrentTexture = function (...args) {
     const result = texture.apply(this, args)
-    drawing = true
+    // The HUD minimap owns a second WebGPU canvas on the same queue.
+    if (typeof document === 'undefined' || this.canvas === document.querySelector('body > canvas')) drawing = true
     return result
   }
   GPUQueue.prototype.submit = function (...args) {
@@ -131,7 +190,7 @@ function sweep({ phases, cameras }) {
     e.hour = target.hour
     e.rain = target.rain
     if (a.inside !== (target.camera === 'seat')) a.view(target.camera === 'seat')
-    if (!a.inside) a.driveCam.setMode(target.camera)
+    if (!a.inside) a.driveCam?.setMode(target.camera)
   }
   // Include the gap from the frame just before switching. Change after
   // submission so each counter delta belongs to exactly one window.
@@ -191,12 +250,13 @@ async function main() {
       return all.slice(0, +n)
     }
     const phases = subset(READINESS_PHASES, opts.phases), cameras = subset(READINESS_CAMERAS, opts.cameras)
-    report = await withSF({ dist: opts.dist, init: { content: readinessInitScript() } }, async ({ page, drive, errors }) => {
+    const data = await withSF({ dist: opts.dist, init: { content: readinessInitScript() } }, async ({ page, drive, errors }) => {
       await page.evaluate(options => globalThis.__startSweep(options), { phases, cameras })
-      const [route] = await Promise.all([drive(phases.length * cameras.length),
-        page.waitForFunction(() => globalThis.__readiness !== undefined, null, { timeout: 90_000 })])
-      return { ...evaluateReadiness({ ...await page.evaluate(() => globalThis.__readiness), errors }), route }
+      const finished = () => globalThis.__readiness !== undefined || globalThis.__perfGpuErrors().length > 0
+      const [route] = await Promise.all([drive(90, finished), page.waitForFunction(finished, null, { timeout: 90_000, polling: 100 })])
+      return { ...await page.evaluate(() => globalThis.__readiness), errors, route }
     })
+    report = { ...evaluateReadiness(data), route: data.route }
     if (opts.out) {
       await mkdir(opts.out, { recursive: true })
       await writeFile(resolve(opts.out, 'report.json'), JSON.stringify(report, null, 2) + '\n')
