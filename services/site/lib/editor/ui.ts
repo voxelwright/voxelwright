@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Shared HTML, CSS, and client scripts for the owner-only Blog Drafts dashboard
 // (`/blog/drafts/`) and WYSIWYG Editor (`/blog/edit/<slug>/`).
 // Works alike in local dev (direct disk writes) and production (the post store, services/deploy/blog-store.mjs).
@@ -34,7 +33,7 @@ export function editorSecurityHeaders(contentType: string) {
   };
 }
 
-function safeJsonScript(data) {
+function safeJsonScript(data: unknown) {
   return JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
 }
 
@@ -338,10 +337,44 @@ dialog h3 { margin: 0 0 1rem; font: 600 1.35rem/1.2 var(--serif); }
 }
 `;
 
-export function renderDraftsPage({ mode = "store", posts = [], copies = null, error = null } = {}) {
+/** A post as the drafts dashboard lists it, from the local folder or from the post store. */
+export type DraftRow = {
+  slug: string;
+  title?: string;
+  date?: string;
+  summary?: string;
+  tags?: string[];
+  draft?: boolean;
+  sha?: string;
+  words?: number;
+  /** saved changes that readers do not see yet */
+  edited?: boolean;
+  /** published, but rendered by an older version of the site, at the revision `live` */
+  stale?: boolean;
+  live?: string | null;
+};
+export type DraftsPage = {
+  mode?: "store" | "local";
+  posts?: DraftRow[];
+  /** published posts still waiting for their copy on GitHub */
+  copies?: { waiting?: number; error?: string | null } | null;
+  error?: string | null;
+};
+export type EditorPage = {
+  mode?: "store" | "local";
+  slug: string;
+  source: string;
+  sha?: string;
+  assetBase?: string;
+  publishedUrl?: string;
+  edited?: boolean;
+  draft?: boolean | null;
+};
+
+export function renderDraftsPage({ mode = "store", posts = [], copies = null, error = null }: DraftsPage = {}) {
   const drafts = posts.filter((p) => p.draft);
   const published = posts.filter((p) => !p.draft);
-  const renderRow = (p) => `
+  const renderRow = (p: DraftRow) => `
     <li class="post-row" data-slug="${escapeHtml(p.slug)}" data-sha="${escapeHtml(p.sha || "")}">
       <a class="post-link" href="/blog/edit/${encodeURIComponent(p.slug)}/">
         <span class="post-row-title">${escapeHtml(p.title || p.slug)}</span>
@@ -985,7 +1018,7 @@ export function renderEditorPage({
   publishedUrl = `https://zahynailo.dev/blog/${encodeURIComponent(slug)}/`,
   edited = false, // these are saved changes to a published post, not what is live
   draft = null, // whether readers see no version of it; the front matter says so for a post on disk
-}) {
+}: EditorPage) {
   const parsed = parseFrontMatter(source);
   const data = parsed.data || { title: slug, date: new Date().toISOString().slice(0, 10), summary: "", tags: [], draft: true };
   const isDraft = draft ?? data.draft !== false;
@@ -1076,7 +1109,7 @@ export function renderEditorPage({
         <span id="ed-date-read">${escapeHtml(data.date || "")}</span>
         <span aria-hidden="true">/</span>
         <span id="read-time">${minutes} MIN READ</span>
-        <label class="ed-meta-field ed-meta-edit ed-meta-tags">Tags <input id="ed-tags" type="text" value="${escapeHtml((data.tags || []).join(", "))}" placeholder="voxelwright, ai"></label>
+        <label class="ed-meta-field ed-meta-edit ed-meta-tags">Tags <input id="ed-tags" type="text" value="${escapeHtml(((data.tags || []) as string[]).join(", "))}" placeholder="voxelwright, ai"></label>
       </header>
       <h1 id="ed-title" data-edit="plain" data-placeholder="Post title">${escapeHtml(data.title || "")}</h1>
       <p id="ed-deck" data-edit="plain" data-placeholder="One-sentence summary (required before publishing)">${escapeHtml(data.summary || "")}</p>

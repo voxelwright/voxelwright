@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Redaction for AI sessions. It runs inside the importer, before anything is written, and again
 // as a gate in the build: a session file with a secret-shaped string, an email or a home path
 // fails the build even if someone edited it by hand.
@@ -11,7 +10,7 @@ const os = globalThis.process?.getBuiltinModule?.("node:os") ?? null;
 const ENTROPY_MIN = 3.6;
 
 /** Each rule: [name, regex, replacement]. Order matters: specific shapes before generic ones. */
-const RULES = [
+const RULES: [name: string, match: RegExp, replacement: string][] = [
   ["private key", /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[private key]"],
   ["url credentials", /(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi, "$1[credentials]@"],
   ["jwt", /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "[token]"],
@@ -40,14 +39,14 @@ const RULES = [
 
 /** Shannon entropy in bits per character. */
 function entropy(s: string) {
-  const counts = {};
+  const counts: Record<string, number> = {};
   for (const c of s) counts[c] = (counts[c] ?? 0) + 1;
   return -Object.values(counts).reduce((h, n) => h + (n / s.length) * Math.log2(n / s.length), 0);
 }
 
 /** Mixed-case, digit-bearing, high-entropy runs: keys that have no known prefix. */
 const OPAQUE = /(?<![\w/.-])[A-Za-z0-9+/_=-]{28,}(?![\w/.-])/g;
-function opaqueTokens(text: string, count) {
+function opaqueTokens(text: string, count: (rule: string) => void) {
   return text.replace(OPAQUE, (m) => {
     if (!/[a-z]/.test(m) || !/[A-Z]/.test(m) || !/\d/.test(m)) return m;
     if (entropy(m) < ENTROPY_MIN) return m;
@@ -60,6 +59,8 @@ function escapeRegExp(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+export type RedactorOptions = { names?: Record<string, string>; literals?: string[]; machine?: boolean };
+
 /**
  * Builds a redactor.
  * @param {object} [opts]
@@ -67,15 +68,15 @@ function escapeRegExp(s: string) {
  * @param {string[]} [opts.literals]            exact private strings → "[redacted]"
  * @param {boolean} [opts.machine]              also hide this machine's user name and host name
  */
-export function makeRedactor({ names = {}, literals = [], machine = Boolean(os) }: { names?: Record<string, string>; literals?: string[]; machine?: boolean } = {}) {
-  const report = {};
-  const count = (rule: string | RegExp) => (report[rule] = (report[rule] ?? 0) + 1);
+export function makeRedactor({ names = {}, literals = [], machine = Boolean(os) }: RedactorOptions = {}) {
+  const report: Record<string, number> = {};
+  const count = (rule: string) => (report[rule] = (report[rule] ?? 0) + 1);
   const nameRules = Object.entries(names)
     .filter(([real]) => real.trim().length >= 2)
     .sort((a, b) => b[0].length - a[0].length)
-    .map(([real, fake]) => [new RegExp(`(?<![\\w-])${escapeRegExp(real)}(?![\\w-])`, "giu"), fake]);
+    .map(([real, fake]): [RegExp, string] => [new RegExp(`(?<![\\w-])${escapeRegExp(real)}(?![\\w-])`, "giu"), fake]);
   const literalList = literals.map((l) => l.trim()).filter((l) => l.length >= 3).sort((a, b) => b.length - a.length);
-  const machineWords: ((string | RegExp)[])[] = [];
+  const machineWords: [RegExp, string][] = [];
   if (machine && os) {
     const user = os.userInfo().username;
     const host = os.hostname().replace(/\.local$/, "");
@@ -104,8 +105,9 @@ export function makeRedactor({ names = {}, literals = [], machine = Boolean(os) 
     return out;
   }
 
-  /** Redacts every string in a value, keys included. */
-  function deep(v) {
+  /** Redacts every string in a value, keys included. The value keeps its shape: strings stay strings. */
+  function deep<T>(v: T): T;
+  function deep(v: unknown): unknown {
     if (typeof v === "string") return text(v);
     if (Array.isArray(v)) return v.map(deep);
     if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [text(k), deep(x)]));
@@ -119,9 +121,9 @@ export function makeRedactor({ names = {}, literals = [], machine = Boolean(os) 
  * The build's gate: rule names that still match anywhere in a session (or any value).
  * Names and private strings are not checked here: the build has no list of them.
  */
-export function findLeaks(value) {
-  const hits = new Set();
-  const visit = (v) => {
+export function findLeaks(value: unknown) {
+  const hits = new Set<string>();
+  const visit = (v: unknown) => {
     if (typeof v === "string") {
       for (const [name, re] of RULES) {
         re.lastIndex = 0;

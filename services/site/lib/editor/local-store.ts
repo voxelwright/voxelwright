@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Local filesystem handler for `/blog/drafts/`, `/blog/edit/<slug>/`, and `/blog/api/*`
 // during `npm --prefix services/site run dev -- --node` / `npm --prefix services/site run edit`.
 // Writes directly to `services/site/posts/<slug>/index.md` with SHA-256 If-Match conflict checks
@@ -23,11 +22,12 @@ import {
   renderDraftsPage,
   renderEditorPage,
 } from "./ui.ts";
+import type { DraftRow } from "./ui.ts";
 import { ASSET_TYPES } from "./files.ts";
 
-const sha256 = (text: string | null) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
+const sha256 = (text: string) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
 
-function json(status: number, body) {
+function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), {
     status,
     headers: editorSecurityHeaders("application/json; charset=utf-8"),
@@ -62,7 +62,7 @@ function isSameOriginWrite(request: Request, url: URL) {
 
 function listLocalPosts(postsDir: string) {
   if (!fs.existsSync(postsDir)) return [];
-  const list = [];
+  const list: (DraftRow & { date: string })[] = [];
   for (const entry of fs.readdirSync(postsDir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !isValidSlug(entry.name)) continue;
     const file = path.join(postsDir, entry.name, "index.md");
@@ -85,7 +85,7 @@ function listLocalPosts(postsDir: string) {
   return list;
 }
 
-function atomicWrite(file: string, content: string | null) {
+function atomicWrite(file: string, content: string) {
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
   try {
     fs.writeFileSync(tmp, content, { flag: "wx" });
@@ -160,9 +160,9 @@ export async function handleLocalEditorRequest(request: Request, { postsDir }: {
   // API: create draft
   if (method === "POST" && p === "/blog/api/posts") {
     if (!isSameOriginWrite(request, url)) return json(403, { error: "Cross-origin write refused" });
-    let body;
+    let body: { title?: unknown; slug?: string; tags?: unknown } | null; // what the request is taken for
     try {
-      body = await request.json();
+      body = await request.json() as typeof body;
     } catch {
       return json(400, { error: "Body must be JSON" });
     }
@@ -265,9 +265,9 @@ export async function handleLocalEditorRequest(request: Request, { postsDir }: {
     if (!isValidSlug(slug)) return json(400, { error: "Invalid slug" });
     const file = path.join(postsDir, slug, "index.md");
     if (!fs.existsSync(file)) return json(404, { error: "Post not found" });
-    let body;
+    let body: { sha?: string; source?: unknown } | null; // what the request is taken for
     try {
-      body = await request.json();
+      body = await request.json() as typeof body;
     } catch {
       return json(400, { error: "Body must be JSON" });
     }

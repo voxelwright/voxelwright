@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The portable AI-session format, "ai-session/1". One JSON file per session, stored beside the
 // post that shows it. The spec, with an example, is notes/ai-session-format.md.
 //
@@ -21,7 +20,67 @@ export const FORMAT = "ai-session/1";
 export const TURN_TYPES = ["prompt", "reply", "decision", "activity", "subagent", "event"];
 export const EVENTS = ["compacted", "command", "interrupted", "model-switch"];
 
-const MAKERS = [
+export type TurnType = Turn["type"];
+export type EventKind = "compacted" | "command" | "interrupted" | "model-switch";
+
+export type Person = { id: string; name: string; role?: string };
+export type Agent = { id: string; name: string; model: string; modelId?: string; maker: string; role?: string; task?: string };
+export type ToolCall = { tool: string; label?: string };
+export type Option = { label: string; description?: string };
+export type Question = { header?: string; question: string; multi?: boolean; options: Option[]; picked: string[]; text?: string; note?: string; unanswered?: boolean };
+
+/** Every field some turn has, so code can read one before it has asked the turn's type. */
+type TurnFields = { id: string; at?: string; by?: string; agent?: string; text?: string; task?: string; tools?: ToolCall[]; questions?: Question[]; event?: EventKind };
+
+/** `text` is what the importers write. The check below also passes a prompt that has images and no text. */
+export type PromptTurn = TurnFields & { type: "prompt"; by: string; text: string; images?: number; queued?: boolean };
+export type ReplyTurn = TurnFields & { type: "reply"; by: string; text: string };
+export type DecisionTurn = TurnFields & { type: "decision"; by: string; questions: Question[] };
+export type ActivityTurn = TurnFields & { type: "activity"; by: string; tools: ToolCall[] };
+export type SubagentTurn = TurnFields & { type: "subagent"; by: string; agent: string; task: string; kind?: string; report?: string; status?: string };
+export type EventTurn = TurnFields & { type: "event"; event: EventKind };
+export type Turn = PromptTurn | ReplyTurn | DecisionTurn | ActivityTurn | SubagentTurn | EventTurn;
+
+type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
+/** A turn before an importer has numbered it. */
+export type NewTurn = WithoutId<Turn>;
+
+export type Session = {
+  format: string;
+  title: string;
+  summary?: string;
+  source?: { app?: string; version?: string };
+  timezone?: string;
+  people: Person[];
+  agents: Agent[];
+  turns: Turn[];
+  redaction?: { rules: string[]; replaced: number };
+};
+
+/** What the check below takes a parsed value for while it looks: any field may be missing or wrong. */
+export type ClaimedSession = {
+  format?: unknown;
+  title?: unknown;
+  timezone?: string;
+  people: Partial<Person>[];
+  agents: Partial<Agent>[];
+  turns: (ClaimedTurn | null)[];
+};
+type ClaimedTurn = {
+  id: string;
+  type: string;
+  at?: string;
+  by?: string;
+  agent?: string;
+  text?: string;
+  task?: string;
+  images?: unknown;
+  event?: string;
+  questions?: Partial<Question>[];
+  tools?: Partial<ToolCall>[];
+};
+
+const MAKERS: [id: RegExp, maker: string][] = [
   [/^claude-|^(opus|sonnet|haiku|fable)\b/i, "Anthropic"],
   [/^(gpt|o\d|chatgpt|codex)/i, "OpenAI"],
   [/^gemini/i, "Google"],
@@ -33,13 +92,13 @@ const MAKERS = [
 ];
 
 /** The company that makes a model, from its id; "unknown" when we can't tell. */
-export function makerOf(modelId: string) {
+export function makerOf(modelId: string | null | undefined) {
   for (const [re, maker] of MAKERS) if (re.test(modelId || "")) return maker;
   return "unknown";
 }
 
 /** "claude-opus-5-5" → "Opus 5.5", "claude-sonnet-4-5-20250929" → "Sonnet 4.5"; others pass through. */
-export function modelName(modelId: string) {
+export function modelName(modelId: string | null | undefined) {
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(modelId || "");
   if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? "." + m[3] : ""}`;
   const g = /^gpt-(.+)$/i.exec(modelId || "");
@@ -51,7 +110,7 @@ export function modelName(modelId: string) {
  * Checks a parsed session. Returns a list of problems (empty when valid). Strict on shape,
  * because the build renders whatever passes and the editor will write these files too.
  */
-export function validateSession(s) {
+export function validateSession(s: ClaimedSession | null | undefined) {
   const errors: string[] = [];
   const err = (msg: string) => errors.push(msg);
   if (!s || typeof s !== "object") return ["not a JSON object"];
@@ -79,7 +138,7 @@ export function validateSession(s) {
   for (const a of s.agents) {
     if (!/^[a-z][\w-]*$/.test(a.id ?? "")) err(`agent id "${a.id}" must be a short word`);
     if (people.has(a.id) || agents.has(a.id)) err(`id "${a.id}" is used twice`);
-    for (const k of ["name", "model", "maker"]) if (typeof a[k] !== "string" || !a[k].trim()) err(`agent ${a.id} needs ${k}`);
+    for (const k of ["name", "model", "maker"] as const) if (typeof a[k] !== "string" || !a[k].trim()) err(`agent ${a.id} needs ${k}`);
     agents.add(a.id);
   }
 
@@ -96,7 +155,7 @@ export function validateSession(s) {
     ids.add(t.id);
     if (!TURN_TYPES.includes(t.type)) err(`${where}: unknown type "${t.type}"`);
     if (t.at != null && Number.isNaN(Date.parse(t.at))) err(`${where}: at must be an ISO time`);
-    const text = (k: string) => typeof t[k] === "string" && t[k].trim();
+    const text = (k: "text" | "task") => typeof t[k] === "string" && t[k].trim();
     switch (t.type) {
       case "prompt":
         prompts++;
@@ -127,7 +186,7 @@ export function validateSession(s) {
         if (!text("task")) err(`${where}: a subagent needs its task`);
         break;
       case "event":
-        if (!EVENTS.includes(t.event)) err(`${where}: event must be one of ${EVENTS.join(", ")}`);
+        if (!EVENTS.includes(t.event as string)) err(`${where}: event must be one of ${EVENTS.join(", ")}`);
         break;
     }
   }
@@ -135,9 +194,20 @@ export function validateSession(s) {
   return errors;
 }
 
+export type SessionStats = {
+  prompts: number;
+  replies: number;
+  decisions: number;
+  subagents: number;
+  tools: number;
+  start: string | null;
+  end: string | null;
+  agents: Agent[];
+};
+
 /** Counts for the block's header and the text fallbacks. */
-export function sessionStats(s) {
-  const by = (type: string) => s.turns.filter((t: { type: string }) => t.type === type);
+export function sessionStats(s: Session): SessionStats {
+  const by = <T extends TurnType>(type: T) => s.turns.filter((t): t is Extract<Turn, { type: T }> => t.type === type);
   const tools = [...by("activity"), ...by("subagent")].reduce((n, t) => n + (t.tools?.length ?? 0), 0);
   const times = s.turns.map((t) => t.at).filter(Boolean).sort();
   const used = new Set(s.turns.flatMap((t) => [t.by, t.agent]).filter(Boolean));
@@ -149,7 +219,7 @@ export function sessionStats(s) {
     tools,
     start: times[0] ?? null,
     end: times.at(-1) ?? null,
-    agents: s.agents.filter((a: { id: unknown }) => used.has(a.id)),
+    agents: s.agents.filter((a) => used.has(a.id)),
   };
 }
 
@@ -157,9 +227,11 @@ export function sessionStats(s) {
  * Groups turns into exchanges: a prompt and everything up to the next prompt. Turns before the
  * first prompt (rare: a resumed session) form an exchange with no prompt.
  */
-export function exchanges(s) {
-  const out = [];
-  let cur = null;
+export type Exchange = { prompt: PromptTurn | null; rest: Turn[] };
+
+export function exchanges(s: Pick<Session, "turns">) {
+  const out: Exchange[] = [];
+  let cur: Exchange | null = null;
   for (const t of s.turns) {
     if (t.type === "prompt" || !cur) {
       cur = { prompt: t.type === "prompt" ? t : null, rest: [] };

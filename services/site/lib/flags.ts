@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Feature flags. A feature is a folder, features/<name>/. It ships only when site.config.mjs
 // says `flags: { "<name>": true }`. With its flag off (or absent) the build never reads the
 // folder, so the output is the same, file for file, as if the feature did not exist.
@@ -15,9 +14,9 @@ export const FLAG_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
  *   A production build ignores SITE_FLAGS.
  * @returns {{ on: string[], errors: string[] }}
  */
-export function flagsOn(site: { flags: {} }, { dev = false, env = process.env }: { dev?: boolean } = {}): { on: string[]; errors: string[] } {
+export function flagsOn(site: { flags?: unknown }, { dev = false, env = process.env }: { dev?: boolean; env?: NodeJS.ProcessEnv } = {}): { on: string[]; errors: string[] } {
   const errors: string[] = [];
-  const on = new Set();
+  const on = new Set<string>();
   const flags = site.flags ?? {};
   if (typeof flags !== "object" || Array.isArray(flags)) return { on: [], errors: ["site.config.mjs: flags must be an object of name: true or false."] };
   for (const [name, value] of Object.entries(flags)) {

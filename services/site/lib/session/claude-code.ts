@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Claude Code transcript → ai-session/1 (unredacted; the caller redacts before writing).
 //
 // Claude Code keeps each session at ~/.claude/projects/<project>/<session-id>.jsonl, one JSON
@@ -14,9 +13,43 @@
 import fs from "node:fs";
 import path from "node:path";
 import { FORMAT, makerOf, modelName } from "./format.ts";
+import type { Agent, NewTurn, Question, Session, ToolCall, Turn } from "./format.ts";
 
-export function readJsonl(file: fs.PathOrFileDescriptor) {
-  const rows = [];
+// The shapes below are what a transcript's JSON is taken for. Nothing checks it: the session made from it is checked.
+export type ToolInput = {
+  description?: string;
+  file_path?: string;
+  notebook_path?: string;
+  pattern?: unknown;
+  script?: string;
+  name?: string;
+  model?: string;
+  subagent_type?: string;
+  questions?: AskedQuestion[];
+  [field: string]: unknown;
+};
+export type ContentBlock = { type?: string; text?: string; id?: string; name?: string; input?: ToolInput; tool_use_id?: string; content?: string | ContentBlock[]; is_error?: boolean };
+type AskedQuestion = { header?: string; question: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
+type Answers = { answers?: Record<string, string | string[]>; annotations?: Record<string, { notes?: string }> };
+export type TranscriptRow = {
+  type?: string;
+  timestamp?: string;
+  cwd?: string;
+  version?: string;
+  isSidechain?: boolean;
+  isMeta?: boolean;
+  isCompactSummary?: boolean;
+  promptSource?: string;
+  customTitle?: string;
+  aiTitle?: string;
+  origin?: { kind?: string };
+  toolUseResult?: string | Answers;
+  message?: { model?: string; content?: string | ContentBlock[] };
+};
+
+/** The rows of a JSON-lines file. `Row` is what the caller takes each line for. */
+export function readJsonl<Row = TranscriptRow>(file: string) {
+  const rows: Row[] = [];
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     try {
@@ -28,20 +61,20 @@ export function readJsonl(file: fs.PathOrFileDescriptor) {
   return rows;
 }
 
-const textOf = (content) =>
+const textOf = (content: string | ContentBlock[] | undefined) =>
   typeof content === "string" ? content : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("\n") : "";
 
 const SYSTEM_PREFIXES = ["<local-command", "<system-reminder", "<task-notification", "Caveat:", "<bash-stdout", "<bash-stderr"];
 
 /** A short label for a tool call: what it did, never its output. */
-export function toolLabel(block: { name: string; input: {} }, rel) {
+export function toolLabel(block: { name?: string; input?: ToolInput }, rel: (path: string) => string): [tool: string, label: string] {
   const n = block.name ?? "";
   const i = block.input ?? {};
   if (n === "Bash") return ["Shell", i.description || "Ran a command"];
   if (["Read", "Edit", "Write", "NotebookEdit", "MultiEdit"].includes(n)) return [n, rel(i.file_path || i.notebook_path || "")];
   if (n === "Grep" || n === "Glob") return [n, String(i.pattern ?? "")];
   if (n === "Workflow") return ["Workflow", (/description:\s*(['"`])(.*?)\1/s.exec(i.script ?? "") ?? [])[2] ?? i.name ?? ""];
-  const simple = {
+  const simple: Record<string, [tool: string, field: string]> = {
     Skill: ["Skill", "skill"],
     WebFetch: ["Web fetch", "url"],
     WebSearch: ["Web search", "query"],
@@ -55,7 +88,7 @@ export function toolLabel(block: { name: string; input: {} }, rel) {
   if (n.startsWith("mcp__")) {
     const parts = n.split("__");
     const server = parts[1].replace(/^claude_ai_|^plugin_[^_]+_/, "").replace(/_/g, " ");
-    return [server || "MCP", parts.at(-1).replace(/_/g, " ")];
+    return [server || "MCP", parts.at(-1)!.replace(/_/g, " ")];
   }
   if (n === "advisor") return ["Advisor", "asked a stronger model for review"];
   return [n, ""];
@@ -67,7 +100,7 @@ export function toolLabel(block: { name: string; input: {} }, rel) {
  * @param {string} [opts.as]       the person's display name in the session
  * @returns {object} an ai-session/1 object, not yet redacted
  */
-export function importClaudeCode(file: string, { as = "Author" }: { as?: string } = {}) {
+export function importClaudeCode(file: string, { as = "Author" }: { as?: string } = {}): Session {
   const rows = readJsonl(file);
   const main = rows.filter((r) => !r.isSidechain);
   const cwd = main.find((r) => r.cwd)?.cwd ?? "";
@@ -75,8 +108,8 @@ export function importClaudeCode(file: string, { as = "Author" }: { as?: string 
   const rel = (p: string) => (p && root && p.startsWith(root + "/") ? p.slice(root.length + 1) : p);
 
   // Agents, one per model id.
-  const agents = [];
-  const agentFor = (modelId: string, role = "main", task = undefined) => {
+  const agents: Agent[] = [];
+  const agentFor = (modelId: string, role = "main", task: string | undefined = undefined) => {
     const id = `a${agents.length + 1}`;
     const existing = role === "main" ? agents.find((a) => a.modelId === modelId && a.role === "main") : null;
     if (existing) return existing.id;
@@ -94,26 +127,26 @@ export function importClaudeCode(file: string, { as = "Author" }: { as?: string 
   };
 
   // Decisions: pair each AskUserQuestion call with its answers.
-  const answers = new Map();
+  const answers = new Map<string | undefined, Answers>();
   // Subagent reports: what each Agent/Task call returned.
-  const results = new Map();
+  const results = new Map<string | undefined, { text: string; error: boolean }>();
   for (const r of main) {
     const content = r.message?.content;
     if (r.type !== "user" || !Array.isArray(content)) continue;
     for (const b of content) {
       if (b?.type !== "tool_result") continue;
-      const t = r.toolUseResult && typeof r.toolUseResult === "object" ? r.toolUseResult : {};
+      const t: Answers = r.toolUseResult && typeof r.toolUseResult === "object" ? r.toolUseResult : {};
       answers.set(b.tool_use_id, { answers: t.answers ?? {}, annotations: t.annotations ?? {} });
       results.set(b.tool_use_id, { text: textOf(b.content), error: Boolean(b.is_error) });
     }
   }
   const subagents = loadSubagents(file);
 
-  const turns = [];
+  const turns: Turn[] = [];
   let n = 0;
-  const push = (t) => turns.push({ id: `t${++n}`, ...t });
-  let activity = null;
-  let lastMain = null;
+  const push = (t: NewTurn) => turns.push({ id: `t${++n}`, ...t });
+  let activity: Extract<NewTurn, { type: "activity" }> | null = null;
+  let lastMain: string | null = null;
   const flush = () => {
     if (activity?.tools.length) push(activity);
     activity = null;
@@ -127,10 +160,10 @@ export function importClaudeCode(file: string, { as = "Author" }: { as?: string 
       const by = agentFor(modelId);
       if (lastMain && lastMain !== by) {
         flush();
-        push({ type: "event", event: "model-switch", at, text: `Switched to ${agents.find((a) => a.id === by).model}` });
+        push({ type: "event", event: "model-switch", at, text: `Switched to ${agents.find((a) => a.id === by)!.model}` });
       }
       lastMain = by;
-      for (const b of r.message.content ?? []) {
+      for (const b of (r.message!.content ?? []) as ContentBlock[]) {
         if (b?.type === "text" && b.text?.trim()) {
           flush();
           const prev = turns.at(-1);
@@ -220,18 +253,18 @@ export function importClaudeCode(file: string, { as = "Author" }: { as?: string 
 }
 
 /** A subagent's report without the harness frame around it, the agent id and the usage footer. */
-export function cleanReport(text) {
+export function cleanReport(text: string) {
   let s = text;
   const i = s.indexOf("The report follows:\n");
   if (i >= 0) s = s.slice(i + "The report follows:\n".length);
   s = s.replace(/<usage>[\s\S]*?<\/usage>/g, "").replace(/^agentId: .*$/m, "");
   const lines = s.split("\n");
-  const indents = lines.filter((l: string) => l.trim()).map((l: string) => /^ */.exec(l)[0].length);
+  const indents = lines.filter((l: string) => l.trim()).map((l: string) => /^ */.exec(l)![0].length);
   const min = indents.length ? Math.min(...indents) : 0;
   return lines.map((l) => l.slice(min)).join("\n").trim();
 }
 
-function decisionQuestions(questions, result) {
+function decisionQuestions(questions: AskedQuestion[], result: Answers | undefined): Question[] {
   return questions.map((q) => {
     const answer = result?.answers?.[q.question];
     const options = (q.options ?? []).map((o) => ({ label: o.label, ...(o.description ? { description: o.description } : {}) }));
@@ -252,19 +285,19 @@ function decisionQuestions(questions, result) {
   });
 }
 
-const ALIASES = { opus: "claude-opus", sonnet: "claude-sonnet", haiku: "claude-haiku", fable: "claude-fable" };
-function modelFromAlias(alias: string | number) {
+const ALIASES: Record<string, string> = { opus: "claude-opus", sonnet: "claude-sonnet", haiku: "claude-haiku", fable: "claude-fable" };
+function modelFromAlias(alias: string | undefined) {
   return alias && ALIASES[alias] ? ALIASES[alias] : null;
 }
 
 /** toolUseId → { model, tools } for each subagent transcript beside the session. */
 function loadSubagents(file: string) {
   const dir = path.join(path.dirname(file), path.basename(file, ".jsonl"), "subagents");
-  const out = new Map();
+  const out = new Map<string | undefined, { model: string | undefined; tools: ToolCall[] }>();
   if (!fs.existsSync(dir)) return out;
   for (const name of fs.readdirSync(dir)) {
     if (!name.endsWith(".meta.json")) continue;
-    let meta;
+    let meta: { toolUseId?: string };
     try {
       meta = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
     } catch {
@@ -273,11 +306,11 @@ function loadSubagents(file: string) {
     const jsonl = path.join(dir, name.replace(/\.meta\.json$/, ".jsonl"));
     if (!meta.toolUseId || !fs.existsSync(jsonl)) continue;
     const rows = readJsonl(jsonl);
-    const model = rows.find((r) => r.type === "assistant" && r.message?.model && r.message.model !== "<synthetic>")?.message.model;
-    const tools = [];
+    const model = rows.find((r) => r.type === "assistant" && r.message?.model && r.message.model !== "<synthetic>")?.message!.model;
+    const tools: ToolCall[] = [];
     for (const r of rows) {
       if (r.type !== "assistant") continue;
-      for (const b of r.message?.content ?? []) {
+      for (const b of (r.message?.content ?? []) as ContentBlock[]) {
         if (b?.type !== "tool_use") continue;
         const [tool, label] = toolLabel(b, (p) => p);
         tools.push(label ? { tool, label } : { tool });

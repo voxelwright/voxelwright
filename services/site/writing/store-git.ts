@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The git store, simulated locally: a bare repository stands in for the private GitHub repo.
 // publishGit() does what the Worker would do through GitHub's API: check the post with the
 // shared gate, write posts/<slug>/ as one commit on main, refuse if main moved past the base
@@ -11,6 +10,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { checkSubmission } from "./core.ts";
+import type { Submission } from "./core.ts";
+
+export type PublishResult = { ok: true; commit: string; unchanged?: boolean } | { ok: false; status: number; errors: string[] };
 
 // A full commit id, and nothing git could read as an option or a revision expression.
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -34,7 +36,7 @@ export function setupGit(root: string, source: string) {
  * @param {{ slug, files, baseCommit? }} submission
  * @returns {{ ok: true, commit } | { ok: false, status, errors }}
  */
-export function publishGit(editor: string, submission: { slug; files; baseCommit?: string | null }, writer = "editor"): { ok: true; commit } | { ok: false; status; errors } {
+export function publishGit(editor: string, submission: Submission & { baseCommit?: string | null }, writer = "editor"): PublishResult {
   const checked = checkSubmission(submission);
   if (!checked.ok) return { ok: false, status: 422, errors: checked.errors };
   git(editor, "fetch", "--quiet", "origin");
