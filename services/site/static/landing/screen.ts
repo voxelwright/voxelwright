@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The city's windows as one screen, seen from the park. Every glazed pane is a pixel:
 // it shows the colour of a small picture at the spot where the pane's centre lands
 // on the view. Anything that can fill a few thousand RGBA pixels at a time t can
@@ -68,12 +67,21 @@ struct Show { strength: f32, gain: f32, pad: vec2f }
 // Programs without 'moving' are drawn once, and 'gain' brightens what they emit.
 // A moving program with its own clock gives 'key()', which changes when it has a
 // new picture (video.ts); the picture is drawn and uploaded only then.
+export interface WindowProgram {
+  moving: boolean;
+  rows?: number;
+  gain?: number;
+  /** The second of its clock that it shows when it starts under Pause. */
+  still?: number;
+  key?(): number;
+  draw(px: Uint8ClampedArray<ArrayBuffer>, w: number, h: number, time: number): void;
+}
 export const ROWS = 90;
 export function pictureSize(aspect: number, rows = ROWS) {
   return [Math.max(8, Math.min(512, Math.round(rows * aspect))), rows];
 }
 
-export async function screenPass(device, format: string) {
+export async function screenPass(device: GPUDevice, format: GPUTextureFormat) {
   const module = device.createShaderModule({ label: "Window screen", code: composite });
   const pipeline = await device.createRenderPipelineAsync({
     label: "Window screen",
@@ -87,10 +95,14 @@ export async function screenPass(device, format: string) {
   });
   const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
   const uniforms = device.createBuffer({ label: "Window screen strength", size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  let picture, pixels: Uint8ClampedArray<ArrayBuffer>, bind, boundMap, drawn;
+  let picture: GPUTexture | undefined,
+    pixels: Uint8ClampedArray<ArrayBuffer>,
+    bind: GPUBindGroup | null | undefined,
+    boundMap: GPUTexture | undefined,
+    drawn: { program: WindowProgram; key: number } | null | undefined;
   return {
     // Fill the picture for this time. Returns false while nothing needs uploading.
-    paint(program, time: number, aspect: number) {
+    paint(program: WindowProgram, time: number, aspect: number) {
       const [w, h] = pictureSize(aspect, program.rows);
       if (!picture || picture.width !== w || picture.height !== h) {
         picture?.destroy();
@@ -106,7 +118,7 @@ export async function screenPass(device, format: string) {
       program.draw(pixels, w, h, time);
       device.queue.writeTexture({ texture: picture }, pixels, { bytesPerRow: w * 4 }, [w, h]);
     },
-    draw(encoder, screen, map, strength: number, gain = 1) {
+    draw(encoder: GPUCommandEncoder, screen: GPUTextureView, map: GPUTexture, strength: number, gain = 1) {
       if (strength <= 0 || !picture) return;
       if (!bind || boundMap !== map) {
         boundMap = map;
@@ -132,10 +144,10 @@ export async function screenPass(device, format: string) {
 
 // A calibration card: a hue sweep across, brightness down, and a white grid every
 // eight pixels. It shows what a picture looks like at the windows' real density.
-export function testCard() {
+export function testCard(): WindowProgram {
   return {
     moving: false,
-    draw(px: { set: (arg0: number[], arg1: number) => void }, w: number, h: number) {
+    draw(px: Uint8ClampedArray<ArrayBuffer>, w: number, h: number) {
       for (let y = 0; y < h; y++)
         for (let x = 0; x < w; x++) {
           const i = (y * w + x) * 4;

@@ -1,14 +1,34 @@
-// @ts-nocheck
 // A turn of the weather over the park for an egg on the window screen. 'mood' runs
 // from 0 (the ordinary sky) to 1, and a palette says what 1 looks like: how much of an
 // overcast deck closes over the sky, how flat the sun goes, whether the city's lamps
 // stay lit, the marine layer's thickness and tone, and a final grade over the whole
 // view (a tint, saturation, a vignette and faint scan lines). Every palette reduces
 // to the ordinary scene at 0.
+import type { Vec3 } from "./survey.ts";
+
 const mix = (a: Float32Array<ArrayBuffer> | number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
 
+/** What the weather looks like at mood 1. The colours are linear red, green and blue. */
+export interface Palette {
+  zenith: Vec3;
+  horizon: Vec3;
+  fill: Vec3;
+  clouds: Vec3;
+  sun: number;
+  day: number;
+  deck: number;
+  lamps: number;
+  fog: number;
+  tone: Vec3;
+  tint: Vec3;
+  saturation: number;
+  vignette: number;
+  scan: number;
+}
+export type PaletteName = "matrix" | "apple" | "rick";
+
 // The Matrix: a green overcast night, the city's lights out.
-export const MOOD = {
+export const MOOD: Palette = {
   zenith: [0.006, 0.014, 0.01],
   horizon: [0.03, 0.055, 0.042],
   fill: [0.05, 0.075, 0.06],
@@ -24,7 +44,7 @@ export const MOOD = {
   vignette: 0.9,
   scan: 0, // Scan lines, as how much every other row darkens.
 };
-export const PALETTES = {
+export const PALETTES: Record<PaletteName, Palette> = {
   matrix: MOOD,
   // Bad Apple!!: shadow art. A black, starless overcast night in black and white,
   // the marine layer a pale grey wall, and only the windows lit, in white.
@@ -145,9 +165,9 @@ const regrade = grade + `
   return vec4f(max(mix(vec3f(grey), c, u.saturation), vec3f(0.0)) * shade(p.xy), 1.0);
 }`;
 // Whether a palette's grade needs to read the view.
-export const reads = (p) => p.saturation !== 1 || p.scan > 0;
+export const reads = (p: Palette) => p.saturation !== 1 || p.scan > 0;
 
-export async function gradePass(device, format: string) {
+export async function gradePass(device: GPUDevice, format: GPUTextureFormat) {
   const module = device.createShaderModule({ label: "Mood grade", code: grade });
   const readModule = device.createShaderModule({ label: "Mood grade", code: regrade });
   const [pipeline, reader] = await Promise.all([
@@ -170,8 +190,8 @@ export async function gradePass(device, format: string) {
   ]);
   const uniforms = device.createBuffer({ label: "Mood grade", size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] });
-  let copy, readBind;
-  return function draw(encoder, screen, size: number[], m: number, p = MOOD) {
+  let copy: GPUTexture | undefined, readBind: GPUBindGroup | undefined;
+  return function draw(encoder: GPUCommandEncoder, screen: { texture: GPUTexture; view: GPUTextureView }, size: number[], m: number, p = MOOD) {
     if (m <= 0) {
       copy = copy?.destroy();
       return;

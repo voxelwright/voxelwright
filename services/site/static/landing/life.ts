@@ -1,10 +1,10 @@
-// @ts-nocheck
 // Ambient life over the cached city, as seen from the park over the roofs: windows
 // that change their lights through the night and gulls circling over the slope.
 // Everything moves on the paused clock and is off on Low. The gulls depth-test
 // against the cached city without writing depth, so towers, roofs and the signs
 // hide whatever is behind them.
 import { globals, light, air } from "./shaders.ts";
+import type { PlaceIndex, Vec3 } from "./survey.ts";
 
 // ---- Windows --------------------------------------------------------------------
 // The city shader picks a fixed lit pattern per pane. Each pane now keeps its state
@@ -31,7 +31,18 @@ export const windowClock = (seconds: number) => Math.floor(seconds / WINDOW_STEP
 // set by its bearing and range from the survey station in place.json, its height in
 // metres over NAVD88 and the radius it circles. The lowest bird stays at least 10 m
 // over every roof within its orbit (checked in test/landing-life.test.mjs).
-export const FLOCKS = [
+export interface Flock {
+  /** Degrees clockwise from north. */
+  bearing: number;
+  /** Metres from the survey station. */
+  range: number;
+  height: number;
+  radius: number;
+  birds: number;
+  /** Which way round they circle. */
+  turn: 1 | -1;
+}
+export const FLOCKS: Flock[] = [
   { bearing: 112, range: 170, height: 104, radius: 34, birds: 5, turn: 1 },
   { bearing: 126, range: 240, height: 110, radius: 45, birds: 6, turn: -1 },
   { bearing: 104, range: 310, height: 116, radius: 55, birds: 4, turn: 1 },
@@ -46,7 +57,7 @@ const random = (n: number) => {
   return x - Math.floor(x);
 };
 // Pack cells: X east and Z south of the frame origin, Y above the 1 m datum, 10 a metre.
-export function flockCentre(index: { camera: { at: number[] } }, f: { bearing: number; range: number; height: number; radius: number; birds: number; turn: number }) {
+export function flockCentre(index: PlaceIndex, f: Flock): Vec3 {
   const t = (f.bearing * Math.PI) / 180;
   return [
     (index.camera.at[0] + Math.sin(t) * f.range) * 10,
@@ -54,7 +65,7 @@ export function flockCentre(index: { camera: { at: number[] } }, f: { bearing: n
     (index.camera.at[2] - Math.cos(t) * f.range) * 10,
   ];
 }
-export function gulls(index: { camera: { at: number[] } }, anchor: number[]) {
+export function gulls(index: PlaceIndex, anchor: Vec3) {
   const out: number[] = [];
   let n = 0;
   for (const f of FLOCKS) {
@@ -165,7 +176,7 @@ fn box(vi: u32, origin: vec3f, f: vec3f, s: vec3f, u: vec3f, half: vec3f, albedo
   return vec4f(lit(in.albedo, in.n, in.rel, max(dot(in.n, v.sun), 0.0)), k.power);
 }`;
 
-export async function lifePass(device, format: string, global, view) {
+export async function lifePass(device: GPUDevice, format: GPUTextureFormat, global: GPUBuffer, view: GPUBuffer) {
   const module = device.createShaderModule({ label: "City life", code });
   const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
   const group = device.createBindGroupLayout({
@@ -177,8 +188,8 @@ export async function lifePass(device, format: string, global, view) {
     ],
   });
   const layout = device.createPipelineLayout({ bindGroupLayouts: [group] });
-  const depthStencil = { format: "depth24plus", depthCompare: "less-equal", depthWriteEnabled: false };
-  const blend = { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "zero", dstFactor: "one" } };
+  const depthStencil: GPUDepthStencilState = { format: "depth24plus", depthCompare: "less-equal", depthWriteEnabled: false };
+  const blend: GPUBlendState = { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "zero", dstFactor: "one" } };
   const birds = await device.createRenderPipelineAsync({
     label: "City life gull",
     layout,
@@ -198,7 +209,7 @@ export async function lifePass(device, format: string, global, view) {
     });
     const gullCount = flock.length / 8;
     // Drawn after the fog and the tow plane: the gulls are nearer than either.
-    return function draw(encoder, screen, depth, size: number[], time: number, power: number) {
+    return function draw(encoder: GPUCommandEncoder, screen: GPUTextureView, depth: GPUTextureView, size: number[], time: number, power: number) {
       if (power <= 0 || !gullCount) return;
       uniforms.set([time, power, size[0], size[1]]);
       device.queue.writeBuffer(life, 0, uniforms);

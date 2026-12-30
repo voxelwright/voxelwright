@@ -1,8 +1,8 @@
-// @ts-nocheck
 // The marine layer. A post-copy pass that marches each view ray through a drifting
 // slab of fog, reading the city's depth so towers rise out of it. The cached city
 // is never rebaked: the fog moves on its own clock over the same picture.
 import { globals } from "./shaders.ts";
+import type { CroppedCamera, Vec3 } from "./survey.ts";
 
 const NEAR = 80,
   FAR = 100000;
@@ -98,7 +98,7 @@ fn cover(xz: vec2f) -> f32 {
   return vec4f(col * 0.86, alpha);
 }`;
 
-export async function fogPass(device, format: string, global) {
+export async function fogPass(device: GPUDevice, format: GPUTextureFormat, global: GPUBuffer) {
   const module = device.createShaderModule({ label: "Marine layer", code });
   const pipeline = await device.createRenderPipelineAsync({
     label: "Marine layer",
@@ -120,8 +120,8 @@ export async function fogPass(device, format: string, global) {
   });
   const uniforms = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const data = new Float32Array(28);
-  let bound, bind;
-  return function draw(encoder, screen, depth, frame, size: number[], time: number, strength: number, steps: number, mood = 0, tone = [0.3, 0.37, 0.33]) {
+  let bound: GPUTexture | undefined, bind: GPUBindGroup | undefined;
+  return function draw(encoder: GPUCommandEncoder, screen: GPUTextureView, depth: GPUTexture, frame: CroppedCamera, size: number[], time: number, strength: number, steps: number, mood = 0, tone: Vec3 = [0.3, 0.37, 0.33]) {
     if (strength <= 0 || !steps) return;
     if (bound !== depth) {
       bound = depth;

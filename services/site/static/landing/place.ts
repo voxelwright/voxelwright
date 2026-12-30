@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The Ina matte pass and its cached city view. The plane shares its depth buffer.
 import { globals, light, air, hash, cloud, city } from "./shaders.ts";
 import { glow } from "./glow.ts";
@@ -12,6 +11,12 @@ import { moody, moodSky, gradePass, lampsUnder, fogUnder, MOOD, PALETTES, ROLL_I
 import { pacing } from "./pacing.ts";
 import { smooth } from "./smooth.ts";
 import { plane, clock, LEVELS, PRESETS, fitted, kept, keep, sound } from "./sky.ts";
+import type { Picture } from "./glow.ts";
+import type { Palette, PaletteName } from "./mood.ts";
+import type { WindowProgram } from "./screen.ts";
+import type { signScene } from "./signs.ts";
+import type { Preset, Settings, UncheckedSettings } from "./sky.ts";
+import type { Camera, CroppedCamera, PlaceIndex } from "./survey.ts";
 
 const vertex = `
 @vertex fn horizon(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -35,27 +40,28 @@ const vertex = `
  }
  return vec4f(tone(col),1);
 }`;
-const FOG_STEPS = { low: 0, medium: 6, high: 9, ultra: 12 };
+const FOG_STEPS: Record<Preset, number> = { low: 0, medium: 6, high: 9, ultra: 12 };
 // The first visit of a session switches the fixtures on. Times are seconds after
 // the first live frame; a lamp stutters for a moment as it strikes.
 const ARRIVAL = 2.4;
 const strike = (t: number, at: number, stutter = 0.16) =>
   t < at ? 0 : t > at + stutter ? 1 : Math.sin(t * 157) > -0.2 ? 1 : 0.25;
-function mainsAt(t: number) {
+function mainsAt(t: number): [number, number] {
   return [ease(0.42, 1.5, t) * strike(t, 0.42, 0.3), strike(t, 0.12)];
 }
-const entries = (buffers) => buffers.map((buffer, binding) => ({ binding, resource: { buffer } }));
-const mix = (a: number[], b: number[], t: number) => a.map((v: number, i: string | number) => v + (b[i] - v) * t);
+const entries = (buffers: GPUBuffer[]) => buffers.map((buffer, binding) => ({ binding, resource: { buffer } }));
+const mix = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
 const radians = (degrees: number) => (degrees * Math.PI) / 180;
 const ease = (lo: number, hi: number, v: number) => {
   const x = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
   return x * x * (3 - 2 * x);
 };
 
-async function readModel(index: { faces: number }, signal: AbortSignal) {
+async function readModel(index: PlaceIndex, signal: AbortSignal) {
   const response = await fetch(new URL("ina.faces.gz", import.meta.url), { signal });
   if (!response.ok) throw Error("City unavailable");
-  const packed = await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  // Only an answer without content, such as a 204, has no body.
+  const packed = await new Response(response.body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
   const bytes = new Uint8Array(packed),
     faces = new Uint8Array(bytes.length);
   if (index.faces * 20 !== bytes.length) throw Error("Incomplete city");
@@ -64,10 +70,22 @@ async function readModel(index: { faces: number }, signal: AbortSignal) {
   return faces;
 }
 
-export async function place(canvas: Element | null, device, night: boolean, signal: AbortSignal, index, signs, arrive = false) {
-  const buffer = (size: number, usage = GPUBufferUsage.UNIFORM) =>
+/** The live city that `place` gives once its pipelines are ready. */
+export type World = Awaited<ReturnType<typeof place>>;
+
+export async function place(
+  canvas: HTMLCanvasElement,
+  device: GPUDevice,
+  night: boolean,
+  signal: AbortSignal,
+  index: PlaceIndex,
+  signs: ReturnType<typeof signScene>,
+  arrive = false,
+) {
+  const buffer = (size: number, usage: GPUBufferUsageFlags = GPUBufferUsage.UNIFORM) =>
     device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });
-  const context = canvas.getContext("webgpu"),
+  // Null only for a canvas that already has another kind of context. This one draws nothing else.
+  const context = canvas.getContext("webgpu")!,
     format = navigator.gpu.getPreferredCanvasFormat();
   const skyShader = device.createShaderModule({
     code:
@@ -82,7 +100,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
   const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
   const uniformsAt = (n: number) => device.createBindGroupLayout({ entries: Array.from({ length: n }, (_, binding) => ({ binding, visibility: VF, buffer: {} })) });
   const cityLayout = device.createPipelineLayout({ bindGroupLayouts: [uniformsAt(3), uniformsAt(1)] });
-  const cityVertex = {
+  const cityVertex: GPUVertexState = {
     module: cityShader,
     entryPoint: "vs",
     buffers: [
@@ -128,7 +146,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
     gradePass(device, format),
   ]);
   // The window map's pipeline compiles the first time something is shown.
-  let mapper = null;
+  let mapper: GPURenderPipeline | Promise<void> | null = null;
   const windowMap = () =>
     (mapper ??= device
       .createRenderPipelineAsync({
@@ -157,8 +175,8 @@ export async function place(canvas: Element | null, device, night: boolean, sign
   const geometry = buffer(faces.length, GPUBufferUsage.VERTEX);
   device.queue.writeBuffer(geometry, 0, faces);
   const windows = new Float32Array(128);
-  index.styles.forEach((s: { storey: number; bay: number; wide: number; tall: number; glass: number[] }, i: number) =>
-    windows.set([s.storey, s.bay, s.wide, s.tall, ...s.glass.map((c: number) => (c / 255) ** 2.2), 0], i * 8),
+  index.styles.forEach((s, i) =>
+    windows.set([s.storey, s.bay, s.wide, s.tall, ...s.glass.map((c) => (c / 255) ** 2.2), 0], i * 8),
   );
   device.queue.writeBuffer(styles, 0, windows);
 
@@ -168,7 +186,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
   const blocks = index.blocks.map((b) => {
     const own = buffer(64),
       data = new Float32Array(16);
-    data.set(b.pos.map((v: number, i: string | number) => v - anchor[i]));
+    data.set(b.pos.map((v, i) => v - anchor[i]));
     data[3] = b.cell;
     data.set(b.uw ?? [0, 0], 5);
     data.set(b.c0 ?? [Math.cos(turn), 0, -Math.sin(turn)], 8);
@@ -185,23 +203,25 @@ export async function place(canvas: Element | null, device, night: boolean, sign
 
   const home = surveyCamera(index),
     distance = 18000;
-  const mid = home.eye.map((v: number, i: string | number) => v + home.forward[i] * distance + home.up[i] * distance * 0.145);
+  const mid = home.eye.map((v, i) => v + home.forward[i] * distance + home.up[i] * distance * 0.145);
   aircraft.over(mid, [home.forward[0], home.forward[2]]);
   aircraft.put(-0.43);
   const saved = kept();
   let chosen = Object.keys(saved).length > 0;
-  const settings = { ...fitted(), ...saved };
+  const settings: Settings = { ...fitted(), ...saved };
   const cadence = pacing(settings, () => !chosen && settings.preset !== "low");
   let signRevision = -1;
   let dirty = true,
     hour = 0,
-    bg,
-    raw,
-    source,
-    filtered,
-    filteredSource,
-    depth,
-    frame = home,
+    bg: GPUTexture | undefined,
+    raw: GPUTexture | undefined,
+    // The first draw makes `source`, `filteredSource` and `depth` before it reads them.
+    source: Picture,
+    filtered: GPUTexture | null | undefined,
+    filteredSource: Picture,
+    depth: GPUTexture,
+    // The first draw is dirty, so the signs' cropped camera replaces this one before its sky axes are read.
+    frame = home as CroppedCamera,
     travel = 0,
     seconds = 0,
     moonlit = false,
@@ -223,13 +243,13 @@ export async function place(canvas: Element | null, device, night: boolean, sign
     palette = MOOD,
     paletteTo = MOOD,
     // The window map, at the city's size, while something is or was just showing.
-    panes,
+    panes: GPUTexture | undefined,
     // Whether the last frame moved the paused clock.
     running = true,
     // Whether the tow plane's start has been checked against the view.
     placed = false;
   // What the windows show: a program, its own clock and how strongly it shows.
-  const showing = { program: null, clock: 0, strength: 0 };
+  const showing: { program: WindowProgram | null; last?: WindowProgram; clock: number; strength: number } = { program: null, clock: 0, strength: 0 };
   // A head's lean around the park directory, driven by the pointer through a
   // critically damped spring. It rebakes the city only while it is moving.
   const head = { side: 0, rise: 0, vs: 0, vr: 0, to: [0, 0], moving: false };
@@ -373,7 +393,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
       moonlit = day < 0.5;
       // Emission only reads after dusk, so a daylight arrival never rebakes for it.
       dusk = day <= 0.999;
-      const power = dusk ? mainsAt(strikeAt) : [1, 1];
+      const power: [number, number] = dusk ? mainsAt(strikeAt) : [1, 1];
       if (power.join() !== mains) {
         mains = power.join();
         drawSigns.power(...power);
@@ -423,7 +443,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
         view,
         0,
         new Float32Array([
-          ...frame.eye.map((v: number, i: string | number) => v - anchor[i]),
+          ...frame.eye.map((v, i) => v - anchor[i]),
           frame.tanHalf,
           ...frame.right,
           aspect,
@@ -439,7 +459,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
           Number(level.mirrors),
         ]),
       );
-      const color = { view: source.color, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] };
+      const color: GPURenderPassColorAttachment = { view: source.color, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] };
       const skyPass = encoder.beginRenderPass({ colorAttachments: [color] });
       skyPass.setPipeline(backdrop);
       skyPass.setBindGroup(0, skyBind);
@@ -469,7 +489,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
           colorAttachments: [{ view: panes.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0] }],
           depthStencilAttachment: { view: depth.createView(), depthReadOnly: true },
         });
-        mapPass.setPipeline(mapper);
+        mapPass.setPipeline(mapper as GPURenderPipeline); // `screenOn` holds only once it is ready.
         mapPass.setBindGroup(0, cityBind);
         mapPass.setVertexBuffer(0, geometry);
         for (const b of blocks) {
@@ -494,8 +514,9 @@ export async function place(canvas: Element | null, device, night: boolean, sign
     const colourView = screen.createView(), depthView = depth.createView();
     // The windows first, so the marine layer veils the far ones.
     if (screenOn && panes) {
-      windowScreen.paint(showing.program ?? showing.last, showing.clock, size[0] / size[1]);
-      windowScreen.draw(encoder, colourView, panes, showing.strength, (showing.program ?? showing.last).gain);
+      // `show` sets `last` with every program, and the windows only light up for one.
+      windowScreen.paint(showing.program ?? showing.last!, showing.clock, size[0] / size[1]);
+      windowScreen.draw(encoder, colourView, panes, showing.strength, (showing.program ?? showing.last!).gain);
     }
     // Low has no marine layer, except a light one while a mood is up.
     const fogSteps = Math.max(FOG_STEPS[settings.preset], m > 0 ? 4 : 0);
@@ -513,7 +534,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
     draw,
     time,
     home,
-    get frame() {
+    get frame(): Camera {
       return frame;
     },
     flight(value: number) {
@@ -540,7 +561,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
       cadence.configure(cadence.scale);
       dirty = true;
     },
-    configure(change) {
+    configure(change: UncheckedSettings) {
       chosen = true;
       Object.assign(settings, sound(change));
       keep(settings);
@@ -562,13 +583,13 @@ export async function place(canvas: Element | null, device, night: boolean, sign
       moonRadius = radius;
       dirty = true;
     },
-    banner(text) {
+    banner(text: string) {
       aircraft.put(-0.10);
       return aircraft.carry({ text });
     },
     // Show a program on the city's windows (see screen.ts), or null to fade it out.
     // Under Pause a moving program holds a frame a few seconds in, so it isn't blank.
-    show(program) {
+    show(program: WindowProgram | null) {
       if (program && program !== showing.program) showing.clock = running ? 0 : (program.still ?? 6);
       if (program) showing.last = program;
       showing.program = program;
@@ -578,7 +599,7 @@ export async function place(canvas: Element | null, device, night: boolean, sign
     },
     // Roll the weather toward a mood from 0 (ordinary) to 1, in a palette from
     // mood.ts, by name or in full (the last one asked for by default).
-    mood(value: number, to = paletteTo) {
+    mood(value: number, to: Palette | PaletteName = paletteTo) {
       moodTo = Math.max(0, Math.min(1, value));
       paletteTo = typeof to === "string" ? PALETTES[to] : to;
     },
