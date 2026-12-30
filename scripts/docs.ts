@@ -156,7 +156,8 @@ function renderPassExample(passes: () => Pick<Passes, 'add' | 'remove'> & { draw
 async function example(page: string, content: string) {
   if (page !== 'guide/render-passes.md') return
   const code = content.match(/^```js\n([\s\S]+?)\n```$/m)?.[1]
-  const specimen = renderPassExample.toString().split('\n').slice(1, -1).map(line => line.slice(2)).join('\n')
+  // Node runs this file with its types blanked out by spaces: `const calls          = []`.
+  const specimen = renderPassExample.toString().split('\n').slice(1, -1).map(line => line.slice(2).replace(/ {2,}/g, ' ')).join('\n')
   assert.ok(code === specimen, 'copy the runnable example from renderPassExample in scripts/docs.ts')
   const { passes } = await import('../engine/page/plugins.ts')
   renderPassExample(passes as unknown as Parameters<typeof renderPassExample>[0] /* the example's passes read no encoder, so it hands `draw` none */)
