@@ -13,7 +13,7 @@ import { openTo } from '../serve/open.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
-import { EVERY, covering } from './changed.mjs'
+import { EVERY, RULES, covering } from './changed.mjs'
 import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
 import { PLAY_GATE_FLAGS, PLAY_GATE_USAGE, faultRecord, validatePlayGateArgs } from './play-gate.mjs'
 
@@ -200,6 +200,21 @@ test('--changed follows a helper of the checks that was renamed to .ts (#2877)',
   const r = node(['--input-type=module', '-e', "const { covering } = await import('./engine/test/changed.mjs'); console.log(JSON.stringify(['zz-lent.ts', 'zz-read.json'].map((f) => [...covering(['engine/test/' + f]).names])))"], { cwd: dir })
   assert.equal(r.status, 0, r.stderr)
   assert.deepEqual(JSON.parse(r.stdout), [['zz-lent', 'zz-borrows'], ['zz-reads']])
+})
+
+test('a rule of --changed, and a shell script, names files that are there (#2877)', () => {
+  // A renamed file leaves its rule matching nothing, and its checks are skipped without a word. A name in a group,
+  // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n')
+  const there = (name) => files.some((file) => file.endsWith(name)), gone = []
+  for (const [rule, what] of RULES) {
+    if (!files.some((file) => rule.test(file))) gone.push(`${what}: ${rule} matches no file`)
+    for (const [, group, one, ext] of rule.source.replaceAll('\\', '').matchAll(/(?:\((?:\?:)?([\w|-]+)\)|([\w-]+))\.(m?js|ts)\b/g))
+      for (const name of (group ?? one).split('|')) if (!there(`${name}.${ext}`)) gone.push(`${what}: ${name}.${ext}`)
+  }
+  for (const file of files.filter((name) => name.endsWith('.sh') && existsSync(join(ROOT, name))))
+    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`)) gone.push(`${file}: ${name}`)
+  assert.deepEqual(gone, [])
 })
 
 test('a plugin may be world.ts, and one with both is refused by name (#2877)', async (t) => {
