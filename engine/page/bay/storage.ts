@@ -1,4 +1,5 @@
 import { sha256, tileStore } from '../tile-store.ts'
+import { releaseBuffer } from '../wasm.ts'
 import type { CoreCache } from './compile.ts'
 import type { TileBuffer } from './context.ts'
 import type { Fixtures } from './fixtures.ts'
@@ -99,17 +100,32 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges, rulesNa
     if (!format || !isCookedBay(cooked)) return
     const snapshot = fixtures.snapshot(tile, hash)
     if (snapshot === undefined) return
-    const payload = new Blob([new Uint32Array([cooked.byteLength]), cooked, snapshot])
-    const sum = await sha256(await payload.arrayBuffer())
-    await tileStore.put(hash, format, new Blob([sum, payload]))
+    const snapBytes = new TextEncoder().encode(snapshot)
+    const total = 68 + cooked.byteLength + snapBytes.byteLength
+    if (!tileStore.canQueue(total)) return
+    const buf = new ArrayBuffer(total)
+    const u8 = new Uint8Array(buf)
+    new DataView(buf).setUint32(64, cooked.byteLength, true)
+    u8.set(new Uint8Array(cooked), 68)
+    u8.set(snapBytes, 68 + cooked.byteLength)
+    let blob: Blob
+    try {
+      const sum = await sha256(u8.subarray(64))
+      for (let i = 0; i < 64; i++) u8[i] = sum.charCodeAt(i)
+      blob = new Blob([buf])
+    } finally {
+      releaseBuffer(buf)
+    }
+    await tileStore.put(hash, format, blob)
   }
   async function readCooked(hash: string, format: string, tile: string) {
     if (!format) return null
     const bytes = await tileStore.read(hash, format)
-    if (!bytes || bytes.byteLength < 68 + BAYC_HEADER_BYTES) return null
+    if (!bytes) return null
     try {
+      if (bytes.byteLength < 68 + BAYC_HEADER_BYTES) return null
       const decoder = new TextDecoder()
-      if (await sha256(bytes.slice(64)) !== decoder.decode(new Uint8Array(bytes, 0, 64))) return null
+      if (await sha256(new Uint8Array(bytes, 64)) !== decoder.decode(new Uint8Array(bytes, 0, 64))) return null
       const view = new DataView(bytes)
       const cookedLen = view.getUint32(64, true)
       const end = 68 + cookedLen
@@ -117,6 +133,7 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges, rulesNa
       fixtures.restore(tile, hash, decoder.decode(new Uint8Array(bytes, end)))
       return bytes.slice(68, end)
     } catch { return null }
+    finally { releaseBuffer(bytes) }
   }
 
   return { cookFormat, getLocalValidator, setLocalValidator, deleteLocalValidator, readCooked, saveCooked }

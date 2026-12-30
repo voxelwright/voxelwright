@@ -21,7 +21,8 @@ import { createHuskResidency, NEED_RIDDEN } from '../page/husk-residency.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import { createHuskGpu } from '../page/husk-view.ts'
 import { releaseHalfGbuf, releaseRestirPacked, releaseSplitRefl } from '../page/march/resources.ts'
-import { pagedBudget, PHONE_DEFAULT_POOL_MIB, PHONE_MIN_POOL_MIB } from '../page/paged-bricks.ts'
+import { BrickPages, pagedBudget, PHONE_DEFAULT_POOL_MIB, PHONE_MIN_POOL_MIB } from '../page/paged-bricks.ts'
+import { SectorUploadRing } from '../page/sector-upload.ts'
 import { defaultSculptedCarManifest } from '../page/sculpted-car-manifest.ts'
 import { createModelSlots } from '../page/sculpted-car-runtime/slots.ts'
 import { createTierStorage } from '../page/sculpted-car-runtime/upload.ts'
@@ -401,6 +402,62 @@ await check('phone sculpted slots cap pose buffers at 48 instances (saving ~53 M
   assert.equal(phoneSlots.slots[0].dynamicCap, 48)
   assert.equal(deskSlots.slots[0].dynamicCap, 256)
   bridge.destroy()
+})
+
+await check('BrickPages.flush detaches transferred worker data/ranges/roots buffers immediately after staging (#2855)', () => {
+  const mock = makeTrackingGpuDevice()
+  const ring = new SectorUploadRing(mock.device, true)
+  const pool = mock.device.createBuffer({ label: 'pool', size: 1024 })
+  const data = new Uint32Array([1, 2, 3, 4])
+  const ranges = new Uint32Array([0, 4])
+  const roots = new Int32Array(0)
+  const fake = Object.assign(Object.create(BrickPages.prototype), {
+    stopped: false,
+    lastFlushAt: 0,
+    busy: true,
+    busyMs: 0,
+    openingTurn: false,
+    stagedEdits: 0,
+    stallMs: 0,
+    stallReported: false,
+    lastBudget: 0,
+    sentAt: 0,
+    lastTurnMs: 0,
+    turns: 0,
+    blockedCount: 0,
+    remaining: 0,
+    needsAdvance: false,
+    needsReclaim: false,
+    status: new Array(22).fill(0),
+    bytes: 0,
+    deltaBytes: 0,
+    lastDelta: 0,
+    deltas: 0,
+    uploaded: 0,
+    levels: [],
+    held: [],
+    commands: [],
+    edits: new Set(),
+    debris: new Set(),
+    rooms: new Set(),
+    receivers: new Map(),
+    samples: [],
+    prediction: { confirmedRev: 0, reconcileDelta: () => ({ status: 'ok' }) },
+    reply: {
+      data, ranges, roots, rejected: [], reactions: [], floors: [], samples: [],
+      stats: new Array(22).fill(0), remaining: 0, floorsDue: false, blocked: false,
+      bytes: 0, deltaBytes: 0, lastDelta: 0, deltas: 0,
+    },
+    send() {},
+  })
+  const staged = BrickPages.prototype.flush.call(fake, ring, pool, 1024, {
+    confirm() {}, commit() {}, made() {}, rejected() {}, reclaim: () => true, failed() {},
+  })
+  assert.equal(staged, 16)
+  assert.equal(data.buffer.byteLength, 0, 'r.data.buffer detached immediately after ring.stage')
+  assert.equal(ranges.buffer.byteLength, 0, 'r.ranges.buffer detached immediately after ring.stage')
+  assert.equal(roots.buffer.byteLength, 0, 'r.roots.buffer detached immediately after publishing roots')
+  ring.destroy()
 })
 
 console.log(`${passed} phone memory bloat regression checks passed`)

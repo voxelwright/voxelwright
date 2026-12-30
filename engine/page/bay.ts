@@ -205,8 +205,9 @@ export function setBudgetTier(tier: BudgetTier, keepMode?: 'worker' | 'page'): B
   setPackBudget(BUDGET.packCache, BUDGET.packBytes)
   setWheelPackCacheCap(tier === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
   setBrotliIdleMs(tier === 'phone' ? 3000 : 0)
-  // Cooked tiles' own cap in the content-addressed store (#1623): a phone's lower.
+  // Cooked tiles' own cap and in-flight OPFS write queue cap (#1623, #2855): a phone's lower.
   tileStore.setCookedLimit((tier === 'phone' ? 128 : 192) * 1024 * 1024)
+  tileStore.setPendingLimit((tier === 'phone' ? 16 : 64) * 1024 * 1024)
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]
   HOLD.bytes = BUDGET.bytes
@@ -229,6 +230,8 @@ export const trackEye = (): VelocityTracker => createVelocityTracker()
 export const profileOf = (tier: BudgetTier, mode: PerfMode) => perfProfile(tier, mode)
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 setWheelPackCacheCap(DEVICE === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
+tileStore.setCookedLimit((DEVICE === 'phone' ? 128 : 192) * 1024 * 1024)
+tileStore.setPendingLimit((DEVICE === 'phone' ? 16 : 64) * 1024 * 1024)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
 /** How many squares' names `whereabouts` keeps (#81, #255): tier-budgeted so a drive across the city does not hold all 155. */
