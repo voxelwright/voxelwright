@@ -4,12 +4,13 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   diffIsa,
+  emitResult,
   ensureBinary,
   estimateOccupancyPct,
   extractEnginePassShaders,
@@ -28,6 +29,7 @@ import {
   MARCH_VIS_SPECS,
   materializeOverrides,
   normalizeExecutable,
+  parseCli,
   parseVkShaderIsaOutput,
   reflectSpirv,
   wrapVxShaderWgsl,
@@ -301,6 +303,41 @@ await test('every engine pass default override key is declared in its real WGSL 
   assert.equal(byLabel['marchShade:night'].USE_CLUSTER_LIGHTS, 1)
   assert.equal(byLabel['marchShade:night'].LOCAL_OCCLUDE, 1)
   assert.equal(byLabel['marchShade:live-sun'].SUN_SHADOW_TRACE, 1)
+})
+
+await test('--out parses in every mode and rejects a missing path before any device is asked', () => {
+  for (const mode of [['--wgsl', 'a.wgsl'], ['--vxshader', 'a.vxshader'], ['--spv', 'a.spv'], ['--pass', 'all'], ['--diff', 'a.wgsl', 'b.wgsl'], ['--list-devices']]) {
+    assert.equal(parseCli([...mode, '--out', 'x/isa.json']).out, 'x/isa.json')
+    const both = parseCli(['--out=x/a=b.json', ...mode, '--json'])
+    assert.equal(both.out, 'x/a=b.json')
+    assert.equal(both.json, true)
+  }
+  assert.equal(parseCli(['--list-devices']).out, undefined)
+  for (const bad of [['--out'], ['--out='], ['--out', ''], ['--out', '--json']]) {
+    assert.throws(() => parseCli(['--list-devices', ...bad]), /Missing file path for --out/)
+  }
+  const res = spawnSync(process.execPath, [CLI, '--list-devices', '--out'], { encoding: 'utf8' })
+  assert.equal(res.status, 1)
+  assert.match(res.stderr, /^shader-isa: Missing file path for --out/)
+  assert.match(spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout, /--out <file>/)
+})
+
+await test('--out saves the --json payload in a new folder while stdout keeps the summary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-out-'))
+  try {
+    const result = { devices: [{ index: 0, name: 'Test GPU' }] }
+    const json = emitResult(result, 'summary', { json: true })
+    assert.deepEqual(JSON.parse(json), result)
+    const out = join(dir, 'new', 'folder', 'isa.json')
+    assert.equal(emitResult(result, 'summary', { out }), 'summary\n')
+    assert.equal(readFileSync(out, 'utf8'), json)
+    rmSync(out)
+    assert.equal(emitResult(result, 'summary', { out, json: true }), json)
+    assert.equal(readFileSync(out, 'utf8'), json)
+    assert.equal(emitResult(result, 'summary'), 'summary\n')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 await test('unsupported --pipeline and --entry flags are rejected per pass', async () => {

@@ -42,12 +42,38 @@ Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linke
 - `damage`, `audio-track` and `readiness` warn when the folder they use is a link built before the last commit to `engine/sf/` or `engine/bay/`.
 - `play-gate.mjs --built` and `demolition-memory.mjs`, which `ab` runs, warn when the linked folder lags any source the city is built from.
 
-`frame`, `damage`, `audio-track` and `readiness` serve this checkout's `engine/page/`, `engine/page/core.wasm` included, over the release. Build the core with `node engine/core/build.mjs --release` before you quote their times.
+## Output layout and serving mode
+
+`<dir>`, `<file>` and `<stem>` stand for the path you give. Every subcommand except `symbols` also takes `--json`, which prints to stdout, so `--json > file.json` works where the table says stdout only.
+
+| Subcommand | Output flag | Writes | Code it measures |
+| --- | --- | --- | --- |
+| `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name |
+| `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay |
+| `autopsy` | none | stdout only | Offline: a saved trace |
+| `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
+| `mem` | `run --out <dir>` | `<dir>/report.json`, `<dir>/report.txt`, `<dir>/timeline.json` | Live overlay; static with `--built`, or when `engine/page/core.wasm` is missing |
+| `tape` | `record --out <stem>` | `<stem>.vwtape.json`, `<stem>.vwtape.bin`; the other actions print to stdout only | Live overlay for `record`; offline for the rest |
+| `ab` | `run --out <dir>`, `judge --out <dir>` | `<dir>/scoreboard.json`, `<dir>/scoreboard.md`; `run` adds `<dir>/matched.json` and a capture per run, such as `<dir>/01-base.json` | Static: `--base` and `--cand` as built, or a URL |
+| `ceilings` | `scan --out <dir>`, `fuse --out <dir>` | `<dir>/ceilings.json`, `<dir>/ceilings.md`; `scan` adds a raw report per tool it ran: `<dir>/raw-isa.json`, `<dir>/raw-frame-vis.json`, `<dir>/raw-frame-shade.json`, `<dir>/raw-autopsy.json`, `<dir>/raw-mem.json`, `<dir>/raw-tape.json` | Offline for `fuse`; `scan --frame-vis` and `--frame-shade` run `frame` |
+| `damage` | `run --out <file>`, `run --report <file>`, `analyze --report <file>` | `--out`: the raw events; `--report`: the analyzed report | Live overlay for `run`; offline for `analyze` |
+| `audio-track` | `record --out <file>` | `<file>`, and the bare events in `<file>.events.json` | Live overlay for `record`; offline for `compare` |
+| `readiness` | `run --out <dir>` | `<dir>/report.json` | Live overlay for `run`; offline for `judge` |
+
+- **Live overlay** (`engine/test/sf-overlay.mjs`) serves this checkout's `engine/page/`, `engine/page/core.wasm` included, over the city assets in `--dist`. A page edit is measured without a new SF build. Build the core with `node engine/core/build.mjs --release` before you quote times.
+- **Static** serves the folder exactly as it was built. An edit is not measured until you build that folder again. `play-gate.mjs` does this with `--built`, and uses the overlay for `--dist` without it.
+- **Offline** starts no browser. `isa` still asks the Vulkan driver.
+
+The files feed `ceilings fuse` directly. `<dir>/isa.json` is from `isa --pass all --out <dir>/isa.json`, the two frame reports from `ceilings scan --frame-vis --frame-shade --out <dir>/scan`, and `<dir>/mem/report.json` from `mem run --out <dir>/mem`:
+
+```sh
+node engine/perf/ceilings.mjs fuse --isa <dir>/isa.json --frame <dir>/scan/raw-frame-vis.json --frame <dir>/scan/raw-frame-shade.json --mem <dir>/mem/report.json --out <dir>/fused
+```
 
 ## Shader statistics: `isa`
 
 ```sh
-node engine/perf/shader-isa.mjs --pass all --json
+node engine/perf/shader-isa.mjs --pass all --out isa.json   # saves the JSON and prints the summary
 node engine/perf/shader-isa.mjs --diff before.wgsl after.wgsl
 ```
 
@@ -138,11 +164,13 @@ node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --ta
 ## Hit to screen: `damage`
 
 ```sh
-node engine/perf/damage-latency.mjs run --scene drive --out raw.json
+node engine/perf/damage-latency.mjs run --scene drive --out raw.json --report report.json
 node engine/perf/damage-latency.mjs analyze raw.json --json
 ```
 
 `run` fires 50 rockets and follows each hit to the first frame that shows it, predicted or confirmed. `--scene` is `drive` (the default, along Clay St), `tower` or `shops`. `--recovery` is the least time watched after the last hit, 30 seconds by default. A frame counts as shown at the first animation frame after it is submitted, which is an estimate and not the screen's own scanout.
+
+`--out` keeps the raw events, which `analyze` can judge again, and `--report` keeps the judged report. Without `--json` the terminal shows a short summary.
 
 A run passes when both the first and the confirmed picture have p95 at most 50 ms and worst at most 100 ms, and the support and simulation backlog drains within 2000 ms and stays empty. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` (missing evidence, a short volley, a page or GPU error) or bad usage.
 
@@ -165,7 +193,7 @@ node engine/perf/readiness.mjs run --out <dir> --dist <dir>
 node engine/perf/readiness.mjs judge <dir>/report.json
 ```
 
-`run` drives Clay St and steps through six weather and hour states by six camera views, 24 frames each. It counts pipeline compiles started in play, late compiles and cold draws, and keeps each view's worst frame gap. `--phases` and `--cameras` take the first N of each for a short run, which can fail but not pass.
+`run` drives Clay St and steps through six weather and hour states by six camera views, 24 frames each. It counts pipeline compiles started in play, late compiles and cold draws, and keeps each view's worst frame gap. A pipeline made without a label is named by its shader module and entry point, such as `(unlabeled-compute:fog:cs_main)`. The terminal table is rounded; `<dir>/report.json` is not. `--phases` and `--cameras` take the first N of each for a short run, which can fail but not pass.
 
 `PASS` needs all 36 views with all three counts at zero. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` or bad usage.
 

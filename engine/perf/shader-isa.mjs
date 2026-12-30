@@ -25,9 +25,10 @@
 //   node engine/perf/shader-isa.mjs --pass <marchVis|marchShade|taa|puffs|all> [--pipeline <name>] [--entry <name>] [--json]
 //   node engine/perf/shader-isa.mjs --diff <before.wgsl> <after.wgsl> [--stage ...] [--entry ...] [--json]
 //   node engine/perf/shader-isa.mjs --list-devices [--json]
+// Every mode also takes --out <file>: the --json payload goes to the file, the summary (or --json) still to stdout.
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1118,7 +1119,7 @@ export function formatDiff(diff) {
 
 // ── CLI entry point ──────────────────────────────────────────────────────────
 
-function parseCli(argv) {
+export function parseCli(argv) {
   const opts = { overrides: {}, json: false, dumpIr: false, listDevices: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -1142,6 +1143,12 @@ function parseCli(argv) {
       if (eq < 1) throw new Error(`Invalid --override '${kv}' (expected NAME=VALUE)`)
       opts.overrides[kv.slice(0, eq)] = kv.slice(eq + 1)
     }
+    else if (a === '--out' || a.startsWith('--out=')) {
+      const file = a === '--out' ? argv[++i] : a.slice('--out='.length)
+      // A flag here means the path was forgotten: `--out --json` must not write a file called --json.
+      if (!file?.trim() || (a === '--out' && file.startsWith('-'))) throw new Error('Missing file path for --out')
+      opts.out = file
+    }
     else if (a === '--dump-ir') opts.dumpIr = true
     else if (a === '--list-devices') opts.listDevices = true
     else if (a === '--json') opts.json = true
@@ -1149,6 +1156,16 @@ function parseCli(argv) {
     else throw new Error(`Unknown CLI argument: ${a}`)
   }
   return opts
+}
+
+/** Saves the JSON payload when `--out` is given, and returns what stdout gets: that JSON, or the summary. */
+export function emitResult(result, text, { json = false, out } = {}) {
+  const payload = JSON.stringify(result, null, 2) + '\n'
+  if (out) {
+    mkdirSync(dirname(out), { recursive: true })
+    writeFileSync(out, payload)
+  }
+  return json ? payload : text + '\n'
 }
 
 async function inspectAnyPath(filePath, opts) {
@@ -1181,6 +1198,7 @@ async function main() {
       '  --layout <layout.json>             Override automatic SPIR-V descriptor reflection',
       '  --dump-ir                          Query driver internal representations',
       '  --json                             Emit strict JSON to stdout',
+      '  --out <file>                       Also save that JSON to a file; without --json, stdout keeps the summary',
     ].join('\n'))
     process.exit(opts.help ? 0 : 2)
   }
@@ -1209,11 +1227,7 @@ async function main() {
     text = formatReport(out)
   }
 
-  if (opts.json) {
-    process.stdout.write(JSON.stringify(out, null, 2) + '\n')
-  } else {
-    console.log(text)
-  }
+  process.stdout.write(emitResult(out, text, opts))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1526,3 +1526,51 @@ test('atmosphere-heat-mirage prewarms and warm-dispatches before handoff on enab
     assert.equal(device.dispatches.length, 0, 'disabled session records 0 dispatches')
   }
 })
+
+test('pipelines without a label are named by shader module and entry point in cold-draw telemetry (#2883)', async (t) => {
+  const prevRenderPass = globalThis.GPURenderPassEncoder
+  const prevComputePass = globalThis.GPUComputePassEncoder
+  class RenderPass { setPipeline() {} }
+  class ComputePass { setPipeline() {} }
+  globalThis.GPURenderPassEncoder = RenderPass
+  globalThis.GPUComputePassEncoder = ComputePass
+  t.after(() => {
+    globalThis.GPURenderPassEncoder = prevRenderPass
+    globalThis.GPUComputePassEncoder = prevComputePass
+  })
+  const module = (label) => ({ label })
+  const meta = { warmPhase: 'lazy', allowSync: true }
+  const C = [createComputePipelineAsync, createComputePipeline, 'compute']
+  const R = [createRenderPipelineAsync, createRenderPipeline, 'render']
+  const cases = [
+    [C, { compute: { module: module('fog'), entryPoint: 'cs_blur' } }, ':fog:cs_blur'],
+    [C, { compute: { module: module('fog') } }, ':fog'],
+    [C, { compute: { module: module(''), entryPoint: 'cs_blur' } }, ':cs_blur'],
+    [C, { compute: { module: module('') } }, ''],
+    [C, {}, ''],
+    [R, { vertex: { module: module('rain'), entryPoint: 'vs' }, fragment: { module: module('other'), entryPoint: 'fs', targets: [] } }, ':rain:vs:fs'],
+    [R, { vertex: { module: module('') }, fragment: { module: module('rain'), entryPoint: 'fs', targets: [] } }, ':rain:fs'],
+    [R, { vertex: { module: module('depth'), entryPoint: 'vs' } }, ':depth:vs'],
+    [R, { vertex: { module: module('') } }, ''],
+    [R, {}, ''],
+  ]
+  for (const [[async, sync, kind], descriptor, suffix] of cases) {
+    for (const [create, variant] of [[async, kind], [sync, `${kind}-sync`]]) {
+      const device = makeMockDevice()
+      initPipelineRegistry(device, { activeTier: 'med', mode: 'play' })
+      const expected = `(unlabeled-${variant}${suffix})`
+      const pipeline = await create(device, descriptor, meta)
+      assert.deepEqual(getPipelineRegistrySnapshot(device).undrawnLabels, [expected])
+      markLoaderDismissed(device)
+      new (kind === 'compute' ? ComputePass : RenderPass)().setPipeline(pipeline)
+      assert.deepEqual(getPipelineRegistrySnapshot(device).coldDrawLabels, [expected])
+
+      // A given name always wins over the shader's.
+      const named = makeMockDevice()
+      initPipelineRegistry(named, { activeTier: 'med', mode: 'play' })
+      await create(named, { ...descriptor, label: 'mine' }, { ...meta, shaderId: 'id' })
+      await create(named, descriptor, { ...meta, shaderId: 'id' })
+      assert.deepEqual(getPipelineRegistrySnapshot(named).undrawnLabels, ['mine', 'id'])
+    }
+  }
+})

@@ -1,7 +1,7 @@
-// node engine/perf/damage-latency.mjs run --scene drive --recovery 30 --out raw.json
+// node engine/perf/damage-latency.mjs run --scene drive --recovery 30 --out raw.json --report analysis.json
 // node engine/perf/damage-latency.mjs analyze raw.json --json
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
 import { stats } from './tape-lib.mjs'
@@ -295,9 +295,31 @@ async function run({ scene = 'drive', dist, recovery = '30' }) {
   })
 }
 
+// The terminal view of a report. --json and --report keep every field.
+export function formatDamageReport(r) {
+  const ms = n => Number.isFinite(n) ? Number(n.toFixed(1)) + ' ms' : 'n/a'
+  const latency = (name, m, limit) => `  ${name.padEnd(10)} ${m.count
+    ? `p95 ${ms(m.p95Ms)}, max ${ms(m.maxMs)}` : 'no samples'} (limits ${limit.p95Ms} / ${limit.maxMs} ms)`
+  const drained = r.recoveryMs != null ? ms(r.recoveryMs) : r.unresolvedAtEnd ? 'not drained at end' : 'n/a'
+  return [
+    `${r.verdict}: ${r.impacts} impacts`,
+    latency('first', r.impactToFirstPresentedMs, limits.firstPresented),
+    latency('confirmed', r.impactToConfirmedPresentedMs, limits.confirmedPresented),
+    `  ${'recovery'.padEnd(10)} ${drained} (limit ${limits.recoveryMs} ms)`,
+    ...r.reasons.map(reason => '  - ' + reason),
+  ].join('\n')
+}
+
+async function save(path, value, indent) {
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, JSON.stringify(value, null, indent) + '\n')
+}
+
 const usage = `node engine/perf/damage-latency.mjs <command> [--json]
-  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json]
-  analyze raw.json
+  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json]
+  analyze raw.json [--report report.json]
+--out saves the raw events and --report the analyzed report, so one run can
+save both. run --out raw.json --json > analysis.json does the same by redirect.
 The drive follows Clay St. Recovery is the minimum observation time in
 seconds after the last impact. The first rAF after canvas submission is
 a presentation estimate. Both latencies must meet p95 <= 50 and max <= 100 ms.
@@ -306,22 +328,26 @@ Exit 1 for FAIL, 2 for INCOMPLETE.`
 async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
-    dist: str, out: str, scene: str, recovery: str, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    dist: str, out: str, report: str, scene: str, recovery: str, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   const [command, path] = args
+  // Check paths before a run spends minutes on the GPU.
+  if (opts.report !== undefined) {
+    if (!opts.report.trim()) throw Error('--report needs a file path')
+    const events = command === 'run' ? opts.out : path
+    if (events && resolve(events) === resolve(opts.report)) throw Error('--report would overwrite the raw events in ' + events)
+  }
   let raw
   if (command === 'run' && args.length === 1) {
     raw = await run(opts)
-    if (opts.out) {
-      await mkdir(dirname(opts.out), { recursive: true })
-      await writeFile(opts.out, JSON.stringify(raw) + '\n')
-    }
+    if (opts.out) await save(opts.out, raw)
   } else if (command === 'analyze' && args.length === 2) raw = JSON.parse(await readFile(path, 'utf8'))
   else throw Error(usage)
   const report = analyzeDamageRun(raw)
+  if (opts.report) await save(opts.report, report, 2)
   if (opts.json) console.log(JSON.stringify(report))
-  else console.log(report)
+  else console.log(formatDamageReport(report))
   process.exitCode = report.verdict === 'PASS' ? 0 : report.verdict === 'FAIL' ? 1 : 2
 }
 

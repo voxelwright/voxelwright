@@ -334,6 +334,8 @@ await test('fuseCeilings across all 5 domains ranks Pareto frontier, computes pc
   for (const d of report.diagnosticGaps) {
     if (d.nextCommand) assertValidNextCommand(d.nextCommand)
   }
+  const leak = report.opportunities.find((o) => o.id === 'mem:leak:debris:meshCache')
+  assert.match(leak.nextCommand, /mem run .*--seconds 45 --recovery 30 --json$/)
 
   // GPU ablation: autopsy gpu meanMs = 15.2 ms -> gap to 82 fps (12.20) is 3.00 ms.
   assert.equal(report.targetGaps.gpu.currentMs, 15.2)

@@ -1082,7 +1082,7 @@ function extractMemLedger({ memLedger, targets, thresholds }) {
       gapBasis: isDesktopProfile ? '10min-leak-vs-peak' : (activeGapMiB > 0 ? '10min-leak-vs-gap' : '10min-leak-vs-budget'),
       confidence: 'retention-delta',
       caveat: `monotonic steady-state leak in '${row.phase ?? 'active'}' phase (R²=${row.r2 ?? 0}, +${round2(row.deltaMiB ?? 0)} MiB observed; ~${projected10mMiB} MiB over 10 min)`,
-      nextCommand: `node engine/perf/cli.mjs mem run --profile ${profileFlag}${routeFlag} --seconds 45 --recovery 15 --json`,
+      nextCommand: `node engine/perf/cli.mjs mem run --profile ${profileFlag}${routeFlag} --seconds 45 --recovery 30 --json`,
       _gapActive: true, // A monotonic leak will eventually exhaust any budget
       _normalizedImpact: Math.min(100, Math.max(25, pctOfGap)),
       details: {
