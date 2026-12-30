@@ -38,7 +38,7 @@ const judged = (bases, cands, preset = FIRE, options) => judgePairedSeries(build
 const three = (o) => [o, o, o]
 
 test('every preset declares its harness args, metric, target and validity bounds', () => {
-  assert.deepEqual(Object.keys(PRESETS), ['clay-calm', 'clay-fire', 'clay-fire-fixed', 'owner-82', 'wide-calm', 'wide-fire', 'tower-fire', 'shops-fire', 'phone-tower'])
+  assert.deepEqual(Object.keys(PRESETS), ['clay-calm', 'clay-fire', 'clay-fire-fixed', 'owner-82', 'wide-calm', 'wide-fire', 'tower-fire', 'shops-fire', 'phone-tower', 'phone-shops'])
   const args = (n) => PRESETS[n].args.join(' ')
   assert.equal(args('clay-calm'), '--profile desktop --prefs ultra --route clay --hour 13 --seconds 45 --seed 1')
   assert.equal(args('clay-fire'), `${args('clay-calm')} --demolition drive`)
@@ -47,8 +47,14 @@ test('every preset declares its harness args, metric, target and validity bounds
   assert.equal(args('wide-calm'), '--profile desktop-ultrawide --prefs ultra --route clay --hour 13 --seconds 45 --seed 1')
   assert.equal(args('wide-fire'), `${args('wide-calm')} --demolition drive`)
   for (const scene of ['tower', 'shops']) assert.equal(args(`${scene}-fire`), `--profile desktop --prefs ultra --demolition ${scene} --hour 13 --seconds 45 --seed 1`)
-  assert.equal(PRESETS['phone-tower'].script, 'test/demolition-memory.mjs')
-  assert.deepEqual(PRESETS['phone-tower'].target, { value: 1640, text: '<1640 MiB (project budget <1200 MiB)', budget: 1200 })
+  for (const scene of ['tower', 'shops']) {
+    const p = PRESETS[`phone-${scene}`]
+    assert.equal(p.script, 'test/demolition-memory.mjs')
+    assert.equal(p.args.join(' '), `--scene ${scene}`)
+    assert.equal(p.metric, 'peakMiB')
+    assert.equal(p.validity.scene, scene)
+    assert.deepEqual(p.target, { value: 1640, text: '<1640 MiB (project budget <1200 MiB)', budget: 1200 })
+  }
   for (const p of Object.values(PRESETS)) {
     assert.ok(p.metric && Number.isFinite(p.target.value) && p.validity.exclusiveGpu && p.minPairs === 3, p.name)
     assert.equal(p.validity.rockets, /--demolition|--scene/.test(p.args.join(' ')) ? 50 : 0, p.name)
@@ -61,6 +67,8 @@ test('a folder is judged as built, a URL as deployed', () => {
   assert.deepEqual(captureArgs(FIRE, '/d', '/o.json').slice(-5), ['--built', '--dist', '/d', '--json', '/o.json'])
   assert.deepEqual(captureArgs(FIRE, 'https://voxels.world/', '/o.json').slice(-4, -2), ['--url', 'https://voxels.world/'])
   assert.throws(() => captureArgs(getPreset('phone-tower'), 'https://voxels.world/', '/o.json'), /dist folder/)
+  assert.throws(() => captureArgs(getPreset('phone-shops'), 'https://voxels.world/', '/o.json'), /dist folder/)
+  assert.deepEqual(captureArgs(getPreset('phone-shops'), '/d', '/o.json'), ['test/demolition-memory.mjs', '--scene', 'shops', '--dist', '/d', '--json', '/o.json'])
 })
 
 test('the order alternates AB, BA', () => {
@@ -161,13 +169,15 @@ test('the owner preset also shows frame rate and whether 82 held', () => {
   assert.match(buildScoreboard({ preset: owner, pairs, judgement }).md, /owner-82, frames a second \| — \| 80 \(80–80\) \| 80 \(80–80\) \| steady 82 \| 0 of 3 runs not steady \|/)
 })
 
-test('peak memory is judged from the memory harness', () => {
-  const phone = getPreset('phone-tower')
-  const memory = (mib, fired = 50) => ({ capture: { scene: 'tower', rows: { totalBytes: { most: mib * 1048576 } }, volley: { fired, blasts: fired }, verdict: { ok: false, failures: ['total over budget'] } } })
-  const rows = [1, 2, 3].map((pair) => ({ pair, order: 'AB', base: memory(1700), cand: memory(1600) }))
-  const pairs = buildPairs(rows, phone), r = judgePairedSeries(pairs, phone)
-  assert.equal(r.verdict, 'SHIP')
-  assert.match(buildScoreboard({ preset: phone, pairs, judgement: r }).md, /40 headroom at worst/)
+test('peak memory is judged from the memory harness for phone-tower and phone-shops', () => {
+  for (const scene of ['tower', 'shops']) {
+    const phone = getPreset(`phone-${scene}`)
+    const memory = (mib, fired = 50) => ({ capture: { scene, rows: { totalBytes: { most: mib * 1048576 } }, volley: { fired, blasts: fired }, verdict: { ok: false, failures: ['total over budget'] } } })
+    const rows = [1, 2, 3].map((pair) => ({ pair, order: 'AB', base: memory(1700), cand: memory(1600) }))
+    const pairs = buildPairs(rows, phone), r = judgePairedSeries(pairs, phone)
+    assert.equal(r.verdict, 'SHIP')
+    assert.match(buildScoreboard({ preset: phone, pairs, judgement: r }).md, /40 headroom at worst/)
+  }
 })
 
 test('the scoreboard keeps the campaign columns, the worst run and every excluded run', () => {
@@ -214,10 +224,17 @@ test('--dry-run prints the exact queue and gate commands as clean JSON', () => {
     process.execPath, 'engine/test/play-gate.mjs', '--profile', 'desktop', '--prefs', 'ultra', '--route', 'clay', '--hour', '13', '--seconds', '45', '--seed', '1', '--demolition', 'drive',
     '--built', '--dist', '/tmp/a', '--json', file,
   ])
+  const rShops = ab('run', '--base', '/tmp/a', '--cand', '/tmp/b', '--preset', 'phone-shops', '--pairs', '3', '--out', join(tmp, 'dry-shops'), '--dry-run', '--json')
+  assert.equal(rShops.status, 0, rShops.stderr)
+  const dryShops = JSON.parse(rShops.stdout)
+  assert.deepEqual(dryShops.attempts[0].runs[0].command, [
+    process.execPath, 'engine/heavy.mjs', 'gpu', '--alone', '--label', 'ab-phone-shops', '--',
+    process.execPath, 'engine/test/demolition-memory.mjs', '--scene', 'shops', '--dist', '/tmp/a', '--json', join(tmp, 'dry-shops', '01-base.json'),
+  ])
 })
 
 test('presets lists as JSON and bad usage exits 64', () => {
-  assert.equal(JSON.parse(ab('presets', '--json').stdout).length, 9)
+  assert.equal(JSON.parse(ab('presets', '--json').stdout).length, 10)
   for (const bad of [['run'], ['run', '--preset', 'clay-fire'], ['nope'], ['presets', '--x'], ['run', '--base', '/no', '--cand', '/no', '--preset', 'clay-calm']]) {
     assert.equal(ab(...bad).status, 64, bad.join(' '))
   }
@@ -281,8 +298,11 @@ test('a capture of another route or scene is not the preset\'s', () => {
   assert.match(why(capture({ route: 'columbus' }), FIRE), /preset-mismatch: route columbus/)
   assert.match(why(capture({ scene: 'tower' }), FIRE), /preset-mismatch: demolition tower, not drive/)
   assert.match(why(capture(), getPreset('clay-calm')), /preset-mismatch: demolition drive, not none/)
-  const phone = { scene: 'shops', rows: { totalBytes: { most: 1 } }, volley: { fired: 50, blasts: 50 } }
-  assert.match(why(phone, getPreset('phone-tower')), /preset-mismatch: demolition shops, not tower/)
+  const phoneShops = { scene: 'shops', rows: { totalBytes: { most: 1 } }, volley: { fired: 50, blasts: 50 } }
+  assert.match(why(phoneShops, getPreset('phone-tower')), /preset-mismatch: demolition shops, not tower/)
+  assert.equal(evaluateRunValidity(phoneShops, getPreset('phone-shops')).valid, true)
+  const phoneTower = { scene: 'tower', rows: { totalBytes: { most: 1 } }, volley: { fired: 50, blasts: 50 } }
+  assert.match(why(phoneTower, getPreset('phone-shops')), /preset-mismatch: demolition tower, not shops/)
 })
 
 test('excess is counted over the preset\'s frame budget', () => {

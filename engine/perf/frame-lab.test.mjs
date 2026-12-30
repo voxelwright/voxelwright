@@ -1,11 +1,14 @@
 // node engine/perf/frame-lab.test.mjs [--unit]
 // Live proof uses the kit's GPU turn for SF startup and all turns for timestamp measurements.
 import { strict as assert } from 'node:assert'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { crc32, inflateSync } from 'node:zlib'
 import { abba, checked, clockDriftWarning, comparePixels, encodePNG, matrixFor, pairedStats, pixelFormat,
   readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize } from './frame-lab-lib.mjs'
-import { markdown, withFrame } from './frame-lab.mjs'
+import { defaultSizeForView, detectStaleLinkedDist, markdown, VIEWS, withFrame } from './frame-lab.mjs'
 
 const bytes = array => new Uint8Array(array.buffer)
 test('ABBA pairs adjacent runs in either order and reports paired savings', () => {
@@ -158,6 +161,70 @@ test('matrix validates first and measures serially in input order, sorting by pa
   await assert.rejects(runMatrix([{ name: 'one' }, { name: 'one' }]), /unique/)
   await assert.rejects(runMatrix([{ name: 'bad', constant: { FOO: 1 } }]), /Unknown edit/)
   await assert.rejects(runMatrix([{ name: 'bad', constants: { FOO: NaN } }]), /numeric/)
+})
+
+test('view presets default to true desktop/ultrawide resolutions and reject unknown views', () => {
+  assert.equal(defaultSizeForView('clay-wide'), '3384x1289')
+  assert.equal(defaultSizeForView('clay-calm'), '1920x1080')
+  assert.equal(defaultSizeForView('tower'), '1920x1080')
+  assert.equal(defaultSizeForView(), '1920x1080')
+  assert.equal(VIEWS['clay-wide'].size, '3384x1289')
+  assert.throws(() => defaultSizeForView('nope'), /Unknown view/)
+})
+
+test('detectStaleLinkedDist warns when symlinked dist-sf lags behind engine/page edits or commits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-frame-stale-'))
+  try {
+    const sharedDist = join(dir, 'shared-dist')
+    const engineDir = join(dir, 'engine')
+    mkdirSync(join(sharedDist, 'sf'), { recursive: true })
+    mkdirSync(engineDir, { recursive: true })
+    const indexFile = join(sharedDist, 'sf', 'index.html')
+    writeFileSync(indexFile, '<!doctype html>')
+    const oldSec = Math.floor(Date.UTC(2026, 11, 2) / 1000)
+    utimesSync(indexFile, oldSec, oldSec)
+    symlinkSync(sharedDist, join(engineDir, 'dist-sf'), 'dir')
+
+    const cleanSpawn = (_cmd, args) => ({
+      status: 0,
+      stdout: args.includes('log') ? `${oldSec - 60}\n` : '',
+    })
+    assert.equal(detectStaleLinkedDist({ engineDir, envDist: '', spawn: cleanSpawn }), null)
+
+    const dirtySpawn = (_cmd, args) => ({
+      status: 0,
+      stdout: args.includes('status') ? ' M page/march-shade.ts\n' : `${oldSec - 60}\n`,
+    })
+    const dirtyWarn = detectStaleLinkedDist({ engineDir, envDist: '', spawn: dirtySpawn })
+    assert.match(dirtyWarn, /uncommitted edits in engine\/page\//)
+    assert.match(dirtyWarn, /node engine\/sf\/build\.mjs --fast --out <dir>/)
+    assert.match(dirtyWarn, /--dist <dir>/)
+
+    const newerCommitSpawn = (_cmd, args) => ({
+      status: 0,
+      stdout: args.includes('log') ? `${oldSec + 86400}\n` : '',
+    })
+    const commitWarn = detectStaleLinkedDist({ engineDir, envDist: '', spawn: newerCommitSpawn })
+    assert.match(commitWarn, /commits in engine\/page\/ newer than 2026-12-02/)
+
+    // Explicit --dist or ENGINE_SF_DIST suppresses the symlink warning.
+    assert.equal(detectStaleLinkedDist({ distArg: sharedDist, engineDir, envDist: '', spawn: dirtySpawn }), null)
+    assert.equal(detectStaleLinkedDist({ envDist: sharedDist, engineDir, spawn: dirtySpawn }), null)
+
+    // Non-git directory / throwing git command never throws.
+    const nonGitSpawn = () => ({ status: 128, stdout: '' })
+    assert.equal(detectStaleLinkedDist({ engineDir, envDist: '', spawn: nonGitSpawn }), null)
+    const throwingSpawn = () => { throw new Error('ENOENT') }
+    assert.equal(detectStaleLinkedDist({ engineDir, envDist: '', spawn: throwingSpawn }), null)
+
+    // Regular (non-symlink) dist-sf directory produces no warning.
+    const localEngine = join(dir, 'local-engine')
+    mkdirSync(join(localEngine, 'dist-sf', 'sf'), { recursive: true })
+    writeFileSync(join(localEngine, 'dist-sf', 'sf', 'index.html'), '<!doctype html>')
+    assert.equal(detectStaleLinkedDist({ engineDir: localEngine, envDist: '', spawn: dirtySpawn }), null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 if (!process.argv.includes('--unit')) test('SF GPU timestamps and oracle on a single frozen march-shade pass', async () => {

@@ -22,6 +22,8 @@ import {
   listDeclaredOverrides,
   listDevices,
   MARCH_SHADE_VARIANTS,
+  MARCH_VIS_ENTRIES,
+  MARCH_VIS_LIVE_ENTRIES,
   materializeOverrides,
   normalizeExecutable,
   parseVkShaderIsaOutput,
@@ -230,15 +232,36 @@ await test('materializeOverrides converts defaults, rejects undeclared keys, and
   assert.match(supplied, /const REQUIRED_COUNT: u32 = 7u;/)
 })
 
-await test('every engine pass default override key is declared in its real WGSL', async () => {
+await test('every engine pass default override key is declared in its real WGSL and marchVis/marchShade default to all live variants', async () => {
+  const visSpecs = await extractEnginePassShaders('marchVis')
+  assert.deepEqual(visSpecs.map((s) => s.entryPoint), MARCH_VIS_ENTRIES)
+  assert.deepEqual(
+    visSpecs.filter((s) => s.role === 'live').map((s) => s.entryPoint),
+    MARCH_VIS_LIVE_ENTRIES,
+  )
+  assert.deepEqual(
+    visSpecs.filter((s) => s.role === 'fallback').map((s) => s.entryPoint),
+    ['cs_vis'],
+  )
+
+  const singleWall = await extractEnginePassShaders('marchVis', { entryPoint: 'cs_vis_walls' })
+  assert.equal(singleWall.length, 1)
+  assert.equal(singleWall[0].role, 'live')
+  const singleFallback = await extractEnginePassShaders('marchVis', { entryPoint: 'cs_vis' })
+  assert.equal(singleFallback.length, 1)
+  assert.equal(singleFallback[0].role, 'fallback')
+
+  // marchShade defaults to all 3 variants (day, night, live-sun) when --pipeline is omitted.
+  const shadeSpecs = await extractEnginePassShaders('marchShade')
+  assert.deepEqual(shadeSpecs.map((s) => s.label), MARCH_SHADE_VARIANTS.map((v) => `marchShade:${v}`))
+
   const checks = [
-    ...(await extractEnginePassShaders('marchVis')),
-    ...(await extractEnginePassShaders('marchVis', { entryPoint: 'cs_vis_walls' })),
-    ...(await extractEnginePassShaders('marchShade', { pipeline: 'all' })),
+    ...visSpecs,
+    ...shadeSpecs,
     ...(await extractEnginePassShaders('taa')),
     ...(await extractEnginePassShaders('puffs')),
   ]
-  assert.ok(checks.length >= 13, `expected >=13 extracted engine pipelines, got ${checks.length}`)
+  assert.ok(checks.length >= 16, `expected >=16 extracted engine pipelines, got ${checks.length}`)
   for (const spec of checks) {
     const declared = listDeclaredOverrides(spec.wgsl)
     const keys = Object.keys(spec.overrides ?? {})
@@ -253,8 +276,6 @@ await test('every engine pass default override key is declared in its real WGSL'
   }
 
   // Verify marchShade day/night/live-sun variants match real engine shadeConstants flags.
-  const shadeSpecs = await extractEnginePassShaders('marchShade', { pipeline: 'all' })
-  assert.deepEqual(shadeSpecs.map((s) => s.label), MARCH_SHADE_VARIANTS.map((v) => `marchShade:${v}`))
   const byLabel = Object.fromEntries(shadeSpecs.map((s) => [s.label, s.overrides]))
   assert.equal(byLabel['marchShade:day'].USE_VOL_CLOUDS, 1)
   assert.equal(byLabel['marchShade:day'].USE_BRICK_SURFACE, 1)
@@ -544,7 +565,7 @@ await test('live GPU: inspect real .vxshader examples (blur + bundled wet-surfac
   assert.ok(wet.primary.instructionCount > blur.primary.instructionCount)
 })
 
-await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepare, marchVis, marchShade day)', async () => {
+await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepare, all live marchVis entries, marchShade day, and --pass all)', async () => {
   if (!hasHw) return 'skip'
   const puffsRes = await inspectEnginePass('puffs', { pipeline: 'puffs', binaryPath: nativeBin })
   assert.equal(puffsRes.stage, 'fragment')
@@ -555,12 +576,33 @@ await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepar
   assert.equal(taaPrep.stage, 'compute')
   assert.ok(taaPrep.primary.registers >= 16)
 
+  // Default marchVis inspects all 4 live desktop entries + fallback cs_vis.
   const vis = await inspectEnginePass('marchVis', { binaryPath: nativeBin })
-  assert.equal(vis.stage, 'compute')
-  assert.equal(vis.entryPoint, 'cs_vis')
-  assert.ok(vis.reflectedBindings >= 10)
-  assert.ok(vis.primary.registers >= 64)
-  assert.ok(vis.primary.instructionCount > 1000)
+  assert.equal(vis.pass, 'marchVis')
+  assert.equal(vis.pipelines.length, 5)
+  assert.deepEqual(vis.pipelines.map((p) => p.entryPoint), MARCH_VIS_ENTRIES)
+  const byEntry = Object.fromEntries(vis.pipelines.map((p) => [p.entryPoint, p]))
+  for (const liveEntry of MARCH_VIS_LIVE_ENTRIES) {
+    assert.equal(byEntry[liveEntry].role, 'live')
+    assert.equal(byEntry[liveEntry].stage, 'compute')
+    assert.ok(byEntry[liveEntry].reflectedBindings >= 8, `expected ${liveEntry} bindings >= 8, got ${byEntry[liveEntry].reflectedBindings}`)
+    assert.ok(byEntry[liveEntry].primary.registers >= 48, `expected ${liveEntry} registers >= 48, got ${byEntry[liveEntry].primary.registers}`)
+    assert.ok(byEntry[liveEntry].primary.instructionCount > 100)
+  }
+  assert.equal(byEntry.cs_vis.role, 'fallback')
+  assert.ok(byEntry.cs_vis_edges.primary.registers >= 64)
+  assert.ok(byEntry.cs_vis_walls.primary.registers >= 64)
+  const visText = formatReport(vis)
+  assert.match(visText, /marchVis:cs_vis_edges \[live\]/)
+  assert.match(visText, /marchVis:cs_vis \[fallback\]/)
+
+  // Explicit --entry cs_vis still inspects single entry cleanly.
+  const visSingle = await inspectEnginePass('marchVis', { entryPoint: 'cs_vis', binaryPath: nativeBin })
+  assert.equal(visSingle.stage, 'compute')
+  assert.equal(visSingle.entryPoint, 'cs_vis')
+  assert.equal(visSingle.role, 'fallback')
+  assert.ok(visSingle.primary.registers >= 64)
+  assert.ok(visSingle.primary.instructionCount > 1000)
 
   const shade = await inspectEnginePass('marchShade', { pipeline: 'day', binaryPath: nativeBin })
   assert.equal(shade.stage, 'fragment')
@@ -571,6 +613,14 @@ await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepar
   assert.ok(shade.reflectedBindings >= 30)
   assert.ok(shade.primary.registers >= 64)
   assert.ok(shade.primary.instructionCount > 1000)
+
+  // --pass all includes all 5 marchVis entries and all 3 marchShade variants + taa + puffs.
+  const all = await inspectEnginePass('all', { binaryPath: nativeBin })
+  assert.equal(all.pass, 'all')
+  assert.deepEqual(all.passes.marchVis.pipelines.map((p) => p.entryPoint), MARCH_VIS_ENTRIES)
+  assert.deepEqual(all.passes.marchShade.pipelines.map((p) => p.label), ['marchShade:day', 'marchShade:night', 'marchShade:live-sun'])
+  assert.ok(all.passes.taa.pipelines.length >= 1)
+  assert.ok(all.passes.puffs.pipelines.length >= 1)
 })
 
 await test('live GPU: CLI --diff --json produces strict machine-readable JSON', () => {

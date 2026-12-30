@@ -63,6 +63,7 @@ export const PRESETS = Object.freeze(Object.fromEntries([
   preset('shops-fire', 'standing, 50 rockets into the Mission shops', { args: stand('shops'), rockets: true, target: 0, targetText: '0 gaps >25 ms' }),
   // Memory needs the worker heaps and Wasm memories, which play-gate does not sample: its companion harness does.
   preset('phone-tower', 'phone-tier memory, tower volley and 30 s after (desktop emulation)', { script: MEMORY, args: ['--scene', 'tower'], rockets: true, metric: 'peakMiB', target: 1640, budget: 1200, targetText: '<1640 MiB (project budget <1200 MiB)' }),
+  preset('phone-shops', 'phone-tier memory, Mission shops volley and 30 s after (desktop emulation)', { script: MEMORY, args: ['--scene', 'shops'], rockets: true, metric: 'peakMiB', target: 1640, budget: 1200, targetText: '<1640 MiB (project budget <1200 MiB)' }),
 ].map((p) => [p.name, p])))
 
 export function getPreset(name) {

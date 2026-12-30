@@ -3,7 +3,7 @@
 //
 // Usage:
 //   node engine/perf/mem-ledger.mjs run --profile phone|desktop [--route clay|tower|shops]
-//                                       [--seconds 25] [--recovery 15] [--threshold 65536]
+//                                       [--seconds 25] [--rockets 50] [--recovery 15|30] [--threshold 65536]
 //                                       [--dist <dir>] [--url <url>] [--built] [--headed]
 //                                       [--out <dir>] [--json]
 //   node engine/perf/mem-ledger.mjs analyze <timeline.json> [--json]
@@ -165,6 +165,8 @@ export function formatReport(analysis) {
   if (meta.profile) headerParts.push(`profile=${meta.profile}`)
   if (meta.route) headerParts.push(`route=${meta.route}`)
   if (meta.code) headerParts.push(`code=${meta.code}`)
+  if (meta.rocketsFired !== undefined && meta.rocketsFired > 0) headerParts.push(`rockets=${meta.rocketsFired}`)
+  if (meta.recoverySeconds !== undefined) headerParts.push(`recovery=${meta.recoverySeconds}s`)
   if (meta.thresholdBytes !== undefined) headerParts.push(`threshold=${Math.round(meta.thresholdBytes / 1024)}KiB`)
   lines.push(`=== Unified Memory Ledger Report${headerParts.length ? ` (${headerParts.join(', ')})` : ''} ===`)
   lines.push(
@@ -308,11 +310,10 @@ export function combineSampleBytes(ledger, cdp) {
 }
 
 /**
- * Runs a live Playwright capture with the injected tagged allocation ledger probe and a raw
- * flattened WebSocket CDP client (capturing both main-thread and Web Worker JS/Wasm memory),
- * sampling at 1 Hz from before `goto` (`boot`) through `active`, `recovery`, and `settled`.
+ * Resolves capture defaults and validates options. Demolition routes (`tower`, `shops`) default to
+ * the full 50-rocket volley and 30 s recovery window matching the phone acceptance workload.
  */
-export async function runLedgerCapture(options = {}) {
+export function resolveCaptureOptions(options = {}) {
   const profile = options.profile ?? 'desktop'
   if (!VALID_PROFILES.has(profile)) {
     throw new Error(`invalid profile "${profile}": expected "phone" or "desktop"`)
@@ -321,15 +322,30 @@ export async function runLedgerCapture(options = {}) {
   if (route && !VALID_ROUTES.has(route)) {
     throw new Error(`invalid route "${route}": expected one of clay, tower, shops`)
   }
+  const isDemolition = route === 'tower' || route === 'shops'
   const seconds = Number(options.seconds ?? 25)
   if (!Number.isFinite(seconds) || seconds < 1) {
     throw new RangeError(`invalid seconds ${String(options.seconds)}: expected a finite number >= 1`)
   }
-  const recovery = Number(options.recovery ?? 15)
+  const recovery = Number(options.recovery ?? (isDemolition ? 30 : 15))
   if (!Number.isFinite(recovery) || recovery < 0) {
     throw new RangeError(`invalid recovery ${String(options.recovery)}: expected a finite number >= 0`)
   }
+  const rockets = Number(options.rockets ?? (isDemolition ? 50 : 0))
+  if (!Number.isInteger(rockets) || rockets < 0) {
+    throw new RangeError(`invalid rockets ${String(options.rockets)}: expected a non-negative integer`)
+  }
   const thresholdBytes = parseThresholdBytes(options.thresholdBytes, DEFAULT_THRESHOLD_BYTES)
+  return { profile, route, seconds, recovery, rockets, thresholdBytes }
+}
+
+/**
+ * Runs a live Playwright capture with the injected tagged allocation ledger probe and a raw
+ * flattened WebSocket CDP client (capturing both main-thread and Web Worker JS/Wasm memory),
+ * sampling at 1 Hz from before `goto` (`boot`) through `active`, `recovery`, and `settled`.
+ */
+export async function runLedgerCapture(options = {}) {
+  const { profile, route, seconds, recovery, rockets, thresholdBytes } = resolveCaptureOptions(options)
   const sampleIntervalMs = Math.max(200, Number(options.sampleIntervalMs ?? 1000))
   const distDir = options.dist ? resolve(here, options.dist) : resolve(here, 'dist-sf')
   const outDir = options.out ? resolve(options.out) : null
@@ -647,7 +663,13 @@ export async function runLedgerCapture(options = {}) {
     const activeStart = Date.now()
     const activeEnd = activeStart + seconds * 1000
     let routeStep = 0
+    let rocketsFired = 0
     const shots = (waitForEngine && (route === 'tower' || route === 'shops')) ? demolitionShots(route) : null
+    const targetRockets = shots ? rockets : 0
+    const shotIntervalMs = targetRockets > 0
+      ? Math.min(350, Math.max(100, Math.floor((seconds * 1000) / targetRockets)))
+      : 350
+    const activeHardEnd = activeStart + Math.max(seconds * 1000, targetRockets * 1000) + 15_000
 
     if (waitForEngine && route === 'clay') {
       await page.evaluate(() => {
@@ -658,10 +680,12 @@ export async function runLedgerCapture(options = {}) {
     }
 
     await takeSample('active', true)
-    while (Date.now() < activeEnd) {
-      const tickStart = Date.now()
-      if (shots && routeStep < Math.min(shots.length, 15)) {
-        const shot = shots[routeStep]
+    let nextShotAt = Date.now()
+    let nextSampleAt = Date.now() + sampleIntervalMs
+    while ((Date.now() < activeEnd || rocketsFired < targetRockets) && Date.now() < activeHardEnd) {
+      const now = Date.now()
+      if (shots && rocketsFired < targetRockets && now >= nextShotAt) {
+        const shot = shots[rocketsFired % shots.length]
         await page.evaluate((s) => {
           const e = globalThis.engine
           if (!e?.combat || !e?.pose) throw new Error('demolition route requires engine.combat and engine.pose')
@@ -677,16 +701,27 @@ export async function runLedgerCapture(options = {}) {
           const v = e.view?.()
           if (v) e.combat.fireRocket?.(v.eye, v.forward)
         }, shot)
-      } else if (waitForEngine && !route) {
-        await page.evaluate((step) => {
-          const e = globalThis.engine
-          if (e?.pose) e.pose.yaw = (e.pose.yaw ?? 0) + (step % 2 === 0 ? 0.08 : -0.05)
-        }, routeStep)
+        rocketsFired++
+        nextShotAt = Date.now() + shotIntervalMs
       }
-      routeStep++
-      const waitMs = Math.max(50, sampleIntervalMs - (Date.now() - tickStart))
+
+      if (Date.now() >= nextSampleAt) {
+        if (waitForEngine && !route) {
+          await page.evaluate((step) => {
+            const e = globalThis.engine
+            if (e?.pose) e.pose.yaw = (e.pose.yaw ?? 0) + (step % 2 === 0 ? 0.08 : -0.05)
+          }, routeStep)
+        }
+        routeStep++
+        await takeSample('active', false)
+        nextSampleAt = Date.now() + sampleIntervalMs
+      }
+
+      const nextDue = shots && rocketsFired < targetRockets
+        ? Math.min(nextShotAt, nextSampleAt)
+        : nextSampleAt
+      const waitMs = Math.max(25, Math.min(250, nextDue - Date.now()))
       await sleep(waitMs)
-      await takeSample('active', false)
     }
 
     if (waitForEngine && route === 'clay') {
@@ -713,6 +748,9 @@ export async function runLedgerCapture(options = {}) {
       ...(codeFallbackWarning ? { codeFallbackWarning } : {}),
       seconds,
       recovery,
+      recoverySeconds: recovery,
+      rockets: targetRockets,
+      rocketsFired,
       thresholdBytes,
       targetUrl: safeTargetUrl,
       capturedAt: new Date().toISOString(),
@@ -754,10 +792,11 @@ function printUsage(stream = console.log) {
   stream([
     'Usage:',
     '  node engine/perf/mem-ledger.mjs run --profile phone|desktop [--route clay|tower|shops]',
-    '                                      [--seconds 25] [--recovery 15] [--threshold 65536]',
+    '                                      [--seconds 25] [--rockets 50] [--recovery 15|30] [--threshold 65536]',
     '                                      [--dist <dir>] [--url <url>] [--built] [--headed]',
     '                                      [--out <dir>] [--json]',
     '  node engine/perf/mem-ledger.mjs analyze <timeline.json> [--json]',
+    '  (tower/shops default to --rockets 50 --recovery 30; other routes default to --recovery 15)',
   ].join('\n'))
 }
 
@@ -830,7 +869,8 @@ async function main() {
           profile: { type: 'string', default: 'desktop' },
           route: { type: 'string' },
           seconds: { type: 'string', default: '25' },
-          recovery: { type: 'string', default: '15' },
+          recovery: { type: 'string' },
+          rockets: { type: 'string' },
           threshold: { type: 'string', default: String(DEFAULT_THRESHOLD_BYTES) },
           dist: { type: 'string' },
           url: { type: 'string' },
@@ -851,34 +891,28 @@ async function main() {
       printUsage(console.log)
       process.exit(0)
     }
-    if (!VALID_PROFILES.has(v.profile)) {
-      console.error(`invalid --profile "${v.profile}": expected "phone" or "desktop".`)
-      process.exit(2)
-    }
-    if (v.route && !VALID_ROUTES.has(v.route)) {
-      console.error(`invalid --route "${v.route}": expected one of clay, tower, shops.`)
-      process.exit(2)
-    }
-    const seconds = Number(v.seconds)
-    const recovery = Number(v.recovery)
-    if (!Number.isFinite(seconds) || seconds < 1 || !Number.isFinite(recovery) || recovery < 0) {
-      console.error(`invalid duration: --seconds=${v.seconds}, --recovery=${v.recovery} (expected seconds >= 1, recovery >= 0).`)
-      process.exit(2)
-    }
-    let thresholdBytes
+    let resolved
     try {
-      thresholdBytes = parseThresholdBytes(v.threshold)
+      resolved = resolveCaptureOptions({
+        profile: v.profile,
+        route: v.route ?? null,
+        seconds: Number(v.seconds),
+        ...(v.recovery !== undefined ? { recovery: Number(v.recovery) } : {}),
+        ...(v.rockets !== undefined ? { rockets: Number(v.rockets) } : {}),
+        thresholdBytes: v.threshold,
+      })
     } catch (err) {
       console.error(err.message)
       process.exit(2)
     }
 
     const result = await runLedgerCapture({
-      profile: v.profile,
-      route: v.route ?? null,
-      seconds,
-      recovery,
-      thresholdBytes,
+      profile: resolved.profile,
+      route: resolved.route,
+      seconds: resolved.seconds,
+      recovery: resolved.recovery,
+      rockets: resolved.rockets,
+      thresholdBytes: resolved.thresholdBytes,
       dist: v.dist,
       url: v.url,
       built: v.built,
