@@ -3,12 +3,15 @@
 // It is given the rule's text and no more: it imports nothing of the world's, and the world ends it whole when a
 // call takes too long or it is no longer wanted.
 import { parentPort, workerData } from 'node:worker_threads'
-import { open, type Reply } from './box.ts'
+import { open } from './box.ts'
 
 /** What the world's process posts a rule's thread: a call, numbered, with what happened as JSON. */
 export interface ToThread { n: number; json: string }
-/** What the thread posts back: that the rule would not run (`failed`), what it listens for, or the answer to call `n` with the `ms` it took. */
-export type FromThread = { failed: string } | { listens: string[] } | ({ n: number; ms: number } & Reply)
+/**
+ * What the thread posts back, one of three: that the rule would not run (`failed`); what it `listens` for; or the answer
+ * to call `n` with the `ms` it took, its `value` or its `error` (box.ts `Reply`).
+ */
+export interface FromThread { failed?: string; listens?: string[]; n?: number; ms?: number; value?: string; error?: string; broken?: boolean }
 
 const box = await open(workerData.source)
 if (box.error) parentPort!.postMessage({ failed: box.error } satisfies FromThread)
