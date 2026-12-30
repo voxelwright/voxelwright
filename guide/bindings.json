@@ -154,7 +154,7 @@
   ".agents/skills/performance/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic",
     "engine/core/.cargo/config.toml": "file",
-    "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE",
+    "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE|^const (profile|symbols) = ",
     "engine/core/src/scratch.rs": "lines:^pub const (FINE_BLOCKS|TREE_WORDS):|^const KEPT_BLOCKS:|pub fn start_raw\\(|pub\\(crate\\) struct BlastBounds",
     "engine/core/src/ffi/mod.rs": "lines:static INSTANCE:",
     "engine/core/src/ffi/world.rs": "lines:pub extern \"C\" fn (edits_room|merge_rows|core_mem_stat)\\(",
@@ -174,7 +174,9 @@
     "engine/probe/gpu.ts": "lines:^export async function (openGpu|pace|passTime)|^export function (attachGpuLedger|offscreen)",
     "engine/test/bench.mjs": "lines:^const SLOWER =",
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
-    "engine/serve.mjs": "lines:^const HEADERS ="
+    "engine/serve.mjs": "lines:^const HEADERS =",
+    "engine/perf/ab.mjs": "lines:^const SWITCHES =",
+    "engine/test/phone-memory.mjs": "lines:^(iphoneHardLimit|total): [0-9]{4},"
   },
   ".agents/skills/prompt-wright/SKILL.md": {
     "AGENTS.md": "lines:^## (Privacy|Delivery|Quality)",
@@ -1410,9 +1412,15 @@
     "engine/perf/cli.mjs": "lines:^(name|script): '",
     "engine/studio/perf.mjs": "lines:^tool\\('|timeout: ",
     "engine/perf/ab.mjs": "lines:^const (EXIT|USAGE_EXIT) =",
-    "engine/perf/ab-lib.mjs": "lines:^(lateGaps|excessMs|gpuMedianMs|peakMiB): \\{ label:|^export const (GUARDRAILS|SIGN_P_MAX) =",
+    "engine/perf/ab-lib.mjs": "lines:^(lateGaps|excessMs|gpuMedianMs|peakMiB): \\{ label:|^export const (GUARDRAILS|SIGN_P_MAX) =|^preset\\('",
     "engine/perf/autopsy-lib.mjs": "lines:^export const DIAGNOSES =",
-    "engine/test/all.mjs": "lines:^\\['perf-"
+    "engine/test/all.mjs": "lines:^\\['perf-",
+    "engine/perf/shader-isa.mjs": "lines:^export const (ENGINE_PASSES|MARCH_SHADE_VARIANTS) =|label: 'marchVis:",
+    "engine/perf/frame-lab.mjs": "lines:^('clay-calm'|'clay-wide'|tower): Object\\.freeze",
+    "engine/perf/mem-ledger.mjs": "lines:^const (recovery|rockets) = Number\\(",
+    "engine/perf/damage-latency.mjs": "lines:^(firstPresented|confirmedPresented): \\{|^recoveryMs: [0-9]|^run \\[--scene",
+    "engine/perf/audio-track.mjs": "lines:^(record --out FILE|compare --base FILE)",
+    "engine/perf/readiness.mjs": "lines:^export const READINESS_(PHASES|CAMERAS) =|^if \\(\\+\\+frames < "
   },
   "guide/plugin-types.md": {
     "engine/page/plugins.ts": "types"

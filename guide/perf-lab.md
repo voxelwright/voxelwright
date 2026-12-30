@@ -11,6 +11,8 @@ Perf Lab (`engine/perf/`) is built for agents: each tool takes files or flags an
 2. **Look closer** at the top item: `isa` for a shader, `frame` for a GPU pass, `autopsy` for late frames, `mem` for memory, `tape` for the physics worker.
 3. **Prove** the change with `ab`. A gain that `ab` does not ship is not a gain.
 
+Frame times do not show everything a player feels. `damage` times a hit until it is on screen, `audio-track` finds sounds that moved or went missing, and `readiness` finds pipelines that compile or draws that are not ready during play.
+
 ## Command line
 
 ```sh
@@ -18,7 +20,7 @@ npm --prefix engine run -s perf -- <subcommand> [args...]   # -s keeps --json ou
 node engine/perf/cli.mjs <subcommand> --help
 ```
 
-Relative paths are read from the folder you ran the command in. Each subcommand runs one script in `engine/perf/`, with the same flags. The examples below call that script directly.
+Relative paths are read from the folder you ran the command in. Each subcommand runs one script in `engine/perf/`, with the same flags, and `--help` prints them. The examples below call that script directly.
 
 | Subcommand | Script | Answers | Needs |
 | --- | --- | --- | --- |
@@ -30,8 +32,17 @@ Relative paths are read from the folder you ran the command in. Each subcommand 
 | `tape` | `tape.mjs` | Whether a core build returns the same results, and how fast | Node only; a built SF release to `record` |
 | `ab` | `ab.mjs` | Whether the candidate build is better than the base | two builds, an idle GPU |
 | `ceilings` | `ceilings.mjs` | What could be gained, largest first | reports from the tools above |
+| `damage` | `damage-latency.mjs` | How long a rocket hit takes to show, and whether the physics backlog drains | built SF release and the GPU for `run`; a saved run for `analyze` |
+| `audio-track` | `audio-track.mjs` | Whether a change moved, added or dropped a sound | built SF release and the GPU for `record`; two saved tracks for `compare` |
+| `readiness` | `readiness.mjs` | Whether weather or camera changes compile pipelines or meet cold draws | built SF release and the GPU for `run`; a saved report for `judge` |
 
-Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.mjs` refuses to build into that link, and `play-gate.mjs --built` and `demolition-memory.mjs` warn when it is stale.
+Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.mjs` refuses to build into that link. These warn about it and still run, so read the warnings:
+
+- `frame` warns when the linked `engine/dist-sf` lags `engine/sf/` or `engine/bay/` (only when neither `--dist` nor `ENGINE_SF_DIST` names a folder), and when `engine/page/core.wasm` lags `engine/core/`.
+- `damage`, `audio-track` and `readiness` warn when the folder they use is a link built before the last commit to `engine/sf/` or `engine/bay/`.
+- `play-gate.mjs --built` and `demolition-memory.mjs`, which `ab` runs, warn when the linked folder lags any source the city is built from.
+
+`frame`, `damage`, `audio-track` and `readiness` serve this checkout's `engine/page/`, `engine/page/core.wasm` included, over the release. Build the core with `node engine/core/build.mjs --release` before you quote their times.
 
 ## Shader statistics: `isa`
 
@@ -40,7 +51,12 @@ node engine/perf/shader-isa.mjs --pass all --json
 node engine/perf/shader-isa.mjs --diff before.wgsl after.wgsl
 ```
 
-It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. Read the numbers as A/B deltas:
+It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. `--pass` takes `marchVis`, `marchShade`, `taa`, `puffs` or `all`:
+
+- `marchVis` reports the five pipelines the desktop city runs (`cs_vis_coarse`, `cs_vis_edges`, `cs_vis_edges:panes`, `cs_vis_flat`, `cs_vis_walls`), with the constants `engine/page/march/pipelines.ts` sets for them, and the fallback `cs_vis`. `--entry` picks one entry point.
+- `marchShade` reports the `day`, `night` and `live-sun` variants. `--pipeline` picks one.
+
+Read the numbers as A/B deltas:
 
 - Chrome compiles with Tint, so its binary differs from this one.
 - On the RTX 4090 the instruction count is estimated from binary size and printed with `~`.
@@ -55,19 +71,19 @@ node engine/perf/frame-lab.mjs bench --pass march-shade --replace 'old=new' --di
 node engine/perf/frame-lab.mjs ablate --pass march-shade --preset shade-flags --json
 ```
 
-It captures one frame of the running city, then replays the chosen pass with base and variant in ABBA order under GPU timestamps. Positive saved milliseconds mean faster. The pixel oracle reports `bitExact`, the number of differing pixels and the largest colour difference (delta E), so a saving that changes the picture is visible. A warning means warmup was unstable or the baseline moved more than 10% between variants: run it again before believing it.
+It captures one frame of the running city, then replays the chosen pass with base and variant in ABBA order under GPU timestamps. The canvas size follows the view: `3384x1289` for `clay-wide`, `1920x1080` for `clay-calm` (the default view) and `tower`. `--size WxH` overrides it. Positive saved milliseconds mean faster. The pixel oracle reports `bitExact`, the number of differing pixels and the largest colour difference (delta E), so a saving that changes the picture is visible. A warning means warmup was unstable or the baseline moved more than 10% between variants: run it again before believing it.
 
 ## Late frames: `autopsy`
 
 ```sh
-node engine/core/build.mjs --symbols          # engine/page/core.wasm and core.symbols.json
+node engine/core/build.mjs --release --symbols   # engine/page/core.wasm and core.symbols.json
 node engine/test/play-gate.mjs ... --trace <dir> --json capture.json
 node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --json
 ```
 
 It compares what ran before each late frame (the onset) with what ran in a smooth stretch nearby (the control), and blames the difference. The diagnosis is one of `cpu-on-frame`, `cpu-prev-carryover`, `off-tick-async`, `gc-stall`, `gpu-bound`, `unattributed` or `no-misses`.
 
-Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and names from a different build are refused. For an unstripped module you already have, use `node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <file> --verify engine/page/core.wasm`.
+Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and names from a different build are refused. Pass `--release` with it for a timed profile: `--symbols` alone builds the local `fast-wasm` profile. For an unstripped module you already have, use `node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <file> --verify engine/page/core.wasm`.
 
 ## Memory: `mem`
 
@@ -75,6 +91,8 @@ Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and nam
 node engine/perf/mem-ledger.mjs run --profile phone --route tower --out <dir>
 node engine/perf/mem-ledger.mjs analyze <dir>/timeline.json --json
 ```
+
+`run --route tower` and `--route shops` stand still and fire 50 rockets, counted by the engine, then recover for 30 seconds. A volley that falls short marks the totals `INCOMPLETE`. `--route clay` drives for 25 seconds and recovers for 15. `--seconds`, `--rockets` and `--recovery` override these. `run` exits 1 on a page error and 2 on bad usage. A budget that fails is in the report, not in the exit code.
 
 `run` tags JavaScript, wasm and WebGPU allocations in the page and reads each worker's heap and wasm memory over the browser's debugging protocol. With `--out`, it writes the timeline and the report to that folder. The report ranks the tags that account for the drop from peak to trough, says how much is left unattributed, fits steady growth, and judges the peak against the campaign, phone and iOS limits. The phone profile is desktop emulation, so it is not a reading from a phone.
 
@@ -96,9 +114,9 @@ node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset clay-ca
 node engine/perf/ab.mjs judge <dir>/matched.json
 ```
 
-A preset fixes the drive or scene, the metric and what makes a run count. Each capture is its own exclusive job in the GPU queue, so do not wrap `ab` in `engine/heavy.mjs`: the captures would wait for the job that waits for them. `--dry-run` prints the jobs without starting them.
+A preset fixes the drive or scene, the metric and what makes a run count. There are ten: eight frame-time runs of `play-gate.mjs`, and `phone-tower` and `phone-shops`, which judge peak memory with `demolition-memory.mjs` from built folders. Each capture is its own exclusive job in the GPU queue, so do not wrap `ab` in `engine/heavy.mjs`: the captures would wait for the job that waits for them. `--dry-run` prints the jobs without starting them.
 
-Build the core with `node engine/core/build.mjs --release` before each folder. `run` exits 64 when a folder's core is not a release build. `--allow-dev-wasm` measures it anyway.
+Build the core with `node engine/core/build.mjs --release` before each folder. `run` exits 64 when a folder's core is not a release build. `--allow-dev-wasm` measures it anyway. A capture that `play-gate.mjs` voids is excluded with its reason.
 
 | Verdict | Exit | Meaning |
 | --- | --- | --- |
@@ -115,28 +133,62 @@ node engine/perf/ceilings.mjs scan --isa --frame-vis --frame-shade --out <dir>
 node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --tape tape.json
 ```
 
-`scan` runs the chosen tools and then fuses their reports. `fuse` only reads saved `--json` reports. Both rank opportunities against the frame, memory and worker targets, which `--targets` overrides. Each entry has a confidence, a caveat and a `nextCommand`. A ceiling is the most that one item could give: ablations overlap, so do not add them up. Items too small to keep are listed apart, and `diagnosticGaps` names what could not be attributed. With `--out`, `scan` saves each raw report as it finishes, and a later failure prints the `fuse` command that resumes from them.
+`scan` runs the chosen tools and then fuses their reports. With `--frame-vis` or `--frame-shade`, `--size WxH` and `--dist <dir>` go to `frame`, and its stale-build warnings are listed in the report's `warnings`. `fuse` only reads saved `--json` reports. Both rank opportunities against the frame, memory and worker targets, which `--targets` overrides. Each entry has a confidence, a caveat and a `nextCommand`. A ceiling is the most that one item could give: ablations overlap, so do not add them up. Items too small to keep are listed apart, and `diagnosticGaps` names what could not be attributed. With `--out`, `scan` saves each raw report as it finishes, and a later failure prints the `fuse` command that resumes from them.
+
+## Hit to screen: `damage`
+
+```sh
+node engine/perf/damage-latency.mjs run --scene drive --out raw.json
+node engine/perf/damage-latency.mjs analyze raw.json --json
+```
+
+`run` fires 50 rockets and follows each hit to the first frame that shows it, predicted or confirmed. `--scene` is `drive` (the default, along Clay St), `tower` or `shops`. `--recovery` is the least time watched after the last hit, 30 seconds by default. A frame counts as shown at the first animation frame after it is submitted, which is an estimate and not the screen's own scanout.
+
+A run passes when both the first and the confirmed picture have p95 at most 50 ms and worst at most 100 ms, and the support and simulation backlog drains within 2000 ms and stays empty. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` (missing evidence, a short volley, a page or GPU error) or bad usage.
+
+## Sounds: `audio-track`
+
+```sh
+node engine/perf/audio-track.mjs record --out base.json --demolition drive --dist <dir>
+node engine/perf/audio-track.mjs compare --base base.json --cand cand.json
+```
+
+`record` drives a route (`--route clay|columbus`) for 30 seconds (`--seconds`) and writes every sound the page schedules, on the audio clock. `--demolition drive` fires while it drives. It also writes the bare list of events beside the track, under the same name with `.events.json` added, for `tape verify --audio-base` or `--audio-cand`.
+
+`compare` fails on any added or dropped sound, and when a shift passes `--max-shift-ms` or the p99 shift passes `--max-p99-ms` (10 ms each by default). A missing sound shifts the numbering of later ones of its kind, so read the shifts only when nothing was added or dropped. Exit 0 is a match, 1 a mismatch, 2 an error.
+
+## Ready before play: `readiness`
+
+```sh
+node engine/perf/readiness.mjs list
+node engine/perf/readiness.mjs run --out <dir> --dist <dir>
+node engine/perf/readiness.mjs judge <dir>/report.json
+```
+
+`run` drives Clay St and steps through six weather and hour states by six camera views, 24 frames each. It counts pipeline compiles started in play, late compiles and cold draws, and keeps each view's worst frame gap. `--phases` and `--cameras` take the first N of each for a short run, which can fail but not pass.
+
+`PASS` needs all 36 views with all three counts at zero. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` or bad usage.
 
 ## MCP tools
 
-The `voxelwright-game` server offers the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own.
+The `voxelwright-game` server offers much the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own. With `worktreePath`, arguments are checked against that checkout's tool schemas. `damage`, `audio-track` and `readiness` have no MCP tool.
 
 | Tool | Actions and limits |
 | --- | --- |
 | `game_perf_isa` | One of `wgsl`, `vxshader`, `pass` or `diff` |
-| `game_perf_frame_bench` | `list`, `bench`, `ablate`; patches and matrices are `.json` files only |
+| `game_perf_frame_bench` | `list`, `bench`, `ablate`; `size` overrides the view's canvas size; patches and matrices are `.json` files only |
 | `game_perf_autopsy` | Uses the checkout's `core.symbols.json` when it exists; `symbols: false` keeps numbers |
 | `game_perf_mem_ledger` | `analyze`, `run` |
 | `game_perf_tape` | `bench`, `verify`, `diff`; record from the command line |
 | `game_perf_ab` | `presets`, `judge`, `plan` (a dry run; start captures from the command line) |
-| `game_perf_ceilings` | `fuse`, `scan`; `isa` is a report path for `fuse` and `true` for `scan` |
+| `game_perf_ceilings` | `fuse`, `scan`; `isa` is a report path for `fuse` and `true` for `scan`; `size` and `dist` go with `frameVis` or `frameShade` |
 
 A call that runs longer than 11 minutes is stopped. Run long captures from the command line.
 
 ## Checks
 
 ```sh
-npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit
+npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit,perf-damage-unit,perf-audio-unit,perf-readiness-unit
 ```
 
 `perf-mcp` and the `-unit` checks leave out the live proofs. Run those on a machine with the GPU by calling the same test file without `--unit`, for example `node engine/perf/frame-lab.test.mjs`.

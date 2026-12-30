@@ -59,6 +59,24 @@ export const SUBCOMMANDS = Object.freeze([
     summary: 'Fuse or live-scan Perf Lab domains into a ranked counterfactual Pareto frontier',
     example: 'node engine/perf/cli.mjs ceilings scan --isa --json',
   },
+  {
+    name: 'damage',
+    script: 'damage-latency.mjs',
+    summary: 'Time rocket impact to presented frame and check that support and simulation debt drain',
+    example: 'node engine/perf/cli.mjs damage run --scene drive --out raw.json --json',
+  },
+  {
+    name: 'audio-track',
+    script: 'audio-track.mjs',
+    summary: 'Record the sounds a drive or volley schedules and compare two takes for shifted or missing cues',
+    example: 'node engine/perf/cli.mjs audio-track compare --base a.json --cand b.json --json',
+  },
+  {
+    name: 'readiness',
+    script: 'readiness.mjs',
+    summary: 'Sweep six weather states by six drive views for compile starts, late compiles and cold draws',
+    example: 'node engine/perf/cli.mjs readiness run --out <dir> --json',
+  },
 ])
 
 const BY_NAME = new Map(SUBCOMMANDS.map((s) => [s.name, s]))
@@ -76,9 +94,9 @@ export function formatHelp() {
     'Subcommands:',
   ]
   for (const s of SUBCOMMANDS) {
-    lines.push(`  ${s.name.padEnd(10)} ${s.summary}`)
+    lines.push(`  ${s.name.padEnd(12)} ${s.summary}`)
   }
-  lines.push(`  ${'help'.padEnd(10)} Show this help message`)
+  lines.push(`  ${'help'.padEnd(12)} Show this help message`)
   lines.push('')
   lines.push('Examples:')
   for (const s of SUBCOMMANDS) {

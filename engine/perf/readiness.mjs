@@ -233,7 +233,7 @@ late pipeline compiles and cold draws. Exit 1 for FAIL, 2 for INCOMPLETE.`
 async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
-    dist: str, out: str, phases: str, cameras: str, json: { type: 'boolean' }, help: { type: 'boolean' },
+    dist: str, out: str, phases: str, cameras: str, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   const [command, path] = args
   if (opts.help) return console.log(usage)

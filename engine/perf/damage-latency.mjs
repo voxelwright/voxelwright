@@ -306,7 +306,7 @@ Exit 1 for FAIL, 2 for INCOMPLETE.`
 async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
-    dist: str, out: str, scene: str, recovery: str, json: { type: 'boolean' }, help: { type: 'boolean' },
+    dist: str, out: str, scene: str, recovery: str, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   const [command, path] = args

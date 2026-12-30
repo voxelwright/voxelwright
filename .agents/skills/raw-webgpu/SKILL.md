@@ -17,7 +17,7 @@ The engine's pages use WebGPU directly: no wrapper engine, no bundler (`@webgpu/
 ## Timing honestly
 
 - Swapchain presentation is paced to display refresh, so fps alone hides headroom. **Pace** instead: submit a batch into an offscreen target, await `queue.onSubmittedWorkDone()` plus a 1-pixel readback, and divide (`pace()`).
-- Both paced time and `timestamp-query` measure wall time on a shared GPU. Compare two settings back-to-back in one session (`engine/test/look.mjs --ab`), and run `engine/test/gpu-probe.mjs` as a baseline before trusting a regression.
+- Both paced time and `timestamp-query` measure wall time on a shared GPU. Judge a change with Perf Lab ([guide/perf-lab.md](../../../guide/perf-lab.md)): `node engine/perf/frame-lab.mjs` times a shader or pass on one frozen SF frame in ABBA order and diffs the pixels, `node engine/perf/shader-isa.mjs` reads RTX 4090 register and local-memory statistics, and `node engine/perf/ab.mjs` runs paired A/B captures, each with the GPU queue to itself, and gives the verdict.
 - **iOS/mobile `timestamp-query` is not a measure:** on iPhone WebKit a pass's timestamp varies 0.01–10 ms for identical work. Use pacing or late-frame counts (`node engine/test/play-gate.mjs`), never raw timestamps alone.
 - TBDR GPUs (Apple Silicon) discard hidden opaque layers (HSR), so fill-rate tests must blend layers or they time only one.
 
