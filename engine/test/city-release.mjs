@@ -13,10 +13,10 @@ import test from 'node:test'
 import { ground } from '../ground.mjs'
 import { housesIn } from '../page/building-inputs.ts'
 import { planPlace } from '../page/offline.ts'
-import { isCity, packNote, parseHousePack } from '../sf/far/houses-tile.mjs'
-import { encodeHouses, give, openCore } from '../sf/houses.mjs'
-import { rulesSeen } from '../sf/landing.mjs'
-import { areReleaseRules, placeRulesBin, releaseRules } from '../sf/place-rules.mjs'
+import { isCity, packNote, parseHousePack } from '../sf/far/houses-tile.ts'
+import { encodeHouses, give, openCore } from '../sf/houses.ts'
+import { rulesSeen } from '../sf/landing.ts'
+import { areReleaseRules, placeRulesBin, releaseRules } from '../sf/place-rules.ts'
 
 const wasm = new URL('../page/core.wasm', import.meta.url).pathname
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')

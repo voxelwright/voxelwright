@@ -8,7 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join, normalize } from 'node:path'
 import test from 'node:test'
-import { loaderPage } from '../sf/loading-page.mjs'
+import { loaderPage } from '../sf/loading-page.ts'
 import { openTo } from '../serve/open.ts'
 import { overlay } from './sf-overlay.mjs'
 
@@ -187,12 +187,12 @@ test('a page whose shape the build no longer knows is refused, not served stale'
 })
 
 test('the build and the overlay share one assembly of sf/index.html', async () => {
-  const { assembleSfPage, sfPageParts, scriptJson } = await import('../sf/page-html.mjs')
+  const { assembleSfPage, sfPageParts, scriptJson } = await import('../sf/page-html.ts')
   const template = readFileSync(join(engine, 'page/index.html'), 'utf8')
   const loader = loaderPage({ root: engine, name: 'San Francisco', release: '0'.repeat(64), put: () => {}, say: () => {} })
   const realm = { name: 'San Francisco', signs: ['<b>'] }, placeManifestTag = '<script type="application/json" id="place-manifest">{"id":"sf"}</script>\n'
   const mainScriptHref = '../assets/main-0123abcd.js', preloads = PRELOADS
-  // What sf/build.mjs wrote before the assembly had one owner (sf/landing.mjs reads this shape).
+  // What sf/build.ts wrote before the assembly had one owner (sf/landing.ts reads this shape).
   const before = template.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body data-egg-media>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/games/voxels-world/places/sf/client.ts">', `${placeManifestTag}<script type="application/json" id="realm">${escaped(realm)}</script>\n<script type="module" src="${mainScriptHref}">`)
   const after = assembleSfPage(template, { title: realm.name, mainScriptHref, preloads, eggMedia: true, loader, placeManifest: placeManifestTag, realmJson: scriptJson(realm) })
   assert.equal(after, before)

@@ -1,6 +1,6 @@
 // Visual checks on real captures. The workbench pair must have identical camera, lighting and pose.
 import assert from 'node:assert/strict'
-import { readPng } from '../../sf/detail.mjs'
+import { readPng } from '../../sf/detail.ts'
 
 type PngBytes = Uint8Array
 

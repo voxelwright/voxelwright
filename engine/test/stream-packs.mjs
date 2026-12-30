@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
+import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.ts'
 import { boundTo, placesFile, sideFiles } from './lib/bound-city.ts'
 import { DRIVE_REVERSE_GAP, DRIVE_STEADY_MS, DriveDetail, detailWithin, wantsFarDetail } from '../page/far-stream.ts'
 import { streamGroups } from '../page/stream-packs.ts'
@@ -319,7 +319,7 @@ if (loose) {
   wire.set(sha(pack), pack)
   assert.deepEqual(await visit(site(() => null)), { given: both, asked: 0 }, 'the kept copy, whatever site this is')
   wire.delete(sha(pack))
-  // A trial's rules hold others on purpose (sf/build.mjs --houses), and the landing's the few its view can show (sf/landing.mjs).
+  // A trial's rules hold others on purpose (sf/build.ts --houses), and the landing's the few its view can show (sf/landing.ts).
   const trial = Buffer.concat([place, other]), seen = Buffer.concat([place, few]), local = { bay: { houses: { bytes: few.length, sha256: sha(few), of: sha(pack) } } }
   assert.deepEqual(await visit(site(() => pack, trial), { local: { pinned: { ...pointer, trial: 1 } } }), { given: trial, asked: 0 })
   assert.deepEqual(await visit(site(() => pack, seen), { local }), { given: seen, asked: 0 })

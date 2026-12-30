@@ -64,7 +64,7 @@ const mb = (b) => (b / MB).toFixed(0)
 
 const why = available()
 if (why) { console.log(`webkit-footprint: skipped, ${why}`); process.exit(0) }
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
 mkdirSync(out, { recursive: true })
 
 /** Districts in the order driven, in the page's cells (10 to a metre). */

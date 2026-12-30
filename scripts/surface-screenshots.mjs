@@ -71,7 +71,7 @@ const hasPodium = existsSync(join(PODIUM_DIR, 'index.html'))
 const needsFullViewport = SELECTED_VPS.some((v) => v !== 'mobile-landscape')
 
 if ((values.only === 'game' || values.only === 'all') && !hasSf) {
-  console.error(`Missing built SF bundle at ${join(DIST_SF, 'sf/index.html')}. Run: node engine/sf/build.mjs --fast --no-bundle --out ${DIST_SF}`)
+  console.error(`Missing built SF bundle at ${join(DIST_SF, 'sf/index.html')}. Run: node engine/sf/build.ts --fast --no-bundle --out ${DIST_SF}`)
   process.exit(1)
 }
 if ((values.only === 'game' || values.only === 'all') && !hasPlayer && needsFullViewport) {

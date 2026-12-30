@@ -164,7 +164,7 @@ def snapshot(dist, output, *, renderer_engine=None):
     if output.resolve().is_relative_to(dist.resolve()) or output.exists():
         raise ValueError("use a fresh destination outside the source build")
     sf = dist / "sf"
-    # sf/build.mjs writes credits after the page, road files and street libraries.
+    # sf/build.ts writes credits after the page, road files and street libraries.
     if not (sf / "CREDITS.txt").is_file():
         raise ValueError("incomplete SF build")
     folders = ("bay", "kit", "page", "sf")

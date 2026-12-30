@@ -15,7 +15,7 @@
 // - and voxels.world's page (`data-opens="map"`, deploy/assemble.ts) opens on the map unless `?first=1`.
 //
 //   node heavy.mjs gpu --label landing-front -- node test/landing-front.mjs --site <deploy/dist, or site/.dev with the
-//     landing overlaid> [--realm <a sf/build.mjs folder>] [--shots <dir>]
+//     landing overlaid> [--realm <a sf/build.ts folder>] [--shots <dir>]
 //     [--only picture,sky,wait,signs,eggs,video,youtube,press,lost,still,world] (all of it takes six minutes: a change to one part runs that part)
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'

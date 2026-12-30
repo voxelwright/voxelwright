@@ -41,7 +41,7 @@ export interface GarageSite {
  * on South Van Ness, under the Central Freeway where 101 comes down into the Mission, is where the K3 is delivered.
  */
 export const GARAGES: readonly GarageSite[] = GARAGE_SITES
-/** A shop as the places data ships it (bay/places.json, sf/places.mjs): its sign's name (and full name), kind, address, where its front is (metres) and which way it faces, and how wide. */
+/** A shop as the places data ships it (bay/places.json, sf/places.ts): its sign's name (and full name), kind, address, where its front is (metres) and which way it faces, and how wide. */
 export interface PlaceShop { n: string; fn?: string; c: string; a?: string; x: number; z: number; nx: number; nz: number; w: number }
 
 /** What a mechanic's name says (one of these words), and what says it is something else with the same words (parts, glass, sales, a cafe, a gym). */

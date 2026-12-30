@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { packIsBodyOnly } from '../page/oracle-glb.ts'
-import { decodePack, PACK_VERTEX_FLOATS, packWheels, wheelArchFit } from '../sf/oracle-diff.mjs'
+import { decodePack, PACK_VERTEX_FLOATS, packWheels, wheelArchFit } from '../sf/oracle-diff.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname

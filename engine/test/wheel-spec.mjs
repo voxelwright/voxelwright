@@ -10,14 +10,14 @@ import {
   axleCells, axleOf, footStart, formatTyreSize, parseTyreSize, fitKeepingRim, proposeTyres, RIM_DESIGNS, RIM_FINISHES, rimShare, sizeProfile,
   specFaults, SUSPENSION_SAG, swapWheel, TYRE_KINDS, tyreDims, wheelLook,
 } from '../page/wheel-spec.ts'
-import { HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
-import { fitment } from '../sf/wheel-fit.mjs'
+import { HERO_VEHICLES } from '../sf/hero-vehicles.ts'
+import { fitment } from '../sf/wheel-fit.ts'
 
 const VERT = 15, TREAD = 1, SIDEWALL = 2, MACHINED = 3
 let passed = 0
 const test = (name, fn) => { fn(); passed++; console.log(`ok - ${name}`) }
 
-/** What sf/gates/tyres.mjs reads off a drawn wheel: (tread crown radius - rim lip radius) / rim lip radius. */
+/** What sf/gates/tyres.ts reads off a drawn wheel: (tread crown radius - rim lip radius) / rim lip radius. */
 function drawnSidewall(mesh) {
   let outer = 0, lip = 0
   for (let o = 0; o < mesh.length; o += VERT) {
@@ -42,7 +42,7 @@ test('tyre sizes parse, print and measure', () => {
 })
 
 test('the two measured references read as their real tyres', () => {
-  // sf/gates/tyres.mjs: the patrol's reference .24, the Richter's .333; FLANGE_MM is set from these.
+  // sf/gates/tyres.ts: the patrol's reference .24, the Richter's .333; FLANGE_MM is set from these.
   assert.ok(Math.abs(tyreDims('285/30R20').sidewallRatio - 0.24) < 0.01)
   assert.ok(Math.abs(tyreDims('245/45R20').sidewallRatio - 0.333) < 0.01)
 })
@@ -57,7 +57,7 @@ test('every hero draws its own tyre (m13: one .72 rim drew .338 on every car)', 
       assert.ok(Math.abs(got - want) < 0.005, `${h.id} ${axle}: drawn sidewall ${got.toFixed(3)}, its tyre ${want.toFixed(3)}`)
     }
   }
-  // The gate's limits for the two measured cars (sf/gates/tyres.mjs `limitsFor`: the reference within 15%).
+  // The gate's limits for the two measured cars (sf/gates/tyres.ts `limitsFor`: the reference within 15%).
   const patrol = drawnSidewall(buildWheelMesh(wheelLook(HERO_VEHICLES.patrol.wheels)))
   // The patrol's reference is the real Camaro SS 1LE's 285/30R20 (.244), the generated Camaro's .24 (the photos' Mustang GT wore 255/40R19, .319: the wrong car).
   const patrolRef = tyreDims(HERO_VEHICLES.patrol.wheels.oem.front).sidewallRatio
@@ -118,7 +118,7 @@ test('the tyre kind shapes the tread, shoulder and lettering; the rim design the
 })
 
 test('fitment proposes standard sizes for a measured wheel', () => {
-  // The patrol's split (wheel-fit.mjs patrol): radius 333 mm, width 279 mm, arch 377.5 mm; its reference .24.
+  // The patrol's split (wheel-fit.ts patrol): radius 333 mm, width 279 mm, arch 377.5 mm; its reference .24.
   const p = proposeTyres({ radiusMm: 333, widthMm: 279, archRadiusMm: 377.5, sidewall: 0.24 })
   assert.equal(p.length, 3)
   for (const s of p) {
@@ -180,7 +180,7 @@ const realWorn = (id, measured, oem) => {
 }
 
 test('the patrol wears its real Camaro SS 1LE 285/30R20 and 305/30R20', () => {
-  // wheel-fit.mjs patrol: split wheel 333 mm radius, arches 377.5 front, 379.7 rear; the rear is 3.8% over the split's wheel.
+  // wheel-fit.ts patrol: split wheel 333 mm radius, arches 377.5 front, 379.7 rear; the rear is 3.8% over the split's wheel.
   const measured = { front: { radiusMm: 333, widthMm: 279.4, archRadiusMm: 377.5 }, rear: { radiusMm: 333, widthMm: 279.4, archRadiusMm: 379.7 } }
   const fit = realWorn('patrol', measured, { front: '285/30R20', rear: '305/30R20' })
   assert.equal(fit.front.oem.archClearanceMm, 38)

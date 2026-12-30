@@ -1,6 +1,6 @@
 {
  "version": 1,
- "note": "Speeds and metres in constraints are the generator's own body's, which has longer legs. rate, rest, from, to and loop: see build-motion.mjs.",
+ "note": "Speeds and metres in constraints are the generator's own body's, which has longer legs. rate, rest, from, to and loop: see build-motion.ts.",
  "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
  "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
  "kind": "generated",

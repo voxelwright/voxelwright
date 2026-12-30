@@ -1,13 +1,13 @@
 // The cars' shapes and shells (#39), without a page:
 //
-//   - `cleanShell` (sf/sculpt-cars.mjs) on a box of a car's skin made with each fault on purpose: a pinhole in its
+//   - `cleanShell` (sf/sculpt-cars.ts) on a box of a car's skin made with each fault on purpose: a pinhole in its
 //     roof is sealed, a speck beside it taken off, a sloped sheet whose steps meet only at their edges sealed from
 //     inside, a nub on its roof smoothed; and what is meant stays: a window, an aerial, a pair of mirrors, a pinhole
 //     among the tyres' rows, a diagonal pole;
 //   - `coarser` (page/voxel-shell.ts) keeps a skin one cell thick shut at every coarseness: the rule it replaced (a
 //     coarse cell where a third of its cells are) opened it, and is run here to show it still would;
 //   - wheel wells carved in the retired hand-written car's shell (test/fixtures/coupe-shell.ts) bite no paint;
-//   - the SF library (sf/cars.mjs, made afresh): its looks and those of the kept cars on this machine are shut at
+//   - the SF library (sf/cars.ts, made afresh): its looks and those of the kept cars on this machine are shut at
 //     every coarseness, with no leaks.
 //
 //   node test/sculpt-cars.mjs
@@ -21,14 +21,14 @@ import { car as makeCar } from '../page/living.ts'
 import { carveWheelWells } from '../page/wheels.ts'
 import { KEPT } from '../rules/kept.ts'
 import { read } from '../make/cells.ts'
-import { cleanShell, fillPockets, groundClear, lightOf, paintOf, polishShelfCar, SHELF_SCALE, squash, standingOut } from '../sf/sculpt-cars.mjs'
-import { readPng } from '../sf/detail.mjs'
+import { cleanShell, fillPockets, groundClear, lightOf, paintOf, polishShelfCar, SHELF_SCALE, squash, standingOut } from '../sf/sculpt-cars.ts'
+import { readPng } from '../sf/detail.ts'
 import { here } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const STEEL = 12, GLASS = 11, PAINT = STEEL | (20 << 8), TRIM = STEEL | (12 << 8), GLASS_ = GLASS | (13 << 8)
-/** A kept car's outside look as the shelf on this machine holds it (sf/cars.mjs reads the same), or null. */
+/** A kept car's outside look as the shelf on this machine holds it (sf/cars.ts reads the same), or null. */
 const shelfRecord = (id) => {
   const file = join(homedir(), '.village', 'engine', 'kept-cars', 'shelf', { saloon: '1cb43f52cfc96e74e974e0a7', suv: '3fa7e950af55009f59480a4c' }[id] + '.json')
   if (!existsSync(file)) return null
@@ -160,7 +160,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
 {
   const dir = mkdtempSync(join(tmpdir(), 'sculpt-cars-'))
   try {
-    const made = spawnSync(process.execPath, ['sf/cars.mjs', dir], { cwd: here, encoding: 'utf8' })
+    const made = spawnSync(process.execPath, ['sf/cars.ts', dir], { cwd: here, encoding: 'utf8' })
     if (made.status !== 0) throw new Error(made.stderr)
     const unrun = (runs, palette, n) => { const b = Buffer.from(runs, 'base64'), c = new Uint16Array(n); let i = 0, at = 0; const leb = () => { let v = 0, s = 1, x; do { x = b[i++]; v += (x & 127) * s; s *= 128 } while (x & 128); return v }; while (i < b.length) { const n2 = leb(), which = leb(); c.fill(palette[which], at, at + n2); at += n2 } return c }
     const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
@@ -180,7 +180,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
       const said = looks.map(({ l, kinds }) => `${l.per}: ${shut(kinds, l.size)} shut, ${leaksOf(kinds, l.size).length} leaks`)
       check(looks.every(({ l, kinds }) => shut(kinds, l.size) > 0 && leaksOf(kinds, l.size).length === 0), `${car.name}, its outside at each coarseness (${said.join('; ')})`)
       if (entry.id === 'saloon' || entry.id === 'suv') {
-        // The kept Marconi 3 and Richter K3, polished in place (sf/sculpt-cars.mjs `polishShelfCar`).
+        // The kept Marconi 3 and Richter K3, polished in place (sf/sculpt-cars.ts `polishShelfCar`).
         // 1. The paint is more than one kind: its thin shade (seams, shut lines), chrome and pale badges stay apart from
         //    it. The polish that made it one kind took them with it, and the owner sent it back.
         const paintKinds = first.palette.filter((k, j) => k && first.roles?.[j] === 'paint')
@@ -244,7 +244,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
         const record = shelfRecord(entry.id)
         if (record) {
           const scannedPaint = paintOf(record.kinds), scanned = cleanShell(record.kinds, record.size, scannedPaint).kinds
-          // A car with a detail atlas (sf/detail.mjs) has its seams, badges and trim in the picture, and its cells are
+          // A car with a detail atlas (sf/detail.ts) has its seams, badges and trim in the picture, and its cells are
           // made to agree with it. Its seams are then looked for in the picture, at the scan's own places. Its trim is
           // held as the polish leaves it, before the picture is laid on: what the scan called trim is partly shade the
           // sheet's light left in the paint, which the picture's own map calls paint, so the scan's trim is not a list
@@ -375,7 +375,7 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
         if (entry.id === 'saloon') {
           // 11. No bar of paint across the side windows (the reviewers: each window two stacked panes, split by red).
           //     Held on the cells that ship. With a detail atlas, a cell that touches the pane is the band of trim the
-          //     picture draws round it as pane (sf/detail.mjs `rebase`), and no bar: what stands before the pane across
+          //     picture draws round it as pane (sf/detail.ts `rebase`), and no bar: what stands before the pane across
           //     a gap, as the bar did, still is.
           const barOf = (cells, apart = false) => {
             let bar = 0

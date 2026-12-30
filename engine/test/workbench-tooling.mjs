@@ -1,8 +1,8 @@
 // Fast unit & integration checks for iteration-speedup tooling:
-//   1. `sf/workbench.mjs` (`reload` arg parsing, URL construction, CLI help/error handling)
+//   1. `sf/workbench.ts` (`reload` arg parsing, URL construction, CLI help/error handling)
 //      + `serve.mjs` fresh no-cache serving (`Cache-Control: no-store`, zero stale JSON/.ts cache)
-//   2. `sf/cars.mjs` (`--primary-only` flag parsing, cabin extraction/reuse, missing-file fallback)
-//   3. `sf/trim-guard.mjs` (`LINING_KIND` & `TRIM_KIND` exterior seam / detail-atlas leakage guard)
+//   2. `sf/cars.ts` (`--primary-only` flag parsing, cabin extraction/reuse, missing-file fallback)
+//   3. `sf/trim-guard.ts` (`LINING_KIND` & `TRIM_KIND` exterior seam / detail-atlas leakage guard)
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -18,8 +18,8 @@ import {
   loadExistingCabin,
   mergePrimaryWithExistingCabin,
   parseCarsArgs,
-} from '../sf/cars.mjs'
-import { readPng, writePng } from '../sf/detail.mjs'
+} from '../sf/cars.ts'
+import { readPng, writePng } from '../sf/detail.ts'
 import {
   assertCleanTrimSeams,
   auditBakedCarSeams,
@@ -28,7 +28,7 @@ import {
   MAT_GLASS,
   MAT_STEEL,
   TRIM_KIND,
-} from '../sf/trim-guard.mjs'
+} from '../sf/trim-guard.ts'
 import {
   assertNonBlankFrame,
   assertZeroSessionErrors,
@@ -59,14 +59,14 @@ import {
   WORKTREE_ROOT,
   bakeNodeProblem,
   BAKE_NODE_MAJOR,
-} from '../sf/workbench.mjs'
+} from '../sf/workbench.ts'
 import {
   DEFAULT_HERO_GLB,
   resolveShotRoiCrops,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
   WORKBENCH_SUITES,
-} from '../sf/workbench-suites.mjs'
+} from '../sf/workbench-suites.ts'
 import {
   applyWorkbenchKnobsPatch,
   defaultWorkbenchKnobs,
@@ -76,7 +76,7 @@ import {
   WORKBENCH_KNOBS_BYTES,
   WORKBENCH_KNOBS_FLOATS,
 } from '../page/workbench-knobs.ts'
-import { bakeDefaults, HERO_VEHICLES } from '../sf/hero-vehicles.mjs'
+import { bakeDefaults, HERO_VEHICLES } from '../sf/hero-vehicles.ts'
 import {
   SHADER_PROBE_SAMPLE_FLOATS,
   unpackShaderProbeSample,
@@ -214,7 +214,7 @@ async function startEphemeralServe(wbDir) {
 }
 
 try {
-  // ── 1. workbench.mjs reload CLI parsing, URL building, error handling & serve.mjs no-cache ──
+  // ── 1. workbench.ts reload CLI parsing, URL building, error handling & serve.mjs no-cache ──
   {
     const parsed = parseWorkbenchArgs(['reload', '--wait', '--restore', '--timeout', '15000', '--state', join(tmp, 'st.json')])
     assert.equal(parsed.cmd, 'reload', 'parses reload subcommand')
@@ -253,13 +253,13 @@ try {
     assert.equal(fallbackUrl.searchParams.get('_r'), '99', 'fallback URL carries nonce')
 
     // Real CLI: --help exits 0 and prints reload command.
-    const helpRun = spawnSync(process.execPath, [join(engineRoot, 'sf', 'workbench.mjs'), '--help'], { encoding: 'utf8' })
-    assert.equal(helpRun.status, 0, `workbench.mjs --help exited 0 (stderr: ${helpRun.stderr})`)
+    const helpRun = spawnSync(process.execPath, [join(engineRoot, 'sf', 'workbench.ts'), '--help'], { encoding: 'utf8' })
+    assert.equal(helpRun.status, 0, `workbench.ts --help exited 0 (stderr: ${helpRun.stderr})`)
     assert.match(helpRun.stdout, /reload \[--wait\]/, 'CLI --help output mentions reload')
 
     // Real CLI: reload with nonexistent state path fails cleanly without touching any real daemon.
     const missingState = join(tmp, 'no-such-daemon.json')
-    const reloadErrRun = spawnSync(process.execPath, [join(engineRoot, 'sf', 'workbench.mjs'), 'reload', '--wait', '--state', missingState], { encoding: 'utf8' })
+    const reloadErrRun = spawnSync(process.execPath, [join(engineRoot, 'sf', 'workbench.ts'), 'reload', '--wait', '--state', missingState], { encoding: 'utf8' })
     assert.notEqual(reloadErrRun.status, 0, 'reload fails cleanly when daemon state file is missing')
     assert.match(`${reloadErrRun.stdout}\n${reloadErrRun.stderr}`, /Workbench daemon not running/, 'clear daemon-not-running error message')
 
@@ -288,10 +288,10 @@ try {
     } finally {
       srv.child.kill('SIGTERM')
     }
-    console.log('  ok   workbench.mjs reload CLI/URL parsing + serve.mjs fresh no-cache serving')
+    console.log('  ok   workbench.ts reload CLI/URL parsing + serve.mjs fresh no-cache serving')
   }
 
-  // ── 2. cars.mjs --primary-only parsing & cabin-reuse schema preservation ──
+  // ── 2. cars.ts --primary-only parsing & cabin-reuse schema preservation ──
   {
     const parsed = parseCarsArgs(['/tmp/vw-cars-final', '--cars', 'suv,saloon', '--primary-only', '--baked', '/tmp/glbs', '--no-badges', '--provenance'])
     assert.equal(parsed.out, '/tmp/vw-cars-final', 'parses output dir')
@@ -304,7 +304,7 @@ try {
     const parsedLeadingFlag = parseCarsArgs(['--primary-only', '--cars=suv', '/tmp/out-dir'])
     assert.equal(parsedLeadingFlag.out, '/tmp/out-dir', '--primary-only before outDir does not swallow positional')
     assert.equal(parsedLeadingFlag.primaryOnly, true)
-    assert.equal(parsedLeadingFlag.wantProvenance, true, 'cars.mjs emits provenance by default')
+    assert.equal(parsedLeadingFlag.wantProvenance, true, 'cars.ts emits provenance by default')
     assert.deepEqual([...parsedLeadingFlag.wantedCars], ['suv'])
 
     const parsedNoProv = parseCarsArgs(['/tmp/out-dir', '--no-provenance'])
@@ -382,10 +382,10 @@ try {
       assert.deepEqual(v.looks[1], existingCabinLook.palette, `variant ${v.name} cabin palette matches reused cabin`)
     }
     assert.equal(mergePrimaryWithExistingCabin(existingRecord, loaded), existingRecord, 'already-complete record is not double-inserted')
-    console.log('  ok   cars.mjs --primary-only arg parsing, cabin reuse, and missing-file fallback')
+    console.log('  ok   cars.ts --primary-only arg parsing, cabin reuse, and missing-file fallback')
   }
 
-  // ── 3. trim-guard.mjs LINING_KIND / TRIM_KIND seam & detail-atlas guard ──
+  // ── 3. trim-guard.ts LINING_KIND / TRIM_KIND seam & detail-atlas guard ──
   {
     // 3a. Clean shell passes with zero violations (even with interior lining + underbody lining + isolated dark trim).
     const clean = buildSyntheticShell()
@@ -473,7 +473,7 @@ try {
     const dirtyAudit = auditBakedCarSeams(dirtyCarRecord, { underbodyY: 1 })
     assert.equal(dirtyAudit.ok, false, 'auditBakedCarSeams catches arch-lip LINING_KIND leak in RLE car record')
     assert.equal(dirtyAudit.counts.liningOnPaintedSeam, 1)
-    console.log('  ok   trim-guard.mjs catches LINING_KIND/TRIM_KIND seam & atlas leakage and passes clean shells')
+    console.log('  ok   trim-guard.ts catches LINING_KIND/TRIM_KIND seam & atlas leakage and passes clean shells')
   }
 
   // ── 4. Worktree-scoped workbench paths (never os.tmpdir()) ──
@@ -1134,16 +1134,16 @@ try {
       assert.equal(latestPageSourceMtimeMs(pageDir), sec * 1000, `${name} counts as a page source`)
     }
     stamp(join(root, 'serve.mjs'), 100)
-    stamp(join(root, 'sf', 'workbench.mjs'), 200)
-    stamp(join(root, 'sf', 'workbench-suites.mjs'), 300)
+    stamp(join(root, 'sf', 'workbench.ts'), 200)
+    stamp(join(root, 'sf', 'workbench-suites.ts'), 300)
     stamp(join(root, 'sf', 'notes.md'), 9999)
     stamp(join(root, 'sf', 'cars.json'), 9999)
     stamp(join(root, 'sf', 'cars', 'notes.md'), 9999)
     assert.equal(latestDaemonSourceMtimeMs(root), 300_000, 'tracks workbench*.mjs and ignores non-module sf files')
     stamp(join(root, 'serve.mjs'), 400)
     assert.equal(latestDaemonSourceMtimeMs(root), 400_000, 'serve.mjs edits mark the daemon stale')
-    stamp(join(root, 'sf', 'workbench.mjs'), 500)
-    assert.equal(latestDaemonSourceMtimeMs(root), 500_000, 'workbench.mjs edits mark the daemon stale')
+    stamp(join(root, 'sf', 'workbench.ts'), 500)
+    assert.equal(latestDaemonSourceMtimeMs(root), 500_000, 'workbench.ts edits mark the daemon stale')
     // The daemon bakes in-process with the bake modules it imported once: editing one must restart it (#584).
     stamp(join(root, 'sf', 'hero-atlas.mjs'), 600)
     assert.equal(latestDaemonSourceMtimeMs(root), 600_000, 'hero-atlas.mjs edits mark the daemon stale')
@@ -1170,7 +1170,7 @@ try {
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'ts', error: 'ENOENT core.wasm' }), /npm --prefix engine run core/)
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }, ''), /rejected the mesh \(no triangles/)
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }, 'mesh is too large: 1 vertices'), /rejected the mesh: mesh is too large/)
-    for (const file of ['source-fair.mjs']) {
+    for (const file of ['source-fair.ts']) {
       const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'sf', file), 'utf8')
       assert.ok(!/new Error\(['`]wasmBakeMesh failed/.test(src), `${file} throws describeCoreFailure, not a bare wasmBakeMesh failed`)
     }
@@ -1179,7 +1179,7 @@ try {
 
   {
     // The lamp gate (#584) reads amber off a headlamp crop for a car whose lamps draw none.
-    const { amberShare, amberGate, amberOver, MAX_AMBER_SHARE } = await import('../sf/lamp-look.mjs')
+    const { amberShare, amberGate, amberOver, MAX_AMBER_SHARE } = await import('../sf/lamp-look.ts')
     const image = (colour, share) => {
       const width = 100, height = 100, data = new Uint8Array(width * height * 4)
       for (let i = 0; i < width * height; i++) data.set(i < share * width * height ? colour : [12, 13, 16, 255], i * 4)
@@ -1203,7 +1203,7 @@ try {
     assert.match(bakeNodeProblem('22.23.4', null), /needs Node 24 or newer.*Node 22\.23\.4/)
     assert.match(bakeNodeProblem('24.0.0', null), /needs Node 24/)
     assert.equal(bakeNodeProblem('26.12.0', Math.fround), null)
-    const old = spawnSync(process.execPath, ['--import', 'data:text/javascript,delete Math.f16round', join(engineRoot, 'sf', 'workbench.mjs'), 'bake', join(tmp, 'missing.glb'), '--id', 'rove'], { cwd: engineRoot, encoding: 'utf8' })
+    const old = spawnSync(process.execPath, ['--import', 'data:text/javascript,delete Math.f16round', join(engineRoot, 'sf', 'workbench.ts'), 'bake', join(tmp, 'missing.glb'), '--id', 'rove'], { cwd: engineRoot, encoding: 'utf8' })
     assert.notEqual(old.status, 0)
     assert.match(old.stderr, /workbench bake needs Node 24 or newer/)
     console.log('  ok   bake refuses a Node without Math.f16round before it reads anything')

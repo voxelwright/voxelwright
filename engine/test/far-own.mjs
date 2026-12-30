@@ -1,11 +1,11 @@
-// node test/far-own.mjs: a landmark's own far tile (#2325, sf/far/own.mjs, page/far-own.ts) is of the landmark that ships,
+// node test/far-own.mjs: a landmark's own far tile (#2325, sf/far/own.ts, page/far-own.ts) is of the landmark that ships,
 // holds its faces alone, stands where the landmark does, and takes the place of the release's faces of it.
 //
 // Before it, the bridge past 500 m was the release's: packed from an older bake, it stood in another colour before the new one.
 import assert from 'node:assert/strict'
 import { landmarksBin } from '../sf/landmarks.mjs'
-import { ownFar as shipped } from '../sf/far/own.mjs'
-import { readFaces } from '../sf/far/codec.mjs'
+import { ownFar as shipped } from '../sf/far/own.ts'
+import { readFaces } from '../sf/far/codec.ts'
 import { ownFar, withoutOwn } from '../page/far-own.ts'
 import { GROWN } from '../page/far-cull.ts'
 import { farWhole } from '../page/far.ts'

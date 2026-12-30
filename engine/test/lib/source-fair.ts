@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, SOURCE_FAIR_UNIFIED, thinProtrusions, verifiedFair, weldUvSplits, writeGlb } from '../../sf/source-fair.mjs'
-import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.mjs'
-import { filterSource } from '../../sf/fair-native.mjs'
-import { writePng } from '../../sf/detail.mjs'
+import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, SOURCE_FAIR_UNIFIED, thinProtrusions, verifiedFair, weldUvSplits, writeGlb } from '../../sf/source-fair.ts'
+import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.ts'
+import { filterSource } from '../../sf/fair-native.ts'
+import { writePng } from '../../sf/detail.ts'
 
 interface FairMark {
   version: number
@@ -74,7 +74,6 @@ try {
   assert.throws(() => publishFair(dir, raw), /EISDIR|ENOTDIR|EPERM/)
   assert.equal(existsSync(`${dir}.${process.pid}.part`), false)
   const pose = sourcePose({ long: Math.round(4595 / 25) })
-  // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` / `= undefined` defaults infer `null | undefined` and `undefined`.
   const { bytes: combBytes } = await fairSourceGlb({ glbBytes: raw, lengthMm: 4595, preflight: true, pose, fair: SOURCE_FAIR_DEFAULTS })
   publishFair(combined, combBytes)
   const { json, bin }: { json: GlbJson; bin: Buffer } = parseGlb(readFileSync(combined))
@@ -103,7 +102,6 @@ try {
   invalid.bin.writeFloatLE(NaN, 0)
   assert.throws(() => bodyData(invalid.json, invalid.bin), /invalid position/)
   // Unified single-class combined fairing: verifiedFair accepts valid mark and rejects tampering.
-  // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` / `= undefined` defaults infer `null | undefined` and `undefined`.
   const { bytes: uniBytes } = await fairSourceGlb({ glbBytes: raw, lengthMm: 4595, preflight: true, unified: true, pose, fair: SOURCE_FAIR_UNIFIED })
   const uGlb: { json: GlbJson; bin: Buffer } = parseGlb(uniBytes)
   const uMark = verifiedFair(uGlb.json, uGlb.bin, 4595)
@@ -137,7 +135,6 @@ try {
       nrmRot[i] = 0; nrmRot[i + 1] = 0; nrmRot[i + 2] = 1
     }
     const rotBytes = writeGlb(rot.json, rot.bin, new Map([[0, posRot], [1, nrmRot]]))
-    // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` default infers `lengthMm?: null | undefined`.
     const { bytes: uRotBytes } = await fairSourceGlb({ glbBytes: rotBytes, lengthMm: 4595, pose: sourcePose({ long: 184 }), unified: true })
     const outRotNrm = bodyData(parseGlb(uRotBytes).json, parseGlb(uRotBytes).bin).normalsLocal
     // Every vertex (including formerly dark vertices 0..3) must remain aligned with local +Z, not stuck in posed ±X.
@@ -370,7 +367,6 @@ console.log('ok  deterministic workers, local symmetry, creases, class boundarie
   assert.ok(rawSeamJump > 2.5, `expected unwelded UV seam to tear a >2.5° normal cliff, got ${rawSeamJump.toFixed(2)}°`)
   // Production integration: fairSourceGlb(..., { unified: true }) must weld and scatter identical normals to idxL & idxR,
   // while keeping hardA & hardB distinct.
-  // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` default infers `lengthMm?: null | undefined`.
   const { bytes: uniBytes } = await fairSourceGlb({ glbBytes: seamGlb, pose: sourcePose({ long: 184 }), lengthMm: 4595, unified: true })
   const { json: uJson, bin: uBin } = parseGlb(uniBytes)
   const outNormals = bodyData(uJson, uBin).normalsLocal

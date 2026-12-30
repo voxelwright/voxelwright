@@ -15,7 +15,7 @@ import { plain } from '../player/serve.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 if (!existsSync(join(dist, 'sf', 'index.html'))) {
-  console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node engine/sf/build.mjs --fast --out <dir>) and pass --dist <dir>`)
+  console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node engine/sf/build.ts --fast --out <dir>) and pass --dist <dir>`)
   process.exit(1)
 }
 

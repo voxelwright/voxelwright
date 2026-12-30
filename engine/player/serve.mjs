@@ -17,7 +17,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
  * sent (`wire`), with what encoding, and what encodings the browser said it takes.
  *
  * As a host set up for a release (#450, sf/release.md) would also do, unless `plainly`: a file with a Brotli copy
- * beside it (`<file>.br`, sf/build.mjs) is sent as that copy with `Content-Encoding: br` to a browser that takes it;
+ * beside it (`<file>.br`, sf/build.ts) is sent as that copy with `Content-Encoding: br` to a browser that takes it;
  * what is under a `releases/` folder may be kept a year and never asked again (it is named by its hash); and a
  * release's pointer (`current.json`) is asked again every time. `fail(path)`, for the checks, answers a status in
  * place of the file where it says one. `extra(req, res)`, for the checks, answers what it says it has (true).

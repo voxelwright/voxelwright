@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
+import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.ts'
 import { streamGroups, streamPackName } from '../page/stream-packs.ts'
 
 const root = join(import.meta.dirname, '../dist-sf/sf')

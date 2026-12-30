@@ -4,7 +4,7 @@ Turns San Francisco building footprints (`BAY1` tiles), bare-earth terrain heigh
 DataSF parcel/assessor/landuse/trade/place open data, Gemma 4 31B cross-neighbourhood priors
 (`house_priors.py`), and — in `calibrated` mode on non-holdout neighbourhoods only — verified
 non-doubtful observations & rectified crop colours (`bake_traits.py`) into `HSE1` whole-building
-records (112 bytes each, little-endian) consumed by `engine/sf/houses.mjs` and `engine/core/src/houses/`.
+records (112 bytes each, little-endian) consumed by `engine/sf/houses.ts` and `engine/core/src/houses/`.
 
 Zero per-building or per-block hardcoding: every lot frame, street bitmask, 9-knot ground profile,
 architectural style (0..=4), ground-floor trade (0..=4), floor count (0..=10 upper floors),
@@ -51,7 +51,7 @@ import house_observe as ho
 import house_priors as hp
 from house_protection import photo_wall_starts
 
-# ── Locked HSE1 + optional HSX2 (and legacy HSX1) wire format constants (matching `record.rs` & `houses.mjs`) ──
+# ── Locked HSE1 + optional HSX2 (and legacy HSX1) wire format constants (matching `record.rs` & `houses.ts`) ──
 HSE1_MAGIC = 0x31455348  # 'HSE1'
 HSX1_MAGIC = 0x31585348  # 'HSX1' (legacy 8 B/record)
 HSX2_MAGIC = 0x32585348  # 'HSX2' (enlarged 16 B/record)
@@ -535,7 +535,7 @@ def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectang
         streets_mask |= SIDE_BITS[name]
 
     # Quantize `corner` and `depth` to exact 1 cm wire resolution and derive `toward` cleanly so
-    # Python `encode_hse1_bytes` and JS `houses.mjs encodeHouses` produce identical wire bytes.
+    # Python `encode_hse1_bytes` and JS `houses.ts encodeHouses` produce identical wire bytes.
     raw_cx = a0 * c + o0 * bx
     raw_cz = a0 * s + o0 * bz
     corner = [round(js_round(raw_cx * 10.0) / 10.0, 1), round(js_round(raw_cz * 10.0) / 10.0, 1)]
@@ -2364,7 +2364,7 @@ def map_house_record(
     return record, meta
 
 
-# ── Binary HSE1 codec matching `engine/sf/houses.mjs` & `engine/core/src/houses/record.rs` ──
+# ── Binary HSE1 codec matching `engine/sf/houses.ts` & `engine/core/src/houses/record.rs` ──
 def _resolve_style_code(value):
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < len(STYLES):
         return value

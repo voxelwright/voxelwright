@@ -17,8 +17,8 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
-import { LENGTHS } from '../sf/lengths.mjs'
+import { bundlePage, createAssetPlugin } from '../sf/bundle.ts'
+import { LENGTHS } from '../sf/lengths.ts'
 import { assembleGameCss, GAME_CSS_FILES } from '../kit/tools/css.mjs'
 import { createStudioBridge } from '../studio/bridge.ts'
 import { serve } from './kit.mjs'
@@ -27,7 +27,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = resolve(here, '..')
 const require = createRequire(import.meta.url)
 
-// 1. engine/sf/bundle.mjs: importer chunks must rehash when rewritten after __VW_ASSET_* substitution
+// 1. engine/sf/bundle.ts: importer chunks must rehash when rewritten after __VW_ASSET_* substitution
 test('bundlePage rehashes importer chunks to match final bytes when a leaf asset changes', async () => {
   const work = mkdtempSync(join(tmpdir(), 'vw-bundle-hash-'))
   try {
@@ -142,7 +142,7 @@ test('SF loads all four kits after the initial client imports', async t => {
   const writer = result.entryFiles['paged-worker']
   assert.ok(writer && existsSync(join(out, 'assets', writer)), 'the paged world worker is an addressable entry')
   for (const path of Object.keys(graph.inputs)) {
-    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.ts|sf\/character-render\.mjs)/, 'Motion Lab stays offline')
+    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.ts|sf\/character-render\.ts)/, 'Motion Lab stays offline')
   }
   const outputs = graph.outputs
   const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/places/sf/client.ts')
@@ -479,6 +479,6 @@ test('a bundle has no Math.hypot left in it, and its lengths are the same', asyn
     for (const v of [[], [-3], [3, 4], [1e-9, -2e-9, 7], [520436.4, 498.7, 668834.9, 0.25], [1, 2, 3, 4, 5, 6], [0, 0], [NaN, 1], [Infinity, 2]]) same(long(...v), Math.hypot(...v))
     same(two(-0.3, 12.7), Math.hypot(-0.3, 12.7)); same(three(9, 2, 6), Math.hypot(8, 2, 6))
   }
-  const bundler = readFileSync(join(engineRoot, 'sf/bundle.mjs'), 'utf8')
+  const bundler = readFileSync(join(engineRoot, 'sf/bundle.ts'), 'utf8')
   assert.equal(bundler.split('esbuild.build(').length - 1, bundler.split('...LENGTHS').length, 'every bundle but the sound worklet has them')
 })

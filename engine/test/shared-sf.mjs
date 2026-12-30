@@ -7,7 +7,7 @@
 //
 //   node test/shared-sf.mjs [--release dist-sf] [--address] [--port 5971]
 //
-// --release is a built static realm (`node sf/build.mjs`) or a staged sf folder. --address serves that folder as a
+// --release is a built static realm (`node sf/build.ts`) or a staged sf folder. --address serves that folder as a
 // plain host on --port and gives the server its address in place of the folder: each object is then fetched from
 // the host once and kept on disk, and a server started again on the same keeping fetches no tile again.
 import { mkdtempSync, rmSync } from 'node:fs'

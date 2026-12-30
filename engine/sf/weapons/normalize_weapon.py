@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless Blender 4.2 weapon normalizer, glTF->GLB packer, and 4-view preview renderer.
 
-Invoked by `engine/sf/sketchfab-fetch.mjs`:
+Invoked by `engine/sf/sketchfab-fetch.ts`:
   blender --background --python engine/sf/weapons/normalize_weapon.py -- \\
     --in <input.glb|.gltf> --out <output.glb> --weapon <id> [options]
 

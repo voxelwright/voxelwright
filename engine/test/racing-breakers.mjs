@@ -34,7 +34,7 @@ import {
   timberBarricade, validateBreakers, stampBoxes,
 } from '../page/racing/pursuit-breakers.ts'
 import { MATRIX, mixer } from '../page/sound/mixer.ts'
-import { latLonToWorldM } from '../sf/places.mjs'
+import { latLonToWorldM } from '../sf/places.ts'
 
 const ROOT = new URL('../../', import.meta.url).pathname
 const manifest = JSON.parse(readFileSync(join(ROOT, 'engine/sf/races/breakers.json'), 'utf8'))

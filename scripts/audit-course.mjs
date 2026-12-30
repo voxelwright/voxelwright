@@ -12,10 +12,10 @@
 //      pursuit breaker that stands within BREAKER_ON_COURSE_M of the route.
 //   2. Geometric pass (no GPU, no browser): DEAD_END, DISCONNECTED, FLOATING_BUILDING, BREAKER_CLIP, KERB_SEAM, each a
 //      pure function over plain data (exported, and planted-defect-tested by engine/test/audit-course.mjs).
-//   3. Image pass (one headless Chrome session, through the voxelwright-game MCP server as sf/corridor-shots.mjs drives
+//   3. Image pass (one headless Chrome session, through the voxelwright-game MCP server as sf/corridor-shots.ts drives
 //      it): a full-size frame at each station at car height looking along the course, a numbered contact sheet, and
 //      MARKINGS_MISSING / MARKINGS_LOW_CONTRAST / MARKINGS_UNREAD measured where the street graph says paint belongs
-//      (sf/marks.mjs `paintPlan`: a centre line on a two-way street, lane dashes on a one-way one), projected into the
+//      (sf/marks.ts `paintPlan`: a centre line on a two-way street, lane dashes on a one-way one), projected into the
 //      frame. Every station is judged, flagged unread, or set aside with the reason no paint is expected there.
 //      `--no-images` skips it.
 //   4. Writes audit-<course>.json (stations, flags with type, station, x/z, measured value and threshold, a summary
@@ -32,9 +32,9 @@ import { fileURLToPath } from 'node:url'
 import { Breaker, GANTRY_CLEARANCE_M, KERB_GAP_M, STEP } from '../engine/page/racing/pursuit-breakers.ts'
 import { ROAD_MAX_M, distanceToSegmentM, lapGates, parseCourses } from '../engine/page/racing/courses.ts'
 import { J_TUNNEL, JunctionRouter, readJunctionGraph } from '../engine/page/junction-graph.ts'
-import { COLOURS, blit, canvas, decodePng, encodePng, mcpClient, rect, shrink, text, textWidth } from '../engine/sf/corridor-shots.mjs'
-import { paintPlan } from '../engine/sf/marks.mjs'
-import { kerbsOf } from '../engine/sf/kerbs.mjs'
+import { COLOURS, blit, canvas, decodePng, encodePng, mcpClient, rect, shrink, text, textWidth } from '../engine/sf/corridor-shots.ts'
+import { paintPlan } from '../engine/sf/marks.ts'
+import { kerbsOf } from '../engine/sf/kerbs.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 export const AUDIT_SCHEMA = 'voxelwright.course-audit/1'
@@ -61,7 +61,7 @@ export const CLIP_DEPTH_M = 0.1
 /** BREAKER_CLIP clearance: from pursuit-breakers.ts, the least gap between a structure and the carriageway (m). */
 export const CLEARANCE_M = KERB_GAP_M
 /**
- * KERB_SEAM tolerance (m): what the kerb data itself does to a line. sf/kerbs.mjs simplifies every polyline with
+ * KERB_SEAM tolerance (m): what the kerb data itself does to a line. sf/kerbs.ts simplifies every polyline with
  * Ramer-Douglas-Peucker at eps 0.28 cells (2.8 cm, `kerbsOf`'s default) and quantises to quarter cells (2.5 cm, `Math.round(p * 4)`),
  * so two ends that were one line can sit 5.3 cm apart without a defect.
  */
@@ -95,7 +95,7 @@ export const DASH_COVERAGE_MIN = 0.12
 export const WHITE_SPREAD = 40
 /** The road under a station's camera is the graph's nearest within this (m) that runs along the view (MARK_ALIGN). */
 export const ROAD_UNDER_M = 4
-/** Lanes are 3.3 m wide (sf/marks.mjs LANE). */
+/** Lanes are 3.3 m wide (sf/marks.ts LANE). */
 const LANE_M = 3.3
 /** The camera's height over the road (m): a car's eye. */
 export const EYE_M = 1.3
@@ -821,7 +821,7 @@ export function marksAhead(marks, camera) {
 
 /**
  * What paint each station should show, from the street graph and not from the marks the page was given: the road under
- * the camera (the nearest within ROAD_UNDER_M running along the view) and sf/marks.mjs `paintPlan`'s rule for it. A
+ * the camera (the nearest within ROAD_UNDER_M running along the view) and sf/marks.ts `paintPlan`'s rule for it. A
  * centre line is expected on a two-way street the rule paints, clear of rails, along the graph's own centre line of
  * every such street near the route; lane dashes on a one-way street whose lanes the graph knows. Anything else says why
  * no paint is expected ('bore', 'unmarked', 'divided', 'apart', 'one lane', 'rails'). The page drawing nothing where a

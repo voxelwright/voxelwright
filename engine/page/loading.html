@@ -1,9 +1,9 @@
-<!-- The loader (#450, #710): what a realm's page shows from its first byte until the visitor can use it. sf/build.mjs
-     puts it in the realm's page, with the realm's name, its postcards and its strip (sf/loading-page.mjs). It owes the page's code
+<!-- The loader (#450, #710): what a realm's page shows from its first byte until the visitor can use it. sf/build.ts
+     puts it in the realm's page, with the realm's name, its postcards and its strip (sf/loading-page.ts). It owes the page's code
      nothing, so it is there while that code comes.
 
      Postcards: the game at its best, moments staged and taken in the engine (a slide over the Bay, a wet night on
-     Columbus, a shopfront going up), each panned slowly and dissolved boldly into the next (sf/loading-postcards.mjs),
+     Columbus, a shopfront going up), each panned slowly and dissolved boldly into the next (sf/loading-postcards.ts),
      wide and upright each with its own. The pans are the compositor's own, so they go on while the page is busy; each
      card is asked for once the one before it has come, and only the first on a link that asks to save data. Without
      motion wanted they stand still and cross-fade. A build with no postcards shows its strip on the dark alone.
@@ -100,7 +100,7 @@
   const html = document.documentElement
   const launch = html.getAttribute('data-launch')
   if (launch && launch !== 'ready') return
-  /** The postcards, for each framing its own: each card's file, size and pan, from and to [x, y, zoom] (sf/loading-postcards.mjs). */
+  /** The postcards, for each framing its own: each card's file, size and pan, from and to [x, y, zoom] (sf/loading-postcards.ts). */
   const POSTCARDS = /*postcards*/null
   /** The stages, in the order the page passes them (main.ts / boot-gate.ts), what each is called while it lasts, and its share of the progress bar. */
   const STAGES = [['gpu', 'Loading game files', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.28], ['fleet', 'Fleet meshes', 0.08], ['shaders', 'Shaders & warmup', 0.22], ['handoff', 'Opening the city', 0.20]]

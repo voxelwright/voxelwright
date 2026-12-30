@@ -1,4 +1,4 @@
-"""What sf/marks.mjs needs of San Francisco's streets (#450) that the city run's street graphs do not keep, from the
+"""What sf/marks.ts needs of San Francisco's streets (#450) that the city run's street graphs do not keep, from the
 same retained OSM observations (bay/street_sources.py): the rails set in the streets, and which roads are the city's
 grid, which other streets have marked lanes, and which are out of the street (a tunnel or a bridge).
 

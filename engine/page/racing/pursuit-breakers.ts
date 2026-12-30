@@ -906,7 +906,7 @@ const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFi
 
 /**
  * Every problem with a breakers manifest, and a row per placement. `project` is the realm's lat/lon to metres
- * (sf/places.mjs `latLonToWorldM`). Checks the coordinates (inside the city's bounds, within the anchor's radius), the
+ * (sf/places.ts `latLonToWorldM`). Checks the coordinates (inside the city's bounds, within the anchor's radius), the
  * orientation (a bearing, a mount that suits the kind), the clearance (a roadside structure stands off the carriageway
  * and a hit at its weakest pillar's breaking speed lands it across at least `MIN_BLOCK_M` of it; a gantry's legs stand
  * outside the kerbs with `GANTRY_CLEARANCE_M` under it; a barricade spans its alley) and the spacing. Nothing is thrown.

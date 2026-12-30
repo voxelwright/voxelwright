@@ -682,7 +682,7 @@ test('readMappedTimestampBuffer() writes directly into reusable into buffer with
 test('Bay schedules ingestion after a frame and bundles the cook worker', () => {
   assert.match(read('page/bay/ingest.ts'), /setTimeout\(.*0\)/, 'bay/ingest.ts scheduleMainTake must yield to a post-rAF macrotask')
   assert.match(read('page/bay/cook.ts'), /bay-cook\.ts/, 'bay/cook.ts must pre-cook fetched tiles off the main thread via bay-cook.ts')
-  assert.match(read('sf/bundle.mjs'), /'bay-cook':\s*'page\/bay-cook\.ts'/, 'sf/bundle.mjs must bundle bay-cook.ts worker entry')
+  assert.match(read('sf/bundle.ts'), /'bay-cook':\s*'page\/bay-cook\.ts'/, 'sf/bundle.ts must bundle bay-cook.ts worker entry')
 })
 
 test('gameplay stutter & latency guards stay wired across rendering, audio, streaming, HUD, and input', () => {

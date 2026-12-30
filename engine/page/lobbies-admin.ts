@@ -8,7 +8,7 @@ import { key, line, plain } from './lobbies-parts.ts'
 export const hostCommand = (master: string): string => [
   'cd engine',
   'npm ci && npm run core',
-  'node sf/build.mjs',
+  'node sf/build.ts',
   'node server.mjs \\',
   '  --world ~/my-world.log \\',
   '  --release dist-sf \\',

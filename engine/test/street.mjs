@@ -5,14 +5,14 @@
 //
 // cars   a repainted kept car keeps none of its own paint: in each colour of the library's that is not its own, the
 //        cells of its finest outside look that are neither glass nor lamp and are within a hue of its own paint
-//        (sf/cars.mjs `paintOf`). The grey saloon's silver and white kept streaks of red (6.5% of its cells).
-// marks  the road's paint and rails the realm's folder holds (bay/marks.bin, sf/marks.mjs): every square of the
+//        (sf/cars.ts `paintOf`). The grey saloon's silver and white kept streaks of red (6.5% of its cells).
+// marks  the road's paint and rails the realm's folder holds (bay/marks.bin, sf/marks.ts): every square of the
 //        panel's places is covered (the release's graphs covered six, and every other street kept the bake's 50 cm
 //        blocks of paint), centre lines are drawn, crossings OSM says are yellow are yellow, the streetcars' rails
 //        (1435 mm) are there beside the cable cars' (1067 mm), and none is a way in a tunnel or on a bridge.
 // walks  physical grade, crossfall, curb reveal and crossing lips on fixed SF sections.
 // shots  the realm's three streets, a yellow crossing and its panel views, and four of the panel's own views as the
-//        page server draws them, as sf/street-shots.mjs draws them, measured by sf/street_checks.py (asphalt,
+//        page server draws them, as sf/street-shots.ts draws them, measured by sf/street_checks.py (asphalt,
 //        terraces of roads and pavements, markings, yellow, rails, aliasing). Needs the GPU, the city's packs and
 //        graphs (~/.village/engine/bay): local only.
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -20,7 +20,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here } from './kit.mjs'
-import { segSegDist, validateCorridorMarks } from '../sf/road-surface.mjs'
+import { segSegDist, validateCorridorMarks } from '../sf/road-surface.ts'
 import { grid, STYLES } from '../page/marks.ts'
 import { FINISH_SIDE, ROAD_WORDS } from '../page/road-surface.ts'
 import { installMarks } from '../page/wasm.ts'
@@ -30,7 +30,7 @@ import { read } from '../page/told.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 if (!has('no-build') && arg('parts', 'cars,marks,walks,shots').split(',').some((p) => p !== 'cars')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 
@@ -40,7 +40,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const relativeDist = () => relative(here, dist)
 const run = (args, opts = {}) => spawnSync(process.execPath, args, { cwd: here, encoding: 'utf8', maxBuffer: 1 << 28, ...opts })
 
-/** A look's cells as runs (sf/cars.mjs `runsOf`): how many of each palette entry. */
+/** A look's cells as runs (sf/cars.ts `runsOf`): how many of each palette entry. */
 function counts(runs, n) {
   const bytes = Buffer.from(runs, 'base64'), out = new Array(n).fill(0)
   let i = 0
@@ -56,7 +56,7 @@ if (parts.includes('cars')) {
   console.log('cars: a repainted car keeps none of its own paint')
   const dir = mkdtempSync(join(tmpdir(), 'street-cars-'))
   try {
-    const made = run(['sf/cars.mjs', dir])
+    const made = run(['sf/cars.ts', dir])
     if (made.status !== 0) throw new Error(made.stderr)
     const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
     for (const c of index.cars) {
@@ -410,7 +410,7 @@ if (parts.includes('marks')) {
 }
 
 if (parts.includes('walks')) {
-  const { audit, read: contact } = await import('../sf/sidewalk-audit.mjs')
+  const { audit, read: contact } = await import('../sf/sidewalk-audit.ts')
   const { stats: m, count } = audit(dist)
   const mm = x => x.toFixed(2) + ' mm'
   console.log('walks: original, unedited fine tiles in the deployed city')
@@ -464,7 +464,7 @@ if (parts.includes('walks')) {
 
   // The street fit passes under a raised stair. It used to win at
   // the edge of the flight and pull contact almost a metre below it.
-  const { streetCore } = await import('../sf/street-core.mjs')
+  const { streetCore } = await import('../sf/street-core.ts')
   const { api, area } = streetCore(dist)
   const x = 482089.64, z = 680420.84
   area(x, z, 360)
@@ -525,7 +525,7 @@ if (parts.includes('walks')) {
 }
 
 if (parts.includes('shots')) {
-  const { motion } = await import('../sf/sidewalk-motion.mjs')
+  const { motion } = await import('../sf/sidewalk-motion.ts')
   const { distributions: move, total, shaded, routes, joins, lids, rear, fade } = await motion(dist)
   const mm = Math.max(move.windowMm.max, move.originMm.max, move.mitreMm.max, move.padMm.max)
   const change = Math.max(move.windowColour.max, move.originColour.max, move.roughness.max, move.normal.max)
@@ -544,7 +544,7 @@ if (parts.includes('shots')) {
   const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'street-check'))
   rmSync(shots, { recursive: true, force: true })
   const places = arg('places', 'Powell,California,Filbert,School crossing,realm-Nob Hill,realm-Telegraph Hill,realm-Russian Hill,realm-Chinatown,realm-Embarcadero,Castro,Haight-Ashbury,Mission,Telegraph Hill')
-  const shot = run(['sf/street-shots.mjs', '--out', shots, '--no-build', '--dist', relativeDist(), '--places', places], { stdio: 'inherit' })
+  const shot = run(['sf/street-shots.ts', '--out', shots, '--no-build', '--dist', relativeDist(), '--places', places], { stdio: 'inherit' })
   check(shot.status === 0, 'every view drawn')
   if (shot.status === 0) {
     const py = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')

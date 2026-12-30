@@ -14,7 +14,7 @@
     "serve": "node serve.mjs",
     "dev": "node serve.mjs --studio",
     "audio": "node sound/workbench/server.mjs",
-    "character": "node sf/character-pack.mjs",
+    "character": "node sf/character-pack.ts",
     "studio": "node studio/bridge.ts",
     "player": "npm run -s core && node player/build.mjs",
     "check": "node test/all.mjs",
@@ -22,7 +22,7 @@
     "pre-push:shaders": "node test/pre-push-shader-gate.mjs",
     "typecheck": "tsc --noEmit",
     "sf": "node test/sf-suite.mjs",
-    "postcards": "node sf/loading-postcards.mjs",
+    "postcards": "node sf/loading-postcards.ts",
     "lobby": "node test/lobby-suite.mjs"
   },
   "devDependencies": {

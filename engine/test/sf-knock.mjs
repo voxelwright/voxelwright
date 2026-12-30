@@ -12,7 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, has, here, launchChrome, parseOnly, turn } from './kit.mjs'
 import { overlay } from './sf-overlay.mjs'
-import { decodePng } from '../sf/corridor-shots.mjs'
+import { decodePng } from '../sf/corridor-shots.ts'
 
 const LAMP = 1, STOP = 2, POLE = 3
 /**

@@ -1,5 +1,5 @@
 // Race Tuner: a toggleable drawer of live knobs for free-roam driving in San Francisco, and the preset a person's
-// settings leave behind so an agent can read, apply and verify them (sf/corridor-shots.mjs photographs the six race
+// settings leave behind so an agent can read, apply and verify them (sf/corridor-shots.ts photographs the six race
 // corridors with a preset applied).
 //
 // Three layers, so that each can be tested and used without the next:

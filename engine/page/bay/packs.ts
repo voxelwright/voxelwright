@@ -98,7 +98,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   )
 
   /**
-   * A file of the road's marks a Bay world has beside its tiles (sf/marks.mjs), or null: San Francisco's alone (its cells
+   * A file of the road's marks a Bay world has beside its tiles (sf/marks.ts), or null: San Francisco's alone (its cells
    * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
    * the roads look like for it is said, not left to be noticed.
    */
@@ -123,7 +123,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
             }
           })(), (p) => { if (squaring === p) squaring = null }
   ))
-  /** Surveyed kerb polylines (kerbs.bin, sf/kerbs.mjs): loaded once on the page and shared with every core before it makes sectors (#150). */
+  /** Surveyed kerb polylines (kerbs.bin, sf/kerbs.ts): loaded once on the page and shared with every core before it makes sectors (#150). */
   let kerbing: Promise<TileBuffer | null> | null = null
   const surveyedKerbs = () => (kerbing ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
@@ -140,7 +140,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
           }
         })(), (p) => { if (kerbing === p) kerbing = null }
   ))
-  /** Surveyed elevated bridges, viaducts, ramps and piers (bridges.bin, sf/bridges.mjs): loaded once on the page and shared with every core (#228). */
+  /** Surveyed elevated bridges, viaducts, ramps and piers (bridges.bin, sf/bridges.ts): loaded once on the page and shared with every core (#228). */
   let bridging: Promise<TileBuffer | null> | null = null
   const surveyedBridges = () => (bridging ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
@@ -198,7 +198,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
    */
   const ownHouses = async (bytes: ArrayBuffer | null): Promise<ArrayBuffer | null> => {
     if (!env.owns || !(WORLD?.pointer || LOCAL?.release)) return bytes
-    // (The landing's rules end in the few houses its one view can show: sf/landing.mjs.)
+    // (The landing's rules end in the few houses its one view can show: sf/landing.ts.)
     const cut = LOCAL?.bay?.houses, release = await where(), houses = cut ?? release.houses
     generated = !!houses
     behind = houses ?? null
@@ -378,11 +378,11 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     }
     return bytes
   }
-  /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
+  /** The 3D minimap and road navigation graph (map.bin, sf/map.ts): fetched lazily once the visitor engages so cold load stays lean. */
   // Use a fresh cache key so an older map without featured markers or police stations cannot shadow the updated map:
   // the service worker answers from the cache first, and recovery sends an arrest to a station the map must hold.
   const mapData = () => markFile('map.bin?featured=1&police=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(requests.fetchTimeout, 30_000))
-  /** Neighborhood storefronts, parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
+  /** Neighborhood storefronts, parody brands, and civic plazas (places.json, sf/places.ts): fetched lazily once after first view. */
   let placesCache: Promise<ArrayBuffer | null> | null = null
   // Asked three times, a second apart, and only the last miss is an error (#1706): on a phone the opening zoom holds the
   // page's thread for seconds, long enough for a 2.8 MB fetch's timer to fire with its bytes still queued behind it, and

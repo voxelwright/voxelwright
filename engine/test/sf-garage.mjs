@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
 import { mirrorPage } from './lib/mirror.ts'
-import { decodePng } from '../sf/corridor-shots.mjs'
+import { decodePng } from '../sf/corridor-shots.ts'
 import { plain } from '../player/serve.mjs'
 import { nearestColour, PAINT_FAMILIES } from '../page/paint.ts'
 import { defaultCar } from '../page/summon.ts'
@@ -36,7 +36,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

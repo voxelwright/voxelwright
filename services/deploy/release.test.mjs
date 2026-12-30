@@ -161,7 +161,7 @@ test('findReleaseState detects idempotent existing release and ignores sf-data r
 test('classifyTopic groups realm work into player-facing topics and handles internal/noisy summaries cleanly', () => {
   assert.ok(TOPICS.some((t) => t.id === 'phone' && t.heading === 'Phone & Safari'))
   assert.equal(classifyTopic(['engine/page/broadway-wgsl.ts'], 'Fix WebKit Metal AGX shader compile cliff'), 'phone')
-  assert.equal(classifyTopic(['engine/sf/cars.mjs'], 'Restock SF cars with Marconi 3 & Richter K3'), 'vehicles')
+  assert.equal(classifyTopic(['engine/sf/cars.ts'], 'Restock SF cars with Marconi 3 & Richter K3'), 'vehicles')
   assert.equal(classifyTopic(['engine/page/street.ts'], 'Fix stuck-robotaxi curb gathering'), 'city')
   assert.equal(classifyTopic(['engine/page/fog.ts'], 'Smooth dusk sun and froxel fog'), 'rendering')
   assert.equal(classifyTopic(['engine/page/input.ts'], 'Keep gamepad focus inside menus'), 'ui')
@@ -180,7 +180,7 @@ test('classifyTopic groups realm work into player-facing topics and handles inte
     '',
     '## Changes',
     '- **Refcounted buffers (`pack.ts`, `bay.ts`, `world.ts`)**: Freed evicted buffers immediately and kept long inline spans intact around `ArrayBuffer.prototype.transfer(0)` without breaking mid-code tokens even near long word limits when truncating extra clauses after two hundred characters in a compact overview.',
-    '- **`engine/sf/sculpt-cars.mjs`**: Preserved car door shut lines through reflection highlights.',
+    '- **`engine/sf/sculpt-cars.ts`**: Preserved car door shut lines through reflection highlights.',
     '- **Regression check**: Added test in `sculpt-cars.mjs`.',
     '- **`engine/test/sculpt-cars.mjs`**: Synthetic test.',
     '- **Docs (`guide/engine-page.md`, `guide/stamps.json`)**: Updated stamps.',
@@ -198,7 +198,7 @@ test('classifyTopic groups realm work into player-facing topics and handles inte
   assert.doesNotMatch(cleaned.markdown, /Refs #544/)
   assert.doesNotMatch(cleaned.markdown, /Deep internal stack/)
   assert.doesNotMatch(cleaned.markdown, /`pack\.ts`, `bay\.ts`/)
-  assert.doesNotMatch(cleaned.markdown, /engine\/sf\/sculpt-cars\.mjs/)
+  assert.doesNotMatch(cleaned.markdown, /engine\/sf\/sculpt-cars\.ts/)
   assert.doesNotMatch(cleaned.markdown, /Regression check/)
   assert.doesNotMatch(cleaned.markdown, /engine\/test\/sculpt-cars/)
   assert.doesNotMatch(cleaned.markdown, /Updated stamps/)

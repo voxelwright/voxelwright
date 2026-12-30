@@ -12,7 +12,7 @@
 //   npm run core && node test/far-fetch.mjs
 import { readFileSync } from 'node:fs'
 import { Worker as NodeWorker } from 'node:worker_threads'
-import { packFaces } from '../sf/far/codec.mjs'
+import { packFaces } from '../sf/far/codec.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

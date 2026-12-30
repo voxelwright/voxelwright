@@ -1,6 +1,6 @@
 // zahynailo.dev's "/" with the live city behind its still (#708, #2288). The site builds the whole page: the still, the
 // links on its signs, the controls (site/generator/home.ts). The engine's build writes the city's view as a folder laid
-// out as at the origin's root (engine/sf/landing.mjs: `engine/dist-sf/landing/`): its code, the release's tiles, the
+// out as at the origin's root (engine/sf/landing.ts: `engine/dist-sf/landing/`): its code, the release's tiles, the
 // radio, the eggs, and `view-<hash>.json`, which names all of it. This puts the two together: the folder's files beside
 // the site's, and the record's address on the page's <html>, where site/static/home/home.js looks for it once the still
 // is up. Without a folder the page is the still.
@@ -13,7 +13,7 @@ import path from "node:path";
 /** The view's record among the folder's files: exactly one, or the folder is not a landing. */
 export const viewOf = (names: string[]): string | null => {
   const views = names.filter((name) => /^view-[0-9a-f]+\.json$/.test(name));
-  if (views.length > 1) throw new Error(`landing: ${views.length} view records (${views.join(", ")}): build it afresh (node engine/sf/build.mjs)`);
+  if (views.length > 1) throw new Error(`landing: ${views.length} view records (${views.join(", ")}): build it afresh (node engine/sf/build.ts)`);
   return views[0] ?? null;
 };
 

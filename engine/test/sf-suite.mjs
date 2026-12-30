@@ -94,7 +94,7 @@ if (run.includes('sf-jetpack-flight') && node('test/jetpack-flight.mjs', distArg
 let built = run.includes('sf') || has('no-build')
 if (run.includes('sf-recovery')) {
   const dist = resolve(here, distVal ?? 'dist-sf')
-  if (!built && node('sf/build.mjs', ['--out', dist, '--fresh-out']) !== 0) process.exit(1)
+  if (!built && node('sf/build.ts', ['--out', dist, '--fresh-out']) !== 0) process.exit(1)
   if (node('../games/voxels-world/test/sf-recovery.mjs', distArgs) !== 0) process.exit(1)
   built = true
 }

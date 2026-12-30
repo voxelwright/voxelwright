@@ -1631,7 +1631,7 @@ const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 1
 /// Where the upper roadway comes level with BB_ROAD: this far into the main span past the Rincon tower (m).
 const BB_CREST_PAST: f32 = 100.0;
 /// The upper roadway's grade where it meets the surveyed span at the west end (rise per metre eastward): the surveyed
-/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.mjs PROFILE_FIXES).
+/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.ts PROFILE_FIXES).
 const BB_WEST_GRADE: f32 = 0.012;
 
 /// Upper-deck height along the Bay Bridge western span: from the surveyed span's height and grade at the west end up

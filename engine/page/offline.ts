@@ -38,7 +38,7 @@ export interface Manifest {
   levels: { level: number; size: number; tiles: Record<string, Rec> }[]
   far?: { size: number; tiles: Record<string, (Rec | null)[]>; landing?: { tiles?: Record<string, Rec> } }
 }
-/** The release's wire sizes (sf/build.mjs writes `wire.json` beside the manifest): sha256 to the bytes sent. */
+/** The release's wire sizes (sf/build.ts writes `wire.json` beside the manifest): sha256 to the bytes sent. */
 export interface WireSizes { version: 1; sizes: Record<string, number> }
 
 /** Brotli's measured ratio over San Francisco's tiles (731 MB sent for 6,025 MB decoded): sizes a release with no wire.json. */

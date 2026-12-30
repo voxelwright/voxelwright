@@ -6,7 +6,7 @@
 // so, and each view is named as it comes. V still goes straight into the seat, and back to the view it left.
 //
 // The cars: the hand-written car (living.ts `car`), and San Francisco's kept cars as this checkout makes them
-// (sf/cars.mjs: the street's, sf/kept.mjs: the realm's parked saloon), each as the page wears it: its body, and
+// (sf/cars.ts: the street's, sf/kept.ts: the realm's parked saloon), each as the page wears it: its body, and
 // every look of 2.5 cm or finer, its inside too. The kept saloon and SUV come from the shelf of this machine
 // (~/.village/engine/kept-cars/shelf, or --shelf); without it they are said to be left out. Each car is mounted
 // on a level street with the eye in its seat, mirrors on and off (the Low and Medium presets have them off), and:
@@ -50,8 +50,8 @@ const cars = []
 }
 const made = mkdtempSync(join(tmpdir(), 'engine-seat-view-')), shelf = arg('shelf', join(homedir(), '.village/engine/kept-cars/shelf'))
 try {
-  const fleet = spawnSync(process.execPath, [join(here, 'sf/cars.mjs'), made, '--shelf', shelf], { encoding: 'utf8' })
-  if (fleet.status !== 0) throw new Error(`sf/cars.mjs: ${fleet.stderr}`)
+  const fleet = spawnSync(process.execPath, [join(here, 'sf/cars.ts'), made, '--shelf', shelf], { encoding: 'utf8' })
+  if (fleet.status !== 0) throw new Error(`sf/cars.ts: ${fleet.stderr}`)
   for (const line of fleet.stderr.split('\n').filter((l) => /left out/.test(l))) console.log(`  left out: ${line.trim()}`)
   for (const entry of JSON.parse(readFileSync(join(made, 'index.json'), 'utf8')).cars) {
     const m = JSON.parse(readFileSync(join(made, entry.path), 'utf8'))
@@ -59,11 +59,11 @@ try {
     if (!m.motor || (m.controls ?? 'drive') !== 'drive') continue
     cars.push({ id: entry.id, name: m.name, size: m.size, cells: cells(m.body, m.size), motor: m.motor, controls: 'drive', seats: m.seats, eye: m.eye, fine: m.looks.filter((l) => l.per >= 4).map((l) => ({ size: l.size, per: l.per, low: l.low, cells: cells(l, l.size) })) })
   }
-  // The realm's parked saloon, as sf/build.mjs keeps it.
+  // The realm's parked saloon, as sf/build.ts keeps it.
   const record = join(shelf, '1cb43f52cfc96e74e974e0a7.json')
   if (existsSync(record)) {
-    const kept = spawnSync(process.execPath, [join(here, 'sf/kept.mjs'), record, join(made, 'kept.json'), '--name', 'Marconi 3'], { encoding: 'utf8' })
-    if (kept.status !== 0) throw new Error(`sf/kept.mjs: ${kept.stderr}`)
+    const kept = spawnSync(process.execPath, [join(here, 'sf/kept.ts'), record, join(made, 'kept.json'), '--name', 'Marconi 3'], { encoding: 'utf8' })
+    if (kept.status !== 0) throw new Error(`sf/kept.ts: ${kept.stderr}`)
     const m = JSON.parse(readFileSync(join(made, 'kept.json'), 'utf8'))
     cars.push({ id: 'kept-saloon', name: m.name, size: m.size, cells: cells(m.body, m.size), motor: m.motor, controls: m.controls, seats: m.seats, eye: m.eye, fine: (m.fine ?? []).map((f) => ({ size: f.size, per: f.per, low: f.low, cells: cells(f, f.size) })) })
   } else console.log(`  left out: the realm's kept saloon (${record} is not on this machine)`)

@@ -41,7 +41,7 @@ Everything runs through one command. A production is a folder outside git, `~/.v
 ```sh
 T=.agents/skills/trailer/rig/film.mjs P=~/.village/trailers/2026-12-21-san-francisco
 npm --prefix engine run core -- --release                  # a stale core refuses the city's landmarks
-CITY="node engine/sf/build.mjs --fast --out $HOME/.cache/film-rig/dist"
+CITY="node engine/sf/build.ts --fast --out $HOME/.cache/film-rig/dist"
 node engine/heavy.mjs cpu --label "film city" -- $CITY
 node $T new $P                                             # starts from the example: three shots that work
 node $T start $P --dist ~/.cache/film-rig/dist             # about a minute; holds a GPU turn

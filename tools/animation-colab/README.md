@@ -76,4 +76,4 @@ Across 15 BVHs of 2.5–6 seconds, generation and export took 49.9 s median (37.
 
 ## Next steps after download
 
-Load the downloaded `.bvh` or `.fbx` onto the donor combat animation master `.glb` in Just Add Z (`load { as: 'animation' }`), run `motion_check` and inspect the returned contact sheet PNG, export `.glb` to `~/.local/share/just-add-z/exports/`, and pack with `node engine/sf/character-pack.mjs --latest --name style-c --ship`.
+Load the downloaded `.bvh` or `.fbx` onto the donor combat animation master `.glb` in Just Add Z (`load { as: 'animation' }`), run `motion_check` and inspect the returned contact sheet PNG, export `.glb` to `~/.local/share/just-add-z/exports/`, and pack with `node engine/sf/character-pack.ts --latest --name style-c --ship`.

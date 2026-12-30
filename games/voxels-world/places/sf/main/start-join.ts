@@ -1,6 +1,6 @@
 // The join this page was opened for (#526, #2386): the server the list chose, in this tab's ticket, or a friend's link to
 // this site (local.ts `JOIN`, or `?lobby=` with a code). It is started once, by whoever asks first. On the built page
-// that is join.ts, which is there long before the game is (sf/bundle.mjs), so that its card is up while the game
+// that is join.ts, which is there long before the game is (sf/bundle.ts), so that its card is up while the game
 // itself still comes down the wire; the HUD and the controls are given to it when main.ts has made them.
 import type { Door } from '../../../../../engine/page/door.ts'
 import { takeTicket } from '../../../../../engine/page/join-link.ts'

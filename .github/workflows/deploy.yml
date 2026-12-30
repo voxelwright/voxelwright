@@ -65,7 +65,7 @@ jobs:
       # Site-only deploys only read engine/dist-sf/landing/ (#2423). Exact-match only (never restore-keys): a near match
       # would ship a stale landing. GITHUB_SHA stays out of the key so unchanged engine commits hit; a reused landing
       # keeps the realm.commit of the commit that built its exact bytes. dev and production check with lookup-only so
-      # they skip downloading before sf/build.mjs clears engine/dist-sf/, then save when the key is new.
+      # they skip downloading before sf/build.ts clears engine/dist-sf/, then save when the key is new.
       - name: restore sf landing
         id: landing-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.village/engine/sf/br
-          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/sf/stream-packs.ts', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/marks.ts', 'engine/sf/kerbs.mjs', 'engine/sf/kerbs.ts', 'engine/sf/bridges.mjs', 'engine/sf/bridges.ts', 'engine/sf/tunnels.mjs', 'engine/sf/tunnels.ts', 'engine/sf/place-rules.mjs', 'engine/sf/place-rules.ts', 'engine/sf/wires.mjs', 'engine/sf/wires.ts', 'engine/sf/junctions.mjs', 'engine/sf/junctions.ts', 'engine/sf/places.mjs', 'engine/sf/places.ts', 'engine/sf/map.mjs', 'engine/sf/map.ts', 'engine/sf/far/own.mjs', 'engine/sf/far/own.ts') }}
+          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.ts', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.ts', 'engine/sf/kerbs.ts', 'engine/sf/bridges.ts', 'engine/sf/tunnels.ts', 'engine/sf/place-rules.ts', 'engine/sf/wires.ts', 'engine/sf/junctions.ts', 'engine/sf/places.ts', 'engine/sf/map.ts', 'engine/sf/far/own.ts') }}
           restore-keys: |
             sf-br-v1-${{ runner.os }}-
       - name: install rust toolchain
@@ -199,7 +199,7 @@ jobs:
           exit $rc
       # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.ts drops the rest), so only those are compressed.
       - if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
-        run: node sf/build.mjs --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.mjs
+        run: node sf/build.ts --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.mjs
         working-directory: engine
         env:
           VW_REQUIRE_WASM_OPT: '1'

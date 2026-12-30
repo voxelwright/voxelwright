@@ -74,7 +74,7 @@ export const CORE_GAME_TOOLS = [
         worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test (its serve.mjs, or with realm "sf" its engine/dist-sf and Studio modules).' },
         path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
         realm: { type: 'string', description: '"city" (default), "workbench" (bare Asset Workbench stage without traffic/HUD), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
-        distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.mjs --fast --out folder.' },
+        distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.ts --fast --out folder.' },
         overlay: { type: 'boolean', description: 'With realm "sf": serve static SF tiles overlaid with live TypeScript-stripped page modules and core.wasm from worktreePath.' },
         device: { type: 'string', enum: ['desktop', 'iphone-portrait', 'iphone-landscape'], description: 'Screen preset: desktop 1280x720 @1x; iphone-portrait 390x844 @3x touch with 59/34 px top/bottom safe area; iphone-landscape 844x390 @3x touch with 59 px side and 21 px bottom safe area. Default desktop.' },
         at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Starting position [x, y, z] in metres.' },

@@ -488,7 +488,7 @@ class CityTraitsJoinAndBake(unittest.TestCase):
             _, got_bin, _ = ct.bake_city_traits(outlines_s, release="rel-city", mode="priors-only")
             self.assertEqual(got_bin, want_bin, f"seed {seed} changed ARC1 bytes")
 
-        # Verify byte-for-byte parity with Node `engine/sf/place-rules.mjs` `readBuildingTraits` & `decodeBuildingTraits`.
+        # Verify byte-for-byte parity with Node `engine/sf/place-rules.ts` `readBuildingTraits` & `decodeBuildingTraits`.
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             arc1_path = root / "city.arc1"
@@ -500,7 +500,7 @@ class CityTraitsJoinAndBake(unittest.TestCase):
             js_check = r"""
             import assert from 'node:assert/strict'
             import { readFileSync } from 'node:fs'
-            import { decodeBuildingTraits, readBuildingTraits } from './engine/sf/place-rules.mjs'
+            import { decodeBuildingTraits, readBuildingTraits } from './engine/sf/place-rules.ts'
 
             const [arc1Path, jsonPath] = process.argv.slice(1)
             const fromBin = readBuildingTraits(arc1Path)

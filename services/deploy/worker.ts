@@ -1,7 +1,7 @@
 // The voxelwright Worker's code (voxels.world, through world-worker.ts; #450). Everything else is a static asset;
 // this runs only for the paths cloudflare.config.ts sends it first (the city's release, the engine's binary files and
 // /weather) and for a request no file matches (not-found.ts), and answers each release or bay file with the quality-11 Brotli copy
-// sf/build.mjs wrote beside it (`<file>.br`), byte for byte. Static assets alone cannot: an asset given
+// sf/build.ts wrote beside it (`<file>.br`), byte for byte. Static assets alone cannot: an asset given
 // `Content-Encoding: br` in _headers is compressed a second time, and `.bay`, `.far` and `.bin` files are sent
 // uncompressed. `encodeBody: "manual"` sends the stored bytes as they are.
 //

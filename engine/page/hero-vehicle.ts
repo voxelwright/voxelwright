@@ -164,7 +164,7 @@ export function parseHeroWheels(feet: unknown, url: string): WheelProfile | unde
 
 /**
  * Which of a hero's rest cells its bake authored as mechanical parts (`record.mechanical`). A record with none owns no
- * cell: the bake shapes combustion parts only (sf/chassis.mjs `buildMechanicalInterior`), so an electric hero (the
+ * cell: the bake shapes combustion parts only (sf/chassis.ts `buildMechanicalInterior`), so an electric hero (the
  * Polygon) has no `mechanical`, and refusing it left the car without its hero mesh (#584).
  */
 export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x: number, y: number, z: number) => boolean> {

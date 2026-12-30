@@ -1,14 +1,14 @@
 // Builds the two static asset folders from one realm and one site build:
 //   - deploy/dist (zahynailo.dev): the site (site/dist, from `npm run build` in site/): the personal page at "/" and
 //     "/lite/", the blog under "/blog/", robots.txt, 404.html and the site's own _headers; and the live city behind "/"
-//     (#708, #2288): the realm build's landing/ (engine/sf/landing.mjs) beside them, its record named on the page
+//     (#708, #2288): the realm build's landing/ (engine/sf/landing.ts) beside them, its record named on the page
 //     (landing.ts). No other realm files and no alpha notice.
-//   - deploy/dist-world (voxels.world): the SF realm (engine/dist-sf, from `node engine/sf/build.mjs`) at the root:
+//   - deploy/dist-world (voxels.world): the SF realm (engine/dist-sf, from `node engine/sf/build.ts`) at the root:
 //     its sf/ folder (the page, the release pointer, the release, kept things, eggs, credits) becomes "/", beside the
 //     engine's page/, kit/, blocks/ and bay/, with a browser fallback, the game's share card and icon, social
 //     metadata, a dark 404 and security headers whose CSP names each inline
 //     script of the pages by its SHA-256 (worker.ts holds the policy). The release's street graphs stay out: the
-//     page never asks for them (sf/build.mjs reads them from ~/.village to draw the road's marks).
+//     page never asks for them (sf/build.ts reads them from ~/.village to draw the road's marks).
 // The Brotli copies are kept only where worker.ts sends them (releases/, bay/); the platform compresses the rest.
 //
 // Earlier builds' engine chunks (assets/) stay served for a day after a deploy (#1732, carry.ts): `--carry-from <origin>`
@@ -55,19 +55,19 @@ try {
 if (worldOnly && siteOnly) fail('pass at most one of --world-only and --site-only')
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
-if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)
+if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.ts`)
 if (!worldOnly && !existsSync(join(site, 'index.html'))) fail(`${relative(repo, site)} holds no personal page at /: cd services/site && npm run build`)
 if (!worldOnly && !existsSync(join(site, 'blog', 'vendor', 'shell.json'))) fail(`${relative(repo, site)} holds no blog for the Worker to fill (blog/vendor/shell.json): cd services/site && npm run build`)
 // A page in the build would be sent instead of the store's, and never change.
 if (!worldOnly && existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} was built with posts in it, which belong to the store: cd services/site && npm run build, without --posts`)
-if (!worldOnly && !(existsSync(join(realm, 'landing')) && viewOf(readdirSync(join(realm, 'landing'))))) fail(`${relative(repo, realm)} holds no landing at landing/: node engine/sf/build.mjs`)
+if (!worldOnly && !(existsSync(join(realm, 'landing')) && viewOf(readdirSync(join(realm, 'landing'))))) fail(`${relative(repo, realm)} holds no landing at landing/: node engine/sf/build.ts`)
 
 // A city of an older build, with a selection of rebuilt buildings bound to its manifest (#2580). The landing holds its
 // rules too, so a site alone is asked as well.
 for (const part of ['sf', 'landing']) {
   // By the manifests there, not current.json: the landing's is written before the city's release has its own name.
   const releases = join(realm, part, 'releases'), manifests = existsSync(releases) ? readdirSync(releases).map((name) => join(releases, name, 'manifest.json')).filter((file) => existsSync(file)) : []
-  if (manifests.some((file) => (JSON.parse(readFileSync(file, 'utf8')) as { buildings?: unknown }).buildings !== undefined)) fail(`${relative(repo, realm)}/${part} has rebuilt buildings, which nothing ships: node engine/sf/build.mjs`)
+  if (manifests.some((file) => (JSON.parse(readFileSync(file, 'utf8')) as { buildings?: unknown }).buildings !== undefined)) fail(`${relative(repo, realm)}/${part} has rebuilt buildings, which nothing ships: node engine/sf/build.ts`)
 }
 
 const SENT_BY_WORKER = (path: string) => path.startsWith('releases/') || path.startsWith('bay/')
@@ -124,7 +124,7 @@ placeWorld(browserScript(join(here, 'save-transfer'), 'transfer.mjs'), 'save-tra
 for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
   placeWorld(join(here, 'icons', icon), `icons/${icon}`)
 }
-// The page's own build (sf/build.mjs stamps realm.commit): /build.json names it as live, and the page compares (#1732).
+// The page's own build (sf/build.ts stamps realm.commit): /build.json names it as live, and the page compares (#1732).
 const realmPage = readFileSync(join(realm, 'sf', 'index.html'), 'utf8')
 // The page's stamp: each field is checked before it is used.
 const realmTag = ((): { commit?: unknown; proto?: unknown } => {
@@ -251,7 +251,7 @@ function worldPage(html: string): string {
     .replace(/(<script type="application\/json" id="realm">)([\s\S]*?)(<\/script>)/, (all: string, open: string, json: string, close: string) => {
       if (!master) return all
       // The one place a master is named for this site's visitors (engine/page/local.ts `Rules.lobbies`): never the address.
-      // The stamp sf/build.mjs wrote into the page: only its rules are added to.
+      // The stamp sf/build.ts wrote into the page: only its rules are added to.
       const realm: { rules?: object } = JSON.parse(json)
       realm.rules = { ...realm.rules, lobbies: { master } }
       return `${open}${JSON.stringify(realm).replace(/</g, '\\u003c')}${close}`
@@ -446,7 +446,7 @@ function assemble(folder: string, entries: Map<string, Placed>, headers: string,
       '# Pre-generated AI audio beds and SFX change only with an audio pack rebuild.',
       '/page/sound/ai/*',
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
-      '# Sculpted 5-tier VLOD1 car packages (sf/build.mjs --sculpted-dir): static assets served with zero Worker requests.',
+      '# Sculpted 5-tier VLOD1 car packages (sf/build.ts --sculpted-dir): static assets served with zero Worker requests.',
       '/sculpted/*',
       `  Cache-Control: ${BAY_CACHE}`,
       '/releases/*',

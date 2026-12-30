@@ -17,7 +17,7 @@
 //
 // No timing: a shared GPU makes a millisecond bound flake. scripts/frame-ledger.mjs --only march measures the time.
 //
-//   node sf/build.mjs --fast --reuse dist-sf --out /tmp/sf-cuts && node test/march-cuts.mjs --dist /tmp/sf-cuts
+//   node sf/build.ts --fast --reuse dist-sf --out /tmp/sf-cuts && node test/march-cuts.mjs --dist /tmp/sf-cuts
 //   node test/march-cuts.mjs [--dist dist-sf] [--headed] [--soft]
 //
 // --soft only compiles: the page is opened on Chrome's software WebGPU adapter (SwiftShader, on the CPU), which takes

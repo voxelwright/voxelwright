@@ -1,4 +1,4 @@
-// The SF realm's words are set in the kit's own faces (#450, page/typeface.ts): the folder `node sf/build.mjs` writes,
+// The SF realm's words are set in the kit's own faces (#450, page/typeface.ts): the folder `node sf/build.ts` writes,
 // served as plain files. Chrome with WebGPU; one GPU is shared, so a failed run is worth one more before it is believed.
 //
 //   node test/sf-type.mjs [--no-build] [--dist dist-sf]
@@ -30,7 +30,7 @@ const dist = join(here, arg('dist', 'dist-sf'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 const FACES = [

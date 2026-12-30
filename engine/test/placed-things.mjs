@@ -1,4 +1,4 @@
-// What was placed in the city by hand stands on the generated buildings of a release (sf/placed-things.mjs, #2580, #2844).
+// What was placed in the city by hand stands on the generated buildings of a release (sf/placed-things.ts, #2580, #2844).
 // On a made-up city of one building; the city's own records are asked in games/voxels-world/test/sf-placed-things.mjs.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -7,11 +7,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { checkPlacedInRelease, fallen, loadPlacedThings, ofCells, settling } from '../sf/placed-things.mjs'
-import { placeRulesBin } from '../sf/place-rules.mjs'
-import { encodeHouses, give, openCore } from '../sf/houses.mjs'
+import { checkPlacedInRelease, fallen, loadPlacedThings, ofCells, settling } from '../sf/placed-things.ts'
+import { placeRulesBin } from '../sf/place-rules.ts'
+import { encodeHouses, give, openCore } from '../sf/houses.ts'
 import { landmarksBin } from '../sf/landmarks.mjs'
-import { tunnelsBin } from '../sf/tunnels.mjs'
+import { tunnelsBin } from '../sf/tunnels.ts'
 
 const wasm = join(import.meta.dirname, '../page/core.wasm'), offline = readFileSync(wasm)
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -69,7 +69,7 @@ test('a build asked for the buildings of old stops before it clears its output',
   writeFileSync(join(out, 'kept'), '')
   const { SF_BUILDINGS: _, ...env } = process.env
   for (const [args, more] of [[['--buildings', 'selection.json'], {}], [[], { SF_BUILDINGS: '/none.json' }]]) {
-    const r = spawnSync(process.execPath, [join(import.meta.dirname, '../sf/build.mjs'), '--out', out, ...args], { env: { ...env, ...more }, encoding: 'utf8', timeout: 20_000 })
+    const r = spawnSync(process.execPath, [join(import.meta.dirname, '../sf/build.ts'), '--out', out, ...args], { env: { ...env, ...more }, encoding: 'utf8', timeout: 20_000 })
     assert.equal(r.status, 1); assert.match(r.stderr, /are gone/); assert.ok(existsSync(join(out, 'kept')))
   }
 })

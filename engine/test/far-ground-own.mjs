@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Automated checks for core-baked far ground, streets, pavements, lawns, piers, and bridges
-// (#2838, sf/far/ground-tile.mjs & page/far.ts).
+// (#2838, sf/far/ground-tile.ts & page/far.ts).
 //
 //   node engine/test/far-ground-own.mjs
 //
@@ -26,8 +26,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { farWhole } from '../page/far.ts'
-import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.mjs'
-import { NUMBER } from '../sf/far/codec.mjs'
+import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.ts'
+import { NUMBER } from '../sf/far/codec.ts'
 import {
   BRIDGE_CELL,
   GROUND_LAYER,
@@ -41,11 +41,11 @@ import {
   dropTileL0Ring,
   normalizeGroundKind,
   walkSectorTree,
-} from '../sf/far/ground-tile.mjs'
-import { bakeHouseFar } from '../sf/far/houses.mjs'
-import { kindRgb } from '../sf/far/houses-tile.mjs'
-import { encodeHouses, give, openCore } from '../sf/houses.mjs'
-import { placeRulesBin } from '../sf/place-rules.mjs'
+} from '../sf/far/ground-tile.ts'
+import { bakeHouseFar } from '../sf/far/houses.ts'
+import { kindRgb } from '../sf/far/houses-tile.ts'
+import { encodeHouses, give, openCore } from '../sf/houses.ts'
+import { placeRulesBin } from '../sf/place-rules.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

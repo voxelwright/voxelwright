@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import { overlay } from '../../../engine/test/sf-overlay.mjs'
-import { placeRulesBin } from '../../../engine/sf/place-rules.mjs'
+import { placeRulesBin } from '../../../engine/sf/place-rules.ts'
 
 const wasm = new WebAssembly.Module(readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url)))
 const core = new WebAssembly.Instance(wasm, {}).exports
@@ -17,7 +17,7 @@ const core = new WebAssembly.Instance(wasm, {}).exports
 // cores, makers/pager, tile worker and mover must all follow main-core acceptance.
 globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
 const { createLiveRules } = await import('../places/sf/main/tools-api.ts')
-const { encodeHouses, readHouses, SIDES } = await import('../../../engine/sf/houses.mjs')
+const { encodeHouses, readHouses, SIDES } = await import('../../../engine/sf/houses.ts')
 const { streamedRules } = await import('../../../engine/page/bay.ts')
 const lotAt = x => encodeHouses([{
   replaces: [x, 200, x + 200, 410], corner: [x, 200], toward: [x + 200, 200], depth: 210, foot: 160,
@@ -153,7 +153,7 @@ try {
   }
   swap(ordered)
   const dev = spawn(process.execPath, [
-    new URL('../../../engine/sf/live-dev.mjs', import.meta.url).pathname,
+    new URL('../../../engine/sf/live-dev.ts', import.meta.url).pathname,
     '--no-watch-ts', '--port', '0', '--dist', dist, '--houses', houses,
   ], { timeout: 15000 })
   const exit = once(dev, 'exit')

@@ -3,7 +3,7 @@
 // once here, and every world's process (world.mjs, one a realm) and every page it serves gets those same bytes, so a
 // pointer moved on disk or on the host meanwhile changes nothing until the server is started again.
 //
-// <where> is a folder on disk (a built static realm, `node sf/build.mjs`'s dist-sf, or a staged sf folder with its
+// <where> is a folder on disk (a built static realm, `node sf/build.ts`'s dist-sf, or a staged sf folder with its
 // current.json) or the address of a current.json (a server run elsewhere): then each object is fetched the first time
 // a world's process needs it and kept on disk under --release-cache once page/bay.ts has checked it against the
 // manifest. Reading the format and checking it is page/bay.ts's alone (`hold`); this only finds the bytes.
@@ -12,9 +12,9 @@ import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { landmarksBin } from './sf/landmarks.mjs'
-import { tunnelsBin } from './sf/tunnels.mjs'
+import { tunnelsBin } from './sf/tunnels.ts'
 import { createHash } from 'node:crypto'
-import { placeRulesBin, rulesFile } from './sf/place-rules.mjs'
+import { placeRulesBin, rulesFile } from './sf/place-rules.ts'
 import { BUILDING_INPUTS, boundFiles, checkBuildings, withHouses } from './page/building-inputs.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))

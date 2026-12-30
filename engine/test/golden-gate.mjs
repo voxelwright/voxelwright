@@ -74,7 +74,7 @@ const t0 = Date.now()
 
 const dist = resolve(ENGINE, arg('dist', 'dist-sf'))
 if (!existsSync(join(dist, 'sf', 'current.json'))) {
-  console.error(`golden-gate: no built realm at ${dist}.\n  Build one: node sf/build.mjs (dist-sf), or pass --dist <dir>.`)
+  console.error(`golden-gate: no built realm at ${dist}.\n  Build one: node sf/build.ts (dist-sf), or pass --dist <dir>.`)
   process.exit(1)
 }
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))

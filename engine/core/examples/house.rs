@@ -1,6 +1,6 @@
 //! Draws a whole building to a picture with the core alone, in a second or two: for shaping a style's rules (#2580).
 //!
-//!   node engine/sf/houses.mjs write /tmp/city.hse
+//!   node engine/sf/houses.ts write /tmp/city.hse
 //!   cargo run --release --example house -- /tmp/city.hse palette.txt out.ppm [index | row] [look] [degrees wide] [pixels 1600x900]
 //!
 //! `row` stands every house of the file side by side, each on the slope of its own lot, the next where the last one ends.

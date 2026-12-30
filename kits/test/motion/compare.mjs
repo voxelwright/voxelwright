@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { CHR_STATIC_FLOATS } from '../../../engine/page/character-format.ts'
-import { renderCharacter } from '../../../engine/sf/character-render.mjs'
+import { renderCharacter } from '../../../engine/sf/character-render.ts'
 import { mulMat4Into } from '../../characters/character-ik.ts'
 import { diagnose } from './doctor.mjs'
 

@@ -63,8 +63,8 @@ const DATA = {
   'page/brotli.wasm': 'the decoder page/brotli.ts opens, built by `npm run core`',
   'sf/realm.json': 'San Francisco\'s arrival and meeting place (ground.mjs)',
   'sf/heroes.json': 'the engine\'s landmarks, where a release has none beside it (ground.mjs)',
-  'sf/crossing-colours.json': 'read by sf/marks.mjs, which makes road marks for a staged release (serve.mjs)',
-  'sf/street-tags.json': 'read by sf/marks.mjs, as above',
+  'sf/crossing-colours.json': 'read by sf/marks.ts, which makes road marks for a staged release (serve.mjs)',
+  'sf/street-tags.json': 'read by sf/marks.ts, as above',
   'package.json': 'the production dependencies, installed by npm ci',
   'package-lock.json': 'their exact versions and hashes',
 }
@@ -80,7 +80,7 @@ const PLUGIN_FILES = ['world.mjs', 'world.ts', 'guide.txt', 'page.ts']
  * `starts` below runs the packed server, so one it does need shows.
  */
 const LAZY = {
-  'serve.mjs': ['./sf/kerbs.mjs', './sf/bridges.mjs', './sf/marks.mjs', './page/bay.ts'],
+  'serve.mjs': ['./sf/kerbs.ts', './sf/bridges.ts', './sf/marks.ts', './page/bay.ts'],
 }
 /** What may stand between `import` or `export` and `from`: names, braces and comments, so shader text and prose never match. */
 const CLAUSE = String.raw`(?:[\w$*,{}\s]|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*?`

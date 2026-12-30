@@ -4,7 +4,7 @@
 //
 //   node games/voxels-world/test/planter-breakage.mjs
 import assert from 'node:assert/strict'
-import { buildPlaces } from '../../../engine/sf/places.mjs'
+import { buildPlaces } from '../../../engine/sf/places.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
 import { COM, device, hanging, packed, SIZE, UNEVEN } from './lib/struck.mjs'

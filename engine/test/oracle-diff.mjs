@@ -1,4 +1,4 @@
-// CPU checks for `sf/oracle-diff.mjs`, the analysis half of `workbench diff-oracle` (#696): containers, blob
+// CPU checks for `sf/oracle-diff.ts`, the analysis half of `workbench diff-oracle` (#696): containers, blob
 // extraction and ranking, the paint/trim mask, normalised luminance, the three channels on a synthetic capture, and
 // baseline classification. No GPU: the captures here are built by hand.
 
@@ -10,7 +10,7 @@ import {
   albedoChannel, analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,
   linearDepth, NO_LAYER, normalizePaintTrim, paintTrimLevels, PROMOTE_MIN_SCORE, promoteChanged, readContainer,
   reflectionStraightness, SMOOTHNESS_DEFAULTS, smoothnessChannel, surfaceSmoothness, tolerantDifference, writeContainer, zebraImage,
-} from '../sf/oracle-diff.mjs'
+} from '../sf/oracle-diff.ts'
 import { camera, viewProjection } from '../probe/gpu.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'

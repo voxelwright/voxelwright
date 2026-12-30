@@ -25,5 +25,5 @@ test("the dev server does not start without the city it was told to show", () =>
 });
 
 test("the city's build writes where its --out says, from where it is run", () => {
-  assert.match(fs.readFileSync(path.join(ROOT, "../../engine/sf/build.mjs"), "utf8"), /const out = arg\('out', null\) \? resolve\(arg\('out'\)\)/);
+  assert.match(fs.readFileSync(path.join(ROOT, "../../engine/sf/build.ts"), "utf8"), /const out = arg\('out', null\) \? resolve\(arg\('out'\)!?\)/);
 });

@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { here, serve } from './kit.mjs'
-import { loaderMarkup } from '../sf/loading-page.mjs'
+import { loaderMarkup } from '../sf/loading-page.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

@@ -5,7 +5,7 @@
 //   - Locomotion clip state machine (Idle, Walk, Run, Sprint, Jump/aloft, Crouch, Driving/inCar, Wave/moveName)
 //   - Cross-fade quaternion hemisphere blending & previous-frame joint palette tracking for TAA velocity
 //   - Right-hand bone attachment (`p.handR`) extraction & `inCar` cabin height scaling
-//   - `character-pack.mjs` meshoptimizer welding/decimation, manifest generation & `resolveCharacterUrl`
+//   - `character-pack.ts` meshoptimizer welding/decimation, manifest generation & `resolveCharacterUrl`
 //   - Zero-cost default: `people.ts` never imports or constructs `characters.ts` unless an avatar is requested.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -46,8 +46,8 @@ import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/peop
 import { WEAPON_MESHES, parseWeaponGlb } from '../../engine/page/weapon-mesh.ts'
 import { bodySolid } from './motion/solid.mjs'
 import { plain } from '../../engine/player/serve.mjs'
-import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../../engine/sf/character-pack.mjs'
-import { bakeFacetNormalMap, shadingNormalField } from '../../engine/sf/character-facets.mjs'
+import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../../engine/sf/character-pack.ts'
+import { bakeFacetNormalMap, shadingNormalField } from '../../engine/sf/character-facets.ts'
 
 let passed = 0
 const ok = (msg) => { passed++; console.log(`  ok  ${msg}`) }
@@ -131,7 +131,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   const times = new Float32Array([0, 0.5, 1.0])
   const hipsRotIdle = new Float32Array([...qClip, ...qClip, ...qClip])
   const hipsRotWalk = new Float32Array([...qClip, ...qTilt, ...qClip])
-  // Simulate root motion drift on Walk to test root-motion stripping in character-pack.mjs
+  // Simulate root motion drift on Walk to test root-motion stripping in character-pack.ts
   const hipsTransWalk = new Float32Array([0, 0, 0, 0, 0.02 * s, 0.5 * s, 0, 0, 1.0 * s])
   const hipsTransDrive = new Float32Array([0, -0.2 * s, 0, 0, -0.2 * s, 0, 0, -0.2 * s, 0])
 
@@ -287,7 +287,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   ok('locomotion state machine, cross-fade blending, TAA prevModel/prevJoints, and inCar cabin fit')
 }
 
-// ── 3. character-pack.mjs end-to-end import: welding, root-motion stripping, CHR1 & manifest ──
+// ── 3. character-pack.ts end-to-end import: welding, root-motion stripping, CHR1 & manifest ──
 {
   const scratch = mkdtempSync(join(tmpdir(), 'vw-char-test-'))
   try {
@@ -317,7 +317,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-  ok('character-pack.mjs welding, root-motion stripping, CHR1 output, and manifest listing')
+  ok('character-pack.ts welding, root-motion stripping, CHR1 output, and manifest listing')
 }
 
 // ── 3b. Facet bake (#1065): a source's facets baked onto a flat low mesh read back as the source's normals ──
@@ -1014,12 +1014,12 @@ if (existsSync(shippedManifest)) {
 
 // ── #1066: every shipped pack carries its bind-pose ambient occlusion, and the bake is the same every time ──
 {
-  const { bakeCharacterAo } = await import('../../engine/sf/character-ao.mjs')
+  const { bakeCharacterAo } = await import('../../engine/sf/character-ao.ts')
   const packs = readdirSync(SHIPPED_CHARACTERS_DIR).filter(f => f.endsWith('.chr')).sort()
   for (const f of packs) {
     const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, f))
     const asset = parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
-    assert.ok(asset.ao && asset.ao.length >= asset.vertexCount, `${f}: has a baked ao section (node sf/character-ao.mjs adds it)`)
+    assert.ok(asset.ao && asset.ao.length >= asset.vertexCount, `${f}: has a baked ao section (node sf/character-ao.ts adds it)`)
     const surface = characterSurface(asset)
     const regions = new Set()
     const bind = new Float32Array(16)

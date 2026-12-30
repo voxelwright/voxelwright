@@ -77,7 +77,7 @@ def tile_keys(name, radii):
 
 def landmark_extras(inventory):
     """Planet tiles that the landmark walk-ups need beyond the county bake."""
-    planner = Path(__file__).resolve().parents[1] / "sf" / "landmark-tiles.mjs"
+    planner = Path(__file__).resolve().parents[1] / "sf" / "landmark-tiles.ts"
     wanted = json.loads(subprocess.check_output(["node", planner, "--json"]))
     county = {key for square in inventory["lidar"] + inventory["planet"] for key in tile_keys(square, RADIUS)}
     return [f"{level}/{x}_{z}" for level, x, z in sorted(set(map(tuple, wanted)) - county)]

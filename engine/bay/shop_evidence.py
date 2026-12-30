@@ -5,7 +5,7 @@ short-term rentals, online sellers, food trucks and home offices. A shop front n
 parcel, or a retail or food registration there together with a listed place on the building's own wall.
 
 `appearance.py` asks `ground_use` for every building it bakes. Run as a script, this file asks the same question about
-the tiles of a built city and writes the outlines that lose their shop front. `engine/sf/place-rules.mjs` ships them.
+the tiles of a built city and writes the outlines that lose their shop front. `engine/sf/place-rules.ts` ships them.
 
   ~/.village/engine/bay/venv/bin/python3 engine/bay/shop_evidence.py --dist <build>
 """

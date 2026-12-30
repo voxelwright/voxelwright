@@ -1,6 +1,6 @@
 // Unified skinned animated character asset format (`CHR1`) and zero-dependency glTF 2.0 `.glb` loader.
 //
-// Both packed game-ready `.chr` files (`CHR1`, built by `engine/sf/character-pack.mjs`) and raw rigged `.glb`
+// Both packed game-ready `.chr` files (`CHR1`, built by `engine/sf/character-pack.ts`) and raw rigged `.glb`
 // files (such as exports from Just Add Z / Mixamo / Blender / Tripo) decode into one `CharacterAsset` structure
 // in Voxelwright's canonical character frame:
 //   - Units: world cells (10 cm = 1 cell; default standing height 17.6 cells = 1.76 m, matching `person.ts`)
@@ -228,7 +228,7 @@ export interface CharacterAsset {
   /** Triangle list indices (`uint32`). */
   readonly indices: Uint32Array<ArrayBuffer>
   /**
-   * Per-vertex ambient occlusion baked in the bind pose at pack time (`engine/sf/character-ao.mjs`, #1066): one byte per
+   * Per-vertex ambient occlusion baked in the bind pose at pack time (`engine/sf/character-ao.ts`, #1066): one byte per
    * vertex, 255 = sees all the sky over its surface. Absent on a raw `.glb` and on packs made before the bake.
    */
   readonly ao?: Uint8Array<ArrayBuffer>

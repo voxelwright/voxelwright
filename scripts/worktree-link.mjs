@@ -43,7 +43,7 @@ export function locate(dir) {
 
 /** What a build is, from its own files, or why it is not usable. */
 export function describeBuild(dir) {
-  if (!existsSync(join(dir, 'sf', 'index.html'))) return { ok: false, why: `no sf/index.html in ${dir} (build one: node sf/build.mjs, in engine/)` }
+  if (!existsSync(join(dir, 'sf', 'index.html'))) return { ok: false, why: `no sf/index.html in ${dir} (build one: node sf/build.ts, in engine/)` }
   let pointer = null
   try { pointer = JSON.parse(readFileSync(join(dir, 'sf', 'current.json'), 'utf8')) } catch { return { ok: false, why: `${dir}/sf/current.json is missing or not JSON: the build is incomplete` } }
   const builtMs = statSync(join(dir, 'sf', 'current.json')).mtimeMs

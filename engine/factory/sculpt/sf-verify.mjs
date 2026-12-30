@@ -37,19 +37,19 @@ import {
   GLB_VERSION,
   inspectSculptedGlbFile,
   inspectVlodFile,
-} from '../../sf/vlod-read.mjs'
+} from '../../sf/vlod-read.ts'
 import {
   assertNonBlankFrame,
   assertZeroSessionErrors,
   gitStamp,
   stopStartedDaemon,
-} from '../../sf/workbench.mjs'
+} from '../../sf/workbench.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const ENGINE_ROOT = resolve(HERE, '../..')
 export const REPO_ROOT = resolve(ENGINE_ROOT, '..')
 const HEAVY_SCRIPT = join(ENGINE_ROOT, 'heavy.mjs')
-const WORKBENCH_SCRIPT = join(ENGINE_ROOT, 'sf', 'workbench.mjs')
+const WORKBENCH_SCRIPT = join(ENGINE_ROOT, 'sf', 'workbench.ts')
 const DEFAULT_DRIVER_CHR = join(ENGINE_ROOT, 'sf', 'characters', 'style-c.chr')
 
 export const VALID_PAINTS = Object.freeze(['mirror', 'silver', 'authored'])

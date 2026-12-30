@@ -32,8 +32,8 @@ const {
   wheelPackUrls,
 } = await import('../page/wheel-pack.ts')
 const { buildWheelMeshIndexed, wheels } = await import('../page/wheels.ts')
-const { inspectWheelPackFile } = await import('../sf/wheel-pack.mjs')
-const { HERO_VEHICLES } = await import('../sf/hero-vehicles.mjs')
+const { inspectWheelPackFile } = await import('../sf/wheel-pack.ts')
+const { HERO_VEHICLES } = await import('../sf/hero-vehicles.ts')
 
 const EXPECTED_SHIPPED = [
   'adler_v8',
@@ -168,7 +168,7 @@ test('every shipped wheel pack in engine/page/wheels/*.bin passes full geometry,
     // The scooter's own mesh carries its two wheels.
     if (valetFile === 'scooter.json') { assert.equal(wid, undefined); continue }
     assert.ok(wid && isValidWheelId(wid), `valet ${valetFile} must bind a wheelId (got ${wid})`)
-    // A Factory car's wheel ships beside its packs in the release, where the build reads it (factory-car.mjs).
+    // A Factory car's wheel ships beside its packs in the release, where the build reads it (factory-car.ts).
     if (!packRimShare.has(wid)) continue
     const frontSize = rec.motor?.wheels?.size
     const rearSize = rec.motor?.wheels?.rear?.size ?? frontSize

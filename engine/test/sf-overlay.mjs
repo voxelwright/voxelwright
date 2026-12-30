@@ -317,7 +317,7 @@ export async function overlay(dist, code, opts = {}) {
   const liveReloadOn = Boolean(opts?.liveReload)
   let housesPath = opts?.houses ? resolve(opts.houses) : null
   let traitsPath = opts?.traits ? resolve(opts.traits) : null
-  // Optional private far-tile overlay (dir with far.json + far/<band>/<x>_<z>.far, or { listing, files } from sf/far/houses.mjs).
+  // Optional private far-tile overlay (dir with far.json + far/<band>/<x>_<z>.far, or { listing, files } from sf/far/houses.ts).
   let farManifestRel = null, farReleasePrefix = null, farManifestBody = null, farPointerBody = null
   let farOldRelease = null, farNewRelease = null, farFiles = null, farDir = null
   if (opts?.far) {
@@ -349,7 +349,7 @@ export async function overlay(dist, code, opts = {}) {
   const distRelease = loadDistRelease(distDir)
   // Lazily load SF rules packers only when live rules/reload is requested so frozen snapshots without `engine/sf/` still load cleanly.
   const rulesTools = (housesPath || traitsPath || liveReloadOn)
-    ? { ...(await import('../sf/houses.mjs')), ...(await import('../sf/place-rules.mjs')) }
+    ? { ...(await import('../sf/houses.ts')), ...(await import('../sf/place-rules.ts')) }
     : null
   const wrl1Base = rulesTools ? rulesTools.placeRulesBin(distRelease?.manifest.levels?.[0]?.tiles) : null
   // Without other houses, the ones the release holds stay where they are (#2844).
@@ -461,11 +461,11 @@ export async function overlay(dist, code, opts = {}) {
   const checkoutPlace = () => (existsSync(sfPlaceFile) ? JSON.parse(readFileSync(sfPlaceFile, 'utf8')) : null)
   // Settled once: a template removed during a run is an error, not a return to the build's page. A frozen renderer
   // snapshot (bay/building_judge.py) copies no .html and not the assembly, so the assembly is loaded only with one.
-  const assembly = existsSync(template) ? await import('../sf/page-html.mjs') : null
+  const assembly = existsSync(template) ? await import('../sf/page-html.ts') : null
   // The far tiles landmarks ship with the page are the checkout's too, or one rebuilt here is still the build's from afar.
   let far = []
   if (assembly && existsSync(join(codeDir, 'sf', 'landmarks', 'far.json'))) {
-    try { far = (await import('../sf/far/own.mjs')).ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
+    try { far = (await import('../sf/far/own.ts')).ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
   }
   const ownFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
   if (assembly) {
@@ -511,7 +511,7 @@ export async function overlay(dist, code, opts = {}) {
   // Once before serving, so a page that cannot be made stops the run here and not in a browser.
   sfIndex()
   if (index.template === 'dist') console.warn(`sf-overlay: no ${template}; sf/index.html is the build's own, with its HTML and inline CSS (${indexHtml})`)
-  else if (index.realm === 'dist' && index.loader === 'none') console.warn(`sf-overlay: no loader found in ${indexHtml}: has the build's page changed shape? (sf/page-html.mjs)`)
+  else if (index.realm === 'dist' && index.loader === 'none') console.warn(`sf-overlay: no loader found in ${indexHtml}: has the build's page changed shape? (sf/page-html.ts)`)
 
   const served = { code: new Set(), dist: new Set() }
   const fromDist = (rel) => {

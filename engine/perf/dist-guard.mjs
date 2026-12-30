@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSyn
 import { join, resolve } from 'node:path'
 import { readStamp } from '../page/core-meta.ts'
 
-export const RELEASE_BUILD = 'node engine/core/build.mjs --release && node engine/sf/build.mjs --fast --out <dir>'
+export const RELEASE_BUILD = 'node engine/core/build.mjs --release && node engine/sf/build.ts --fast --out <dir>'
 
 /**
  * One core.wasm: `profile` is what its stamp says. A stamp from before #2872 names no profile: only a release build
@@ -34,7 +34,7 @@ export function devCoreProblem(distDir, core = inspectDistCore(distDir)) {
   return core.release ? null : `${distDir} has a core.wasm of profile "${core.profile}", not "release" (${core.file ?? 'no core*.wasm in assets/ or page/'}): its timings are not the game's. Build one: ${RELEASE_BUILD}`
 }
 
-/** What sf/build.mjs bundles a city from. The kits' and the game's own tests are not in it. */
+/** What sf/build.ts bundles a city from. The kits' and the game's own tests are not in it. */
 const BUILT_FROM = ['engine/page', 'engine/core', 'engine/sf', 'engine/kit', 'engine/runtime', 'kits', 'games/voxels-world', ':(exclude)kits/test', ':(exclude)games/voxels-world/test']
 
 /**

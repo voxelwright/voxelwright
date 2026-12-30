@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-const script = new URL('../sf/check-highway-grades.mjs', import.meta.url).pathname
+const script = new URL('../sf/check-highway-grades.ts', import.meta.url).pathname
 
 function reject(args, message) {
   const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })

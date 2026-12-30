@@ -359,7 +359,7 @@ function cleanDistilledBullet(bullet: string) {
     /^([-*]\s+\*\*[^*]+?)\s*\([^)]*(?:\.(?:ts|tsx|js|mjs|rs|py|md|json|yml)|\/)[^)]*\)(\*\*\s*:)/,
     '$1$2',
   )
-  // Strip pure source-path bold prefixes like "- **`engine/sf/sculpt-cars.mjs`**: Verb..." -> "- Verb..."
+  // Strip pure source-path bold prefixes like "- **`engine/sf/sculpt-cars.ts`**: Verb..." -> "- Verb..."
   out = out.replace(
     /^([-*]\s+)\*\*(?:`[^`*]+`(?:\s*[+,/]\s*`[^`*]+`)*|[a-z0-9_.-]+\/[a-z0-9_./-]+)\*\*\s*:\s+/i,
     '$1',

@@ -3,7 +3,7 @@
     PYTHON engine/bay/ground_stage.py OUT [--around X Z METRES]
 
 Reads the pinned release and the retained inputs, and changes neither. OUT becomes a staged folder for
-`node engine/sf/build.mjs --fast --staged OUT --out DIR`. Buildings and trees are left as they are.
+`node engine/sf/build.ts --fast --staged OUT --out DIR`. Buildings and trees are left as they are.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -496,7 +496,7 @@ def main():
         for name, row in manifest["graph"].items():
             path = args.release / row["path"]
             graph = json.loads(path.read_bytes())
-            graph["ground"] = 1  # the build then takes the kerbs from here (sf/kerbs.mjs cityGraphs)
+            graph["ground"] = 1  # the build then takes the kerbs from here (sf/kerbs.ts cityGraphs)
             if name in cut:
                 graph["kerbs"] = cut[name]
             path.unlink()

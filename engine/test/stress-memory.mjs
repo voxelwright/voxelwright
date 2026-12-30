@@ -17,7 +17,7 @@
 //
 //   node test/stress-memory.mjs [--dist <an SF build>] [--minutes 5] [--out <folder>] [--guard] [--heap] [--shots] [--headed]
 //
-// `--dist`: a folder `node sf/build.mjs` wrote (`--fast --out <dir>` is enough). `--guard` is the check (`npm run sf`
+// `--dist`: a folder `node sf/build.ts` wrote (`--fast --out <dir>` is enough). `--guard` is the check (`npm run sf`
 // runs it as `sf-memory`): one lap (90 s unless `--minutes`) that fails where a number is over its budget (BUDGET
 // below), where a lent worker is left, or where the GPU's memory does not come back after.
 // The numbers that are checked are the page's own counts, which are the same on any machine; the process sizes are
@@ -175,7 +175,7 @@ async function cdp(port) {
   return { send, on: (each) => heard.add(each), off: (each) => heard.delete(each), close: () => ws.close() }
 }
 
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`); process.exit(1) }
 mkdirSync(out, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 // One turn on the GPU, as any check that draws: the browser is this script's own, and what it counts are the page's

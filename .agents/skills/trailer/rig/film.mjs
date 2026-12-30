@@ -50,7 +50,7 @@ const commands = {
     mkdirSync(join(dir, 'takes', 'keep'), { recursive: true }); cpSync(join(HERE, 'example'), dir, { recursive: true }); console.log(dir)
   },
   async start() {
-    const dist = flag('dist'); if (!dist || !existsSync(join(resolve(dist), 'sf', 'index.html'))) fail('start: --dist <a built city> (node engine/sf/build.mjs --fast --out <folder>)')
+    const dist = flag('dist'); if (!dist || !existsSync(join(resolve(dist), 'sf', 'index.html'))) fail('start: --dist <a built city> (node engine/sf/build.ts --fast --out <folder>)')
     if (existsSync(state)) { const { pid } = JSON.parse(readFileSync(state, 'utf8')); try { process.kill(pid, 0); fail(`the film set is open already (pid ${pid})`) } catch (err) { if (err.code !== 'ESRCH') throw err } }
     mkdirSync(join(dir, 'takes', 'keep'), { recursive: true })
     const log = join(dir, 'set.log'); writeFileSync(log, ''); const fd = openSync(log, 'a')

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { landmarksBin } from '../sf/landmarks.mjs'
-import { stand } from '../sf/far/landmark-faces.mjs'
+import { stand } from '../sf/far/landmark-faces.ts'
 import { SPAN_DECK, SPAN_F32, SPAN_LINE, SPAN_STRUCT, packSpan, roadAt, spanOf } from '../page/march/span.ts'
 import { has, here, start } from './kit.mjs'
 

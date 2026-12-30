@@ -354,7 +354,7 @@ async function runGpuGate() {
   const [desktopW, desktopH] = parseSize(arg('size', '1280x720'))
 
   if (!existsSync(join(dist, 'sf', 'index.html'))) {
-    console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`)
+    console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.ts --fast --out <dir>, and pass --dist <dir>)`)
     process.exit(1)
   }
   if (outDir) mkdirSync(outDir, { recursive: true })

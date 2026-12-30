@@ -27,7 +27,7 @@ const check = (ok, what) => {
   if (!ok) failures.push(what)
 }
 
-/** Encodes a solid voxel grid of value `kind` into LEB128 runs matching `cars.mjs`. */
+/** Encodes a solid voxel grid of value `kind` into LEB128 runs matching `cars.ts`. */
 function encodeSolidRuns(sx, sy, sz, kind = 1) {
   const palette = [0, kind]
   const bytes = []

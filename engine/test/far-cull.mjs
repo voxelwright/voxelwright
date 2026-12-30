@@ -5,7 +5,7 @@
 // asked face is in one job of its own page, and a wide window or a raised gun on Clay St is no photo view.
 //
 //   node test/far-cull.mjs                        the above
-//   node test/far-cull.mjs --gpu --dist DIR       and in a built SF realm (sf/build.mjs): the far city drawn whole and tested,
+//   node test/far-cull.mjs --gpu --dist DIR       and in a built SF realm (sf/build.ts): the far city drawn whole and tested,
 //                                                 in the same frame, to the same pixels: over an open sky, and behind walls
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'

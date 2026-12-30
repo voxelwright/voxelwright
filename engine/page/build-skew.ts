@@ -7,7 +7,7 @@
 // One owner for the rule: a feature's lazy-load rejection calls `noteLazyFailure(feature, error)`. Only an error that
 // reads as a module that would not load is probed; the live build comes from `/build.json` (deploy/assemble.ts) and
 // this page's from its own main script (`assets/main-<hash>.js`, which names every chunk it can ask for, so it changes
-// with the asset set) and its realm record's `commit` (sf/build.mjs). The notice shows once a page load.
+// with the asset set) and its realm record's `commit` (sf/build.ts). The notice shows once a page load.
 
 /** What a failed lazy load means: a newer build is live (`skew`), this build is still live (`same`), or no telling. */
 export type Skew = 'skew' | 'same' | 'unknown'

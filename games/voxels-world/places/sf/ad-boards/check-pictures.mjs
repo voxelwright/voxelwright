@@ -4,7 +4,7 @@
 // Every ad has a picture, every picture has an ad, and none would be stretched by its board.
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { adPictures } from '../../../../../engine/sf/ad-pictures.mjs'
+import { adPictures } from '../../../../../engine/sf/ad-pictures.ts'
 import { ADS } from './ads.ts'
 import { hangable } from './pictures.ts'
 

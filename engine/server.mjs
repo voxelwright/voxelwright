@@ -12,7 +12,7 @@
 //                   [--release-cache dir] [--arrive=x,y,z,yaw] [--reports file] [--tiles-most 16] [--ground-wait 3000]
 //                   [--valet-left 120] [--valet-idle 900] [--valet-minute 6] [--separate-building-worlds]
 //
-// --release is a built static realm (node sf/build.mjs) or the address of its current.json: pages join only a
+// --release is a built static realm (node sf/build.ts) or the address of its current.json: pages join only a
 // world on their own release. Without it the world is the generated town (pin "town"). --private keeps the lobby off
 // the master's list: it is joined by its phrase or its code. --ping-port answers pings there (ping.mjs), and the list then
 // shows how far the server is; it also shows the server's address. What one person who is not an admin may make: things a minute, changes

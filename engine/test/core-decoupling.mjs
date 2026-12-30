@@ -12,8 +12,8 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parsePlaceManifest } from '../runtime/place-manifest.ts'
 import { loadLandmarksInto } from '../sf/landmarks.mjs'
-import { loadTunnelsInto } from '../sf/tunnels.mjs'
-import { loadPlaceRulesInto } from '../sf/place-rules.mjs'
+import { loadTunnelsInto } from '../sf/tunnels.ts'
+import { loadPlaceRulesInto } from '../sf/place-rules.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE = dirname(HERE)

@@ -1,4 +1,4 @@
-// The way into the SF realm, checked (#450, #429, #23, page/entry.ts): the folder `node sf/build.mjs` writes, served
+// The way into the SF realm, checked (#450, #429, #23, page/entry.ts): the folder `node sf/build.ts` writes, served
 // as plain files and held in a frame by a host page, as the site holds it. Chrome with WebGPU; one GPU is shared, so a
 // failed run is worth one more before it is believed.
 //
@@ -39,7 +39,7 @@ const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

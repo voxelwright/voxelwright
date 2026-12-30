@@ -27,7 +27,7 @@ function step(label, script, args, env) {
 }
 step('Core build', 'engine/core/build.mjs', [], process.env)
 step('Data fetch and verification', 'services/deploy/data.ts', ['fetch'], inputs)
-step('Realm build', 'engine/sf/build.mjs', [], inputs)
+step('Realm build', 'engine/sf/build.ts', [], inputs)
 try {
   const site = await plain(resolve('engine/dist-sf'), '127.0.0.1', port)
   console.log(`Open ${site.url}/sf/index.html`)

@@ -1,4 +1,4 @@
-// A release or bay file read from its stored Brotli copy (#1113). sf/build.mjs writes a quality-11 `<file>.br` beside
+// A release or bay file read from its stored Brotli copy (#1113). sf/build.ts writes a quality-11 `<file>.br` beside
 // each file under releases/ and bay/ that Brotli makes smaller. The plain address runs the Worker (deploy/worker.ts),
 // which sends that copy with `Content-Encoding: br`: one billed request per file, about 220 for a new visit. The `.br`
 // address itself is a static asset (deploy/cloudflare.config.ts leaves it out of runWorkerFirst), free and unlimited,
@@ -18,12 +18,12 @@ export const decodesBrotli = (() => {
 })()
 
 /** How this context decodes: in a stream, with the wasm decoder, or not at all (the plain address every time). */
-// The landing on zahynailo.dev reads its copies the same way (#2288, sf/landing.mjs): its workers are the realm's.
+// The landing on zahynailo.dev reads its copies the same way (#2288, sf/landing.ts): its workers are the realm's.
 let decoder: 'stream' | 'wasm' | 'none' = decodesBrotli ? 'stream' : typeof WebAssembly === 'object' ? 'wasm' : 'none'
 /** For the checks: decode with the wasm decoder even where a stream would do. */
 export const useWasmDecoder = () => { decoder = 'wasm' }
 
-/** Files under these folders have stored copies (sf/build.mjs `--br-only releases/,bay/`). */
+/** Files under these folders have stored copies (sf/build.ts `--br-only releases/,bay/`). */
 const STORED = /\/(?:releases|bay)\//
 
 // A host with no copies at all (the page server) answers 404 to every `.br` and 200 to the plain address: after a few

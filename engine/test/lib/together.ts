@@ -10,7 +10,7 @@
 //   t.check(await t.bram.sees('Ada'), 'Bram sees Ada')
 //   await t.done()
 //
-// The realm is built first (`sf/build.mjs --fast`, 30 s) into ~/.cache/vw-together/<this worktree>, unless `--built`
+// The realm is built first (`sf/build.ts --fast`, 30 s) into ~/.cache/vw-together/<this worktree>, unless `--built`
 // says the last one is still right (nothing in engine/page, games or kits changed: a change to the server or the
 // rules alone needs no build). Remove that folder when the work is done: `node test/lib/together.ts --clean`.
 //
@@ -83,7 +83,7 @@ const run = (what, args, options) => { const r = spawnSync(what, args, { stdio: 
 export function builtGame() {
   if (!has('built') || !existsSync(join(BUILD, 'sf', 'index.html'))) {
     const from = Date.now()
-    run('node', ['sf/build.mjs', '--fast', '--out', BUILD], { cwd: here })
+    run('node', ['sf/build.ts', '--fast', '--out', BUILD], { cwd: here })
     console.log(`  the game is built (${Math.round((Date.now() - from) / 1000)} s)`)
   }
   return BUILD

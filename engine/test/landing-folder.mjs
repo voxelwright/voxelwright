@@ -1,4 +1,4 @@
-// The landing's folder (sf/landing.mjs, #708) holds what the landing's page and its workers ask for (#2288):
+// The landing's folder (sf/landing.ts, #708) holds what the landing's page and its workers ask for (#2288):
 //   (a) `reached` takes every asset the code names: its chunks, workers and core, and its stylesheets (#1500 made them
 //       files of their own and the landing's folder went without them: the settings panel came unstyled);
 //   (b) the city's files are written as page/stored.ts reads them, run here against a host of that folder with no
@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { brotliDecompressSync } from 'node:zlib'
 import { landmarksBin } from '../sf/landmarks.mjs'
-import { putLandingFile, reached, writeLanding } from '../sf/landing.mjs'
+import { putLandingFile, reached, writeLanding } from '../sf/landing.ts'
 import { boundTo, sideFiles } from './lib/bound-city.ts'
 
 const failures = []

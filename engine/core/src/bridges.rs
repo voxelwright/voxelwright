@@ -1,6 +1,6 @@
 //! Elevated highway bridges, viaducts, overpass ramps, and untagged overpasses for San Francisco (#228).
 //!
-//! Loaded once per core from compact `bay/bridges.bin` bytes (`sf/bridges.mjs`, surveyed from 0.25 m USGS LiDAR,
+//! Loaded once per core from compact `bay/bridges.bin` bytes (`sf/bridges.ts`, surveyed from 0.25 m USGS LiDAR,
 //! 1 m bare-earth DEM, and OSM street graphs by `bay/bridges_survey.py`) into a zero-per-bucket-allocation CSR
 //! spatial index. Supports arbitrarily stacked multi-level viaducts (up to 4 decks per column), smooth quarter-cell
 //! driving surfaces, built-in lane markings that never bleed onto streets underneath, concrete box-girder decks with
@@ -41,7 +41,7 @@ pub const FLAG_BARRIER_R: u16 = 4;
 pub const FLAG_CAP_START: u16 = 16;
 pub const FLAG_CAP_END: u16 = 32;
 pub const FLAG_TWO_WAY: u16 = 4096;
-/// The span's vertices run against its traffic (sf/bridges.mjs AGAINST_TRAFFIC): its left as driven is the core's
+/// The span's vertices run against its traffic (sf/bridges.ts AGAINST_TRAFFIC): its left as driven is the core's
 /// `signed >= 0` side, where on a span stored as driven it is the other.
 pub const FLAG_AGAINST: u16 = 8192;
 

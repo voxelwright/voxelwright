@@ -2,7 +2,7 @@
 the line where sky ends in the photograph and in ours, both ways, the median and the 90th percentile in pixels at
 the photograph's width of 2000, and the same for each named building that stands on our skyline.
 
-Ours is the realm's whole picture, cells and far faces: sf/far/check.mjs writes each pixel's building
+Ours is the realm's whole picture, cells and far faces: sf/far/check.ts writes each pixel's building
 (`engine.farIds`: a far face's building number and way, 1 and way 6 for a cell, nothing for sky and sea). A shot of
 #423's place (landing/ina/shoot.mjs) reads the same way, so this measures both alike.
 

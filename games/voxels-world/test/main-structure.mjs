@@ -93,7 +93,7 @@ test('Tier 1 (main.ts) has zero static runtime imports of Tier 2 modules and zer
   for (const [label, full] of files) {
     const stripped = stripTypeScriptTypes(read(full))
     for (const m of stripped.matchAll(NAMED)) {
-      assert.ok(!m[3].includes('studio'), `${label} leaks Studio path to sf/build.mjs NAMED walker: ${m[3]}.${m[4]}`)
+      assert.ok(!m[3].includes('studio'), `${label} leaks Studio path to sf/build.ts NAMED walker: ${m[3]}.${m[4]}`)
     }
   }
 })

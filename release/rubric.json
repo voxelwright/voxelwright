@@ -119,7 +119,7 @@
         "engine/page/hero-vehicle.ts",
         "engine/page/sculpted-car-runtime.ts",
         "engine/page/valet-models.ts",
-        "engine/sf/cars.mjs"
+        "engine/sf/cars.ts"
       ],
       "subchecks": [
         { "id": "cars-handling", "text": "Responsive arcade steering with perceptible weight transfer. Ordinary powered turns hold grip across the fleet, while deliberate handbrake slides stay recoverable.", "done": false },
@@ -171,7 +171,7 @@
         "engine/core/src/bay/sidewalks.rs",
         "engine/core/src/bay/park_walks.rs",
         "engine/core/src/bay/walk_widths.rs",
-        "engine/sf/sidewalk-widths.mjs",
+        "engine/sf/sidewalk-widths.ts",
         "engine/page/sidewalks.ts",
         "engine/page/neighborhood-props.ts",
         "engine/core/src/bay/street_faces.rs",

@@ -13,7 +13,7 @@ const SIZE: [usize; 3] = [48, 16, 22];
 const LASTS: f32 = 4.0;
 const DEEP: f32 = 8.0;
 
-/// A car as the street's are (the SUV of sf/cars.mjs): a steel shell 4.8 m by 2.2 m, hollow, its floor 0.2 m up and
+/// A car as the street's are (the SUV of sf/cars.ts): a steel shell 4.8 m by 2.2 m, hollow, its floor 0.2 m up and
 /// its side windows open, so nothing in it is shut in; 150 km/h at the top, `tough` 280.
 fn suv(bodies: &mut Bodies, low: [i32; 3]) -> u32 {
     let mut cells = shell(SIZE, kind(STEEL, OWN));

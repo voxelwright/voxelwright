@@ -937,7 +937,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       fired: far?.shots.stats ?? null,
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
       folk, folkClock,
-      /** What the picture's own motion is counted from (`started`, page ms: clouds, wind) the world's clock (`sim`), and whether the solver's worker has yet to answer (`solving`), for a take made again to the instant (sf/loading-postcards.mjs). */
+      /** What the picture's own motion is counted from (`started`, page ms: clouds, wind) the world's clock (`sim`), and whether the solver's worker has yet to answer (`solving`), for a take made again to the instant (sf/loading-postcards.ts). */
       clocks,
       paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place,
       registerRegion, detachRegion, registerBreakaway, checkBrickStructure,
@@ -1289,7 +1289,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
    * The windows of the far model the eye sees now, as the eggs' lockers know them (#450, lockers.ts `Key`): for each,
    * its key and style, how many pixels of a picture `size` big its bay covers and how many of them are its glass, the
    * box they lie in (pixels from the top left), and where its glass is (cells: the middle of the points of it). Only
-   * walls with windows, and only windows with at least `least` pixels of glass. For sf/lockers.mjs, which places them.
+   * walls with windows, and only windows with at least `least` pixels of glass. For sf/lockers.ts, which places them.
    */
   const lockerWindows = async (size: [number, number], least = 4) => {
     const v = view(), to = offscreen(gpu, size, 'rgba8unorm'), row = Math.ceil((size[0] * 16) / 256) * 256

@@ -1,4 +1,4 @@
-// A visitor's own AI, connected (#526, page/connect.ts), checked in the folder `node sf/build.mjs` writes, served as
+// A visitor's own AI, connected (#526, page/connect.ts), checked in the folder `node sf/build.ts` writes, served as
 // plain files, with every provider's host answered by this check itself (Playwright routes the four hosts in
 // models.ts `AT`): a list of models, then a stream that spells a small thing in the maker's form. No provider is asked
 // and no model is run: this proves the page, the panel and the wiring, never that a provider takes the request.
@@ -32,7 +32,7 @@ const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homed
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

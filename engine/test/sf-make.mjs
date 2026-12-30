@@ -1,4 +1,4 @@
-// Making in the page (#526, page/maker.ts), checked: the folder `node sf/build.mjs` writes, served as plain files, with
+// Making in the page (#526, page/maker.ts), checked: the folder `node sf/build.ts` writes, served as plain files, with
 // no helper and no world's server. Chrome with WebGPU; one GPU is shared, so a failed run is worth one more.
 //
 //   node test/sf-make.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/make/check] [--headed]
@@ -31,7 +31,7 @@ const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homed
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

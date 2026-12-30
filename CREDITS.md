@@ -191,7 +191,7 @@ The player character `engine/sf/characters/player-one.chr` starts from the [Make
 
 ## 3D weapon models (Sketchfab)
 
-Third-party 3D weapon meshes imported via `engine/sf/sketchfab-fetch.mjs` into `engine/sf/weapons/`. Each mesh is normalized to canonical glTF 2.0 weapon space (meters, `+Y` up, `-Z` forward, grip origin), pruned of floating detached animation props when present, stripped of baked locomotion bob clips, and capped to 1024 px textures.
+Third-party 3D weapon meshes imported via `engine/sf/sketchfab-fetch.ts` into `engine/sf/weapons/`. Each mesh is normalized to canonical glTF 2.0 weapon space (meters, `+Y` up, `-Z` forward, grip origin), pruned of floating detached animation props when present, stripped of baked locomotion bob clips, and capped to 1024 px textures.
 
 | Weapon | Asset | Author | Licence | File |
 | --- | --- | --- | --- | --- |

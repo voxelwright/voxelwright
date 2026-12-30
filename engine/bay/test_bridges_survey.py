@@ -166,7 +166,7 @@ class SurveyOutput(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("sys.argv", ["survey", "--graphs", tmp, "--heroes", ""]), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as error:
             survey.main()
-        self.assertIn("node engine/sf/build.mjs --fast --out <scratch>", str(error.exception))
+        self.assertIn("node engine/sf/build.ts --fast --out <scratch>", str(error.exception))
         self.assertIn("<scratch>/sf/releases/<id>/graph", str(error.exception))
 
 

@@ -91,7 +91,7 @@ pub fn fast_car(bodies: &mut Bodies, low: [i32; 3], floor: usize) -> u32 {
     id
 }
 
-/// A streetcar's box (14.3 m by 3.1 m) with its running gear low down, as `engine/sf/fleet.mjs` `HANDLING` says.
+/// A streetcar's box (14.3 m by 3.1 m) with its running gear low down, as `engine/sf/fleet.ts` `HANDLING` says.
 #[test]
 fn a_streetcar_stands_drives_and_turns() {
     let mut bodies = Bodies::new();
@@ -1901,9 +1901,9 @@ pub fn fleet(bodies: &mut Bodies, kind_name: &str, low: [i32; 3]) -> u32 {
         "turbo" => ([44, 14, 19], 2, 1.11, 84.0, 540.0, 0.62, 0.0, 510.0, 5.8, 3.1, 9.2, 34.8, true, false, 0.85, 0.0),
         "scooter" => ([14, 13, 7], 1, 0.88, 72.0, 165.0, 0.68, 16.0, 320.0, 4.5, 2.2, 2.8, 11.2, false, true, 0.0, 0.0),
         "moped" => ([21, 14, 9], 1, 0.95, 76.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 3.6, 15.4, false, true, 0.0, 0.0),
-        // The Richter K3's handling (sf/hero-vehicles.mjs `suv`) on a 4.8 m box, wheelbase 2.9 m.
+        // The Richter K3's handling (sf/hero-vehicles.ts `suv`) on a 4.8 m box, wheelbase 2.9 m.
         "k3" => ([48, 17, 20], 2, 1.48, 96.0, 420.0, 0.54, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, true, false, 0.15, 0.25),
-        // The Caliber Interceptor's handling (sf/hero-vehicles.mjs `patrol`): the intro's police (#712), rear-driven.
+        // The Caliber Interceptor's handling (sf/hero-vehicles.ts `patrol`): the intro's police (#712), rear-driven.
         "patrol" => ([48, 14, 20], 2, 1.30, 150.0, 600.0, 0.58, 0.0, 460.0, 6.2, 3.1, 9.5, 38.5, false, false, 0.85, 0.10),
         _ => panic!("unknown fleet vehicle {kind_name}"),
     };

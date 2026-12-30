@@ -51,4 +51,4 @@ if (clothes.length) queued('clothes', 4000, [join(HERE, 'garment.py'), file, wor
 
 const name = ask.name || who.name, glb = join(work, `${name}.glb`)
 run(py, [join(HERE, 'assemble.py'), file, work, glb, ...wear])
-run(process.execPath, [join(ENGINE, 'sf/character-dress.mjs'), glb, '--rig', join(ENGINE, 'sf/characters/style-c.chr'), '--name', name, ...(ask.ship ? ['--ship'] : ['--out-dir', join(work, 'pack')])])
+run(process.execPath, [join(ENGINE, 'sf/character-dress.ts'), glb, '--rig', join(ENGINE, 'sf/characters/style-c.chr'), '--name', name, ...(ask.ship ? ['--ship'] : ['--out-dir', join(work, 'pack')])])

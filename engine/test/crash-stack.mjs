@@ -188,7 +188,7 @@ if (!parts.includes('sf')) {
 } else if (!existsSync(join(dist, 'sf', 'index.html'))) {
   failures.push(`sf: no built San Francisco folder at ${dist}`)
 } else {
-  // Another checkout's page and core over the built folder's, each module stripped as sf/build.mjs strips it.
+  // Another checkout's page and core over the built folder's, each module stripped as sf/build.ts strips it.
   const from = resolve(arg('page', here))
   const site = await overlay(dist, from)
   const back = await turn()

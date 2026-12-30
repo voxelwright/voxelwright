@@ -52,7 +52,7 @@ Or step by step:
 
 ```sh
 npm ci --prefix services/site && npm ci --prefix services/deploy
-npm --prefix engine run core -- --release && node engine/sf/build.mjs
+npm --prefix engine run core -- --release && node engine/sf/build.ts
 npm --prefix services/site run build && node services/deploy/assemble.ts
 node engine/sound/packs/game-bank.ts services/deploy/dist-world/page/sound/ai
 (cd services/deploy && npx cf deploy --mode world)     # voxels.world from dist-world
@@ -61,7 +61,7 @@ node engine/sound/packs/game-bank.ts services/deploy/dist-world/page/sound/ai
 
 ## When the pin or the city's data moves
 
-The release, the street graphs and the kept car live in `~/.village`, not in git. After `engine/sf/pilot/current.json` changes, or the graphs or the car change, on the machine that has `~/.village` and after a local `node engine/sf/build.mjs` (for the release's quality-11 copies):
+The release, the street graphs and the kept car live in `~/.village`, not in git. After `engine/sf/pilot/current.json` changes, or the graphs or the car change, on the machine that has `~/.village` and after a local `node engine/sf/build.ts` (for the release's quality-11 copies):
 
 ```sh
 node services/deploy/data.ts pack     # uploads the bundle once; writes services/deploy/data.json
@@ -82,7 +82,7 @@ npm --prefix engine run postcards -- --only hill --peek /tmp/cards   # small tak
 
 The command builds the city from your checkout and takes the same shots: the same cars on the same marks, the same cars at the kerb, the same weather, clouds and instant. It prints how much of each card changed and writes `engine/dist-sf-postcards/sheet.png`, with each card before, after and the difference. Look at the sheet before you commit: what differs is what changed in the game. It needs ffmpeg with libwebp and a real GPU, and takes about four minutes on an RTX 4090 with the build. A car that handles differently from the last take needs a few more goes to land on its mark, about 20 seconds each: the command says how far off each go was. Commit `engine/sf/loaders/` whole, `marks.json` with it: it keeps where each drive began.
 
-The recipes are the `CARDS` list in `engine/sf/loading-postcards.mjs`. A card with a `rests` line stays out of the loader until that line is removed. The Golden Gate Bridge rests until the bridge looks better. `sf/build.mjs` writes each picture beside the page under a name of its bytes (`loader-*`).
+The recipes are the `CARDS` list in `engine/sf/loading-postcards.ts`. A card with a `rests` line stays out of the loader until that line is removed. The Golden Gate Bridge rests until the bridge looks better. `sf/build.ts` writes each picture beside the page under a name of its bytes (`loader-*`).
 
 ## The share card
 

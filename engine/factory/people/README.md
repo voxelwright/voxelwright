@@ -4,7 +4,7 @@ Turns a handful of generated or photographed pictures of a person and their clot
 
 ```
 pictures ─ views.py ─ scan.py ─┬─ head:    wrap.py ─ head.py ─┐
- (green backdrop)  (dense mesh) ├─ hair:    align.py ─ hair.py ─┼─ assemble.py ─ character-dress.mjs ─ player-one.chr
+ (green backdrop)  (dense mesh) ├─ hair:    align.py ─ hair.py ─┼─ assemble.py ─ character-dress.ts ─ player-one.chr
                                └─ clothes: garment.py ────────┘   (slots)        (levels, clips, WebP)
 ```
 

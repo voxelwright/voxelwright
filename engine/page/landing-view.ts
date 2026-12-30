@@ -1,5 +1,5 @@
 // How the landing's still view is framed, and what of the city it can see (#708, landing/view.ts): the one rule for which of the city's cells it makes (the
-// view gives it to the world as `unseen`) and which tiles its folder holds (sf/landing.mjs). The first view looks down the
+// view gives it to the world as `unseen`) and which tiles its folder holds (sf/landing.ts). The first view looks down the
 // far model's wedge (far.ts `wedge`: its apex at the arrival, the compass bearings it lies between); the landing's eye
 // never turns, so a column wholly outside that wedge, and not near the eye, is never in its picture; nor one past the
 // wedge's reach (its `far`), where the realm's first view had made no cells either when its picture settled. The wedge
@@ -19,7 +19,7 @@ export const PAD = 600
 
 /**
  * The widest window the city fills, width over height: the release's far model is cut for one 2019 by 865
- * (sf/far/landing.mjs), and past its sides there is water. The page's wide still has this shape
+ * (sf/far/landing.ts), and past its sides there is water. The page's wide still has this shape
  * (services/site/scripts/stills.ts).
  */
 export const WIDEST = 2500 / 1080

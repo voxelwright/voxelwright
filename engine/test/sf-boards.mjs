@@ -1,4 +1,4 @@
-// The SF realm's billboards and its banner plane, checked (#450): the folder `node sf/build.mjs` writes, served as
+// The SF realm's billboards and its banner plane, checked (#450): the folder `node sf/build.ts` writes, served as
 // plain files and held in a frame by a host page, as the site will hold it. Chrome with WebGPU; one GPU is shared, so a
 // failed run is worth one more before it is believed.
 //
@@ -53,7 +53,7 @@ import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
-import { seated } from '../sf/boards.mjs'
+import { seated } from '../sf/boards.ts'
 import { bladeCap, bladeOf } from '../page/neon.ts'
 import { TOWERS, decodePng, framed, lit as litTower } from './sf-towers.mjs'
 
@@ -63,7 +63,7 @@ const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
@@ -254,7 +254,7 @@ try {
   const roofs = await bare.evaluate((boards) => boards.filter((b) => b.type !== 'logo' && b.type !== 'neon').map((b) => ({ id: b.id, at: b.at[1], roof: globalThis.engine.feet(b.at[0], b.at[2]), ground: Math.round(globalThis.engine.ground(b.at[0] / 10, b.at[2] / 10) * 10) })), file.boards)
   // (A roof whose tiles the park does not hold, as a tower of the skyline's is not, is read from the far model's own: its roof as files.)
   {
-    const { striker } = await import('../sf/far/strike.mjs'), pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')), strike = striker(join(dist, 'sf', dirname(pointer.manifest)))
+    const { striker } = await import('../sf/far/strike.ts'), pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')), strike = striker(join(dist, 'sf', dirname(pointer.manifest)))
     for (const r of roofs) if (r.roof - r.ground < 60) { const b = file.boards.find((b) => b.id === r.id), hit = strike([b.at[0], 60000, b.at[2]], [0, -1, 0], 60000); if (hit) Object.assign(r, { roof: Math.round(hit.at[1]), far: true }) }
     const hung = file.boards.filter((b) => b.type === 'neon').map((b) => ({ id: b.id, point: b.at[1], roof: strike([b.building[0], 60000, b.building[1]], [0, -1, 0], 60000)?.at[1] ?? 0 }))
     check(hung.every((h) => h.roof - h.point >= 200), `a neon sign hangs on its tower, its point under the tower's roof as this release's far model has it: ${hung.map((h) => `${h.id}'s point at ${h.point / 10} m, the roof at ${Math.round(h.roof) / 10} m`).join(', ')}`)
@@ -459,9 +459,9 @@ try {
   for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) if (a.id !== b.id && a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1) atop.push(`${a.id} and ${b.id}`)
   check(atop.length === 0, `no board is over another in the park's picture${atop.length ? `: ${atop.join(', ')}` : ''}`)
   // Each logo lies on its tower's wall as the far model draws it from the park: read from this release's own far tiles
-  // (sf/far/strike.mjs), at points all over the sign. None of the wall is before the sign, and none of it further behind than 2.5 m.
+  // (sf/far/strike.ts), at points all over the sign. None of the wall is before the sign, and none of it further behind than 2.5 m.
   {
-    const { striker, lies } = await import('../sf/far/strike.mjs'), { MARKS } = await import('../page/logos.ts')
+    const { striker, lies } = await import('../sf/far/strike.ts'), { MARKS } = await import('../page/logos.ts')
     const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')), strike = striker(join(dist, 'sf', dirname(pointer.manifest)))
     results.flush = {}
     for (const l of logos) {

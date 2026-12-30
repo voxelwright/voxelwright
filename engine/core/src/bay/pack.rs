@@ -8,7 +8,7 @@ pub(super) const KERB_REACH: f32 = 18.0;
 /// The palette grey of every measured asphalt (1 white to 15 black): the city's median of the aerial's road brightness
 /// (#1114: 70% of measured road samples). The aerial's per-50 cm brightness, stepped to greys 8 to 12 as it was before,
 /// laid blotches across every lane from shadows, cars and patching (a grey apart is 40% of the light the road sends
-/// back), 8.8% of lane samples off their street's grey (sf/check-streets.mjs). The road's wear is the shading's
+/// back), 8.8% of lane samples off their street's grey (sf/check-streets.ts). The road's wear is the shading's
 /// (page/asphalt-look.ts, #1082), in continuous values, not a cell's colour byte.
 pub(super) const MEASURED_ASPHALT: u8 = 9;
 /// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
@@ -24,7 +24,7 @@ pub(super) const KERB_POLY_CLOSED: u32 = 1 << 31;
 pub(super) const KERB_MAX_POLYS: usize = (1 << 17) - 1;
 pub(super) const KERB_MAX_VERTS_PER_POLY: usize = (1 << 15) - 1;
 
-/// Oriented surveyed kerb polylines for San Francisco (`sf/kerbs.mjs`, #150), indexed in a compact CSR bucket grid.
+/// Oriented surveyed kerb polylines for San Francisco (`sf/kerbs.ts`, #150), indexed in a compact CSR bucket grid.
 /// Every segment is oriented so LEFT of `a -> b` in `(x east, z south)` is PAVEMENT (`sdf >= 0`) and RIGHT is ROAD (`sdf < 0`).
 #[derive(Default)]
 pub(super) struct Kerbs {
@@ -395,7 +395,7 @@ impl Kerbs {
     }
 }
 
-/// Takes surveyed kerb polylines in the room (`room`; sf/kerbs.mjs): little-endian `KERB`, version 1,
+/// Takes surveyed kerb polylines in the room (`room`; sf/kerbs.ts): little-endian `KERB`, version 1,
 /// polyline count, vertex count, then each polyline as `(flagsAndLen, x0, z0, (m - 1) * (dx_i16, dz_i16))`
 /// in quarter-cells (2.5 cm). Returns polyline count, or -1 on invalid bytes (leaving existing kerbs intact).
 pub fn kerbs() -> i32 {
@@ -558,7 +558,7 @@ pub(super) fn install_kerbs(k: Kerbs) {
     STATE.with(|st| state_with_mut(&st.kerbs, |held| *held = k));
 }
 
-/// Takes surveyed elevated bridges, viaducts, ramps and concrete piers in the room (`room`; sf/bridges.mjs, #228).
+/// Takes surveyed elevated bridges, viaducts, ramps and concrete piers in the room (`room`; sf/bridges.ts, #228).
 /// Returns span count, or -1 on invalid bytes (leaving any previously loaded bridges intact).
 pub fn bridges() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
@@ -1049,7 +1049,7 @@ pub(super) struct Pack {
     pub(super) under_leaf_road: Vec<u8>,
     /// In a coarse pack: the wall's kind (its material and colour) of what stands over each sample.
     pub(super) walls: Vec<u16>,
-    /// Whether a coarse pack's samples were made from the generated buildings themselves (sf/far/coarse.mjs).
+    /// Whether a coarse pack's samples were made from the generated buildings themselves (sf/far/coarse.ts).
     pub(super) generated: bool,
     pub(super) buildings: Vec<Building>,
     /// Corners: x, z, and what the side from this corner on looks at (1 open air, 2 the street; 4 ends a ring).

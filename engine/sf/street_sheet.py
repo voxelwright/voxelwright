@@ -4,7 +4,7 @@ photograph of the place, side by side at full size, a few views to a sheet.
     ~/.village/engine/bay/venv/bin/python -I engine/sf/street_sheet.py photos <shots dir> [--out DIR]
     ~/.village/engine/bay/venv/bin/python -I engine/sf/street_sheet.py sheet <old dir> <new dir> <out dir> [--photos DIR]
 
-photos  a photograph for each view sf/street-shots.mjs drew that the panel has none for (Powell, California, Filbert,
+photos  a photograph for each view sf/street-shots.ts drew that the panel has none for (Powell, California, Filbert,
         the School crossing):
         the nearest of Mapillary's solved panoramas to the view's camera (bay/frontage.py `cameras_near`, the supported
         image-point tile and four panoramas round the place), turned to the camera's heading and cut to its field of view

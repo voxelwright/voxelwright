@@ -1,5 +1,5 @@
 // The load strip (ref 43): the small hardware module that says how far a wait has gone. Two waits wear it: the realm's
-// loader (loading.html, put together by sf/loading-page.mjs before any script runs) and the trip between the game and
+// loader (loading.html, put together by sf/loading-page.ts before any script runs) and the trip between the game and
 // the Studio (app-shell.ts). The parts are the kit's own (kit/css/hardware-*.css); this is their layout on the module.
 // It imports nothing, so the build can read it in Node.
 

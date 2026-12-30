@@ -1,4 +1,4 @@
-"""Contact sheets of the far view's checks (#450): each view of one or more runs of sf/far/check.mjs side by side,
+"""Contact sheets of the far view's checks (#450): each view of one or more runs of sf/far/check.ts side by side,
 with what each costs written under it; or `--parity`, the park against the photograph and the landing.
 
     $PY engine/sf/far/sheet.py <out.jpg> <run> [<run> ...] [--views park,downtown,pyramid,street] [--photo]

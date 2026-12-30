@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
 import { found, moduleOf, plugger } from '../plugins.mjs'
 import { openTo } from '../serve/open.ts'
-import { createAssetPlugin } from '../sf/bundle.mjs'
+import { createAssetPlugin } from '../sf/bundle.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, covering } from './changed.mjs'
@@ -69,7 +69,7 @@ test('ab.mjs refuses a folder whose core is not a release build, before it queue
     const r = run(base, cand)
     assert.equal(r.status, 64, r.stderr)
     assert.ok(r.stderr.includes(`${flag} ${bad} has a core.wasm of profile "fast-wasm"`), r.stderr)
-    assert.match(r.stderr, /node engine\/core\/build\.mjs --release && node engine\/sf\/build\.mjs --fast --out <dir>/)
+    assert.match(r.stderr, /node engine\/core\/build\.mjs --release && node engine\/sf\/build\.ts --fast --out <dir>/)
   }
   const allowed = run(good, bad, '--allow-dev-wasm')
   assert.match(allowed.stderr, /ab: warning: --cand .* "fast-wasm"/)
@@ -122,9 +122,9 @@ test('a linked build older than the code beside it is said, and only then', (t) 
 test('the SF build refuses to write through a link, and leaves what it points at alone', (t) => {
   const dir = scratch(t), built = dist(join(dir, 'main-dist'), OPTIMISED), link = join(dir, 'dist-sf')
   symlinkSync(built, link)
-  const r = node(['engine/sf/build.mjs', '--fast', '--out', link])
+  const r = node(['engine/sf/build.ts', '--fast', '--out', link])
   assert.equal(r.status, 1, r.stderr)
-  assert.ok(r.stderr.includes(`refusing to build into linked symlink ${link}; pass --out <dir> (e.g. node engine/sf/build.mjs --fast --out /tmp/sf-qa)`), r.stderr)
+  assert.ok(r.stderr.includes(`refusing to build into linked symlink ${link}; pass --out <dir> (e.g. node engine/sf/build.ts --fast --out /tmp/sf-qa)`), r.stderr)
   assert.deepEqual(readdirSync(built).sort(), ['assets', 'sf'])
 })
 
@@ -408,9 +408,9 @@ test('canReuseReleaseCore keeps a fresh full release core.wasm and refuses slim,
   assert.match(allSrc, /if \(canReuseReleaseCore\(here\)\) \{\s*console\.log\('core: keeping up-to-date release page\/core\.wasm'\)/)
 })
 
-test('sf/build.mjs --fast warns on stderr when bundling a non-release page/core.wasm and stays quiet for release (#2883)', (t) => {
+test('sf/build.ts --fast warns on stderr when bundling a non-release page/core.wasm and stays quiet for release (#2883)', (t) => {
   const dir = scratch(t)
-  // Lightweight symlinked repo mirror with real engine/sf/build.mjs + isolated engine/page/ holding synthetic stamped core.wasm.
+  // Lightweight symlinked repo mirror with real engine/sf/build.ts + isolated engine/page/ holding synthetic stamped core.wasm.
   for (const top of ['services', 'kits', 'games']) symlinkSync(join(ROOT, top), join(dir, top))
   mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
   mkdirSync(join(dir, 'engine', 'sf'), { recursive: true })
@@ -419,7 +419,7 @@ test('sf/build.mjs --fast warns on stderr when bundling a non-release page/core.
     symlinkSync(join(ROOT, 'engine', name), join(dir, 'engine', name))
   }
   for (const name of readdirSync(join(ROOT, 'engine', 'sf'))) {
-    if (name === 'build.mjs') copyFileSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
+    if (name === 'build.ts') copyFileSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
     else symlinkSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
   }
   const wasmNames = new Set(['core.wasm', 'brotli.wasm', 'engine-sound.wasm', 'build-skew.ts'])
@@ -434,7 +434,7 @@ test('sf/build.mjs --fast warns on stderr when bundling a non-release page/core.
   const runFast = (stamp) => {
     writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), stamp ? stampCore(EMPTY, stamp) : EMPTY)
     const out = join(dir, 'out-fast')
-    return node([join(dir, 'engine', 'sf', 'build.mjs'), '--fast', '--no-bundle', '--out', out, '--staged', join(dir, 'missing-staged')], { cwd: dir })
+    return node([join(dir, 'engine', 'sf', 'build.ts'), '--fast', '--no-bundle', '--out', out, '--staged', join(dir, 'missing-staged')], { cwd: dir })
   }
 
   // Non-release core emits WARN sf/build on stderr and continues past the core check (only stops at missing --staged).

@@ -81,7 +81,7 @@ def library(kind, source, inventory, record):
 
 
 def hero_sidecars(car):
-    """The files a baked hero car's record names beside it (sf/cars.mjs `writeBakedCar`): its mesh and far mesh
+    """The files a baked hero car's record names beside it (sf/cars.ts `writeBakedCar`): its mesh and far mesh
     (`.hms`), its sub-meshes and its surface mask (`.png`), each named by its own SHA-256 (#712: the Caliber
     Interceptor is the first hero car in a release, and the street draws it from them)."""
     refs = [car.get("heroMesh"), car.get("heroLod1"), car.get("heroSurfaceMask")]
@@ -129,13 +129,13 @@ def hero_sidecars(car):
 
 
 def shown(tiles):
-    """The digest of a far listing's tiles, as sf/far/landing.mjs names the ones it cut its faces from."""
+    """The digest of a far listing's tiles, as sf/far/landing.ts names the ones it cut its faces from."""
     lines = (" ".join([key, *(row["sha256"] if row else "-" for row in tiles[key])]) + "\n" for key in sorted(tiles))
     return hashlib.sha256("".join(lines).encode()).hexdigest()
 
 
 def cut(source, far, record):
-    """The `far.landing` section: sf/far/landing.mjs's listing, each tile's cut checked and recorded like a band's."""
+    """The `far.landing` section: sf/far/landing.ts's listing, each tile's cut checked and recorded like a band's."""
     listing = json.loads((source / "landing.json").read_text())
     eye = listing.get("eye")
     if listing.get("version") != 1 or not (
@@ -176,7 +176,7 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None, houses
     replace the base's.
 
     `houses` is a generated building for every building of the city (bay/bake_city.py). It comes with the far tiles and
-    the `coarse.json` tiles baked from that very pack (sf/far/houses.mjs, sf/far/coarse.mjs), so that no distance shows
+    the `coarse.json` tiles baked from that very pack (sf/far/houses.ts, sf/far/coarse.ts), so that no distance shows
     another city. After that, far and coarse tiles go in only with the pack they show.
 
     The candidate's tiles, names, graphs and far bands are the base release's own (OUT's pin unless --base names
@@ -641,7 +641,7 @@ if __name__ == "__main__":
         "--core", type=Path, help="tested core.wasm for this panel receipt"
     )
     cli.add_argument("--life", type=Path, help="life.py directory with its index")
-    cli.add_argument("--cars", type=Path, help="cars.mjs directory with its index")
+    cli.add_argument("--cars", type=Path, help="cars.ts directory with its index")
     cli.add_argument("--paint", type=Path, help="accepted city-paint batch receipt")
     cli.add_argument("--facades", type=Path, help="reviewed residential wall records (default: the SF set)")
     cli.add_argument(
@@ -649,9 +649,9 @@ if __name__ == "__main__":
         action="store_true",
         help="stage OUT's pinned release again with only --life, --cars, --far, --landing or --houses new (ROOT unused)",
     )
-    cli.add_argument("--landing", type=Path, help="sf/far/landing.mjs directory with its landing.json")
+    cli.add_argument("--landing", type=Path, help="sf/far/landing.ts directory with its landing.json")
     cli.add_argument("--houses", type=Path, help="with --restock, a whole-city pack and its note (bay/bake_city.py)")
-    cli.add_argument("--coarse", type=Path, help="with --houses, the sf/far/coarse.mjs directory baked from it")
+    cli.add_argument("--coarse", type=Path, help="with --houses, the sf/far/coarse.ts directory baked from it")
     cli.add_argument("--base", help="with --restock, the staged release to start from instead of OUT's pin")
     args = cli.parse_args()
     if args.restock:

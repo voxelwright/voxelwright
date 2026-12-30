@@ -1,4 +1,4 @@
-// The paint and rails on a Bay world's roads (#450), drawn by the march as lines and not as cells: sf/marks.mjs writes
+// The paint and rails on a Bay world's roads (#450), drawn by the march as lines and not as cells: sf/marks.ts writes
 // them from the street graph as segments (marks.bin), `grid` files them by the square of 25.6 m they reach into, and
 // MARKS (WGSL) lays them over the asphalt a ray meets.
 //
@@ -14,7 +14,7 @@ import { ROAD_STRIDE } from './road-surface.ts'
 import { ROAD_MARKINGS, ROAD_PAYLOAD_SHIFT, ROAD_RUT, ROAD_STYLES, ROAD_WIDTHS } from './road-markings.ts'
 
 /**
- * A style's low four bits (sf/marks.mjs STYLE; 8 to 15 are road-markings.ts ROAD_STYLES, whose top byte is their payload), its colour in the next two (0 white, 1 yellow, 2 rainbow), and from bit
+ * A style's low four bits (sf/marks.ts STYLE; 8 to 15 are road-markings.ts ROAD_STYLES, whose top byte is their payload), its colour in the next two (0 white, 1 yellow, 2 rainbow), and from bit
  * 8 its ceiling: the top of the lowest deck over it, plus one (0: none). A surface at that height less CEILING_CLEAR
  * or over it is a deck's, and the street's mark is not drawn on it (#712: the streets under the Bay Bridge's approach
  * painted its deck).

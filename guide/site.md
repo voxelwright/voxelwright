@@ -174,13 +174,13 @@ On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's 
 
 **A video on the city.** A video egg plays on the towers' windows and, in the open sky between them, on a swarm of drones (`eggs-sky.ts`, drawn by the view as the game draws it). **Window glow** in the settings says what the windows beside the picture do: Ambient takes its light, EQ moves with its sound, Off dims them. The choice is kept under the game's own name for it (`village.windowEffect`), and the keys are there once the eggs are.
 
-**The live view.** `engine/sf/build.mjs` bundles `games/voxels-world/places/sf/landing/view.ts` into `landing/`, next to the tiles it reads. It is the renderer, the near world, the far model's landing cut, the sky and the signs. It has no street life, traffic, physics, map or tools. The [landing folder](/deploy) reaches the site through [deploy/landing.ts](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.ts), which copies the files beside the site's and names the view's record on `<html data-view>`. FREE ROAM opens [voxels.world](https://voxels.world/) in a new tab, straight on the map (`?first=1` keeps the first view there).
+**The live view.** `engine/sf/build.ts` bundles `games/voxels-world/places/sf/landing/view.ts` into `landing/`, next to the tiles it reads. It is the renderer, the near world, the far model's landing cut, the sky and the signs. It has no street life, traffic, physics, map or tools. The [landing folder](/deploy) reaches the site through [deploy/landing.ts](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/landing.ts), which copies the files beside the site's and names the view's record on `<html data-view>`. FREE ROAM opens [voxels.world](https://voxels.world/) in a new tab, straight on the map (`?first=1` keeps the first view there).
 
 **One framing.** `engine/page/landing-view.ts` says what a window sees: an upright one the middle of the view, a wider one more to the sides, and past 2500 by 1080 the picture widens from its top. `static/home/home.css` lays out the still the same way.
 
 **Taking the stills again.** Do this after any change to the city, the signs, the sky or the framing that shows in the view:
 
-1. Build the landing: `node engine/sf/build.mjs --out <folder>` (a relative folder is counted from where you run it).
+1. Build the landing: `node engine/sf/build.ts --out <folder>` (a relative folder is counted from where you run it).
 2. Take the pictures and the places of their signs: `node engine/heavy.mjs gpu --label stills -- node services/site/scripts/stills.ts <folder>/landing`.
 3. Look at them, then commit `services/site/static/home/stills/`. The upright ones are taken as a phone sees the city, whose BLOG sign has bigger letters.
 

@@ -86,7 +86,7 @@ function overFascias(spec: SignSpec): SignSpec {
  * shop's left off when that is under `FASCIA_LEAST`; where two blades would, the second's is left off (`bl`). A blade
  * in Chinatown, where a pharmacy has one too, is first asked for tall (`bl` 2, cabinet-signs.ts), and is an ordinary one
  * again before it is left off. Run
- * where the city's places are compiled (sf/places.mjs), so every page draws the same.
+ * where the city's places are compiled (sf/places.ts), so every page draws the same.
  */
 export function settleSlots<T extends RawShop>(shops: T[]): T[] {
   const style = { bg: '', ink: '', accent: '', trim: '', font: 'clean', glow: false } as SignStyle

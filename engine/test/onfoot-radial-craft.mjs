@@ -168,7 +168,7 @@ check('the hub reads name, magazine, silhouette and what it is, and the page onl
   wheel.mark(-1)
 })
 check('the guns are cut from the models the game draws, and are not stale (#2407)', () => {
-  execFileSync(process.execPath, [fileURLToPath(new URL('../sf/weapons/silhouettes.mjs', import.meta.url)), '--check'], { stdio: 'pipe' })
+  execFileSync(process.execPath, [fileURLToPath(new URL('../sf/weapons/silhouettes.ts', import.meta.url)), '--check'], { stdio: 'pipe' })
   for (const n of ARSENAL) assert.ok(TOOL_ICONS[n], `${n} has a picture`)
 })
 check('slow motion while open is 80–90% (tunable inside it), never in a shared world', () => {

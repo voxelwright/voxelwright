@@ -4,7 +4,7 @@
 //
 // Works on the main page (reusing `main.ts`'s already-instantiated `core.wasm` via `useFineCore`), in Web Workers
 // (`loadFineCore` fetching `./core.wasm`), and synchronously in Node (`getFineCore` via `process.getBuiltinModule`
-// so `sf/build.mjs` browser bundling stays free of Node imports). When `core.wasm` is not available, every helper
+// so `sf/build.ts` browser bundling stays free of Node imports). When `core.wasm` is not available, every helper
 // returns `null` so callers fall back cleanly to their TypeScript implementations.
 
 import { wasmView } from './wasm.ts'

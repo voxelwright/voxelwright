@@ -1,5 +1,5 @@
 // Which of the site's real pictures (#2475) this city's boards can hang: an ad there is, in the shape of its board. The
-// build passes on what the private media has (engine/sf/ad-pictures.mjs); an ad without a picture is set in type.
+// build passes on what the private media has (engine/sf/ad-pictures.ts); an ad without a picture is set in type.
 import { ADS, type Ad } from './ads.ts'
 import { PANEL, SHORT } from './board.ts'
 

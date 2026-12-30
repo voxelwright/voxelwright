@@ -1,5 +1,5 @@
 // The hosted Car Podium as a static folder (voxels.world/studio): the engine's page bundled from this checkout
-// (sf/bundle.mjs) with page/podium.ts in front of it, and the published cars beside it. Any host of plain files serves it.
+// (sf/bundle.ts) with page/podium.ts in front of it, and the published cars beside it. Any host of plain files serves it.
 //
 //   node podium/build.mjs --cars <release>/cars [--out dist-podium] [--commit <sha>] [--branch <name>]
 //   node podium/build.mjs --car <baked car json> [--car <another bake>] [...]
@@ -14,9 +14,9 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync,
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { bundlePage } from '../sf/bundle.mjs'
-import { factoryAssets, sculptedAssets } from '../sf/factory-car.mjs'
-import { inspectSculptedGlbFile, inspectVlodFile } from '../sf/vlod-read.mjs'
+import { bundlePage } from '../sf/bundle.ts'
+import { factoryAssets, sculptedAssets } from '../sf/factory-car.ts'
+import { inspectSculptedGlbFile, inspectVlodFile } from '../sf/vlod-read.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -83,7 +83,7 @@ export function carSidecars(doc) {
 /**
  * Copies a car's JSON and its sidecars into `dir`, each sidecar checked against the hash it is named by, and its wheel
  * into `wheels`. With `link` the sidecars are symlinks, for a local build. A bus or tram keeps the body a player drives
- * in `drive` (factory-car.mjs): the stage shows that one.
+ * in `drive` (factory-car.ts): the stage shows that one.
  */
 export function copyCar(carJson, dir, wheels = join(dir, 'wheels'), { link = false } = {}) {
   const source = JSON.parse(readFileSync(carJson, 'utf8'))

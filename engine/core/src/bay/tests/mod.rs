@@ -567,7 +567,7 @@ fn coarse() -> Vec<u8> {
     b
 }
 
-/// Marks as the page hands them over (sf/marks.mjs): one covered square and the segments given.
+/// Marks as the page hands them over (sf/marks.ts): one covered square and the segments given.
 fn take_marks(segs: &[[i32; 5]]) -> i32 {
     let mut words = vec![0x4b52_414d, 1, segs.len() as i32, 0, 0, 1000, 1000];
     for s in segs { words.extend(s); }

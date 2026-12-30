@@ -50,7 +50,7 @@ Anything tested by comparing two samples misses what starts and ends between the
   `world.line` places are tested only at each step's two ends (`over` in `things.ts`), the steps are the world's
   100 ms loop, and a rule may set `top` up to 400 cells/s (`TUNE`): 40 cells a look, so a place with `within`
   (a radius) under 20 cells, 40 across, can be driven through unseen. That is a floor: kept cars' own `top` can be
-  higher (the coupe's is 590, `HANDLING` in `engine/sf/fleet.mjs`). Lines use a segment test and are not affected. A sample older than
+  higher (the coupe's is 590, `HANDLING` in `engine/sf/fleet.ts`). Lines use a segment test and are not affected. A sample older than
   1000 ms is dropped, so a frozen or swapped world never reports a crossing from a stale look.
 - **Ghosts.** A page tells its position ten times a second; `track` in `blows.ts` carries a moving ghost on for at
   most `CARRIED = 0.2` s ("at a run that is 45 cm a telling, and a shot that would have hit them passed behind").
