@@ -12,6 +12,8 @@ import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
 import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.mjs'
 import { createMcpHandler } from '../studio/mcp.mjs'
+// Its tests run with these: what the runners, the builds and the measuring tools refuse (#2872).
+import './tooling-guards.test.mjs'
 const { coreRerunPassed, coreTimingFailures, here } = kit
 
 const runNode = (script, args, extraEnv = {}) =>

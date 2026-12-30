@@ -4,32 +4,36 @@
 // lock: its captures would then wait for the job that is waiting for them.
 //
 //   node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6]
-//                               [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--json]
+//                               [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm] [--json]
 //   node engine/perf/ab.mjs judge <matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>]
 //                               [--out <dir>] [--json]
 //   node engine/perf/ab.mjs presets [--json]
 //
-// A dist is a built SF folder (node engine/sf/build.mjs --fast --out <dir>), judged as it was built. Exit of run and judge:
+// A dist is a built SF folder (node engine/sf/build.mjs --fast --out <dir>), judged as it was built. Its core must be a
+// release build (dist-guard.mjs): `run` refuses any other unless `--allow-dev-wasm` is given. Exit of run and judge:
 // 0 SHIP, 1 REJECT, 2 INCONCLUSIVE, 64 bad usage.
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { RELEASE_BUILD, devCoreProblem } from './dist-guard.mjs'
 import { METRICS, PRESETS, buildPairs, buildScoreboard, captureArgs, getMetric, getPreset, isUrl, judgePairedSeries, schedule } from './ab-lib.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const EXIT = { SHIP: 0, REJECT: 1, INCONCLUSIVE: 2 }
 const USAGE_EXIT = 64
-const FLAGS = { run: ['base', 'cand', 'preset', 'pairs', 'max-attempts', 'metric', 'original', 'out', 'dry-run', 'json'], judge: ['preset', 'metric', 'original', 'out', 'json'], presets: ['json'] }
-const SWITCHES = ['dry-run', 'json']
+const FLAGS = { run: ['base', 'cand', 'preset', 'pairs', 'max-attempts', 'metric', 'original', 'out', 'dry-run', 'allow-dev-wasm', 'json'], judge: ['preset', 'metric', 'original', 'out', 'json'], presets: ['json'] }
+const SWITCHES = ['dry-run', 'allow-dev-wasm', 'json']
 const USAGE = `usage:
-  node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--json]
+  node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm] [--json]
   node engine/perf/ab.mjs judge <matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--json]
   node engine/perf/ab.mjs presets [--json]
 presets: ${Object.keys(PRESETS).join(', ')}
 metrics: ${Object.keys(METRICS).join(', ')}
-A --base or --cand is an http(s) URL or a built SF folder: node engine/sf/build.mjs --fast --out <dir>`
+A --base or --cand is an http(s) URL or a built SF folder: node engine/sf/build.mjs --fast --out <dir>
+A folder's core.wasm must be a release build: ${RELEASE_BUILD}
+--allow-dev-wasm measures another build anyway; its timings are not the game's.`
 const BUILD = 'node engine/sf/build.mjs --fast --out <dir>'
 
 class UsageError extends Error {}
@@ -216,6 +220,12 @@ export function main(argv) {
   }
 
   if (process.env.VW_HEAVY_JOB) throw new UsageError('do not run ab.mjs inside heavy.mjs: it queues each capture itself')
+  const devCores = [['--base', base], ['--cand', cand]].flatMap(([flag, dist]) => {
+    const problem = isUrl(dist) ? null : devCoreProblem(dist)
+    return problem ? [`${flag} ${problem}`] : []
+  })
+  if (devCores.length && !opts['allow-dev-wasm']) throw new UsageError(`${devCores.join('\n')}\n(--allow-dev-wasm measures it anyway)`)
+  for (const problem of devCores) console.error(`ab: warning: ${problem}`)
   const original = readOriginal(opts.original)
   if (existsSync(join(out, 'matched.json'))) throw new UsageError(`${out} already holds a series: give a new --out, or judge its matched.json`)
 

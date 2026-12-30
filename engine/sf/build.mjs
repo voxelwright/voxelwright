@@ -78,6 +78,8 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 // (A relative --out is taken from where the command is run, as --reuse and --from are.)
 const out = arg('out', null) ? resolve(arg('out')) : join(root, 'dist-sf')
+// A linked worktree's dist-sf is the main checkout's own build (scripts/worktree-link.mjs): writing through the link replaces it (#2872).
+if (lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink()) { console.error(`refusing to build into linked symlink ${out}; pass --out <dir> (e.g. node engine/sf/build.mjs --fast --out /tmp/sf-qa)`); process.exit(1) }
 const VILLAGE = join(homedir(), '.village', 'engine')
 const PUBLICATION = join(VILLAGE, 'bay', '450-accuracy', 'publication')
 // The combined pilot release (far, street life, cars, graphs, names) as the data lane staged it: the pin.

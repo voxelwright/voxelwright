@@ -75,6 +75,7 @@ import { measureRefresh, SCREEN, screen165Missing, startScreen165 } from './lib/
 import { keyProbeScript, measureKeys, sayKeys } from './lib/key-to-screen.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { bootFailure, censusScript, frameLapTotals, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
+import { inspectCore, inspectDistCore, RELEASE_BUILD, staleLinkedDist } from '../perf/dist-guard.mjs'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
@@ -321,6 +322,17 @@ export async function guardRenderer(page, run, timeoutMs) {
   }
 }
 
+/**
+ * What `--json` keeps of a run whose frames are not the game's (#2872): the GPU refused the page's commands, or a gap
+ * from outside the window was counted. Its verdict is void and never ok, so a reader of the file alone, without the
+ * exit code (3), cannot take it for a measurement. A run already void keeps the reason it was given.
+ */
+export function faultRecord(verdict, { gpuErrors, outsideWindow } = {}) {
+  const errors = gpuErrors ?? [], outside = Boolean(outsideWindow)
+  const voidReason = errors.length ? 'gpu-error' : outside ? 'outside-window' : null
+  return { verdict: voidReason ? { ...verdict, ok: false, void: verdict.void || true, voidReason } : verdict, gpuErrors: errors, outsideWindow: outside }
+}
+
 async function main() {
   const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto'), limit = Number(arg('limit', '0'))
   const destruction = has('destruction'), demolition = arg('demolition', '')
@@ -348,12 +360,16 @@ async function main() {
   if (owner && screen165Missing()) { console.error(`VOID: --profile owner judges play on a 165 Hz display: ${screen165Missing()}. Nothing was judged.`); process.exit(2) }
 
   const url = arg('url', '')
-  let site
+  let site, core = null, staleDistWarning = null
   if (url) site = { url: url.replace(/\/+$/, ''), address: url, stop: () => {}, commit: 'deployed' }
   else {
     const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
     if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`FAILED: nothing was judged\n  ${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(3) }
+    core = has('built') ? inspectDistCore(dist) : inspectCore(join(resolve(arg('code', here)), 'page', 'core.wasm'))
+    if (!core.release) console.error(`WARNING: this run uses a core.wasm of profile "${core.profile}", not "release" (${core.file ?? dist}): its timings are not the game's. Build one: ${RELEASE_BUILD}`)
     if (has('built')) {
+      staleDistWarning = staleLinkedDist(dist, join(here, '..'))
+      if (staleDistWarning) console.error(`WARNING: ${staleDistWarning}`)
       const { plain } = await import('../player/serve.mjs')
       const served = await plain(dist, '127.0.0.1', 0)
       // Which build is judged, said: a folder built days ago is not the head the claim is made for.
@@ -948,7 +964,7 @@ async function main() {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { demolition: got.demolition, profile: profileName, prefs, limit: limit || null, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, effective: got.resolution?.effective, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskLoadedBeforeDrive: loadedInSetup, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, screen: onScreen ? { ...onScreen, probe: refresh, keys } : null, route: route ? { name: routeName, ...route, setup: routeSetup } : null, recorded: recordTo || null, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { demolition: got.demolition, profile: profileName, prefs, limit: limit || null, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, effective: got.resolution?.effective, coreProfile: core?.profile ?? null, staleDistWarning, summary, ...faultRecord(verdict, { gpuErrors: got.gpuErrors, outsideWindow }), pipelines: got.pipelines, memory, huskLoad, huskLoadedBeforeDrive: loadedInSetup, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, screen: onScreen ? { ...onScreen, probe: refresh, keys } : null, route: route ? { name: routeName, ...route, setup: routeSetup } : null, recorded: recordTo || null, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed

@@ -12,6 +12,15 @@ const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
 const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-hq', 'sf-saved-seat', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-dive', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+/** The checks that call the core's navigation and crowd (`nav_*`, `crowd_*`), by themselves or through the street. */
+const NAV = ['core', 'types', 'ffi-abi', 'nav-rvo', 'eqs-perception', 'crowd-wiring', 'walk-work', 'npc-avoid-physics', 'ped-stuck-sunk', 'ped-yield-car', 'folk-rise', 'folk-off-car', 'traffic-ai', 'street', 'street-between-steps', 'feedback-anomalies', 'pool-and-reach-bounds', 'phone-streaming-lifecycle', 'wasm-core-memory-soak', 'mover-memory-soak', 'phase4c-gpu', 'sf-residents', 'about']
+/** The checks that step the core's bodies (`bodies_*`, `living_*`), and those that look at what falls, breaks and drives. */
+const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'joints-fine-sectors',
+  'blast', 'blast-core', 'blast-mover', 'blast-reach', 'blast-latency', 'shop-front-blast', 'falls', 'rubble-ground', 'rubble-color', 'building-damage', 'city-demolition', 'cleave-clock', 'effects-clock', 'regrow-and-warm', 'fold-mends', 'server-mends', 'shop-front', 'prop-breakage', 'goods-breakage', 'planter-breakage',
+  'sleep-watch', 'step-stats', 'mover-pace', 'frame-worker-fixes', 'worker-recovery', 'worker-resilience', 'mover-memory-soak', 'wasm-core-memory-soak', 'pool-and-reach-bounds', 'phase4c-gpu', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'brickmap-phase4b', 'paged-turns', 'paged-watchdog', 'world-fold',
+  'living', 'driven', 'drivable', 'drives', 'even-car', 'timed-cars', 'timed-people', 'drive-pace', 'drive-lab', 'drive-feedback', 'fleet-handling', 'riding', 'turns', 'valet-hill', 'water', 'rotorcraft-worker', 'wrecker-worker', 'flight',
+  'deform', 'car-collision-entry', 'car-destruction', 'crash-stack', 'crash-burst', 'crash-cpu', 'crash-visible', 'rocket-first-hit', 'traffic-impact', 'vehicle-pedestrian', 'vehicle-damage-snapshot', 'vehicle-damage-panels', 'vehicle-damage-tires', 'sculpted-wreck', 'sculpted-car-damage-continuity', 'sculpted-car-living-continuity', 'racing-breakers', 'sf-pursuit-breakers', 'drawn-cars', 'street', 'street-soa',
+  'person', 'person-camera', 'foot-late', 'run-round', 'traverse', 'swim', 'shoves', 'ghost', 'passive', 'car-bailout', 'folk-rise', 'roll-people', 'crowd-wiring', 'ragdoll-live', 'combat-bone-panic', 'bullet-carve-decals', 'wire-compat', 'shared', 'host-env', 'host-timing']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/^engine\/sf\/landing\.mjs$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder', 'landing-home', 'city-release']],
@@ -134,7 +143,7 @@ export const RULES = [
   [/^engine\/sf\/(road-surface(-fetch)?\.mjs|road-surface-data\.json|road-marks-test\.mjs)$/, 'SF street markings, lane geometry and source data', ['road-marks', 'street', ...REALM]],
   [/^engine\/sf\/place-rules\.mjs$/, 'streamed WRL1/ARC1 place rules and compositional building traits (#1505, #2580)', ['core', 'place-rules-arc1', 'core-decoupling', 'ffi-abi', 'city-release']],
   [/^(engine\/(page\/(bay|realms|pillars-loop)\.ts|page\/bay\/(packs|manifest)\.ts|test\/snapshot-buildings\.mjs)|games\/voxels-world\/(places\/sf\/main\/tools-api\.ts|test\/bound-live-edits\.mjs))$/, 'saved edits, live rules and live cores on rebuilt buildings (#2580)', ['types', 'snapshot-buildings', 'bound-live-edits', 'stream-packs', 'sf-live-rules', 'city-release']],
-  [/^engine\/sf\/build\.mjs$/, 'the build of the city and its release', ['placed-things', 'sf-placed-things', 'stream-packs', 'city-release']],
+  [/^engine\/sf\/build\.mjs$/, 'the build of the city and its release', ['runners', 'placed-things', 'sf-placed-things', 'stream-packs', 'city-release']],
   [/^engine\/(page\/bay\/(packs|prepare|manifest|workers|worker-port)\.ts|page\/(offline|building-inputs)\.ts|sf\/landing\.mjs|ground\.mjs|world\.mjs|serve\.mjs|test\/(building-inputs|lib\/bound-city)\.mjs)$/, 'the files and cores a rebuilt city is made of, on the page, in a server and in the build (#2580)', ['types', 'building-inputs', 'snapshot-buildings', 'bound-live-edits', 'stream-packs', 'world-packs', 'landing-folder', 'city-release']],
   [/^engine\/(sf\/far\/(test_\w+|bake)\.py|sf\/far\/pack\.mjs|landing\/ina\/(matte|looks)\.py)$/, 'the far bake (#2580)', ['far-bake', 'far-ground']],
   [/^engine\/sf\/far\/codec\.mjs$/, "the far tiles' own format (#2580)", ['far-ground', 'far-ground-own', 'far-houses', 'far-trees', 'far-delta']],
@@ -144,6 +153,7 @@ export const RULES = [
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
   [/^engine\/landing\//, 'the landing', ['types']],
+  [/^engine\/perf\/(?:ab|dist-guard)\.mjs$/, 'the A/B runner, and what it and the play gate refuse to measure (#2872)', ['types', 'runners', 'perf-ab', 'perf-mcp', 'play-gate-crash', 'play-verdict']],
   [/^engine\/perf\//, 'the Perf Lab (#2862)', ['perf-ab', 'perf-autopsy', 'perf-tape', 'perf-mcp', 'perf-frame-unit', 'perf-mem-unit', 'perf-isa-unit', 'perf-ceilings-unit']],
   [/^engine\/studio\/perf\.mjs$/, 'the Perf Lab MCP tools', ['types', 'perf-mcp']],
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'shader-studio', 'build-server-regressions', 'buffer-qa', 'motion-lab', 'perf-mcp']],
@@ -180,7 +190,7 @@ export const RULES = [
   [/^engine\/(rules\/valet\.mjs|serve\/valet\.mjs|page\/(summon|living\/(parked|rims))\.ts|test\/((shared|together)-valet|valet-hill)\.mjs)$/, 'the valet, alone and in a shared world (#2447, #2496)', ['types', 'shared-valet', 'valet-hill', 'together-valet', 'valet-drive']],
   [/^(engine\/(page\/minimap\/(people|friends)\.ts|rules\/player-colour\.mjs|test\/together-map\.mjs)|games\/voxels-world\/(places\/sf\/main\/map-people\.ts|test\/map-people\.mjs))$/, 'other players and the player\'s own car on the maps (#2447)', ['types', 'map-people', 'together-map']],
   [/^engine\/test\/together-evening\.mjs$/, 'an evening in a shared car (#2447)', ['together-evening']],
-  [/^(engine\/(rules\/(passive|harm|blows)\.mjs|page\/(passive|ghost-look)\.ts|core\/src\/bodies\/living\/spared_tests\.rs|test\/(together-)?passive\.mjs)|games\/voxels-world\/places\/sf\/main\/passive-mode\.ts)$/, 'passive mode, and who may hurt whom (#2447)', ['types', 'passive', 'server-security', 'wire-compat', 'weapon-shots', 'together-passive']],
+  [/^(engine\/(rules\/(passive|harm|blows)\.mjs|page\/(passive|ghost-look)\.ts|core\/src\/bodies\/living\/spared_tests\.rs|test\/(together-)?passive\.mjs)|games\/voxels-world\/places\/sf\/main\/passive-mode\.ts)$/, 'passive mode, and who may hurt whom (#2447)', ['core', 'types', 'passive', 'server-security', 'wire-compat', 'weapon-shots', 'together-passive']],
   [/^engine\/ground\.mjs$/, "what a dedicated server stands on: a release read from a folder or an address, and what is kept of it (#526, #2386)", ['follow-release', 'arrival', 'server-security', 'lobby-suite']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
@@ -245,12 +255,17 @@ export const RULES = [
   [/^engine\/(page\/(radial|hw-ui\/(wheel-shape|wgsl\/wheel))\.ts|test\/wheel-glass\.mjs)$/, "the radial wheel: its shape, its own SVG, and its glass on the hardware pass (#2414)", ['types', 'wheel-glass', 'weapon-wheel', 'onfoot-radial-craft', 'hw-ui-gpu', 'hw-ui-budget', 'emotes', 'ui-gates']],
   [/^(engine\/page\/swim\.ts|games\/voxels-world\/test\/swim\.mjs)$/, 'swimming, breath and climbing out of the sea (#2372)', ['types', 'swim', 'traverse', 'emotes', 'jetpack']],
   [/^engine\/page\/traverse\.ts$/, 'going over, up and across what stands in the way on foot (#2498)', ['types', 'swim', 'traverse', 'traverse-streets', 'traversal-clips', 'person-camera', 'figure']],
-  [/^engine\/(page\/told\.ts|core\/src\/bodies\/(breakup|mod)\.rs|test\/even-car\.mjs)$/, 'the records the core tells the page of, and how evenly a car is drawn from them (#2590)', ['types', 'even-car', 'ffi-abi', 'wire-compat', 'foot-late', 'person-camera', 'shoves', 'timed-cars', 'frame-worker-fixes']],
+  [/^engine\/(page\/told\.ts|test\/even-car\.mjs)$/, 'the records the core tells the page of, and how evenly a car is drawn from them (#2590)', ['types', 'even-car', 'ffi-abi', 'wire-compat', 'foot-late', 'person-camera', 'shoves', 'timed-cars', 'frame-worker-fixes']],
   [/^(engine\/page\/ragdoll-(pedestrian|live)\.ts|games\/voxels-world\/(places\/sf\/main\/combat-knockback\.ts|test\/roll-people\.mjs)|kits\/test\/ragdoll-pedestrian\.mjs)$/, 'a thrown body among the people of a street (#2590)', ['types', 'ragdoll-pedestrian', 'roll-people', 'ragdoll-live', 'car-bailout', 'folk-rise', 'folk-off-car']],
   [/^engine\/(page\/step-round\.ts|test\/run-round\.mjs)$/, 'round something small in the way at a run (#2590)', ['types', 'run-round', 'person-pace', 'foot-late', 'traverse', 'cpu-steer-budget']],
   [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'swim', 'emotes', 'shoves', 'person-pace', 'run-round', 'walk-stairs', 'traverse', 'jetpack', 'foot-late', 'person-camera', 'person', 'drive-cam', 'getting-out', 'car-entry', 'car-entry-pace', 'car-ways-in', 'cpu-steer-budget', 'riding', ...REALM]],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
+  // Parts of the core few things call (#2872). Each names `core` (every Rust test), the ABI, and the checks that call its
+  // exports. What the rest of the core is built on (lib.rs, abi_check.rs, ffi/mod.rs, kinds, paged, bay) runs everything.
+  [/^engine\/core\/src\/(?:ffi\/)?acoustics\.rs$/, 'how sound reaches the ear through walls, in the core', ['core', 'types', 'ffi-abi', 'acoustics', 'sound', 'sounded', 'follows', 'perf-tape', 'iphone-perf-fixes']],
+  [/^engine\/core\/src\/(?:ffi\/nav\.rs|nav\/.+\.rs)$/, "the core's walkable tiles, paths, flow and crowd", NAV],
+  [/^engine\/core\/src\/(?:bodies\/.+|ffi\/bodies|ffi\/living)\.rs$/, "the core's bodies: rubble, blasts, cars and people that move", BODIES],
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]
 /** The scripts that check one part of the SF realm more closely, by what the part is called. Not part of `npm run sf`. */
@@ -270,6 +285,7 @@ export const OUTSIDE_RUNNERS = {
   'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
   'cold-boot.mjs': { kind: 'runner', reason: 'first-visit timer run by hand on a built or deployed city (#2385); cold-boot.test.mjs checks its arithmetic' },
   // Helpers imported by checks
+  'tooling-guards.test.mjs': { kind: 'helper', reason: 'the tooling guards of #2872, run by the `runners` check, which imports it' },
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
   'playtest-action-slice-lib.mjs': { kind: 'helper', reason: 'the Action Slice 1 telemetry analyzer (#1924), imported by playtest-action-slice.mjs and playtest-action-slice-unit.mjs' },
