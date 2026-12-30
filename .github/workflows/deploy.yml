@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.village/engine/sf/br
-          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.ts', 'engine/sf/stream-packs.ts', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.ts', 'engine/sf/marks.ts', 'engine/sf/kerbs.ts', 'engine/sf/kerbs.ts', 'engine/sf/bridges.ts', 'engine/sf/bridges.ts', 'engine/sf/tunnels.ts', 'engine/sf/tunnels.ts', 'engine/sf/place-rules.ts', 'engine/sf/place-rules.ts', 'engine/sf/wires.ts', 'engine/sf/wires.ts', 'engine/sf/junctions.ts', 'engine/sf/junctions.ts', 'engine/sf/places.ts', 'engine/sf/places.ts', 'engine/sf/map.ts', 'engine/sf/map.ts', 'engine/sf/far/own.ts', 'engine/sf/far/own.ts') }}
+          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.ts', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.ts', 'engine/sf/kerbs.ts', 'engine/sf/bridges.ts', 'engine/sf/tunnels.ts', 'engine/sf/place-rules.ts', 'engine/sf/wires.ts', 'engine/sf/junctions.ts', 'engine/sf/places.ts', 'engine/sf/map.ts', 'engine/sf/far/own.ts') }}
           restore-keys: |
             sf-br-v1-${{ runner.os }}-
       - name: install rust toolchain

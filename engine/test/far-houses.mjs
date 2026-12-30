@@ -12,6 +12,7 @@
 //   5. Every modified band decodes cleanly with honest `measure()` headers, runs, and LOD prefixes.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -34,7 +35,7 @@ const arg = (name, fallback = null) => {
 // the corrections the photographed city's faces take. A city's roofs all went dark along one line, 500 m out.
 {
   const page = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
-  const layers = [...new Set([...readFileSync(new URL('../sf/far/houses-tile.ts', import.meta.url), 'utf8').matchAll(/'(house[a-z-]*)'/g)].map((m) => m[1]))]
+  const layers = [...new Set([...stripTypeScriptTypes(readFileSync(new URL('../sf/far/houses-tile.ts', import.meta.url), 'utf8')).matchAll(/'(house[a-z-]*)'/g)].map((m) => m[1]))]
   const paints = [...page.matchAll(/select\(farPaint\([^;]*;/g)].map((m) => m[0])
   check(layers.includes('house') && layers.includes('house-far') && layers.every((l) => farWhole(l) >= 3) && ['far', 'near', 'solid'].every((l) => farWhole(l) === 0)
     && paints.length === 2 && /generated\);/.test(paints[0]) && /b\.whole >= 3u\);/.test(paints[1]) && page.includes('let generated = b.whole >= 3u;'),
