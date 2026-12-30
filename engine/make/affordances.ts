@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Player-made voxel object affordances (#164): pure data schema validator and
 // geometric + label auto-tagger.
 //
@@ -8,10 +7,30 @@
 // geometry and object names so player-made things ("park bench", "bus shelter",
 // "lemonade stand", "sandbag barricade", "neon statue") automatically emit
 // usable Smart Object slots even when no explicit metadata was authored.
+import type { Vec3, Want } from '../rules/records.ts'
 
 /** Allowed affordance slot kinds, shared with SmartObjectRegistry. */
-export const AFFORDANCE_KINDS = Object.freeze(['sit', 'shelter', 'browse', 'cover', 'spectacle', 'queue'])
-const KIND_SET = new Set(AFFORDANCE_KINDS)
+export const AFFORDANCE_KINDS = Object.freeze(['sit', 'shelter', 'browse', 'cover', 'spectacle', 'queue'] as const)
+export type AffordanceKind = typeof AFFORDANCE_KINDS[number]
+
+/** A set of the names that are allowed: what it has is one of them. */
+export type Allowed<T extends string> = { has(name: unknown): name is T } & Set<string>
+const KIND_SET = new Set<string>(AFFORDANCE_KINDS) as Allowed<AffordanceKind>
+
+/** One place on a thing where someone can do something. */
+export interface AffordanceSlot {
+  kind: AffordanceKind
+  /** In cells, from the thing's low corner. */ pos: Vec3
+  /** Which way whoever uses it faces. */ yaw: number
+  tags: string[]
+  /** How many can use it at once. */ capacity: number
+}
+/** What is left of the slots someone sent, and what was wrong with them. */
+export interface CheckedAffordances { /** Nothing was rejected or changed. */ valid: boolean; slots: AffordanceSlot[]; rejected: number; warnings: string[] }
+/** A thing's extent in cells: its size `[w, h, d]`, or two corners. (An array has none of the three names.) */
+export type Bounds = (number[] & { size?: undefined; min?: undefined; max?: undefined }) | { size?: number[]; min?: number[]; max?: number[] }
+/** A thing's cells, indexed `(y * d + z) * w + x`. */
+export type Cells = Uint16Array | number[]
 
 /** Strict schema limits so untrusted replies stay small and bounded. */
 export const SLOTS_MOST = 8
@@ -40,7 +59,7 @@ function wrapYaw(rad: number) {
  * Normalize bounds input into `{ min: [x0,y0,z0], max: [x1,y1,z1] }`.
  * Accepts `[w, h, d]`, `{ size: [w, h, d] }`, or `{ min: [...], max: [...] }`.
  */
-function normalizeBounds(bounds: number[] | [number, number, number] | { min?: number[]; max?: number[]; size?: number[] }) {
+function normalizeBounds(bounds: Bounds): { min: Vec3; max: Vec3 } {
   if (Array.isArray(bounds) && bounds.length === 3 && bounds.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0)) {
     return { min: [0, 0, 0], max: [bounds[0], bounds[1], bounds[2]] }
   }
@@ -70,23 +89,20 @@ function normalizeBounds(bounds: number[] | [number, number, number] | { min?: n
  * - Caps total slots to `SLOTS_MOST` (8).
  * - Strips every unknown field (including prototype-pollution keys).
  *
- * @param {unknown} raw
- * @param {number[]|{min:number[],max:number[]}|{size:number[]}} bounds
- * @param {{ pad?: number }} [opts]
- * @returns {{ valid: boolean, slots: Array<{ kind: string, pos: [number,number,number], yaw: number, tags: string[], capacity: number }>, rejected: number, warnings: string[] }}
+ * `raw` may be anything: a model's reply, or what a rule sent.
  */
-export function validateAffordances(raw: { kind: string; pos: number[]; yaw: number; tags: string[]; capacity: number }[], bounds: number[] | { min: number[]; max: number[] } | { size: number[] }, { pad = 0 }: { pad?: number } = {}): { valid: boolean; slots: Array<{ kind: string; pos: [number, number, number]; yaw: number; tags: string[]; capacity: number }>; rejected: number; warnings: string[] } {
+export function validateAffordances(raw: unknown, bounds: Bounds, { pad = 0 }: { pad?: number } = {}): CheckedAffordances {
   const b = normalizeBounds(bounds)
   const margin = Number.isFinite(pad) && pad >= 0 ? Math.min(pad, 16) : 0
   const lo = [b.min[0] - margin, b.min[1], b.min[2] - margin]
   const hi = [b.max[0] + margin, b.max[1], b.max[2] + margin]
 
   const warnings: string[] = []
-  let list = null
+  let list: unknown[] | null = null
   if (Array.isArray(raw)) {
     list = raw
-  } else if (raw && typeof raw === 'object' && Array.isArray(raw.slots)) {
-    list = raw.slots
+  } else if (raw && typeof raw === 'object' && Array.isArray((raw as Want).slots)) {
+    list = (raw as { slots: unknown[] }).slots
     for (const k of Object.keys(raw)) {
       if (k !== 'slots') warnings.push(`stripped unknown top-level field "${k.slice(0, 24)}"`)
     }
@@ -95,14 +111,14 @@ export function validateAffordances(raw: { kind: string; pos: number[]; yaw: num
   }
 
   let rejected = 0
-  const slots = []
+  const slots: AffordanceSlot[] = []
 
   if (list.length > SLOTS_MOST) {
     warnings.push(`capped slots from ${list.length} to ${SLOTS_MOST}`)
   }
 
   for (let i = 0; i < list.length && slots.length < SLOTS_MOST; i++) {
-    const entry = list[i]
+    const entry = list[i] as Want | null | undefined // looked at field by field from here on
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       rejected++
       warnings.push(`slot[${i}]: expected object`)
@@ -114,7 +130,7 @@ export function validateAffordances(raw: { kind: string; pos: number[]; yaw: num
       warnings.push(`slot[${i}]: disallowed kind "${String(entry.kind).slice(0, 24)}"`)
       continue
     }
-    if (!Array.isArray(entry.pos) || entry.pos.length !== 3 || !entry.pos.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    if (!Array.isArray(entry.pos) || entry.pos.length !== 3 || !entry.pos.every((v): v is number => typeof v === 'number' && Number.isFinite(v))) {
       rejected++
       warnings.push(`slot[${i}]: pos must be 3 finite numbers`)
       continue
@@ -182,7 +198,7 @@ export function validateAffordances(raw: { kind: string; pos: number[]; yaw: num
 }
 
 /** Semantic label heuristics for inferring affordances from object names. */
-const LABEL_RULES = [
+const LABEL_RULES: { kind: AffordanceKind; tag: string; re: RegExp }[] = [
   { kind: 'sit',       tag: 'seating',   re: /\b(bench|chair|stool|sofa|couch|pew|seat|bleacher|picnic\s*table|lounger|ottoman)\b/i },
   { kind: 'shelter',   tag: 'awning',    re: /\b(shelter|bus\s*stop|canopy|awning|pergola|gazebo|tent|pavilion|umbrella|overhang)\b/i },
   { kind: 'browse',    tag: 'vendor',    re: /\b(stand|stall|shop|cart|booth|counter|kiosk|vending|bookshelf|market|cafe|lemonade|coffee|newsstand|bakery|food\s*truck)\b/i },
@@ -192,24 +208,24 @@ const LABEL_RULES = [
 ]
 
 /** Inspect voxel grid (Uint16Array or array indexed `(y * d + z) * w + x`) for geometric affordances. */
-function analyzeVoxelGeometry(size: number[], cells: number[] | Uint16Array<ArrayBufferLike>) {
+function analyzeVoxelGeometry(size: Vec3, cells: Cells) {
   const [w, h, d] = size
   const at = (x: number, y: number, z: number) => {
     if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return 0
     return cells[(y * d + z) * w + x] | 0
   }
 
-  const slots: { kind: string; pos: number[]; yaw: number; tags: string[]; capacity: number }[] = []
+  const slots: AffordanceSlot[] = []
   let lampCount = 0
   let solidCount = 0
 
   // 1. Scan for flat sittable surfaces (top solid y in 3..6, i.e., height 4..7 cells above ground)
   //    with at least 6 cells of clear air above them.
-  const sitCells: number[][] = []
+  const sitCells: Vec3[] = []
   // 2. Scan for shelter canopy (solid ceiling at y >= 18 with walkable clear air underneath).
-  const shelterCols: number[][] = []
+  const shelterCols: Vec3[] = []
   // 3. Scan for waist-high cover barrier (column top in 7..14 cells).
-  const coverCols: number[][] = []
+  const coverCols: Vec3[] = []
 
   for (let z = 0; z < d; z++) {
     for (let x = 0; x < w; x++) {
@@ -333,15 +349,13 @@ function analyzeVoxelGeometry(size: number[], cells: number[] | Uint16Array<Arra
 
 /**
  * Automatically infer validated affordance slots from a player-made voxel
- * object's name, size, and optional voxel cell grid.
- *
- * @param {{ name?: string, size: [number,number,number], cells?: Uint16Array|number[] }} thing
- * @returns {{ slots: Array<{ kind: string, pos: [number,number,number], yaw: number, tags: string[], capacity: number }>, inferredBy: string[] }}
+ * object's name, size, and optional voxel cell grid. `inferredBy` says what
+ * each came from: `geometry`, `label:<kind>` or `fallback`.
  */
-export function inferAffordances({ name = '', size = [16, 16, 16], cells = null }: { name?: string; size: [number, number, number]; cells?: Uint16Array | number[] } = {}): { slots: Array<{ kind: string; pos: [number, number, number]; yaw: number; tags: string[]; capacity: number }>; inferredBy: string[] } {
+export function inferAffordances({ name = '', size = [16, 16, 16], cells = null }: { name?: string; size?: number[]; cells?: Cells | null } = {}): { slots: AffordanceSlot[]; inferredBy: string[] } {
   const b = normalizeBounds(size)
   const [w, h, d] = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]]
-  const candidates: { kind: string; pos: number[]; yaw: number; tags: string[]; capacity: number }[] = []
+  const candidates: AffordanceSlot[] = []
   const inferredBy: string[] = []
 
   // 1. Geometric analysis when voxel cells are present.
@@ -369,7 +383,7 @@ export function inferAffordances({ name = '', size = [16, 16, 16], cells = null 
         const alongX = w >= d
         for (let i = 0; i < count; i++) {
           const frac = (i + 0.5) / count
-          const pos = alongX ? [w * frac, seatY, d * 0.5] : [w * 0.5, seatY, d * frac]
+          const pos: Vec3 = alongX ? [w * frac, seatY, d * 0.5] : [w * 0.5, seatY, d * frac]
           candidates.push({ kind: 'sit', pos, yaw: 0, tags: ['label', rule.tag], capacity: 1 })
         }
       } else if (rule.kind === 'shelter') {
@@ -398,7 +412,7 @@ export function inferAffordances({ name = '', size = [16, 16, 16], cells = null 
   }
 
   // Deduplicate slots of the same kind that are within 3 cells of each other.
-  const deduped: { kind: string; pos: number[]; yaw: number; tags: string[]; capacity: number }[] = []
+  const deduped: AffordanceSlot[] = []
   for (const s of candidates) {
     const dup = deduped.some((o) =>
       o.kind === s.kind &&

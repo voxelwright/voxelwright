@@ -1,20 +1,82 @@
-// @ts-nocheck
 // Spatial Smart Object Registry (#164): O(1) tile-bucketed XZ slot discovery,
 // reservation locks with lease expiry, UE 5.7/5.8-style MRU anti-repetition,
 // OSM/city slot ingestion, geometric voxel affordance scanning (rain overhangs,
 // waist-high cover, sittable ledges), and player-made object registration.
-import { AFFORDANCE_KINDS, inferAffordances, validateAffordances } from '../make/affordances.ts'
+import { AFFORDANCE_KINDS, type AffordanceKind, type AffordanceSlot, type Allowed, type Cells, inferAffordances, validateAffordances } from '../make/affordances.ts'
+import type { KindAt, Vec3 } from './records.ts'
 
 /** Allowed Smart Object slot kinds. */
 export const SLOT_KINDS = AFFORDANCE_KINDS
-const KIND_SET = new Set(SLOT_KINDS)
+const KIND_SET = new Set<string>(SLOT_KINDS) as Allowed<AffordanceKind>
 
 /** Allowed Smart Object sources. */
-export const SOURCES = Object.freeze(['city', 'geometric', 'made'])
-const SOURCE_SET = new Set(SOURCES)
+export const SOURCES = Object.freeze(['city', 'geometric', 'made'] as const)
+export type SmartObjectSource = typeof SOURCES[number]
+const SOURCE_SET = new Set<string>(SOURCES) as Allowed<SmartObjectSource>
+
+/** A slot found in the world's cells, before it is registered. */
+export interface FoundSlot extends AffordanceSlot { slotId: string }
+/** A slot in the registry. Its `pos` is in the world. */
+export interface SmartSlot extends FoundSlot { objectId: string; source: SmartObjectSource; /** The registry's own: its bucket. */ _bkey: string }
+/** A thing in the registry, and where on it someone can do something. */
+export interface SmartObject { id: string; source: SmartObjectSource; ownerId: string | null; label: string; slots: SmartSlot[] }
+
+/** A slot to register: one with an unknown kind or a bad place is left out, and what is missing gets a default. */
+export interface SlotInput { slotId?: string; kind: string; pos: number[]; yaw?: number; tags?: string[]; capacity?: number }
+/** A thing to register. Its label is `label`, else `name`, else its id. */
+export interface SmartObjectInput { id: string; source?: SmartObjectSource; ownerId?: string | null; label?: string; name?: string; slots?: SlotInput[] }
+/** A feature of the city's map: one slot at `pos` of the kind its `kind` or `type` stands for, or `slots` of its own. */
+export interface CityFeature {
+  id?: string | number; kind?: string; type?: string; pos?: number[]; yaw?: number; label?: string; name?: string
+  tags?: string[]; capacity?: number; slotId?: string; slots?: SlotInput[]
+}
+/** Something a player made, where it stands. */
+export interface MadeObject {
+  id?: string | null; ownerId?: string | null; name?: string; label?: string; pos?: number[]
+  /** `south`, `north`, `east` or `west`. Any other counts as south. */ facing?: string
+  size?: number[]; cells?: Cells | null
+  /** What it says of itself, not yet checked. Without it they are inferred from the name and the cells. */ affordances?: unknown
+}
+
+/** A box of the world, in cells. */
+export interface Region { min: Vec3; max: Vec3 }
+export interface ScanOptions {
+  /** Cells between the columns looked at. */ stride?: number
+  /** The least distance between two slots of a kind (cells). */ minSpacing?: number
+  maxSlots?: number; /** What the found slots' ids begin with. */ idPrefix?: string
+}
+export interface RegistryOptions {
+  /** XZ spatial bucket size (cells). */ tileSize?: number
+  /** Recent entries remembered per actor. */ mruSize?: number
+  /** The most a repeat costs in score. */ mruPenalty?: number
+  /** The age at which a repeat costs nothing (ms). */ mruWindowMs?: number
+  /** How long a reservation holds unless it says (ms). */ defaultTtlMs?: number
+}
+
+export interface NearFilter {
+  kind?: AffordanceKind | null; kinds?: AffordanceKind[] | Set<AffordanceKind> | null
+  /** It has all of these. */ tags?: string[] | null
+  source?: SmartObjectSource | null
+  /** Leaves out what is full, unless `actorId` holds it. */ availableOnly?: boolean
+  actorId?: string | null; now?: number
+}
+export interface NearSlot { slot: SmartSlot; object: SmartObject; distance: number }
+export interface SlotQuery extends Omit<NearFilter, 'actorId'> {
+  /** Where to look from. Without it nothing is found. */ pos?: number[]
+  /** How far to look (cells). 300 unless it says. */ radius?: number
+  /** Each of these a slot has adds to its score. */ preferTags?: string[]
+  /** Unless false, a slot used lately scores less. */ avoidRecent?: boolean
+  /** Leaves out slots used lately. */ excludeRecent?: boolean
+  /** Adds to a slot's score. */ scoreFn?: (slot: SmartSlot, object: SmartObject, distance: number) => number
+}
+export interface BestSlot extends NearSlot { score: number; mruPenalty: number }
+export type Claim =
+  | { ok: true; /** The same actor held it already. */ renewed: boolean; slot: SmartSlot; expiresAt: number }
+  | { ok: false; reason: 'unknown_slot' | 'invalid_actor' }
+  | { ok: false; reason: 'slot_full'; holders: string[] }
 
 /** Facing transforms matching `engine/make/form.ts` FACINGS (x east, z south). */
-const FACINGS = {
+const FACINGS: Readonly<Record<string, { m: [number, number, number, number]; yaw: number }>> = {
   south: { m: [1, 0, 0, -1], yaw: 0 },
   north: { m: [-1, 0, 0, 1], yaw: Math.PI },
   east:  { m: [0, -1, -1, 0], yaw: Math.PI / 2 },
@@ -22,7 +84,7 @@ const FACINGS = {
 }
 
 /** Mapping from common OSM / city feature types to Smart Object slot kinds. */
-const CITY_TYPE_MAP = {
+const CITY_TYPE_MAP: Readonly<Record<string, AffordanceKind>> = {
   bench: 'sit',
   seating: 'sit',
   chair: 'sit',
@@ -73,16 +135,8 @@ function wrapYaw(rad: number) {
  *   (a) Rain-shelter overhangs: solid ceiling 20–50 cells above walkable floor
  *   (b) Waist-high cover ledges: solid obstacle 8–14 cells tall with open air above
  *   (c) Sittable ledges: flat solid ledge 4–6 cells tall with clear headroom above
- *
- * @param {(x: number, y: number, z: number) => number} kindFn
- * @param {{ min: [number,number,number], max: [number,number,number] }} bounds
- * @param {object} [opts]
- * @param {number} [opts.stride=2]        XZ sampling stride in cells
- * @param {number} [opts.minSpacing=8]    minimum spacing between emitted slots of same kind (cells)
- * @param {number} [opts.maxSlots=128]    safety cap per region scan
- * @param {string} [opts.idPrefix='geo']  id prefix for generated object
  */
-export function scanGeometricAffordances(kindFn: (x: number, y: number, z: number) => number, bounds: { min: [number, number, number]; max: [number, number, number] }, opts: { stride?: number; minSpacing?: number; maxSlots?: number; idPrefix?: string } = {}) {
+export function scanGeometricAffordances(kindFn: KindAt, bounds: Region, opts: ScanOptions = {}): FoundSlot[] {
   if (typeof kindFn !== 'function') throw new Error('kindFn must be a function (x, y, z) => kind')
   const min = bounds?.min ?? [0, 0, 0]
   const max = bounds?.max ?? [0, 0, 0]
@@ -95,8 +149,8 @@ export function scanGeometricAffordances(kindFn: (x: number, y: number, z: numbe
   const maxSlots = Math.max(1, (opts.maxSlots ?? 128) | 0)
   const idPrefix = String(opts.idPrefix ?? 'geo')
 
-  const slots: { slotId: string; kind: string; pos: number[]; yaw: number; tags: string[]; capacity: number }[] = []
-  const tooClose = (kind: string, x: number, y: number, z: number) => {
+  const slots: FoundSlot[] = []
+  const tooClose = (kind: AffordanceKind, x: number, y: number, z: number) => {
     for (const s of slots) {
       if (s.kind !== kind) continue
       if (Math.hypot(s.pos[0] - x, s.pos[1] - y, s.pos[2] - z) < minSpacing) return true
@@ -205,13 +259,6 @@ export function scanGeometricAffordances(kindFn: (x: number, y: number, z: numbe
 /**
  * Create a Spatial Smart Object Registry with reservation locks, lease expiry,
  * and UE 5.7/5.8-style MRU anti-repetition.
- *
- * @param {object} [opts]
- * @param {number} [opts.tileSize=64]       XZ spatial bucket size in 10 cm cells
- * @param {number} [opts.mruSize=12]        recent entries remembered per actor
- * @param {number} [opts.mruPenalty=0.72]   max score penalty for most recent repeat
- * @param {number} [opts.mruWindowMs=120000] age window over which MRU penalty decays
- * @param {number} [opts.defaultTtlMs=30000] default reservation lease duration (ms)
  */
 export function createSmartObjectRegistry({
   tileSize = 64,
@@ -219,18 +266,18 @@ export function createSmartObjectRegistry({
   mruPenalty = 0.72,
   mruWindowMs = 120_000,
   defaultTtlMs = 30_000,
-}: { tileSize?: number; mruSize?: number; mruPenalty?: number; mruWindowMs?: number; defaultTtlMs?: number } = {}) {
+}: RegistryOptions = {}) {
   const tile = Math.max(8, tileSize | 0)
-  const objects = new Map()       // objectId -> object record
-  const slots = new Map()         // slotId -> internal slot record
-  const buckets = new Map()       // `${bx},${bz}` -> Set<slotRecord>
-  const claims = new Map()        // slotId -> Map<actorId, expiresAt>
-  const actorClaims = new Map()   // actorId -> Set<slotId>
-  const actorMru = new Map()      // actorId -> Array<{ objectId, slotId, at }>
+  const objects = new Map<string, SmartObject>()       // objectId -> object record
+  const slots = new Map<string, SmartSlot>()         // slotId -> internal slot record
+  const buckets = new Map<string, Set<SmartSlot>>()       // `${bx},${bz}` -> Set<slotRecord>
+  const claims = new Map<string, Map<string, number>>()        // slotId -> Map<actorId, expiresAt>
+  const actorClaims = new Map<string, Set<string>>()   // actorId -> Set<slotId>
+  const actorMru = new Map<string, { objectId: string; slotId: string; at: number }[]>()      // actorId -> Array<{ objectId, slotId, at }>
 
   const bucketKey = (x: number, z: number) => `${Math.floor(x / tile)},${Math.floor(z / tile)}`
 
-  const addSlotToBucket = (slot) => {
+  const addSlotToBucket = (slot: SmartSlot) => {
     const key = bucketKey(slot.pos[0], slot.pos[2])
     slot._bkey = key
     let set = buckets.get(key)
@@ -238,7 +285,7 @@ export function createSmartObjectRegistry({
     set.add(slot)
   }
 
-  const removeSlotFromBucket = (slot) => {
+  const removeSlotFromBucket = (slot: SmartSlot) => {
     const set = buckets.get(slot._bkey)
     if (!set) return
     set.delete(slot)
@@ -246,7 +293,7 @@ export function createSmartObjectRegistry({
   }
 
   /** Record a slot/object in an actor's MRU anti-repetition ring. */
-  function recordRecent(actorId: string | null, slotId, now = 0) {
+  function recordRecent(actorId: string | null | undefined, slotId: string, now = 0) {
     const slot = slots.get(slotId)
     if (!slot || actorId == null) return
     const aid = String(actorId)
@@ -259,11 +306,11 @@ export function createSmartObjectRegistry({
     if (idx >= 0) list.splice(idx, 1)
     list.unshift({ objectId: slot.objectId, slotId, at: now })
     if (list.length > mruSize) list.length = mruSize
-    while (actorMru.size > 1024) actorMru.delete(actorMru.keys().next().value)
+    while (actorMru.size > 1024) actorMru.delete(actorMru.keys().next().value!)
   }
 
   /** Compute MRU penalty in [0, mruPenalty] for an actor revisiting a slot/object. */
-  function mruPenaltyFor(actorId: string, slot, now = 0) {
+  function mruPenaltyFor(actorId: string | null | undefined, slot: SmartSlot | null | undefined, now = 0) {
     if (actorId == null || !slot) return 0
     const list = actorMru.get(String(actorId))
     if (!list || !list.length) return 0
@@ -283,7 +330,7 @@ export function createSmartObjectRegistry({
   }
 
   /** Evict expired leases on a single slot. */
-  function pruneSlotClaims(slotId, now: number | null) {
+  function pruneSlotClaims(slotId: string, now: number) {
     const map = claims.get(slotId)
     if (!map) return 0
     let expired = 0
@@ -301,13 +348,13 @@ export function createSmartObjectRegistry({
   }
 
   /** Sweep all expired reservation leases and stale MRU records across the registry. */
-  function sweepExpired(now: number | null) {
+  function sweepExpired(now: number) {
     let total = 0
     for (const slotId of [...claims.keys()]) {
       total += pruneSlotClaims(slotId, now)
     }
     for (const [aid, list] of actorMru) {
-      const kept = list.filter((e: { at: number }) => now - e.at < mruWindowMs)
+      const kept = list.filter((e) => now - e.at < mruWindowMs)
       if (!kept.length) actorMru.delete(aid)
       else if (kept.length !== list.length) actorMru.set(aid, kept)
     }
@@ -318,7 +365,7 @@ export function createSmartObjectRegistry({
    * Register a Smart Object and index all of its slots in the spatial hash.
    * Re-registering an existing `id` cleanly replaces the previous object.
    */
-  function register(obj) {
+  function register(obj: SmartObjectInput): SmartObject {
     if (!obj || typeof obj !== 'object') throw new Error('smart object must be an object')
     const id = typeof obj.id === 'string' && obj.id ? obj.id : null
     if (!id) throw new Error('smart object requires a non-empty string id')
@@ -326,7 +373,7 @@ export function createSmartObjectRegistry({
     if (objects.has(id)) unregister(id)
 
     const rawSlots = Array.isArray(obj.slots) ? obj.slots : []
-    const normSlots = []
+    const normSlots: SmartSlot[] = []
     for (let i = 0; i < rawSlots.length; i++) {
       const s = rawSlots[i]
       if (!s || typeof s !== 'object') continue
@@ -334,7 +381,7 @@ export function createSmartObjectRegistry({
       if (!KIND_SET.has(kind)) continue
       if (!Array.isArray(s.pos) || s.pos.length !== 3 || !s.pos.every((v) => typeof v === 'number' && Number.isFinite(v))) continue
       const slotId = typeof s.slotId === 'string' && s.slotId ? s.slotId : `${id}#${i}`
-      const rec = {
+      const rec: SmartSlot = {
         slotId,
         objectId: id,
         source,
@@ -342,7 +389,7 @@ export function createSmartObjectRegistry({
         pos: [s.pos[0], s.pos[1], s.pos[2]],
         yaw: typeof s.yaw === 'number' && Number.isFinite(s.yaw) ? wrapYaw(s.yaw) : 0,
         tags: Array.isArray(s.tags) ? s.tags.filter((t) => typeof t === 'string').slice(0, 8) : [],
-        capacity: Number.isInteger(s.capacity) && s.capacity >= 1 ? Math.min(s.capacity, 8) : 1,
+        capacity: Number.isInteger(s.capacity) && s.capacity! >= 1 ? Math.min(s.capacity!, 8) : 1,
         _bkey: '',
       }
       if (slots.has(slotId)) {
@@ -354,7 +401,7 @@ export function createSmartObjectRegistry({
       normSlots.push(rec)
     }
 
-    const record = {
+    const record: SmartObject = {
       id,
       source,
       ownerId: obj.ownerId ?? null,
@@ -366,7 +413,7 @@ export function createSmartObjectRegistry({
   }
 
   /** Remove a Smart Object, its slots, and any active claims on those slots. */
-  function unregister(objectId) {
+  function unregister(objectId: string) {
     const obj = objects.get(objectId)
     if (!obj) return false
     for (const s of obj.slots) {
@@ -387,11 +434,10 @@ export function createSmartObjectRegistry({
 
   /**
    * Ingest OSM / city feature slots into the registry with `source: 'city'`.
-   * Accepts an array of city items like `{ id, type|kind, pos, yaw?, label?, tags?, capacity?, slots? }`.
    */
-  function registerCitySlots(entries) {
+  function registerCitySlots(entries: CityFeature[]): SmartObject[] {
     if (!Array.isArray(entries)) return []
-    const added = []
+    const added: SmartObject[] = []
     for (let i = 0; i < entries.length; i++) {
       const item = entries[i]
       if (!item || typeof item !== 'object') continue
@@ -427,9 +473,9 @@ export function createSmartObjectRegistry({
    * validating explicit affordances or automatically inferring them via
    * `inferAffordances`, and transforming local slots into world coordinates.
    */
-  function registerMadeObject({ id, ownerId = null, name = '', label = '', pos = [0, 0, 0], facing = 'south', size = [16, 16, 16], cells = null, affordances = null }) {
+  function registerMadeObject({ id, ownerId = null, name = '', label = '', pos = [0, 0, 0], facing = 'south', size = [16, 16, 16], cells = null, affordances = null }: MadeObject) {
     const objId = id ? String(id) : `made:${Math.round(pos[0])}_${Math.round(pos[1])}_${Math.round(pos[2])}`
-    let localSlots: { kind: string; pos: [number, number, number]; yaw: number; tags: string[]; capacity: number; }[]
+    let localSlots: AffordanceSlot[]
     if (affordances != null) {
       localSlots = validateAffordances(affordances, size).slots
     } else {
@@ -468,7 +514,7 @@ export function createSmartObjectRegistry({
    * Scan a voxel region via `scanGeometricAffordances` and register discovered
    * overhangs, cover ledges, and sittable ledges as a `geometric` Smart Object.
    */
-  function scanRegion(kindFn: () => number, bounds, opts = {}) {
+  function scanRegion(kindFn: KindAt, bounds: Region, opts: ScanOptions & { id?: string; label?: string } = {}) {
     const id = opts.id ?? `geo:${Math.floor(bounds.min[0])}_${Math.floor(bounds.min[2])}`
     const found = scanGeometricAffordances(kindFn, bounds, { ...opts, idPrefix: id })
     return register({
@@ -480,7 +526,7 @@ export function createSmartObjectRegistry({
   }
 
   /** Remaining free capacity on a slot at `now`. */
-  function availableCapacity(slotId, now = 0) {
+  function availableCapacity(slotId: string, now = 0) {
     const slot = slots.get(slotId)
     if (!slot) return 0
     pruneSlotClaims(slotId, now)
@@ -489,7 +535,7 @@ export function createSmartObjectRegistry({
   }
 
   /** True if the slot currently has at least one active claim (or is claimed by `actorId`). */
-  function isClaimed(slotId, now = 0, actorId = undefined) {
+  function isClaimed(slotId: string, now = 0, actorId: string | undefined = undefined) {
     pruneSlotClaims(slotId, now)
     const map = claims.get(slotId)
     if (!map || map.size === 0) return false
@@ -497,18 +543,18 @@ export function createSmartObjectRegistry({
   }
 
   /** List active claimant actorIds for a slot at `now`. */
-  function claimants(slotId, now = 0) {
+  function claimants(slotId: string, now = 0) {
     pruneSlotClaims(slotId, now)
     const map = claims.get(slotId)
     return map ? [...map.keys()] : []
   }
 
   /** List slotIds currently held by `actorId` at `now`. */
-  function claimedBy(actorId, now = 0) {
+  function claimedBy(actorId: string, now = 0) {
     const aid = String(actorId)
     const set = actorClaims.get(aid)
     if (!set) return []
-    const out = []
+    const out: string[] = []
     for (const sid of [...set]) {
       pruneSlotClaims(sid, now)
       if (claims.get(sid)?.has(aid)) out.push(sid)
@@ -521,7 +567,7 @@ export function createSmartObjectRegistry({
    * Guarantees zero double-booking when `capacity === 1`; renews lease if the
    * same actor already holds the slot.
    */
-  function claim(slotId, actorId: string | null, now = 0, ttlMs = defaultTtlMs) {
+  function claim(slotId: string, actorId: string | null | undefined, now = 0, ttlMs = defaultTtlMs): Claim {
     const slot = slots.get(slotId)
     if (!slot) return { ok: false, reason: 'unknown_slot' }
     if (actorId == null || actorId === '') return { ok: false, reason: 'invalid_actor' }
@@ -548,7 +594,7 @@ export function createSmartObjectRegistry({
   }
 
   /** Release an actor's reservation on `slotId` and record it in their MRU history. */
-  function release(slotId, actorId: string, now = 0) {
+  function release(slotId: string, actorId: string | undefined, now = 0) {
     const aid = String(actorId)
     const map = claims.get(slotId)
     if (!map || !map.has(aid)) return false
@@ -575,7 +621,7 @@ export function createSmartObjectRegistry({
   /**
    * Spatial O(local) query for slots within `radius` (XZ / 3D distance) of `pos`.
    */
-  function queryNear(pos, radius, { kind = null, kinds = null, tags = null, source = null, availableOnly = false, actorId = null, now = 0 } = {}) {
+  function queryNear(pos: number[] | undefined, radius: number, { kind = null, kinds = null, tags = null, source = null, availableOnly = false, actorId = null, now = 0 }: NearFilter = {}): NearSlot[] {
     if (!Array.isArray(pos) || pos.length !== 3 || !Number.isFinite(radius) || radius <= 0) return []
     const kindFilter = kinds
       ? (kinds instanceof Set ? kinds : new Set(kinds))
@@ -588,7 +634,7 @@ export function createSmartObjectRegistry({
     const minBz = Math.floor((pos[2] - radius) / tile)
     const maxBz = Math.floor((pos[2] + radius) / tile)
 
-    const out = []
+    const out: NearSlot[] = []
     for (let bz = minBz; bz <= maxBz; bz++) {
       for (let bx = minBx; bx <= maxBx; bx++) {
         const set = buckets.get(`${bx},${bz}`)
@@ -605,7 +651,7 @@ export function createSmartObjectRegistry({
             const alreadyMine = aid !== null && map?.has(aid)
             if (!alreadyMine && (map ? map.size : 0) >= slot.capacity) continue
           }
-          out.push({ slot, object: objects.get(slot.objectId), distance: dist })
+          out.push({ slot, object: objects.get(slot.objectId)!, distance: dist })
         }
       }
     }
@@ -616,14 +662,11 @@ export function createSmartObjectRegistry({
   /**
    * Score nearby candidate slots for `actorId`, factoring in distance, optional
    * tag preferences, availability, and MRU anti-repetition penalty.
-   *
-   * @param {string} actorId
-   * @param {object} query  { pos, radius=300, kind?, kinds?, tags?, source?, now=0, availableOnly=true, avoidRecent=true, excludeRecent=false, scoreFn? }
    */
-  function findBest(actorId: string, query: { availableOnly?: boolean } = {}) {
+  function findBest(actorId: string | undefined, query: SlotQuery = {}): BestSlot | null {
     const pos = query.pos
-    const radius = Number.isFinite(query.radius) ? query.radius : 300
-    const now = Number.isFinite(query.now) ? query.now : 0
+    const radius = Number.isFinite(query.radius) ? query.radius! : 300
+    const now = Number.isFinite(query.now) ? query.now! : 0
     const availableOnly = query.availableOnly !== false
     const avoidRecent = query.avoidRecent !== false
     const excludeRecent = query.excludeRecent === true
@@ -639,7 +682,7 @@ export function createSmartObjectRegistry({
       now,
     })
 
-    let best = null
+    let best: BestSlot | null = null
     for (const c of candidates) {
       const mruPen = avoidRecent ? mruPenaltyFor(actorId, c.slot, now) : 0
       if (excludeRecent && mruPen > 0) continue
@@ -665,7 +708,7 @@ export function createSmartObjectRegistry({
   }
 
   /** Convenience helper: find the best available slot and claim it atomically. */
-  function findBestAndClaim(actorId: string, query = {}, ttlMs = defaultTtlMs) {
+  function findBestAndClaim(actorId: string | undefined, query: SlotQuery = {}, ttlMs = defaultTtlMs) {
     const found = findBest(actorId, { ...query, availableOnly: true })
     if (!found) return null
     const res = claim(found.slot.slotId, actorId, query.now ?? 0, ttlMs)
@@ -678,8 +721,8 @@ export function createSmartObjectRegistry({
     get slotCount() { return slots.size },
     register,
     unregister,
-    getObject: (id) => objects.get(id) ?? null,
-    getSlot: (id) => slots.get(id) ?? null,
+    getObject: (id: string) => objects.get(id) ?? null,
+    getSlot: (id: string) => slots.get(id) ?? null,
     registerCitySlots,
     registerMadeObject,
     scanRegion,
@@ -698,3 +741,6 @@ export function createSmartObjectRegistry({
     findBestAndClaim,
   }
 }
+
+/** What `createSmartObjectRegistry` gives. */
+export type SmartObjectRegistry = ReturnType<typeof createSmartObjectRegistry>

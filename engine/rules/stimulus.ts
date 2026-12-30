@@ -1,11 +1,17 @@
-// @ts-nocheck
 // Acoustic & Visual Stimulus Event Bus (#164): spatial-hashed ring buffer for
 // world events (blasts, crashes, horns, gunshots, shouts, sirens, player-made
 // things, crimes, stalled cars) with distance falloff, voxel material occlusion
 // attenuation, time decay, and deterministic divergent crowd reactions.
+import type { KindAt, Vec3 } from './records.ts'
+
+export type StimulusKind = 'blast' | 'gunshot' | 'crash' | 'crime' | 'siren' | 'shout' | 'horn' | 'stalled_car' | 'made_thing'
+/** How it is noticed. */
+export type Modality = 'acoustic' | 'visual' | 'both'
+/** What a kind of stimulus is like where the event does not say: `radius` in cells, `loudness` and `threat` from 0 to 1. */
+export interface StimulusSpec { readonly radius: number; readonly loudness: number; readonly decayMs: number; readonly modality: Modality; readonly threat: number }
 
 /** Supported stimulus kinds and their default propagation / threat parameters. */
-export const STIMULUS_SPECS = Object.freeze({
+export const STIMULUS_SPECS: Readonly<Record<StimulusKind, StimulusSpec>> = Object.freeze({
   blast:       Object.freeze({ radius: 900, loudness: 1.0,  decayMs: 8000,  modality: 'both',     threat: 0.95 }),
   gunshot:     Object.freeze({ radius: 750, loudness: 0.95, decayMs: 6000,  modality: 'acoustic', threat: 0.95 }),
   crash:       Object.freeze({ radius: 550, loudness: 0.85, decayMs: 9000,  modality: 'both',     threat: 0.72 }),
@@ -21,14 +27,56 @@ export const STIMULUS_SPECS = Object.freeze({
 export const STIMULUS_KINDS = Object.freeze(Object.keys(STIMULUS_SPECS))
 
 /** Divergent crowd reaction roles. */
-export const REACTIONS = Object.freeze(['flee', 'shelter', 'film', 'confront', 'call_help', 'glance'])
+export const REACTIONS = Object.freeze(['flee', 'shelter', 'film', 'confront', 'call_help', 'glance'] as const)
+export type Reaction = typeof REACTIONS[number]
+
+/** What someone is like: each trait from 0 to 1. */
+export interface Personality { id: string; bravery: number; composure: number; curiosity: number; civic: number; aggression: number }
+
+/** Something that happened, as the bus keeps it. */
+export interface StimulusEvent extends StimulusSpec {
+  id: number; kind: StimulusKind
+  /** In cells. */ pos: Vec3
+  /** Whose doing it was. */ actorId: string | null
+  meta: Record<string, unknown> | null
+  /** When it happened, ms. */ at: number
+  /** The bus's own: its bucket, and its place in the ring. */ _bkey: string; _slot: number
+}
+/** Something to tell the bus of: `emit` checks its kind and place, and takes the rest from the kind's spec. */
+export interface StimulusInput {
+  kind: string; pos: number[]; radius?: number; loudness?: number; decayMs?: number; modality?: Modality; threat?: number
+  actorId?: string | null; meta?: Record<string, unknown> | null; now?: number
+}
+/** Who listens: its feet are at `pos`, or else `at`. */
+export interface Listener { id?: string | null; pos?: number[]; at?: number[]; yaw?: number; /** 1 is ordinary. */ hearing?: number; earHeight?: number }
+export interface PerceiveOptions {
+  /** What the cells between are made of. Without it nothing muffles or hides. */ kind?: KindAt
+  now?: number; rayOcclusion?: boolean
+  /** What is fainter is left out. */ minSalience?: number
+  maxResults?: number; ignoreSelf?: boolean
+  /** Only these kinds. */ kinds?: StimulusKind[] | Set<StimulusKind>
+  /** The farthest to look, in cells. */ maxRange?: number
+  /** Where a sound last bounced on its way to the ear, if it did. */ echoPoint?: ((ear: Vec3, source: Vec3) => number[] | null | undefined) | null
+}
+/** A stimulus as one listener perceives it. */
+export interface Perceived {
+  event: StimulusEvent; kind: StimulusKind; distance: number; ageMs: number
+  /** The way to it, and to where it echoes from. Null for what makes no sound. */ azimuth: number | null; echoAzimuth: number | null
+  occludedCells: number; absorption: number; visualBlocked: boolean; transmission: number
+  intensity: number
+  /** How much it stands out, from 0 to 1. */ salience: number
+}
+/** What a reaction reads of an event. What is missing comes from the kind's spec. */
+export interface StimulusFacts { id?: number; kind?: StimulusKind; pos?: number[]; loudness?: number; threat?: number }
+/** What someone reacts to: something `Perceived`, or a bare event. */
+export interface ReactTo extends StimulusFacts { event?: StimulusFacts; salience?: number; distance?: number }
 
 /**
  * Acoustic absorption per 10 cm cell by engine material id (`kind & 15`,
  * matching `engine/core/src/kinds.rs`). Transmission across a wall is
  * `Math.exp(-sum(absorption))`.
  */
-export const MATERIAL_ATTENUATION = Object.freeze({
+export const MATERIAL_ATTENUATION: Readonly<Record<number, number>> = Object.freeze({
   0:  0.00, // air
   1:  0.18, // earth
   2:  0.24, // rock
@@ -59,7 +107,7 @@ const EAR_HEIGHT = 15
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
 
 /** Deterministic 32-bit FNV-1a hash for string/number seeds. */
-function hash32(input: string) {
+function hash32(input: string | number) {
   const str = String(input)
   let h = 0x811c9dc5
   for (let i = 0; i < str.length; i++) {
@@ -82,7 +130,7 @@ function nextUnit(state: number) {
  * numeric seed so a crowd naturally spans cautious, sheltered, curious, civic,
  * and bold archetypes without using `Math.random()`.
  */
-export function personalityFromSeed(seed: string) {
+export function personalityFromSeed(seed: string | number): Personality {
   const h = hash32(seed)
   // Stratified archetype blend + continuous trait jitter so every crowd of ~20
   // reliably includes distinct flee, shelter, film, call_help, and bold actors.
@@ -152,14 +200,8 @@ export function personalityFromSeed(seed: string) {
 /**
  * Raymarch between two world points (in 10 cm cells) to measure acoustic
  * absorption and visual occlusion through voxel terrain/buildings.
- *
- * @param {number[]} from
- * @param {number[]} to
- * @param {(x: number, y: number, z: number) => number} kindFn
- * @param {'acoustic'|'visual'|'both'} modality
- * @returns {{ occludedCells: number, absorption: number, visualBlocked: boolean, transmission: number }}
  */
-export function rayAttenuation(from: number[], to: number[], kindFn: (x: number, y: number, z: number) => number, modality: 'acoustic' | 'visual' | 'both' = 'both'): { occludedCells: number; absorption: number; visualBlocked: boolean; transmission: number } {
+export function rayAttenuation(from: number[], to: number[], kindFn: KindAt, modality: Modality = 'both'): { occludedCells: number; absorption: number; visualBlocked: boolean; transmission: number } {
   const dx = to[0] - from[0]
   const dy = to[1] - from[1]
   const dz = to[2] - from[2]
@@ -209,18 +251,14 @@ export function rayAttenuation(from: number[], to: number[], kindFn: (x: number,
  * Deterministic divergent crowd reaction selector. Splits bystanders cleanly
  * across `flee`, `shelter`, `film`, `confront`, `call_help`, and `glance`
  * based on personality traits and stimulus characteristics.
- *
- * @param {object} personality  { bravery, curiosity, civic, composure, aggression, id? }
- * @param {object} stimulus     perceived stimulus ({ event, salience, distance, ... }) or raw event
- * @returns {{ reaction: string, scores: Record<string, number>, confidence: number }}
  */
-export function chooseReaction(personality = {}, stimulus = {}): { reaction: string; scores: Record<string, number>; confidence: number } {
-  const ev = stimulus.event ?? stimulus
+export function chooseReaction(personality: Partial<Personality> = {}, stimulus: ReactTo = {}): { reaction: Reaction; scores: Record<Reaction, number>; confidence: number } {
+  const ev: StimulusFacts = stimulus.event ?? stimulus
   const kind = ev.kind ?? 'shout'
   const spec = STIMULUS_SPECS[kind] ?? STIMULUS_SPECS.shout
   const salience = clamp(stimulus.salience ?? ev.loudness ?? spec.loudness, 0, 1)
   const threat = clamp(ev.threat ?? spec.threat, 0, 1)
-  const distance = Number.isFinite(stimulus.distance) ? stimulus.distance : 120
+  const distance = Number.isFinite(stimulus.distance) ? stimulus.distance! : 120
 
   const bravery    = clamp(personality.bravery    ?? 0.5, 0, 1)
   const composure  = clamp(personality.composure  ?? 0.5, 0, 1)
@@ -239,7 +277,7 @@ export function chooseReaction(personality = {}, stimulus = {}): { reaction: str
   const isNovelty = kind === 'made_thing' || kind === 'stalled_car'
   const isConfrontable = kind === 'crime' || kind === 'shout' || kind === 'horn' || kind === 'crash'
 
-  const scores = {
+  const scores: Record<Reaction, number> = {
     flee: isNovelty
       ? 0.01
       : clamp(danger * (1.28 - bravery * 0.95) * (1.12 - composure * 0.60) + danger * closeFactor * 0.20 + jitter(1), 0, 1.5),
@@ -280,7 +318,7 @@ export function chooseReaction(personality = {}, stimulus = {}): { reaction: str
     ),
   }
 
-  let best = 'glance'
+  let best: Reaction = 'glance'
   let bestScore = -Infinity
   let secondScore = -Infinity
   for (const r of REACTIONS) {
@@ -309,28 +347,27 @@ export function chooseReaction(personality = {}, stimulus = {}): { reaction: str
 export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSize?: number; maxEvents?: number } = {}) {
   const tile = Math.max(16, tileSize | 0)
   const cap = Math.max(8, maxEvents | 0)
-  /** @type {Array<object|null>} */
-  const ring = new Array(cap).fill(null)
+  const ring: (StimulusEvent | null)[] = new Array(cap).fill(null)
   let head = 0
   let nextId = 1
   let activeCount = 0
   let maxActiveRadius = 0
 
   /** Spatial hash: `${bx},${bz}` -> Set<event> */
-  const buckets = new Map()
+  const buckets = new Map<string, Set<StimulusEvent>>()
   /** Optional subscribers notified immediately on emit (for event-driven StateTree). */
-  const listeners = new Set()
+  const listeners = new Set<(ev: StimulusEvent) => void>()
 
   const bucketKey = (x: number, z: number) => `${Math.floor(x / tile)},${Math.floor(z / tile)}`
 
-  const addToBucket = (ev) => {
+  const addToBucket = (ev: StimulusEvent) => {
     const key = ev._bkey
     let set = buckets.get(key)
     if (!set) { set = new Set(); buckets.set(key, set) }
     set.add(ev)
   }
 
-  const removeFromBucket = (ev) => {
+  const removeFromBucket = (ev: StimulusEvent) => {
     const set = buckets.get(ev._bkey)
     if (!set) return
     set.delete(ev)
@@ -355,7 +392,7 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSiz
   }
 
   /** Remove all decayed events as of `now` (ms). */
-  function sweep(now: number | null | undefined) {
+  function sweep(now: number) {
     let removed = 0
     let maxDropped = false
     for (let i = 0; i < cap; i++) {
@@ -373,12 +410,10 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSiz
 
   /**
    * Emit a world stimulus into the spatial ring buffer and notify subscribers.
-   *
-   * @param {object} input  { kind, pos: [x,y,z], radius?, loudness?, decayMs?, threat?, actorId?, meta?, now }
    */
-  function emit(input) {
+  function emit(input: StimulusInput): StimulusEvent {
     if (!input || typeof input !== 'object') throw new Error('stimulus event must be an object')
-    const kind = input.kind
+    const kind = input.kind as StimulusKind // the next lines throw for any other
     if (!Object.hasOwn(STIMULUS_SPECS, kind)) {
       throw new Error(`unknown stimulus kind "${String(kind)}": expected one of ${STIMULUS_KINDS.join(', ')}`)
     }
@@ -387,13 +422,13 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSiz
       throw new Error('stimulus pos must be [x, y, z] finite numbers')
     }
     const spec = STIMULUS_SPECS[kind]
-    const now = Number.isFinite(input.now) ? input.now : 0
-    const radius = Number.isFinite(input.radius) && input.radius > 0 ? input.radius : spec.radius
-    const loudness = Number.isFinite(input.loudness) ? clamp(input.loudness, 0, 2) : spec.loudness
-    const decayMs = Number.isFinite(input.decayMs) && input.decayMs > 0 ? input.decayMs : spec.decayMs
-    const threat = Number.isFinite(input.threat) ? clamp(input.threat, 0, 1) : spec.threat
+    const now = Number.isFinite(input.now) ? input.now! : 0
+    const radius = Number.isFinite(input.radius) && input.radius! > 0 ? input.radius! : spec.radius
+    const loudness = Number.isFinite(input.loudness) ? clamp(input.loudness!, 0, 2) : spec.loudness
+    const decayMs = Number.isFinite(input.decayMs) && input.decayMs! > 0 ? input.decayMs! : spec.decayMs
+    const threat = Number.isFinite(input.threat) ? clamp(input.threat!, 0, 1) : spec.threat
 
-    const ev = {
+    const ev: StimulusEvent = {
       id: nextId++,
       kind,
       pos: [pos[0], pos[1], pos[2]],
@@ -424,42 +459,32 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSiz
 
   /**
    * Perceive active stimuli from a listener's position with distance falloff,
-   * time decay, and optional voxel wall occlusion attenuation.
-   *
-   * @param {object} listener  { id?, pos?: [x,y,z], at?: [x,y,z], yaw?, hearing?, earHeight? }
-   * @param {object} [opts]
-   * @param {(x:number,y:number,z:number)=>number} [opts.kind]  voxel lookup function
-   * @param {number} [opts.now=0]
-   * @param {boolean} [opts.rayOcclusion=true]
-   * @param {number} [opts.minSalience=0.02]
-   * @param {number} [opts.maxResults=8]
-   * @param {boolean} [opts.ignoreSelf=true]
-   * @param {string[]|Set<string>} [opts.kinds]  optional kind filter
+   * time decay, and optional voxel wall occlusion attenuation. What stands out most comes first.
    */
-  function perceive(listener, opts: { kind?: (x: number, y: number, z: number) => number; now?: number; rayOcclusion?: boolean; minSalience?: number; maxResults?: number; ignoreSelf?: boolean; kinds?: string[] | Set<string> } = {}) {
+  function perceive(listener: Listener, opts: PerceiveOptions = {}): Perceived[] {
     if (!listener || typeof listener !== 'object') return []
     const lpos = listener.pos ?? listener.at
     if (!Array.isArray(lpos) || lpos.length !== 3) return []
-    const now = Number.isFinite(opts.now) ? opts.now : 0
+    const now = Number.isFinite(opts.now) ? opts.now! : 0
     if (activeCount === 0) return []
 
     const kindFn = typeof opts.kind === 'function' ? opts.kind : null
     const rayOcclusion = opts.rayOcclusion !== false && kindFn !== null
-    const minSalience = Number.isFinite(opts.minSalience) ? opts.minSalience : 0.02
-    const maxResults = Number.isFinite(opts.maxResults) ? opts.maxResults : 8
+    const minSalience = Number.isFinite(opts.minSalience) ? opts.minSalience! : 0.02
+    const maxResults = Number.isFinite(opts.maxResults) ? opts.maxResults! : 8
     const ignoreSelf = opts.ignoreSelf !== false
     const kindFilter = opts.kinds ? (opts.kinds instanceof Set ? opts.kinds : new Set(opts.kinds)) : null
-    const hearing = Number.isFinite(listener.hearing) ? clamp(listener.hearing, 0, 2) : 1.0
-    const earY = lpos[1] + (Number.isFinite(listener.earHeight) ? listener.earHeight : EAR_HEIGHT)
-    const earPos = [lpos[0], earY, lpos[2]]
+    const hearing = Number.isFinite(listener.hearing) ? clamp(listener.hearing!, 0, 2) : 1.0
+    const earY = lpos[1] + (Number.isFinite(listener.earHeight) ? listener.earHeight! : EAR_HEIGHT)
+    const earPos: Vec3 = [lpos[0], earY, lpos[2]]
 
-    const searchRadius = Math.min(maxActiveRadius, Number.isFinite(opts.maxRange) ? opts.maxRange : maxActiveRadius)
+    const searchRadius = Math.min(maxActiveRadius, Number.isFinite(opts.maxRange) ? opts.maxRange! : maxActiveRadius)
     const minBx = Math.floor((lpos[0] - searchRadius) / tile)
     const maxBx = Math.floor((lpos[0] + searchRadius) / tile)
     const minBz = Math.floor((lpos[2] - searchRadius) / tile)
     const maxBz = Math.floor((lpos[2] + searchRadius) / tile)
 
-    const out = []
+    const out: Perceived[] = []
     let expiredSeen = false
 
     for (let bz = minBz; bz <= maxBz; bz++) {
@@ -511,8 +536,8 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSiz
             ageMs: age,
             azimuth: audible ? bearing(ev.pos) : null,
             echoAzimuth: bounce?.length === 3 && bounce.every(Number.isFinite) &&
-              Math.hypot(...bounce.map((v: number, i: string | number) => v - earPos[i])) +
-              Math.hypot(...bounce.map((v: number, i: string | number) => v - ev.pos[i])) <= ev.radius ? bearing(bounce) : null,
+              Math.hypot(...bounce.map((v, i) => v - earPos[i])) +
+              Math.hypot(...bounce.map((v, i) => v - ev.pos[i])) <= ev.radius ? bearing(bounce) : null,
             occludedCells,
             absorption,
             visualBlocked,
@@ -532,7 +557,7 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSiz
   }
 
   /** Subscribe to newly emitted stimuli (returns unsubscribe fn). */
-  function subscribe(fn) {
+  function subscribe(fn: (ev: StimulusEvent) => void) {
     if (typeof fn !== 'function') throw new Error('subscriber must be a function')
     listeners.add(fn)
     return () => listeners.delete(fn)
@@ -557,3 +582,6 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 }: { tileSiz
     clear,
   }
 }
+
+/** What `createStimulusBus` gives. */
+export type StimulusBus = ReturnType<typeof createStimulusBus>

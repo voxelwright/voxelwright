@@ -1,4 +1,3 @@
-// @ts-nocheck
 // 0 ms procedural contextual bark & RDR2/GTA 6 Greet/Antagonize social escalation engine (#164).
 //
 // Trivial street exchanges, micro-reactions (near-misses, horns, masks, stalled PayMo), and
@@ -6,10 +5,44 @@
 // while deeper conversations or escalated confrontations set `escalateToMind: true` to hand off
 // seamlessly to `engine/mind`.
 import { text } from '../text.mjs'
+import type { Memory, MemoryTag, Transfer } from './memory.ts'
 
-export const NEIGHBORHOOD_TONES = Object.freeze(['aloof', 'friendly', 'hurried', 'cynical', 'defensive'])
+/** How the people of a neighbourhood speak. */
+export type Tone = 'aloof' | 'friendly' | 'hurried' | 'cynical' | 'defensive'
+/** How someone feels. `BEHAVIOR_NOTES.mood` (mind/form.ts) offers a model the same six. */
+export type Mood = 'calm' | 'warm' | 'wary' | 'annoyed' | 'angry' | 'alarmed'
+/** What a player does to someone, or `react`: what someone says to what a player is doing. */
+export type BarkAction = 'greet' | 'antagonize' | 'defuse' | 'react'
+export type BarkOutcome = 'chat' | 'warm' | 'converse' | 'react' | 'warn' | 'defensive' | 'confront' | 'flee' | 'report' | 'defused'
+/** What someone can see a player doing, that they would say something to. */
+export interface PlayerState {
+  holdingWeapon?: boolean; nearMiss?: boolean; honking?: boolean; masked?: boolean
+  nearStalledPayMo?: boolean; running?: boolean; holdingObject?: boolean
+}
 
-const DISTRICT_TONE_MAP = Object.freeze({
+/** What someone says, and what it changes. */
+export interface Bark {
+  text: string; tone: Tone; mood: Mood; moodDelta: number; trustDelta: number
+  /** The rest of the talk is for a model. */ escalateToMind: boolean
+  outcome: BarkOutcome; /** How far the exchange has gone, 1 to 3. */ step: number; /** How long it took to find. */ ms: number
+}
+export interface BarkAsk {
+  actorId?: string; subjectId?: string; district?: string; /** The district's own when left out. */ tone?: Tone | null
+  /** What the actor thinks of the subject, -10 to 10. */ trust?: number
+  /** `rain`, `fog` and `night` have lines of their own. */ weather?: string
+  playerState?: PlayerState; action?: BarkAction; step?: number; /** 0 to 1. */ courage?: number
+  /** Another seed picks another line. */ seed?: string | number
+}
+/** `now` is in seconds. The engine knows the trust and the step itself. */
+export type InteractAsk = Omit<BarkAsk, 'trust' | 'step'> & { now?: number }
+/** How far one player and one actor have gone, and which way. */
+export interface Exchange { mode: 'greet' | 'antagonize' | 'neutral'; step: number; lastAt: number }
+/** News of something witnessed, as a district hears it. */
+export interface Bulletin { eventId: string; district: string; origin: string; hops: number; headline: string; /** For a radio host or a model. */ cue: string }
+
+export const NEIGHBORHOOD_TONES: readonly Tone[] = Object.freeze(['aloof', 'friendly', 'hurried', 'cynical', 'defensive'])
+
+const DISTRICT_TONE_MAP: Readonly<Partial<Record<string, Tone>>> = Object.freeze({
   'financial district': 'aloof',
   fidi: 'aloof',
   'pacific heights': 'aloof',
@@ -36,14 +69,14 @@ const DISTRICT_TONE_MAP = Object.freeze({
 })
 
 /** Map a district name (or direct tone name) to one of the 5 neighborhood tone profiles. */
-export function districtTone(districtOrTone: string) {
+export function districtTone(districtOrTone: string): Tone {
   const key = text(String(districtOrTone ?? ''), 48).toLowerCase()
-  if (NEIGHBORHOOD_TONES.includes(key)) return key
+  if (NEIGHBORHOOD_TONES.includes(key as Tone)) return key as Tone
   return DISTRICT_TONE_MAP[key] ?? 'hurried'
 }
 
 /** Deterministic integer hash for reproducible line selection. */
-function pickDet(list, seed: string) {
+function pickDet(list: readonly string[], seed: string): string {
   if (!list.length) return ''
   let h = 2166136261
   const s = String(seed)
@@ -54,7 +87,7 @@ function pickDet(list, seed: string) {
   return list[h % list.length]
 }
 
-const WEATHER_TAG = {
+const WEATHER_TAG: Partial<Record<string, Record<Tone, string>>> = {
   rain: {
     aloof: 'Lovely drizzle for ruining a coat.',
     friendly: 'Stay dry out here, yeah?',
@@ -141,7 +174,7 @@ const BARKS = {
  * Quick social intent classifier for street speech (used by hybrid rules to decide
  * between 0 ms procedural barks and open-ended `engine/mind` calls).
  */
-export function classifySocialSpeech(raw) {
+export function classifySocialSpeech(raw: unknown): 'greet' | 'defuse' | 'antagonize' | null {
   const s = text(String(raw ?? ''), 200).toLowerCase().replace(/[.!?]+$/g, '').trim()
   if (!s) return null
   if (/^(hi|hey|hello|howdy|yo|morning|good morning|afternoon|evening|hey there|sup|greetings)$/.test(s)) return 'greet'
@@ -165,7 +198,7 @@ export function generateBark({
   step = 1,
   courage = 0.5,
   seed = 0,
-} = {}) {
+}: BarkAsk = {}): Bark {
   const resolvedTone = tone && NEIGHBORHOOD_TONES.includes(tone) ? tone : districtTone(district)
   const key = `${actorId}:${subjectId}:${action}:${step}:${seed}`
 
@@ -186,7 +219,7 @@ export function generateBark({
   }
 
   if (action === 'react') {
-    const triggers = [
+    const triggers: [flag: keyof typeof BARKS.react, mood: Mood, moodDelta: number, trustDelta: number, escalateToMind: boolean][] = [
       ['nearMiss', 'annoyed', -2, -1, false],
       ['honking', 'annoyed', -1, -1, false],
       ['masked', 'wary', -1, -1, false],
@@ -213,7 +246,7 @@ export function generateBark({
 
   // Greet / Antagonize / Defuse 3-step social escalation.
   const weatherNote = WEATHER_TAG[weather]?.[resolvedTone] ?? ''
-  const appendWeather = (line) => {
+  const appendWeather = (line: string) => {
     if (!weatherNote || line.length + weatherNote.length + 1 > 195) return line
     return `${line} ${weatherNote}`
   }
@@ -337,17 +370,20 @@ export function generateBark({
   }
 }
 
+/** The engine that `createBarkEngine` makes. */
+export type BarkEngine = ReturnType<typeof createBarkEngine>
+
 /**
  * Stateful 0 ms Bark & Greet/Antagonize Escalation Engine.
  * Tracks per-(actor, subject) 3-step social exchange sequences within `escalationWindow` seconds,
  * optionally syncing trust deltas into a `createMemory()` store.
  */
-export function createBarkEngine({ memory = null, escalationWindow = 30, maxExchanges = 1024 } = {}) {
-  /** "actorId|subjectId" -> { mode: 'greet' | 'antagonize' | 'neutral', step: number, lastAt: number } */
-  const exchanges = new Map()
+export function createBarkEngine({ memory = null, escalationWindow = 30, maxExchanges = 1024 }: { memory?: Pick<Memory, 'recall' | 'remember'> | null; /** Seconds. */ escalationWindow?: number; maxExchanges?: number } = {}) {
+  /** By "actorId|subjectId". */
+  const exchanges = new Map<string, Exchange>()
   const pruneExchanges = (now: number) => {
     for (const [k, v] of exchanges) if (now - v.lastAt > escalationWindow * 2) exchanges.delete(k)
-    while (exchanges.size > maxExchanges) exchanges.delete(exchanges.keys().next().value)
+    while (exchanges.size > maxExchanges) exchanges.delete(exchanges.keys().next().value!)
   }
 
   return {
@@ -362,7 +398,7 @@ export function createBarkEngine({ memory = null, escalationWindow = 30, maxExch
       courage = 0.5,
       now = 0,
       seed = 0,
-    } = {}) {
+    }: InteractAsk = {}): Bark {
       if (exchanges.size > 0) pruneExchanges(now)
       const pairKey = `${actorId}|${subjectId}`
       let ex = exchanges.get(pairKey)
@@ -370,7 +406,7 @@ export function createBarkEngine({ memory = null, escalationWindow = 30, maxExch
         ex = { mode: 'neutral', step: 0, lastAt: now }
       }
 
-      let resolvedAction = action
+      let resolvedAction: BarkAction = action
       let step = 1
 
       if (action === 'defuse' || (action === 'greet' && ex.mode === 'antagonize')) {
@@ -410,7 +446,7 @@ export function createBarkEngine({ memory = null, escalationWindow = 30, maxExch
       })
 
       if (memory && (bark.trustDelta !== 0 || resolvedAction === 'greet' || resolvedAction === 'antagonize' || resolvedAction === 'defuse')) {
-        const tag = resolvedAction === 'greet'
+        const tag: MemoryTag | null = resolvedAction === 'greet'
           ? 'greeted'
           : resolvedAction === 'antagonize'
             ? 'antagonized'
@@ -428,7 +464,7 @@ export function createBarkEngine({ memory = null, escalationWindow = 30, maxExch
       return bark
     },
 
-    stateOf(actorId, subjectId) {
+    stateOf(actorId: string, subjectId: string): Exchange {
       const ex = exchanges.get(`${actorId}|${subjectId}`)
       return ex ? { ...ex } : { mode: 'neutral', step: 0, lastAt: 0 }
     },
@@ -436,7 +472,7 @@ export function createBarkEngine({ memory = null, escalationWindow = 30, maxExch
 }
 
 /** Preserve attribution while detail gets less specific on the second retelling. */
-export function cityBulletin(transfer) {
+export function cityBulletin(transfer: Transfer): Bulletin | null {
   if (transfer.kind !== 'event' || !transfer.eyewitness || ![1, 2].includes(transfer.hops)) return null
   const { eventId, eventKind, origin, district, hops } = transfer
   const report = hops === 1 ? `a witness reported a ${eventKind.replaceAll('_', ' ')}` :
