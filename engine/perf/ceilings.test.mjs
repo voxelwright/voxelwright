@@ -19,7 +19,7 @@ import {
   fuseCeilings,
   mergeTargets,
 } from './ceilings-lib.mjs'
-import { buildFrameLabAblateArgs, parseCliArgs, scanCeilings } from './ceilings.mjs'
+import { buildFrameLabAblateArgs, fuseFiles, parseCliArgs, scanCeilings, validateOutDir } from './ceilings.mjs'
 import { formatHelp, resolveChildCwd, runCli, SUBCOMMANDS } from './cli.mjs'
 import { SYMBOLS_FORMAT, SYMBOLS_VERSION } from './wasm-symbols.mjs'
 import { MARK_NAME } from '../test/play-trace.mjs'
@@ -943,6 +943,102 @@ await test('cli.mjs dispatches ab presets --json and ceilings fuse --json end-to
     assert.ok(existsSync(join(outDir, 'ceilings.json')))
     assert.ok(existsSync(join(outDir, 'ceilings.md')))
     assert.match(readFileSync(join(outDir, 'ceilings.md'), 'utf8'), /bay:readCooked/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('ceilings.mjs --out guard rejects file paths and existing files upfront (exit 2) while allowing valid and legacy directories (#2883)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-ceilings-out-guard-'))
+  try {
+    // Pure validator checks
+    for (const empty of ['', '   ']) {
+      assert.throws(() => validateOutDir(empty), (err) => err.exitCode === 2 && /non-empty directory path/.test(err.message))
+    }
+    const jsonOut = join(dir, 'ceilings-base.json')
+    const mdOut = join(dir, 'report.md')
+    const txtOut = join(dir, 'summary.TXT')
+    assert.throws(
+      () => validateOutDir(jsonOut),
+      (err) => err.exitCode === 2 && /not a file path/.test(err.message) && err.message.includes(`--out "${join(dir, 'ceilings-base')}"`),
+    )
+    assert.throws(
+      () => validateOutDir(mdOut),
+      (err) => err.exitCode === 2 && /not a file path/.test(err.message) && err.message.includes(`--out "${join(dir, 'report')}"`),
+    )
+    assert.throws(
+      () => validateOutDir(txtOut),
+      (err) => err.exitCode === 2 && /not a file path/.test(err.message) && err.message.includes(`--out "${join(dir, 'summary')}"`),
+    )
+
+    // Existing regular file rejected with exitCode 2
+    const existingFile = join(dir, 'already-a-file')
+    writeFileSync(existingFile, 'hello')
+    assert.throws(
+      () => validateOutDir(existingFile),
+      (err) => err.exitCode === 2 && /not an existing file/.test(err.message),
+    )
+
+    // Existing legacy directory ending in .json is allowed
+    const legacyDir = join(dir, 'legacy-ceilings.json')
+    mkdirSync(legacyDir)
+    assert.equal(validateOutDir(legacyDir), legacyDir)
+
+    // Valid non-existent directory path passes without creating it
+    const freshDir = join(dir, 'fresh-out')
+    assert.equal(validateOutDir(freshDir), freshDir)
+    assert.equal(existsSync(freshDir), false)
+
+    // scanCeilings fails fast BEFORE spawning any GPU/frame-lab process and creates no folder
+    let spawned = false
+    await assert.rejects(
+      () => scanCeilings({ frameVis: true, out: jsonOut, _spawn: () => { spawned = true; throw Error('should not spawn') } }),
+      (err) => err.exitCode === 2 && /not a file path/.test(err.message),
+    )
+    assert.equal(spawned, false)
+    assert.equal(existsSync(jsonOut), false)
+
+    // fuseFiles fails fast BEFORE reading input files and creates no folder
+    assert.throws(
+      () => fuseFiles({ isa: join(dir, 'missing-isa.json'), out: mdOut }),
+      (err) => err.exitCode === 2 && /not a file path/.test(err.message),
+    )
+    assert.equal(existsSync(mdOut), false)
+
+    // CLI subprocess checks: scan --isa --out foo.json / foo.md exit 2 without creating dir or running ISA
+    const isaFile = join(dir, 'isa.json')
+    writeFileSync(isaFile, JSON.stringify(makeIsaFixture()))
+
+    for (const [badOut, expectedSuggestion] of [
+      [jsonOut, join(dir, 'ceilings-base')],
+      [mdOut, join(dir, 'report')],
+    ]) {
+      const res = spawnSync(process.execPath, [CEILINGS_CLI, 'scan', '--isa', '--out', badOut], { cwd: REPO_ROOT, encoding: 'utf8' })
+      assert.equal(res.status, 2, `expected exit 2 for --out ${badOut}, got ${res.status}: ${res.stderr}`)
+      assert.match(res.stderr, /--out expects a directory/)
+      assert.ok(res.stderr.includes(`--out "${expectedSuggestion}"`), `missing suggestion in stderr: ${res.stderr}`)
+      assert.equal(existsSync(badOut), false, `must not create directory ${badOut}`)
+    }
+
+    const fileRes = spawnSync(
+      process.execPath,
+      [CEILINGS_CLI, 'fuse', '--isa', isaFile, '--out', existingFile],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    )
+    assert.equal(fileRes.status, 2, `expected exit 2 for existing file --out, got ${fileRes.status}: ${fileRes.stderr}`)
+    assert.match(fileRes.stderr, /not an existing file/)
+
+    // Valid directory and existing legacy .json directory both work cleanly via CLI
+    for (const okOut of [freshDir, legacyDir]) {
+      const okRes = spawnSync(
+        process.execPath,
+        [CEILINGS_CLI, 'fuse', '--isa', isaFile, '--out', okOut, '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      )
+      assert.equal(okRes.status, 0, okRes.stderr)
+      assert.ok(existsSync(join(okOut, 'ceilings.json')))
+      assert.ok(existsSync(join(okOut, 'ceilings.md')))
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

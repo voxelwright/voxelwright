@@ -25,7 +25,7 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | Subcommand | Script | Answers | Needs |
 | --- | --- | --- | --- |
 | `isa` | `shader-isa.mjs` | How many registers and how much local memory a shader takes | `naga`, a C++ compiler and Vulkan; no browser |
-| `frame` | `frame-lab.mjs` | What a GPU pass costs on one frozen frame, and what a variant saves | built SF release, the GPU |
+| `frame` | `frame-lab.mjs` | What a GPU pass costs on one frozen frame, and what a variant saves | built SF release and the GPU for `list`/`bench`/`ablate`; a saved report for `inspect` |
 | `autopsy` | `autopsy.mjs` | What ran before the late frames that does not run before smooth ones | a `play-gate.mjs --trace` run |
 | `symbols` | `wasm-symbols.mjs` | Which Rust function a `wasm-function[N]` is | an unstripped build of the same core |
 | `mem` | `mem-ledger.mjs` | Which allocations make the memory peak | the GPU for `run`; a saved timeline for `analyze` |
@@ -49,7 +49,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | Subcommand | Output flag | Writes | Code it measures |
 | --- | --- | --- | --- |
 | `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name |
-| `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay |
+| `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay for `list`/`bench`/`ablate`; offline for `inspect` |
 | `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets, `--inclusive` and `--drill` the whole run's cost, `--onsets` each late-frame onset) |
 | `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
 | `mem` | `run --out <dir>` | `<dir>/report.json`, `<dir>/report.txt`, `<dir>/timeline.json` | Live overlay; static with `--built`, or when `engine/page/core.wasm` is missing |
@@ -94,10 +94,13 @@ Read the numbers as A/B deltas:
 ```sh
 node engine/perf/frame-lab.mjs list --view clay-wide
 node engine/perf/frame-lab.mjs bench --pass march-shade --replace 'old=new' --diff-png diff.png
-node engine/perf/frame-lab.mjs ablate --pass march-shade --preset shade-flags --json
+node engine/perf/frame-lab.mjs ablate --pass march-shade --preset shade-flags --passes --json
+node engine/perf/frame-lab.mjs inspect <dir>/raw-frame-vis.json --passes
 ```
 
 It captures one frame of the running city, then replays the chosen pass with base and variant in ABBA order under GPU timestamps. The canvas size follows the view: `3384x1289` for `clay-wide`, `1920x1080` for `clay-calm` (the default view) and `tower`. `--size WxH` overrides it. Positive saved milliseconds mean faster. The pixel oracle reports `bitExact`, the number of differing pixels and the largest colour difference (delta E), so a saving that changes the picture is visible. A warning means warmup was unstable or the baseline moved more than 10% between variants: run it again before believing it.
+
+Pass `--passes` to `bench`, `ablate` or `inspect` to append a per-subpass timing table for each variant that recorded `passTimings` (such as `march-vis-coarse` and `march-vis-edges`). `inspect <report.json> [--passes] [--json]` reads a saved `ablate`, `bench` or `ceilings scan` `raw-frame-*.json` file offline without launching a browser or touching the GPU.
 
 ## Late frames: `autopsy`
 
@@ -176,7 +179,7 @@ node engine/perf/ceilings.mjs scan --isa --frame-vis --frame-shade --out <dir>
 node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --tape tape.json
 ```
 
-`scan` runs the chosen tools and then fuses their reports. With `--frame-vis` or `--frame-shade`, `--size WxH` and `--dist <dir>` go to `frame`, and its stale-build warnings are listed in the report's `warnings`. `fuse` only reads saved `--json` reports. Both rank opportunities against the frame, memory and worker targets, which `--targets` overrides. Each entry has a confidence, a caveat and a `nextCommand`. A ceiling is the most that one item could give: ablations overlap, so do not add them up. Items too small to keep are listed apart, and `diagnosticGaps` names what could not be attributed. With `--out`, `scan` saves each raw report as it finishes, and a later failure prints the `fuse` command that resumes from them.
+`scan` runs the chosen tools and then fuses their reports. With `--frame-vis` or `--frame-shade`, `--size WxH` and `--dist <dir>` go to `frame`, and its stale-build warnings are listed in the report's `warnings`. `fuse` only reads saved `--json` reports. Both rank opportunities against the frame, memory and worker targets, which `--targets` overrides. Each entry has a confidence, a caveat and a `nextCommand`. A ceiling is the most that one item could give: ablations overlap, so do not add them up. Items too small to keep are listed apart, and `diagnosticGaps` names what could not be attributed. `--out <dir>` requires a directory path (not a `.json`/`.md`/`.txt` file path or an existing file) and fails fast with exit 2 before running any scan work; with `--out`, `scan` saves each raw report as it finishes, and a later failure prints the `fuse` command that resumes from them.
 
 ## Hit to screen: `damage`
 
