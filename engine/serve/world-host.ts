@@ -8,7 +8,7 @@ import { PILLAR } from "../page/link.ts"
 import { RULES_MOST } from "../rules/run.ts"
 import { actTold, skinTold } from "../rules/figure.ts"
 import { radioOf, SEATS } from "../rules/car-seats.ts"
-import { seenShots, type LaserShot, type RoundShot, type Shot } from "../rules/shots.ts"
+import { type Hit, seenShots, type Shot } from "../rules/shots.ts"
 import { door } from "../mind/door.ts"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
@@ -22,27 +22,25 @@ import {
 } from "./protocol.ts"
 import { lives, reachesBuilt, unharming } from "./blast-reach.ts"
 import { FOLD_APART, FOLD_LEAST, foldNext, folded, install, sweep } from "./fold.ts"
-import { framesIn, rewrite, setAside } from "./world-file.ts"
+import { type Bad, framesIn, rewrite, setAside } from "./world-file.ts"
 import { grow, none, shapeOf } from "../cell-boxes.mjs"
-import { mendable, mended, nearTo, theirs } from "./mended.ts"
-import type { SkyRecord } from '../page/world-sky.ts'
+import { mendable, mended, nearTo, type Stood, theirs } from "./mended.ts"
 import type { ServerResponse, IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import type { Posted as Voiced } from '../mind/door.ts'
 import type { Answer as Thought, Handed } from '../mind/think.ts'
 import type { Controls } from '../page/living/types.ts'
 import type { Act } from '../page/act.ts'
 import type { PassiveAnswer, Someone } from '../page/link.ts'
-import type { SkyAsk } from '../page/world-sky.ts'
+import type { SkyAsk, SkyRecord } from '../page/world-sky.ts'
 import type { BuiltTag } from '../rules/built.ts'
-import type { Quat, Vec3 } from '../rules/records.ts'
-import type { Hit } from '../rules/shots.ts'
+import type { Vec3 } from '../rules/records.ts'
 import type { AskSent, Stranger } from './protocol.ts'
 import type { Ask, Box, Frame, RealmKept, RuleKept, ThingKept } from './asks.ts'
 
 // ── What a host is given (serve.mjs) ─────────────────────────────────────
 
 /** A core: the sha256 of its bytes, and the bytes. */
-export interface CoreBuild { core: string; bytes: Buffer }
+export interface CoreBuild { core: string; bytes: Buffer<ArrayBuffer> }
 /** A plugin as it is on the disk (plugins.mjs `found`): `world` and `page` are the hash of each side, '' without one; `error` is why it is not to be loaded. */
 export interface PluginFound { name: string; world: string; page: string; guide: string; error?: string }
 /** How a plugin's world side was taken in by a world's process: the version that is in, what rules may ask of it, how long it took (ms), and why a newer one was not taken. */
@@ -163,7 +161,7 @@ interface Waiting extends Omit<Map<number, (m: Answer) => void>, 'set'> { set(id
 
 /** Each of some records, with the keys of all the others as ones it has not: which it is can then be asked by any key. */
 type Apart<Each, Keys extends PropertyKey = Each extends unknown ? keyof Each : never> = Each extends unknown ? Each & { [K in Exclude<Keys, keyof Each>]?: undefined } : never
-/** What a world's process says by itself (world.mjs `parentPort.postMessage`), each known by its first key; and its answers, known by their number. */
+/** What a world's process says by itself (world.mjs `parentPort.postMessage`), each known by its first key; and its answers, known by their number, which is looked at first: what was asked for stands beside it (`Answers`). */
 export type FromWorld = Apart<
   | (Answer & { id: number })
   | { wants: { n: number; url: string } }
@@ -210,8 +208,6 @@ interface WorldThread {
 interface ThingPlaced { record: ThingKept; box?: Box; at: number; cells?: number; shape?: Box[] | null }
 /** A thing's cells in the frame it came in: as rows where it was a body from the start, else as the edit that laid them. */
 type CellsKept = { edit: number[]; cells?: undefined } | { cells: number[]; edit?: undefined }
-/** What someone's work fills: the box round it, and its shape. */
-interface Stays { box: Box; boxes: Box[] }
 /** A thing that is being made, for which nothing is in the world yet. */
 interface Coming { by: string; box?: Box; cells: number; lives: boolean }
 /** One of what the log is to be made of: which frame it was, and the frame. */
@@ -249,10 +245,10 @@ export interface OpenWorld {
   /** Has its process take in the plugins as they are now; answers how each went. */ plug: () => Promise<(PluginLoad & { name: string })[]>
   /** Tells every page that the core is another build. */ notifyCore(build: CoreBuild): void
   readonly coreVersion: string
-  /** The bytes of the core of this version, or null if it is not the one this world told its pages of. */ coreBytes(version: string): Buffer | null
+  /** The bytes of the core of this version, or null if it is not the one this world told its pages of. */ coreBytes(version: string): CoreBuild['bytes'] | null
   coreStatus(): CoreCounts
   reportCore: Handler
-  swap(bytes: Buffer): Promise<{ /** How many kept edits were done again. */ edits: number; error?: string; /** How long it took, ms. */ all: number } & Partial<Swapped>>
+  swap(bytes: CoreBuild['bytes']): Promise<{ /** How many kept edits were done again. */ edits: number; error?: string; /** How long it took, ms. */ all: number } & Partial<Swapped>>
   at: Finder; look: Finder; tops: Finder
   here: Handler; act: Handler; passive: Handler; pick: Handler
   /** `from` is a request's body, or its search. */ seat(op: string, from: Posted | null | undefined, res: ServerResponse): Promise<void>
@@ -314,8 +310,8 @@ function open(of: RealmOpened): OpenWorld {
    * is taken down), the cells of a thing whose record went without them. Each {box, boxes}, the box round it and its
    * shape: nothing there is mended.
    */
-  const stays = new Map<string, Stays[]>()
-  const staying = (key: string, edit: number[]) => { const boxes: Box[] = shapeOf(edit), is: Stays = { box: boxes.reduce(grow, none()), boxes }, has = stays.get(key); if (has) has.push(is); else stays.set(key, [is]) }
+  const stays = new Map<string, Stood[]>()
+  const staying = (key: string, edit: number[]) => { const boxes: Box[] = shapeOf(edit), is: Stood = { box: boxes.reduce(grow, none()), boxes }, has = stays.get(key); if (has) has.push(is); else stays.set(key, [is]) }
   /** Living things a rider has told something since this process started (#245): until the world's process writes `controls.driven` into the record, which is what lasts (make.mjs `asPut`). */
   const ridden = new Set<string>()
   /** Ids taken by asks the world has not yet done: two asks may not make the same thing. Each with who asked and how many cells it is, counted against what they may have (`as`). */
@@ -386,7 +382,7 @@ function open(of: RealmOpened): OpenWorld {
   }
   sweep(worldFile)
   if (existsSync(worldFile)) {
-    const all = readFileSync(worldFile), bad: [from: number, to: number][] = []
+    const all = readFileSync(worldFile), bad: Bad[] = []
     for (const { kind, is, bad: some } of framesIn(all)) {
       if (some) { bad.push(some); continue }
       let k = is
@@ -428,7 +424,7 @@ function open(of: RealmOpened): OpenWorld {
   }
   /** The first load of the plugins: the guide is not given out before it is done, or a model would be handed a guide without their lines. */
   const plugging = plug()
-  if (skyAsked && of.id === HOME) sky = skyKeeper({ file: `${worldFile}.sky.json`, ask: skyAsked === true ? null : skyAsked, replace, told: (record) => {
+  if (skyAsked && of.id === HOME) sky = skyKeeper({ file: `${worldFile}.sky.json`, ask: skyAsked === true ? null : skyAsked, replace, told: (record: SkyRecord) => {
     called()
     // Not kept: it has the number the next kept one will have, as what a page is told beside the log does (`stream`).
     const f = frame(ECHO, log.length - ahead, json({ by: 'the world', realm: { look: { sky: record } } }))
@@ -794,7 +790,7 @@ function open(of: RealmOpened): OpenWorld {
       // (rules/honest-place.ts): `at`, their eyes, and `held` if that is not where they say. A world too busy to say does not keep them waiting.
       const judged = b.stranger === true, id = judged ? questions++ : undefined
       const answered = judged ? new Promise<Answered<'here'> | null>((resolve) => { const timer = setTimeout(() => { waiting.delete(id!); resolve(null) }, HERE_WAITS); waiting.set(id!, (m: Answered<'here'>) => { clearTimeout(timer); resolve(m) }) }) : null
-      thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && (b.travel as number) >= 0 ? { travel: b.travel as number } : {}) } : {}), name: text(b.name, 24) || by, at: b.at as Vec3, yaw: (b.yaw as number | undefined) ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq as number } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q!.map((v: number) => Number((v / long).toFixed(4))) } : {}) } })
+      thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && (b.travel as number) >= 0 ? { travel: b.travel as number } : {}) } : {}), name: text(b.name, 24) || by, at: b.at as Vec3, yaw: (b.yaw as number | null | undefined) ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq as number } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q!.map((v: number) => Number((v / long).toFixed(4))) } : {}) } })
       const has = await answered
       send(res, 202, has?.at ? JSON.stringify({ at: has.at, ...(has.held ? { held: true } : {}) }) : '{}', MIME_TYPES['.json'])
     },
