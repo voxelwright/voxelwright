@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Sync latest workable vehicle sculpt masters and private references with the
 // project's Google Drive backup via rclone (#2234).
 //
@@ -32,7 +31,7 @@ export const WORKABLE_MASTER_FILES = Object.freeze([
 
 const CAR_ID_RE = /^[a-z0-9][a-z0-9_-]*$/
 
-function fail(message: string) {
+function fail(message: string): never {
   throw new Error(message)
 }
 
@@ -43,7 +42,7 @@ export function validateCarId(carId: string) {
   return carId
 }
 
-export function resolveRemote({ env = process.env, home = homedir() }: { env?: NodeJS.ProcessEnv | { VW_BACKUP_REMOTE?: string }; home?: string } = {}) {
+export function resolveRemote({ env = process.env, home = homedir() }: { env?: NodeJS.ProcessEnv; home?: string } = {}): string {
   const fromEnv = (env.VW_BACKUP_REMOTE || '').trim()
   if (fromEnv) return fromEnv.endsWith(':') || fromEnv.endsWith('/') ? fromEnv : `${fromEnv}/`
 
@@ -55,7 +54,7 @@ export function resolveRemote({ env = process.env, home = homedir() }: { env?: N
   fail('No backup remote configured. Set $VW_BACKUP_REMOTE or create ~/.village/backup-remote (e.g. "remote:").')
 }
 
-export function remoteCarPath(remote: string | undefined, carId: string, sub = '') {
+export function remoteCarPath(remote: string, carId: string, sub = '') {
   validateCarId(carId)
   const base = `${remote}assets/vehicles/${carId}/latest`
   return sub ? `${base}/${sub}` : base
@@ -114,12 +113,15 @@ export function buildManifest(carId: string, masters: string[]) {
   }
 }
 
+/** What `execFileSync` throws: `stderr` is there when the command ran and failed. */
+interface CommandError extends Error { stderr?: string }
+
 function runRclone(args: string[], { dryRun = false }: { dryRun?: boolean } = {}) {
   const fullArgs = dryRun ? [...args, '--dry-run'] : args
   try {
     return execFileSync('rclone', fullArgs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   } catch (err) {
-    const stderr = (err && err.stderr ? String(err.stderr) : err.message || '').trim()
+    const stderr = (err && (err as CommandError).stderr ? String((err as CommandError).stderr) : (err as CommandError).message || '').trim()
     if (/invalid_grant|token expired/i.test(stderr)) {
       fail(`Google Drive rclone token expired. Reconnect with "rclone config reconnect <remote>".\n${stderr}`)
     }

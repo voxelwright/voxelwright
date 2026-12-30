@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Colab GPU wrapper for generating bespoke 30 fps skeletal animations via Tencent HY-Motion 1.0
 // and downloading Mixamo-compatible BVH/FBX clips straight into Just Add Z's inbox folder.
 //
@@ -21,6 +20,33 @@ export const VALID_FORMATS = new Set(['bvh', 'fbx'])
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const REMOTE_SCRIPT_LOCAL = join(REPO_ROOT, 'tools', 'animation-colab', 'hymotion_colab.py')
+
+/** One clip to make, from the command line. */
+export interface MotionOptions {
+  prompt: string
+  /** The clip's file name, without its extension. */
+  name: string
+  /** Seconds. */
+  duration: number
+  fps: number
+  seed: number
+  gpu: string
+  format: string
+  outDir: string
+  outFile: string
+  colabBin: string
+  dryRun: boolean
+}
+/** The Colab commands for it. `remoteConfig` is what hymotion_colab.py reads from HYMOTION_CONFIG. */
+export interface ColabPlan {
+  sessionId: string
+  remoteOut: string
+  localOut: string
+  remoteConfig: Pick<MotionOptions, 'prompt' | 'name' | 'duration' | 'fps' | 'seed' | 'format'> & { out: string }
+  runArgs: string[]
+  downloadArgs: string[]
+  stopArgs: string[]
+}
 
 export function slugifyPromptName(raw: string) {
   const slug = String(raw || '')
@@ -51,7 +77,7 @@ function usageText() {
   ].join('\n')
 }
 
-export function parseCliArgs(argv: string[]) {
+export function parseCliArgs(argv: string[]): { help: true } | ({ help: false } & MotionOptions) {
   const { values } = parseArgs({
     args: argv,
     strict: true,
@@ -125,7 +151,7 @@ export function parseCliArgs(argv: string[]) {
   }
 }
 
-export function buildColabPlan(opts, sessionId = `vw-hymotion-${opts.name}-${Date.now()}`) {
+export function buildColabPlan(opts: MotionOptions, sessionId = `vw-hymotion-${opts.name}-${Date.now()}`): ColabPlan {
   const remoteOut = `/content/out/${opts.name}.${opts.format}`
   const remoteConfig = {
     prompt: opts.prompt,
@@ -155,7 +181,7 @@ export function buildColabPlan(opts, sessionId = `vw-hymotion-${opts.name}-${Dat
   }
 }
 
-function runColabStep(colabBin: string, args) {
+function runColabStep(colabBin: string, args: string[]) {
   const res = spawnSync(colabBin, args, { stdio: 'inherit' })
   if (res.error) throw res.error
   if (res.status !== 0) {
@@ -163,7 +189,7 @@ function runColabStep(colabBin: string, args) {
   }
 }
 
-export function executePlan(opts, plan) {
+export function executePlan(opts: MotionOptions, plan: ColabPlan): ColabPlan {
   if (opts.dryRun) {
     console.log(JSON.stringify({
       dryRun: true,
@@ -190,7 +216,7 @@ export function executePlan(opts, plan) {
   }
 
   mkdirSync(opts.outDir, { recursive: true })
-  let primaryErr = null
+  let primaryErr: unknown = null
   try {
     runColabStep(opts.colabBin, plan.runArgs)
     runColabStep(opts.colabBin, plan.downloadArgs)
@@ -235,7 +261,7 @@ if (isMain) {
     const plan = buildColabPlan(opts)
     executePlan(opts, plan)
   } catch (err) {
-    console.error(`generate_motion: ${err.message}`)
+    console.error(`generate_motion: ${(err as Error).message}`)
     process.exit(1)
   }
 }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Deterministic sculptor prompt renderer (#2234, #2236).
 // Fills the static templates in templates/*.txt mechanically with reference paths,
 // exact official manufacturer measurements (or nothing), optional explicit shared
@@ -7,6 +6,40 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { Dimension } from './refs.ts'
+
+/** What a render may be asked for. Without `variant` it is the whole car. */
+export interface CarPromptOptions {
+  noDimensions?: boolean
+  /** Shared Blender helpers to name in the prompts. */
+  sharedDir?: string
+  variant?: string
+  /** The car a variant starts from; `car.blend` of the run without it. */
+  baseBlend?: string
+  effort?: string
+  /** `refs/` of the run without it. */
+  refsDir?: string
+  blenderEnv?: string
+}
+/** One artist's job. */
+interface DispatchTask { part: string; effort: string; promptFile: string; outputs: string[] }
+/** Who gets which prompt, in what order: `prompts/dispatch.json`. */
+interface Dispatch {
+  provider: string
+  model: string
+  reviews: boolean
+  fixPasses: boolean
+  stages: { stage: number; parallel: boolean; dependsOnStage?: number; tasks: DispatchTask[] }[]
+}
+export interface RenderedPrompts {
+  mode: 'variant' | 'car'
+  runDir: string
+  references: string[]
+  hasDimensions: boolean
+  /** By part, or by the variant's name. */
+  prompts: Record<string, string>
+  dispatch: Dispatch
+}
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const TEMPLATES_DIR = join(HERE, 'templates')
@@ -23,11 +56,11 @@ export const EFFORT_TIERS = Object.freeze({
 
 const FRAME_LINE = '- Units: metres. +X forward (nose), +Y left, +Z up, ground plane at Z = 0.'
 
-function fail(message: string) {
+function fail(message: string): never {
   throw new Error(message)
 }
 
-function filled(v: string) {
+function filled(v: unknown): v is string {
   return typeof v === 'string' && v.trim().length > 0
 }
 
@@ -49,7 +82,7 @@ function readJson(path: string) {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
-function parseDimensionEntry(row: { name: string; mm: unknown; basis: string; source: string }, origin: string) {
+function parseDimensionEntry(row: Dimension, origin: string): string {
   if (!row || !filled(row.name)) {
     fail(`${origin}: invalid dimension entry (${JSON.stringify(row)})`)
   }
@@ -67,7 +100,7 @@ function parseDimensionEntry(row: { name: string; mm: unknown; basis: string; so
   fail(`${origin}: dimension "${row.name}" must use refs.ts schema { name, mm, basis: "published" }`)
 }
 
-export function discoverReferences(refsDir: string, { runDir }: { runDir?: string } = {}) {
+export function discoverReferences(refsDir: string, { runDir }: { runDir?: string } = {}): string[] {
   if (!existsSync(refsDir) || !statSync(refsDir).isDirectory()) {
     fail(`Missing references directory: ${refsDir}`)
   }
@@ -78,10 +111,10 @@ export function discoverReferences(refsDir: string, { runDir }: { runDir?: strin
     : (runDir && existsSync(join(runDir, 'brief.json')) ? join(runDir, 'brief.json') : null)
 
   if (briefPath) {
-    const brief = readJson(briefPath)
+    const brief: { studies?: { file: string }[] } = readJson(briefPath)
     if (Array.isArray(brief.studies) && brief.studies.length > 0) {
       const base = resolve(briefPath, '..')
-      const files = brief.studies.map((s: { file: string }) => {
+      const files = brief.studies.map((s) => {
         if (!s || !filled(s.file)) fail(`${briefPath}: invalid study entry`)
         const full = resolve(base, s.file)
         if (!existsSync(full)) fail(`${briefPath}: missing approved study file ${full}`)
@@ -102,7 +135,7 @@ export function discoverReferences(refsDir: string, { runDir }: { runDir?: strin
   return found
 }
 
-export function loadOfficialDimensions(runDir: string, { refsDir, noDimensions = false }: { refsDir?: string; noDimensions?: boolean } = {}) {
+export function loadOfficialDimensions(runDir: string, { refsDir, noDimensions = false }: { refsDir?: string; noDimensions?: boolean } = {}): string[] | null {
   if (noDimensions) return null
 
   const candidates = [
@@ -113,11 +146,11 @@ export function loadOfficialDimensions(runDir: string, { refsDir, noDimensions =
 
   for (const path of candidates) {
     if (!existsSync(path)) continue
-    const doc = readJson(path)
+    const doc: { dimensions?: Dimension[] } = readJson(path)
     if (!Array.isArray(doc.dimensions)) {
       fail(`${path}: missing dimensions list (use [] if no official manufacturer figures exist)`)
     }
-    const lines = doc.dimensions.map((row: { name: string; mm: unknown; basis: string; source: string }) => parseDimensionEntry(row, path))
+    const lines = doc.dimensions.map((row) => parseDimensionEntry(row, path))
     return lines.length > 0 ? lines : null
   }
 
@@ -125,14 +158,14 @@ export function loadOfficialDimensions(runDir: string, { refsDir, noDimensions =
   return null
 }
 
-export function formatDimensionsBlock(dimLines) {
+export function formatDimensionsBlock(dimLines: string[] | null) {
   if (!dimLines || dimLines.length === 0) {
     return `${FRAME_LINE}\n- No official manufacturer measurements are provided; take all proportions directly from the references.`
   }
   return [FRAME_LINE, ...dimLines].join('\n')
 }
 
-export function formatSharedHelpersBlock(sharedDir = null) {
+export function formatSharedHelpersBlock(sharedDir: string | null = null) {
   if (!sharedDir || !existsSync(sharedDir) || !statSync(sharedDir).isDirectory()) return ''
   const pyFiles = readdirSync(sharedDir)
     .filter(name => name.endsWith('.py') && !name.startsWith('.'))
@@ -141,7 +174,7 @@ export function formatSharedHelpersBlock(sharedDir = null) {
   return `\n\nOptional shared Blender helpers (read-only):\n- ${resolve(sharedDir)} (${pyFiles.join(', ')})`
 }
 
-export function fillTemplate(templateName: string, vars: { [s: string]: unknown } | ArrayLike<unknown>) {
+export function fillTemplate(templateName: string, vars: Record<string, string>) {
   const path = join(TEMPLATES_DIR, `${templateName}.txt`)
   if (!existsSync(path)) fail(`Unknown prompt template: ${templateName}`)
   let text = readFileSync(path, 'utf8')
@@ -155,7 +188,7 @@ export function fillTemplate(templateName: string, vars: { [s: string]: unknown 
   return text
 }
 
-export function renderCarPrompts(runDirInput: string, options: { noDimensions?: boolean; sharedDir?: string; variant?: string; baseBlend?: string; effort?: string } = {}) {
+export function renderCarPrompts(runDirInput: string, options: CarPromptOptions = {}): RenderedPrompts {
   const runDir = resolve(runDirInput)
   const refsDir = resolve(options.refsDir || join(runDir, 'refs'))
   const references = discoverReferences(refsDir, { runDir })
@@ -303,7 +336,7 @@ export function renderCarPrompts(runDirInput: string, options: { noDimensions?: 
   }
 }
 
-export function writeRenderedPrompts(result) {
+export function writeRenderedPrompts(result: RenderedPrompts) {
   const outDir = join(result.runDir, 'prompts')
   mkdirSync(outDir, { recursive: true })
   const written: string[] = []
@@ -320,7 +353,7 @@ export function writeRenderedPrompts(result) {
 }
 
 function parseArgs(argv: string[]) {
-  const opts: { noDimensions?: boolean; variant?: string; baseBlend?: string; refsDir?: string; effort?: string; blenderEnv?: string; sharedDir?: string; help?: boolean } = {}
+  const opts: CarPromptOptions & { help?: boolean } = {}
   const positional: string[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]

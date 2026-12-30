@@ -1,10 +1,78 @@
-// @ts-nocheck
 // Offline only. The workbook records human decisions, never infers clearance from a file.
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type PathLike } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 
-function sniffImage(bytes: NonSharedBuffer) {
+// ── The private workbook, book.json ──
+// People fill it in by hand, so these say what a right one holds. `plan`, `settled` and `run` check what they use.
+
+/** Who made a picture, where it came from and what its licence asks. */
+type Provenance = Record<(typeof provenance)[number], string>
+/** A picture in the workbook's folder, with the digest and the size (`1024x768`) it was recorded with. */
+interface PictureFile { file: string; sha256: string; pixels?: string }
+/** A picture that somebody else made. `decision` is `unknown` until a person writes `cleared` or `rejected`. */
+interface Source extends PictureFile, Provenance { decision: string; uses?: Partial<Record<(typeof rights)[number], boolean>> }
+/** One picture that was made for a view, and what a person thought of it: `approved`, `rejected` or `withdrawn`. */
+interface Take extends PictureFile { key: string; request?: StudyRequest; decision: string; reason: string }
+/** A view of the vehicle. With no layout only `takes` is there and the rest comes from the checklist. */
+interface View {
+  /** Sources and earlier views it is made from. */
+  inputs?: string[]
+  ratio?: string
+  brief?: string
+  review?: string
+  takes: Take[]
+  /** A source whose shape the picture must match. */
+  photo?: string
+  /** Why the vehicle has no such view. */
+  absent?: string
+  model?: string
+}
+/** One of the maker's figures. `source` is left out of the brief that an artist gets. */
+export interface Dimension { name: string; mm: number; basis: string; source?: string }
+/** A place where the sheet or a view contradicts dimensions.md. */
+interface Conflict { topic: string; sheet: string; dimensions: string; authority: string; decision: string; notes: string }
+interface Book {
+  layout?: string
+  identity: string
+  model: string
+  size: string
+  requirements: string
+  dimensions: Dimension[]
+  conflicts: Conflict[]
+  sources: Record<string, Source>
+  views: Record<string, View>
+}
+
+// ── The plan made from it ──
+
+/** A view to draw, by its number (`E01`); `ids` are its inputs. */
+interface Study { id: string; ids: string[]; ratio: string; prompt: string; review: string }
+/** What the image model is asked for. Its digest is the study's key, so any change asks for a new take. */
+interface StudyRequest {
+  id: string
+  identity: string
+  model: string
+  size: string
+  ratio: string
+  prompt: string
+  /** `sha256` is missing while the input itself is not approved. */
+  inputs: { id: string; sha256?: string }[]
+}
+/** A cleared source or an approved take, for later studies and the artist. */
+interface ReadyPicture { id: string; file: string; sha256: string; obligations: string[] }
+interface StudyRow extends StudyRequest {
+  review: string
+  draws: number
+  status: 'blocked' | 'ready' | 'stale' | 'approved'
+  files?: string[]
+  key?: string
+  request?: StudyRequest
+  output?: ReadyPicture
+}
+interface AbsentRow { id: string; status: 'N/A'; absent: string; key?: undefined; request?: undefined; output?: undefined }
+
+function sniffImage(bytes: Uint8Array) {
   const b = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
   if (b.length >= 8 && b.readUInt32BE(0) === 0x89504e47 && b.readUInt32BE(4) === 0x0d0a1a0a) return 'png'
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg'
@@ -12,7 +80,7 @@ function sniffImage(bytes: NonSharedBuffer) {
   return null
 }
 
-function imageDimensions(bytes: NonSharedBuffer, kind = sniffImage(bytes)) {
+function imageDimensions(bytes: Uint8Array, kind = sniffImage(bytes)) {
   const b = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
   if (kind === 'png') {
     if (b.length < 29 || b.toString('ascii', 12, 16) !== 'IHDR') return null
@@ -67,24 +135,24 @@ function imageDimensions(bytes: NonSharedBuffer, kind = sniffImage(bytes)) {
   return null
 }
 
-const hash = (data: NonSharedBuffer | string) => createHash('sha256').update(data).digest('hex')
-const filled = (value: string | undefined) => typeof value === 'string' && value.trim().length > 0
-const json = (value) => JSON.stringify(value, null, 2) + '\n'
-function check(ok: string | number | boolean | { width: number; height: number } | null, message: string) {
+const hash = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex')
+const filled = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
+const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
+function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw Error(message)
 }
 
 const checklist = () => readFileSync(new URL('../reference-views.md', import.meta.url), 'utf8').split('\n')
 
 // Snapshot the small selection in the private book so it can be tailored to one trim.
-function initialViews(layout: PropertyKey) {
+function initialViews(layout: string | undefined): Record<string, View> {
   if (!layout) return Object.fromEntries([...catalogue().keys()].map(id => [id, { takes: [] }]))
-  const counts = { 'two-seat': 10, '2+2': 11, 'four-door': 12 }
+  const counts: Record<string, number> = { 'two-seat': 10, '2+2': 11, 'four-door': 12 }
   check(Object.hasOwn(counts, layout), 'Unknown vehicle layout')
   const groups = ['All']
   if (layout !== 'two-seat') groups.push('Rear seats')
   if (layout === 'four-door') groups.push('Rear doors')
-  const views = {}
+  const views: Record<string, View> = {}
   for (const line of checklist()) {
     const [, group, id, order, ratio, brief, review] = line.split('|').map(s => s.trim())
     if (!groups.includes(group)) continue
@@ -95,8 +163,8 @@ function initialViews(layout: PropertyKey) {
   return views
 }
 
-function adaptiveRows(book) {
-  const rows = new Map()
+function adaptiveRows(book: Book): Map<string, Study> {
+  const rows = new Map<string, Study>()
   for (const [id, { inputs, ratio, brief, review }] of Object.entries(book.views)) {
     check(/^[A-Z]\d\d$/.test(id) && filled(brief) && filled(review) && filled(ratio), 'Invalid study ' + id)
     check(Array.isArray(inputs) && inputs.every(i => filled(i) &&
@@ -106,8 +174,8 @@ function adaptiveRows(book) {
   return rows
 }
 
-function catalogue() {
-  const rows = new Map<string, { id: string; ids: string[]; ratio: string; prompt: string; review: string }>()
+function catalogue(): Map<string, Study> {
+  const rows = new Map<string, Study>()
   for (const line of checklist().filter(line => line.startsWith('| ☐'))) {
     const [, , id, inputs, ratio, prompt, review] = line.split('|').map(s => s.trim())
     const ids = inputs === '—' ? [] : inputs.split(', ')
@@ -119,21 +187,21 @@ function catalogue() {
   return rows
 }
 
-const rights = ['copy', 'provider', 'transform', 'commercial']
-const provenance = ['origin', 'creator', 'licence', 'evidence', 'date', 'obligations']
+const rights = ['copy', 'provider', 'transform', 'commercial'] as const
+const provenance = ['origin', 'creator', 'licence', 'evidence', 'date', 'obligations'] as const
 // Where the sheet or views can contradict dimensions.md, and which source may settle it.
 const topics = ['width', 'arch-gap', 'rim-tire', 'wheelbase', 'track', 'trim', 'exhaust', 'badge', 'other']
 const authorities = ['dimensions', 'sheet', 'view', 'owner']
 
 // Checks the conflicts people recorded. It cannot find one that nobody wrote down.
-function settled(conflicts) {
+function settled(conflicts: Conflict[]) {
   check(Array.isArray(conflicts),
     'Missing conflicts list: compare the sheet with dimensions.md, then record each conflict or [] (refs.md)')
   const open: string[] = []
-  const result = conflicts.map((entry, i: string) => {
+  const result = conflicts.map((entry, i) => {
     const name = 'conflicts[' + i + ']'
     check(topics.includes(entry?.topic), name + ' needs a topic: ' + topics.join(', '))
-    const missing = ['sheet', 'dimensions', 'authority', 'decision', 'notes'].filter(k =>
+    const missing = (['sheet', 'dimensions', 'authority', 'decision', 'notes'] as const).filter(k =>
       k === 'authority' ? !authorities.includes(entry[k]) : !filled(entry[k]))
     if (missing.length) open.push(name + ' ' + entry.topic + ' needs ' + missing.join(', '))
     const { topic, authority, decision } = entry
@@ -144,12 +212,13 @@ function settled(conflicts) {
   return result
 }
 
-function candidate(file: string) {
-  return { file, sha256: '', decision: 'unknown', ...Object.fromEntries(provenance.map(k => [k, ''])),
+function candidate(file: string): Source {
+  // `fromEntries` forgets which keys it was given: here they are the whole of each list.
+  return { file, sha256: '', decision: 'unknown', ...Object.fromEntries(provenance.map(k => [k, ''])) as Provenance,
     uses: Object.fromEntries(rights.map(k => [k, false])) }
 }
 
-function asset(root: PathLike, entry) {
+function asset(root: string, entry: PictureFile) {
   check(filled(entry.file), 'Missing filename')
   const path = realpathSync(join(root, entry.file))
   check(relative(realpathSync(root), path).split(sep)[0] !== '..', 'Image outside private workbook')
@@ -161,8 +230,8 @@ function asset(root: PathLike, entry) {
   return bytes
 }
 
-function plan(root: string | import('node:url').URL | Buffer<ArrayBufferLike> | undefined, book, rows) {
-  const available = new Map()
+function plan(root: string, book: Book, rows: Map<string, Study>): (StudyRow | AbsentRow)[] {
+  const available = new Map<string, ReadyPicture>()
   for (const [id, source] of Object.entries(book.sources)) {
     check(!rows.has(id), 'Source shadows a study')
     if (source.decision === 'rejected') continue
@@ -172,7 +241,7 @@ function plan(root: string | import('node:url').URL | Buffer<ArrayBufferLike> | 
     available.set(id, { id, file: source.file, sha256: source.sha256, obligations: [source.obligations] })
   }
   check(filled(book.identity) && filled(book.model) && filled(book.size), 'Missing identity or settings')
-  const result = []
+  const result: (StudyRow | AbsentRow)[] = []
   for (const id of Object.keys(book.views)) check(rows.has(id), 'Unknown view')
   for (const { id, ids, ratio, prompt, review } of rows.values()) {
     const { photo, brief = prompt, takes, absent, model = book.model } = book.views[id]
@@ -185,16 +254,16 @@ function plan(root: string | import('node:url').URL | Buffer<ArrayBufferLike> | 
     const order = photo ? [photo, ...ids] : ids
     check(order.every((key) => rows.has(key) || available.has(key)), id + ' missing cleared source')
     const inputs = order.map((key) => available.get(key))
-    const request = { id, identity: book.identity, model, size: book.size, ratio,
+    const request: StudyRequest = { id, identity: book.identity, model, size: book.size, ratio,
       prompt: (photo ? "Match image 1's shape. Replace all original marks. " : '') + brief,
-      inputs: inputs.map((input, i: string | number) => ({ id: order[i], sha256: input?.sha256 })) }
-    const row = { ...request, review, draws: takes.length, status: 'blocked' }
+      inputs: inputs.map((input, i) => ({ id: order[i], sha256: input?.sha256 })) }
+    const row: StudyRow = { ...request, review, draws: takes.length, status: 'blocked' }
     result.push(row)
     if (!inputs.every(Boolean)) continue
-    row.files = inputs.map((input) => input.file)
+    row.files = inputs.map((input) => input!.file) // (Each is there: the line above.)
     row.key = hash(json(request))
     row.request = request
-    const take = takes.findLast((t: { decision: string }) => t.decision !== 'rejected')
+    const take = takes.findLast((t) => t.decision !== 'rejected')
     row.status = 'ready'
     if (!take || take.decision === 'withdrawn') continue
     check(take.decision === 'approved', id + ' unknown decision')
@@ -204,26 +273,30 @@ function plan(root: string | import('node:url').URL | Buffer<ArrayBufferLike> | 
     try { asset(root, take) } catch { continue }
     row.status = 'approved'
     row.output = { id, file: take.file, sha256: take.sha256,
-      obligations: [...new Set(inputs.flatMap((input) => input.obligations))] }
+      obligations: [...new Set(inputs.flatMap((input) => input!.obligations))] }
     available.set(id, row.output)
   }
   return result
 }
 
-export function run(command: string, root: PathLike | undefined, ...args: (string | undefined)[]) {
+/**
+ * One command on the workbook in `root`. `args` may be too few: `join` refuses a missing `root`, `init` takes no layout,
+ * and `record` and `handoff` check each argument they use.
+ */
+export function run(command: string, root: string, ...args: string[]) {
   const path = join(root, 'book.json')
   if (command === 'init') {
-    const [layout] = args
+    const [layout]: (string | undefined)[] = args
     const views = initialViews(layout)
     mkdirSync(root, { recursive: true, mode: 0o700 })
-    const book = { layout, identity: layout ? '' : 'Valor Duelist', model: 'Nano Banana 3', size: '1K',
+    const book: Book = { layout, identity: layout ? '' : 'Valor Duelist', model: 'Nano Banana 3', size: '1K',
       requirements: '', dimensions: [], conflicts: [], sources: layout ? { Sheet: candidate('sheet.png') }
         : { Mark: candidate('mark.png'), Grain: candidate('grain.png') }, views }
     writeFileSync(path, json(book), { flag: 'wx', mode: 0o600 })
     return
   }
   if (command === 'plan') rmSync(join(root, 'plan.json'), { force: true })
-  const book = JSON.parse(readFileSync(path, 'utf8'))
+  const book: Book = JSON.parse(readFileSync(path, 'utf8'))
   const list = plan(root, book, book.layout ? adaptiveRows(book) : catalogue())
   if (command === 'plan') {
     writeFileSync(join(root, 'plan.json'), json(list.map(({ request, ...row }) => row)), { mode: 0o600 })
@@ -268,8 +341,8 @@ export function run(command: string, root: PathLike | undefined, ...args: (strin
 }
 
 if (import.meta.main) {
-  try { run(...process.argv.slice(2)) } catch (error) {
-    console.error(error.code || (error instanceof SyntaxError ? 'Invalid workbook JSON' : error.message))
+  try { run(...process.argv.slice(2) as [string, string, ...string[]]) } catch (error) {
+    console.error((error as NodeJS.ErrnoException).code || (error instanceof SyntaxError ? 'Invalid workbook JSON' : (error as Error).message))
     process.exitCode = 1
   }
 }
