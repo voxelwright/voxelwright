@@ -666,7 +666,7 @@
     "engine/page/bay.ts": "lines:^export const FRAME",
     "games/voxels-world/places/sf/main/boot.ts": "lines:sfBrickmapMode|if \\(PUBLIC_RELEASE\\)|mode === .legacy.|const pagedCore =|levels: bounded\\(query\\.get\\('levels'\\)",
     "engine/page/frames.ts": "lines:^export const LOG",
-    "engine/serve/protocol.ts": "lines:^export const frame = \\(kind, seq, payload\\)",
+    "engine/serve/protocol.ts": "lines:^export const frame = \\(kind",
     "engine/serve/world-host.ts": "lines:keep\\((ECHO|LOG),"
   },
   "guide/check-cli.md": {
