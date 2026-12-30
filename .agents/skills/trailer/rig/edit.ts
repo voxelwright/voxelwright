@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The edit: `film.json` of a production, what is wrong with it, and the picture cut from it. Pure but for `load` and `cut`.
 //
 //   { "title": "…", "frames": 3576, "song": { "file": "song.wav", "gain": -4.6 },
@@ -8,17 +7,57 @@
 //
 // `at` is the film frame a shot starts on; it runs to the next one. `from` is where in the take (seconds) it starts.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { spawnSync, type SpawnSyncOptions } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { join } from 'node:path'
 
 export const FPS = 60
 export const CODEC = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv']
 
+/** One shot of the edit: its take, the film frame it starts on, and where in the take (seconds) it starts. */
+export interface Shot { take: string; at: number; from: number }
+
+/** One overlay, on the film frames `[from, to)`. What the rest of it says: overlay.ts. */
+export interface Overlay {
+  id: string
+  from: number
+  to: number
+  /** The film frame the notification comes in on, and the one the pull-back starts on. */
+  show?: number
+  back?: number
+  scale?: number
+  title?: string
+  body?: string
+  button?: string
+  tab?: string
+  address?: string
+  note?: string
+}
+
+/** `film.json`. `song` is for the production's own sound.py. */
+export interface Plan {
+  title?: string
+  frames: number
+  song?: { file: string; gain?: number }
+  shots: Shot[]
+  overlays?: Overlay[]
+  /** Film frames where the picture may leap inside a shot, such as an explosion. */
+  jumps?: number[]
+}
+
+/** A shot as the edit uses it: how many frames, and which frame of the take is its first. */
+export interface Span { take: string; at: number; frames: number; first: number }
+
+/** What is seen of a shot's motion: the frames that stand still, those that leap, and how much it moves at its median. */
+export interface ShotMotion { take: string; at: number; frames: number; move: number; still: number[]; leap: number[] }
+
+/** The fields of ffprobe's stream record that `inspect` reads. */
+interface ProbedStream { codec_type: string; width?: number; height?: number; pix_fmt?: string; color_space?: string; color_range?: string; r_frame_rate?: string }
+
 /** Each shot with its length and the frames of its take that it uses: `{ take, at, frames, first }`. */
-export const spans = (plan) => plan.shots.map((s, i: number) => ({ take: s.take, at: s.at, frames: (plan.shots[i + 1]?.at ?? plan.frames) - s.at, first: Math.round(s.from * FPS) }))
+export const spans = (plan: Plan): Span[] => plan.shots.map((s, i) => ({ take: s.take, at: s.at, frames: (plan.shots[i + 1]?.at ?? plan.frames) - s.at, first: Math.round(s.from * FPS) }))
 
 /** What is wrong with a plan, as sentences. `length(take)` is how many frames a take has, or null when there is none. */
-export function problems(plan, length: (id: string) => number | null) {
+export function problems(plan: Plan, length: (id: string) => number | null): string[] {
   const out: string[] = []
   if (!Number.isInteger(plan.frames) || plan.frames <= 0) return ['frames: the film needs its length, in frames']
   if (!plan.shots?.length) return ['shots: there are none']
@@ -39,32 +78,35 @@ export function problems(plan, length: (id: string) => number | null) {
 }
 
 /** ffmpeg's inputs and filter for the picture: the takes trimmed to the frame and joined. */
-export function graph(plan, file: (id: string) => string) {
+export function graph(plan: Plan, file: (id: string) => string): { inputs: string[]; filter: string } {
   const list = spans(plan)
   const parts = list.map((s, i) => `[${i}:v]trim=start_frame=${s.first}:end_frame=${s.first + s.frames},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[v${i}]`)
-  return { inputs: list.flatMap((s: { take: string }) => ['-i', file(s.take)]), filter: `${parts.join(';')};${list.map((_, i) => `[v${i}]`).join('')}concat=n=${list.length}:v=1:a=0[v]` }
+  return { inputs: list.flatMap((s) => ['-i', file(s.take)]), filter: `${parts.join(';')};${list.map((_, i) => `[v${i}]`).join('')}concat=n=${list.length}:v=1:a=0[v]` }
 }
 
 /** The film with its composited frames put in: `[from, to)` of the picture, or of an overlay's own frames. */
-export function pieces(plan) {
-  const out = []; let at = 0
+export function pieces(plan: Plan): { from: number; to: number; overlay?: string }[] {
+  const out: ReturnType<typeof pieces> = []; let at = 0
   for (const o of plan.overlays ?? []) { if (o.from > at) out.push({ from: at, to: o.from }); out.push({ from: o.from, to: o.to, overlay: o.id }); at = o.to }
   if (at < plan.frames) out.push({ from: at, to: plan.frames })
   return out
 }
 
-export const run = (cmd: string, args, opts: { encoding?: string; maxBuffer?: number } = {}) => {
+/** What a command printed, by the encoding asked for. */
+interface Printed { utf8: string; buffer: NonSharedBuffer }
+/** Runs a command to its end and throws on a failure, with its last words. What it printed is text, or bytes if asked for. */
+export const run = <E extends keyof Printed = 'utf8'>(cmd: string, args: readonly string[], opts: { encoding?: E; maxBuffer?: number } = {}) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28, ...opts })
   if (r.error) throw r.error
   if (r.status) throw new Error(`${cmd} ${r.status}: ${String(r.stderr).slice(-1500)}`)
-  return r
+  return r as SpawnSyncReturns<Printed[E]>
 }
 export const take = (dir: string, id: string) => join(dir, 'takes', 'keep', `${id}.mp4`)
 export const count = (file: string) => (existsSync(file) ? Number(run('ffprobe', ['-v', 'error', '-select_streams', 'v', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', file]).stdout.trim().replace(',', '')) : null)
 
 /** Reads a production's plan and refuses one that does not add up. */
-export function load(dir: string) {
-  const plan = JSON.parse(readFileSync(join(dir, 'film.json'), 'utf8')), wrong = problems(plan, (id: string) => count(take(dir, id)))
+export function load(dir: string): Plan {
+  const plan: Plan = JSON.parse(readFileSync(join(dir, 'film.json'), 'utf8')), wrong = problems(plan, (id) => count(take(dir, id)))
   if (wrong.length) throw new Error(`film.json:\n  ${wrong.join('\n  ')}`)
   mkdirSync(join(dir, 'cut'), { recursive: true })
   return plan
@@ -72,7 +114,7 @@ export function load(dir: string) {
 
 /** cut/picture.mp4: the shots joined, no overlays, no sound. */
 export function cut(dir: string) {
-  const plan = load(dir), g = graph(plan, (id: string) => take(dir, id)), out = join(dir, 'cut', 'picture.mp4')
+  const plan = load(dir), g = graph(plan, (id) => take(dir, id)), out = join(dir, 'cut', 'picture.mp4')
   run('ffmpeg', ['-v', 'error', '-y', ...g.inputs, '-filter_complex', g.filter, '-map', '[v]', '-c:v', 'libx264', '-crf', '10', '-preset', 'veryfast', ...CODEC, out])
   return out
 }
@@ -97,8 +139,8 @@ export function finish(dir: string, out: string) {
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
 /** Frames that stand still or leap inside a shot. `diffs[f]` is how much frame f differs from the one before (mean grey level). */
-export function motion(diffs: number[], plan) {
-  const out = []
+export function motion(diffs: number[], plan: Plan): ShotMotion[] {
+  const out: ShotMotion[] = []
   for (const s of spans(plan)) {
     const d = diffs.slice(s.at + 1, s.at + s.frames)
     if (!d.length) continue
@@ -112,9 +154,9 @@ export function motion(diffs: number[], plan) {
 /** Everything the finished file is checked for. `wrong` is empty when it passes. */
 export function inspect(dir: string, file: string) {
   const plan = load(dir), wrong: string[] = []
-  const { streams } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', file]).stdout), v = streams.find((s: { codec_type: string }) => s.codec_type === 'video'), a = streams.find((s: { codec_type: string }) => s.codec_type === 'audio')
+  const { streams }: { streams: ProbedStream[] } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', file]).stdout), v = streams.find((s) => s.codec_type === 'video'), a = streams.find((s) => s.codec_type === 'audio')
   const want = { width: 1920, height: 1080, pix_fmt: 'yuv420p', color_space: 'bt709', color_range: 'tv', r_frame_rate: `${FPS}/1` }
-  for (const [k, x] of Object.entries(want)) if (v?.[k] !== x) wrong.push(`${k} is ${v?.[k]}, not ${x}`)
+  for (const [k, x] of Object.entries(want) as [keyof typeof want, string | number][]) if (v?.[k] !== x) wrong.push(`${k} is ${v?.[k]}, not ${x}`)
   if (!a) wrong.push('there is no sound')
   const W = 320, H = 180, raw = run('ffmpeg', ['-v', 'error', '-i', file, '-vf', `scale=${W}:${H}:flags=area,format=gray`, '-f', 'rawvideo', '-'], { encoding: 'buffer', maxBuffer: 1 << 30 }).stdout
   const n = raw.length / (W * H), diffs = [0]

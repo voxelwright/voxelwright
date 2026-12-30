@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Overlays: the game's own phone notification over a shot, and the pull-back from the picture to a browser tab.
 // Each overlay in film.json becomes PNG frames in cut/over-<id>, drawn by Chrome over the frames of cut/picture.mp4:
 //   { "id", "from", "to", "show", "title", "body", "button": "Open", "scale": 1, "back": 3408, "tab": "…", "address": "voxels.world", "note": "early alpha" }
@@ -7,7 +6,8 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadPlaywright } from '../../../../engine/test/kit.mjs'
-import { FPS, load, run } from './edit.ts'
+import type { Browser } from 'playwright'
+import { FPS, load, run, type Overlay } from './edit.ts'
 
 const REPO = resolve(fileURLToPath(import.meta.url), '../../../../..')
 const data = (file: string, type: string) => `data:${type};base64,${readFileSync(join(REPO, file)).toString('base64')}`
@@ -45,6 +45,11 @@ window.set=async(src,o)=>{const k=ease(o.back),w=$('#wall'),jobs=[];$('#shot').s
  $('#bar').style.visibility=$('#shade').style.visibility=k>0?'':'hidden';$('#note').style.opacity=ease((o.back-.72)/.45)}
 </script>`
 
+/** Seconds since the notification came in and how far the pull-back has come (0 to 1), or below 0 before each. */
+interface OverlayFrame { show: number; back: number; scale: number }
+/** What the script of `page()` puts on its window. */
+type OverlayPage = typeof globalThis & { words(o: Overlay): void; set(src: string, o: OverlayFrame): Promise<void> }
+
 /** How many browsers draw at once: a screenshot is mostly one core's work. */
 const HANDS = 4
 
@@ -52,7 +57,7 @@ const HANDS = 4
 export async function overlay(dir: string, { id = null, only = null }: { id?: string | null; only?: number[] | null } = {}) {
   const plan = load(dir), cut = join(dir, 'cut'), html = join(cut, 'overlay.html'), made: string[] = []
   writeFileSync(html, page())
-  const { chromium } = await loadPlaywright(), browsers = []
+  const { chromium }: typeof import('playwright') = await loadPlaywright(), browsers: Browser[] = []
   try {
     const tabs = await Promise.all(Array.from({ length: HANDS }, async () => {
       const browser = await chromium.launch({ args: ['--allow-file-access-from-files'] }); browsers.push(browser)
@@ -67,10 +72,10 @@ export async function overlay(dir: string, { id = null, only = null }: { id?: st
       run('ffmpeg', ['-v', 'error', '-y', '-i', join(cut, 'picture.mp4'), '-vf', `trim=start_frame=${o.from}:end_frame=${o.to},setpts=PTS-STARTPTS,scale=in_color_matrix=bt709:in_range=tv,format=rgb24`, '-start_number', '0', '-compression_level', '1', join(src, '%05d.png')])
       const frames = Array.from({ length: o.to - o.from }, (_, i) => o.from + i).filter((f) => !only || only.includes(f))
       await Promise.all(tabs.map(async (tab) => {
-        await tab.evaluate((w) => globalThis.words(w), o)
+        await tab.evaluate((w) => (globalThis as OverlayPage).words(w), o)
         for (let f = frames.shift(); f !== undefined; f = frames.shift()) {
           const name = `${String(f - o.from).padStart(5, '0')}.png`
-          await tab.evaluate(([s, w]) => globalThis.set(s, w), [`file://${src}/${name}`, { show: o.show === undefined ? -1 : (f - o.show) / FPS, back: o.back === undefined ? -1 : (f - o.back) / FPS / 0.95, scale: o.scale ?? 1 }])
+          await tab.evaluate(([s, w]: [string, OverlayFrame]) => (globalThis as OverlayPage).set(s, w), [`file://${src}/${name}`, { show: o.show === undefined ? -1 : (f - o.show) / FPS, back: o.back === undefined ? -1 : (f - o.back) / FPS / 0.95, scale: o.scale ?? 1 }] satisfies [string, OverlayFrame])
           await tab.screenshot({ path: join(dst, name) })
         }
       }))

@@ -1,15 +1,51 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Capture Voxelwright Game + Studio surfaces across desktop, mobile-portrait, and mobile-landscape,
 // build a filterable HTML gallery, and optionally compress (WebP Q92) + zip under 50 MB.
 import { spawn, execFileSync } from 'node:child_process'
-import { createServer as createNetServer } from 'node:net'
+import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { createServer } from 'node:http'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cpus, homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { Browser, Page } from 'playwright'
+import type { PageEngine } from './typescript/page-globals.ts'
+
+/** The screens a picture is taken on. */
+type Viewport = 'desktop' | 'mobile-portrait' | 'mobile-landscape'
+
+/** One saved picture: which half of the pack and which screen it belongs to, where it lies, and its size. */
+interface SavedShot {
+  group: string
+  vp: string
+  file: string
+  /** Its path from the folder of pictures. */
+  rel: string
+  w: number
+  h: number
+  bytes: number
+  fullPath: string
+}
+
+/** Where the Studio surfaces are served; null where the build or its assets are missing. */
+interface StudioUrls {
+  sfStudioUrl: string | null
+  wbUrl: string | null
+  podiumUrl: string | null
+  audioUrl: string | null
+  /** What the page needs after the `#` to reach the bridge. */
+  studioHash: string
+}
+
+/** The police with the call this file makes and the page does not have: the page's own is `clear`. */
+type PoliceAsked = NonNullable<PageEngine['police']> & { clearWanted?(): void }
+
+/** The page's race, as far as this file uses it: `PageEngine` does not describe it. */
+type RaceAsked = { leave?(): void } | null | undefined
+
+/** A request of the Studio over its socket, as far as the stand-in answers it. Only the Studio's own bridge calls it. */
+interface StudioRequest { _tag: string; id: string; tag: string; payload?: { threadId?: string } }
 
 const here = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(here, '../../../..')
@@ -50,8 +86,9 @@ if (!['all', 'game', 'studio'].includes(values.only)) {
   process.exit(2)
 }
 
-const VALID_VPS = ['desktop', 'mobile-portrait', 'mobile-landscape']
-const SELECTED_VPS = values.viewports.split(',').map((s) => s.trim()).filter(Boolean)
+const VALID_VPS: Viewport[] = ['desktop', 'mobile-portrait', 'mobile-landscape']
+// The next line ends the run for any other name.
+const SELECTED_VPS = values.viewports.split(',').map((s) => s.trim()).filter(Boolean) as Viewport[]
 if (!SELECTED_VPS.length || SELECTED_VPS.some((v) => !VALID_VPS.includes(v))) {
   console.error(`Invalid --viewports=${values.viewports}; choose from ${VALID_VPS.join(', ')}`)
   process.exit(2)
@@ -84,15 +121,23 @@ if (values.only === 'studio' || values.only === 'all') {
   if (!hasPodium) console.warn(`Optional Studio surface omitted: Podium bundle not found at ${PODIUM_DIR}`)
 }
 
-const { overlay } = await import(join(ENGINE, 'test/sf-overlay.mjs'))
-const { launchChrome, quiet, serve, shotBuffer } = await import(join(ENGINE, 'test/kit.mjs'))
-const { plain } = await import(join(ENGINE, 'player/serve.ts'))
-const { createStudioBridge } = await import(join(ENGINE, 'studio/bridge.ts'))
-const { studioModuleHandler, STUDIO_MODULE_PREFIX } = await import(join(ENGINE, 'studio/game-hub.ts'))
-const { acceptWebSocket } = await import(join(ENGINE, 'studio/ws-server.ts'))
-const { createAudioWorkbenchServer } = await import(join(ENGINE, 'sound/workbench/server.mjs'))
+const { overlay }: typeof import('../engine/test/sf-overlay.mjs') = await import(join(ENGINE, 'test/sf-overlay.mjs'))
+const { launchChrome, quiet, serve, shotBuffer }: typeof import('../engine/test/kit.mjs') = await import(join(ENGINE, 'test/kit.mjs'))
+const { plain }: typeof import('../engine/player/serve.ts') = await import(join(ENGINE, 'player/serve.ts'))
+const { createStudioBridge }: typeof import('../engine/studio/bridge.ts') = await import(join(ENGINE, 'studio/bridge.ts'))
+const { studioModuleHandler, STUDIO_MODULE_PREFIX }: typeof import('../engine/studio/game-hub.ts') = await import(join(ENGINE, 'studio/game-hub.ts'))
+const { acceptWebSocket }: typeof import('../engine/studio/ws-server.ts') = await import(join(ENGINE, 'studio/ws-server.ts'))
+const { createAudioWorkbenchServer }: typeof import('../engine/sound/workbench/server.mjs') = await import(join(ENGINE, 'sound/workbench/server.mjs'))
 
-const SIZES = {
+/** A screen's folder, the browser context that stands for it, and the part its notch and home bar leave free. */
+interface Screen {
+  dir: Viewport
+  context: { viewport: { width: number; height: number }; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }
+  safe: { top: number; bottom: number; left: number; right: number }
+  touch: boolean
+}
+
+const SIZES: Record<Viewport, Screen> = {
   desktop: {
     dir: 'desktop',
     context: { viewport: { width: 1280, height: 720 } },
@@ -114,20 +159,20 @@ const SIZES = {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const savedManifest = []
+const savedManifest: SavedShot[] = []
 const failed: string[] = []
 
 const freePort = () =>
-  new Promise((resolvePort, rejectPort) => {
+  new Promise<number>((resolvePort, rejectPort) => {
     const s = createNetServer()
     s.once('error', rejectPort)
     s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address()
+      const { port } = s.address() as AddressInfo
       s.close(() => resolvePort(port))
     })
   })
 
-async function openContext(browser, sizeKey: string) {
+async function openContext(browser: Browser, sizeKey: Viewport) {
   const spec = SIZES[sizeKey]
   const ctx = await browser.newContext(spec.context)
   const page = await ctx.newPage()
@@ -138,12 +183,12 @@ async function openContext(browser, sizeKey: string) {
   return { ctx, page, spec }
 }
 
-function failShot(group: string, sizeKey: string, name: string | (() => Promise<void>) | null, message) {
+function failShot(group: string, sizeKey: Viewport, name: string, message: string) {
   failed.push(`${group}/${sizeKey}/${name}: ${message}`)
   console.log(`  FAIL ${group}/${sizeKey}/${name}: ${message}`)
 }
 
-async function saveShot(page, group: string, sizeKey: string, name: string | (() => Promise<void>) | null, opts: { raw?: boolean; requireCanvas?: boolean } = {}) {
+async function saveShot(page: Page, group: string, sizeKey: Viewport, name: string, opts: { raw?: boolean; requireCanvas?: boolean } = {}) {
   const vpDir = SIZES[sizeKey].dir
   const dir = join(PNG_DIR, group, vpDir)
   mkdirSync(dir, { recursive: true })
@@ -160,15 +205,15 @@ async function saveShot(page, group: string, sizeKey: string, name: string | (()
     console.log(`  shot ${group}/${sizeKey}/${file}`)
     return true
   } catch (err) {
-    failShot(group, sizeKey, name, err.message)
+    failShot(group, sizeKey, name, (err as Error).message)
     return false
   }
 }
 
-async function domClick(page, selector: string) {
+async function domClick(page: Page, selector: string) {
   const ok = await page.evaluate((sel) => {
     document.exitPointerLock?.()
-    const el = document.querySelector(sel)
+    const el = document.querySelector<HTMLElement>(sel)
     if (!el) return false
     el.click()
     return true
@@ -177,7 +222,7 @@ async function domClick(page, selector: string) {
   await sleep(250)
 }
 
-async function runGameFlow(browser, sfUrl, sizeKey: string) {
+async function runGameFlow(browser: Browser, sfUrl: string, sizeKey: Viewport) {
   console.log(`\n=== Game Surfaces: ${sizeKey} ===`)
   const touch = SIZES[sizeKey].touch
   const landscape = sizeKey === 'mobile-landscape'
@@ -206,14 +251,14 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
       await sleep(300)
       await saveShot(page, 'game', sizeKey, '04-credits-popover')
       await page.evaluate(() => {
-        document.querySelector('#first-credits')?.hidePopover?.()
-        document.querySelector('#realm .esc-close')?.click()
+        document.querySelector<HTMLElement>('#first-credits')?.hidePopover?.()
+        document.querySelector<HTMLElement>('#realm .esc-close')?.click()
       })
       await sleep(250)
     }
 
-    await page.evaluate(() => globalThis.engine.explore.go())
-    await page.waitForFunction(() => globalThis.engine.explore.state === 'in', null, { timeout: 60_000 })
+    await page.evaluate(() => globalThis.engine.explore!.go())
+    await page.waitForFunction(() => globalThis.engine.explore!.state === 'in', null, { timeout: 60_000 })
     await sleep(1200)
     await saveShot(page, 'game', sizeKey, '05-hud-foot')
 
@@ -223,7 +268,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
     await sleep(350)
     await saveShot(page, 'game', sizeKey, '06-radial-wheel')
     if (touch) {
-      await page.evaluate(() => document.querySelector('.radial.on .slot.mine')?.click?.())
+      await page.evaluate(() => document.querySelector<HTMLElement>('.radial.on .slot.mine')?.click?.())
       await page.keyboard.press('Escape').catch(() => {})
     } else {
       await page.keyboard.up('Tab')
@@ -262,7 +307,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
         await sleep(350)
         await saveShot(page, 'game', sizeKey, '09-awp-scope')
       } catch (err) {
-        failShot('game', sizeKey, '09-awp-scope', err.message)
+        failShot('game', sizeKey, '09-awp-scope', (err as Error).message)
       } finally {
         if (touch) {
           const pt = await page.evaluate(() => {
@@ -287,7 +332,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
       await page.evaluate(() => globalThis.engine.police?.setWanted?.(3))
       await sleep(450)
       await saveShot(page, 'game', sizeKey, '10-police-wanted-hud')
-      await page.evaluate(() => globalThis.engine.police?.clearWanted?.())
+      await page.evaluate(() => (globalThis.engine.police as PoliceAsked | null)?.clearWanted?.())
       await sleep(250)
 
       // 11-16. All 6 Settings tabs
@@ -325,7 +370,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
       await page.evaluate(() => globalThis.engine.phone?.openApp?.('doorsmash'))
       await sleep(350)
       await saveShot(page, 'game', sizeKey, '19-phone-doorsmash-orders')
-      await page.evaluate(() => [...document.querySelectorAll('.ds-app button, .ds-tabs button')].find((b) => /cargo/i.test(b.textContent ?? ''))?.click())
+      await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.ds-app button, .ds-tabs button')].find((b) => /cargo/i.test(b.textContent ?? ''))?.click())
       await sleep(300)
       await saveShot(page, 'game', sizeKey, '20-phone-doorsmash-cargo')
       await page.evaluate(() => globalThis.engine.phone?.openApp?.('garage'))
@@ -339,7 +384,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
       await saveShot(page, 'game', sizeKey, '23-phone-radio')
       await page.evaluate(() => {
         globalThis.engine.phone?.closePhone?.()
-        globalThis.engine.police?.clearWanted?.()
+        ;(globalThis.engine.police as PoliceAsked | null)?.clearWanted?.()
       })
       await sleep(250)
 
@@ -350,11 +395,11 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
         await sleep(350)
         await saveShot(page, 'game', sizeKey, '24-radio-picker')
       } catch (err) {
-        failShot('game', sizeKey, '24-radio-picker', err.message)
+        failShot('game', sizeKey, '24-radio-picker', (err as Error).message)
       } finally {
         await page.evaluate(() => {
-          document.querySelector('#radio-picker .rp-close, #radio-picker button[aria-label*="Close"]')?.click?.()
-          document.querySelector('#radio-picker')?.close?.()
+          document.querySelector<HTMLElement>('#radio-picker .rp-close, #radio-picker button[aria-label*="Close"]')?.click?.()
+          document.querySelector<HTMLDialogElement>('#radio-picker')?.close?.()
           globalThis.engine.phone?.closePhone?.()
         })
         await sleep(250)
@@ -364,7 +409,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
       await page.keyboard.press('F8')
       await sleep(400)
       await saveShot(page, 'game', sizeKey, '25-feedback-report')
-      await page.evaluate(() => document.querySelector('dialog[open]')?.close?.())
+      await page.evaluate(() => document.querySelector<HTMLDialogElement>('dialog[open]')?.close?.())
       await sleep(200)
 
       // 26. Connect AI dialog
@@ -376,11 +421,11 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
         await sleep(350)
         await saveShot(page, 'game', sizeKey, '26-connect-ai')
       } catch (err) {
-        failShot('game', sizeKey, '26-connect-ai', err.message)
+        failShot('game', sizeKey, '26-connect-ai', (err as Error).message)
       } finally {
         await page.evaluate(() => {
-          document.querySelector('#connect')?.close?.()
-          document.querySelector('#realm .esc-close')?.click?.()
+          document.querySelector<HTMLDialogElement>('#connect')?.close?.()
+          document.querySelector<HTMLElement>('#realm .esc-close')?.click?.()
         })
         await sleep(200)
       }
@@ -396,11 +441,11 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
         await sleep(4500)
         await saveShot(page, 'game', sizeKey, '35-racing-live-hud')
       } catch (err) {
-        failShot('game', sizeKey, 'racing-hud', err.message)
+        failShot('game', sizeKey, 'racing-hud', (err as Error).message)
       } finally {
         await page.evaluate(() => {
-          globalThis.engine.race?.leave?.()
-          document.querySelector('dialog[open]')?.close?.()
+          (globalThis.engine.race as RaceAsked)?.leave?.()
+          document.querySelector<HTMLDialogElement>('dialog[open]')?.close?.()
         })
         await sleep(400)
       }
@@ -442,6 +487,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
 
     // 29. Driving HUD
     await page.evaluate(async () => {
+      // @ts-expect-error The page has no colour of that name (`carColors` in engine/page/summon.ts); the car comes with none.
       const car = await globalThis.engine.carSummon?.summon?.({ model: 'suv', color: 'Black' })
       if (car) globalThis.engine.alive?.mount?.(car)
     })
@@ -461,9 +507,9 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
       await sleep(350)
       await saveShot(page, 'game', sizeKey, '31-touch-driving-controls-sheet')
       await page.evaluate(() => {
-        const wheelOpt = [...document.querySelectorAll('#drive-controls label, #drive-controls button')].find((el) => /wheel/i.test(el.textContent ?? ''))
+        const wheelOpt = [...document.querySelectorAll<HTMLElement>('#drive-controls label, #drive-controls button')].find((el) => /wheel/i.test(el.textContent ?? ''))
         wheelOpt?.click()
-        const doneBtn = [...document.querySelectorAll('#drive-controls button')].find((b) => /done/i.test(b.textContent ?? ''))
+        const doneBtn = [...document.querySelectorAll<HTMLElement>('#drive-controls button')].find((b) => /done/i.test(b.textContent ?? ''))
         doneBtn?.click()
       })
       await sleep(450)
@@ -475,7 +521,7 @@ async function runGameFlow(browser, sfUrl, sizeKey: string) {
   }
 }
 
-async function runGarageBay(browser, sfUrl, sizeKey: string) {
+async function runGarageBay(browser: Browser, sfUrl: string, sizeKey: Viewport) {
   console.log(`\n=== Garage Bay (${sizeKey}) ===`)
   const { ctx, page } = await openContext(browser, sizeKey)
   try {
@@ -493,7 +539,7 @@ async function runGarageBay(browser, sfUrl, sizeKey: string) {
       return new Promise<boolean>((done) => {
         const id = setInterval(() => {
           const w = car && e.alive.where(car)
-          const card = document.querySelector('#garage-card')
+          const card = document.querySelector<HTMLElement>('#garage-card')
           if (!w || (card && !card.hidden) || performance.now() - t0 > 35_000) {
             clearInterval(id)
             done(Boolean(card && !card.hidden))
@@ -511,27 +557,27 @@ async function runGarageBay(browser, sfUrl, sizeKey: string) {
       })
     }, ROUTE)
     await page.waitForFunction(() => {
-      const c = document.querySelector('#garage-card')
+      const c = document.querySelector<HTMLElement>('#garage-card')
       return c && !c.hidden && c.dataset.phase === 'paint'
     }, null, { timeout: 25_000 })
     await sleep(500)
     await saveShot(page, 'game', sizeKey, '34-garage-bay-respray')
   } catch (err) {
-    failShot('game', sizeKey, '34-garage-bay-respray', err.message)
+    failShot('game', sizeKey, '34-garage-bay-respray', (err as Error).message)
   } finally {
     await ctx.close()
     await sleep(600)
   }
 }
 
-async function runLanding(browser, playerUrl, sizeKey: string) {
+async function runLanding(browser: Browser, playerUrl: string, sizeKey: Viewport) {
   console.log(`\n=== Landing Scene (${sizeKey}) ===`)
   const { ctx, page } = await openContext(browser, sizeKey)
   try {
     await page.goto(`${playerUrl}/landing/site/index.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
     await sleep(2000)
     await saveShot(page, 'game', sizeKey, '36-landing-corner', { raw: true, requireCanvas: false })
-    await page.evaluate(() => document.querySelector('#street')?.click())
+    await page.evaluate(() => document.querySelector<HTMLElement>('#street')?.click())
     await sleep(3000)
     await saveShot(page, 'game', sizeKey, '36b-landing-street-corner', { raw: true, requireCanvas: false })
   } finally {
@@ -602,11 +648,11 @@ function createSyntheticT3Server() {
     const ws = acceptWebSocket(req, socket, head)
     if (!ws) return
     ws.on('message', (raw) => {
-      const msg = JSON.parse(String(raw))
+      const msg: StudioRequest = JSON.parse(String(raw))
       if (msg._tag === 'Ping') { ws.sendJson({ _tag: 'Pong' }); return }
       if (msg._tag !== 'Request') return
       const { id, tag, payload } = msg
-      const ok = (value) => ws.send(JSON.stringify({ _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value } }))
+      const ok = (value: unknown) => ws.send(JSON.stringify({ _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value } }))
       if (tag === 'orchestration.getShellSnapshot') return ok({ projects: mockState.projects, threads: mockState.threads })
       if (tag === 'orchestration.subscribeShell') return ws.sendJson({ _tag: 'Chunk', requestId: id, values: [{ snapshot: { projects: mockState.projects, threads: mockState.threads } }] })
       if (tag === 'orchestration.getThreadSnapshot') {
@@ -629,7 +675,7 @@ function createSyntheticT3Server() {
   return srv
 }
 
-async function runStudioFlow(browser, urls) {
+async function runStudioFlow(browser: Browser, urls: StudioUrls) {
   for (const sizeKey of SELECTED_VPS) {
     const landscape = sizeKey === 'mobile-landscape'
     if (!landscape && urls.sfStudioUrl) {
@@ -639,8 +685,8 @@ async function runStudioFlow(browser, urls) {
         await page.goto(`${urls.sfStudioUrl}/sf/index.html`, { waitUntil: 'domcontentloaded' })
         await page.waitForFunction(() => Boolean(globalThis.engine?.studio?.bridge?.connected), null, { timeout: 90_000 })
         await page.waitForFunction(() => document.querySelector('#loading') === null || document.querySelector('#loading')?.classList.contains('done'), null, { timeout: 60_000 }).catch(() => {})
-        await page.evaluate(() => globalThis.engine.explore.go())
-        await page.waitForFunction(() => globalThis.engine.explore.state === 'in', null, { timeout: 60_000 })
+        await page.evaluate(() => globalThis.engine.explore!.go())
+        await page.waitForFunction(() => globalThis.engine.explore!.state === 'in', null, { timeout: 60_000 })
         await sleep(900)
         await saveShot(page, 'studio', sizeKey, '01-studio-collapsed')
 
@@ -661,23 +707,23 @@ async function runStudioFlow(browser, urls) {
         await page.fill('[data-panel="studio-bug"] textarea', 'Streetlamp bloom halo near Embarcadero intersection')
         await saveShot(page, 'studio', sizeKey, '04-studio-f9-bug')
 
-        await page.evaluate(() => [...document.querySelectorAll('[data-panel="studio-bug"] button')].find((b) => /composer/i.test(b.textContent ?? ''))?.click())
+        await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-panel="studio-bug"] button')].find((b) => /composer/i.test(b.textContent ?? ''))?.click())
         await page.waitForSelector('[data-panel="studio"] .st-shell', { timeout: 5000 })
         await sleep(300)
         await saveShot(page, 'studio', sizeKey, '04b-studio-new-task-composer')
 
-        if (!(await page.evaluate(() => globalThis.engine.studio.open))) await page.keyboard.press('F2')
+        if (!(await page.evaluate(() => globalThis.engine.studio!.open))) await page.keyboard.press('F2')
         await page.click('[data-panel="studio"] .st-tab[data-tab="review"]')
         await sleep(250)
-        await page.evaluate(() => [...document.querySelectorAll('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Capture Before'))?.click())
+        await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Capture Before'))?.click())
         await sleep(400)
-        await page.evaluate(() => [...document.querySelectorAll('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Capture After'))?.click())
+        await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Capture After'))?.click())
         await sleep(400)
         await saveShot(page, 'studio', sizeKey, '05-studio-review-verify')
 
         await page.click('[data-panel="studio"] .st-tab[data-tab="prs"]')
         await page.evaluate(() => {
-          for (const lbl of ['Load Pull Requests', 'Load Issues']) [...document.querySelectorAll('[data-panel="studio"] button')].find((b) => b.textContent?.includes(lbl))?.click()
+          for (const lbl of ['Load Pull Requests', 'Load Issues']) [...document.querySelectorAll<HTMLElement>('[data-panel="studio"] button')].find((b) => b.textContent?.includes(lbl))?.click()
         })
         await sleep(400)
         await saveShot(page, 'studio', sizeKey, '06-studio-prs')
@@ -689,27 +735,27 @@ async function runStudioFlow(browser, urls) {
         await page.click('[data-panel="studio"] .st-tab[data-tab="lab"]')
         await sleep(250)
         for (const [label, shotName, pickFn] of [
-          ['Voxel Pick', '08-studio-lab-voxel', async () => { await page.evaluate(() => [...document.querySelectorAll('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Pick Crosshair'))?.click()); await sleep(450) }],
+          ['Voxel Pick', '08-studio-lab-voxel', async () => { await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Pick Crosshair'))?.click()); await sleep(450) }],
           ['Render Lab', '09-studio-lab-render', null],
           ['City & Tiles', '10-studio-lab-city', null],
           ['Characters', '11-studio-lab-characters', null],
           ['Sound Lab', '12-studio-lab-sound', null],
           ['Workshop', '13-studio-lab-workshop', null],
-        ]) {
-          await page.evaluate((lbl: string) => [...document.querySelectorAll('[data-panel="studio"] .st-pill')].find((b) => b.textContent?.includes(lbl))?.click(), label)
+        ] satisfies [label: string, shotName: string, pickFn: (() => Promise<void>) | null][]) {
+          await page.evaluate((lbl: string) => [...document.querySelectorAll<HTMLElement>('[data-panel="studio"] .st-pill')].find((b) => b.textContent?.includes(lbl))?.click(), label)
           await sleep(250)
           if (pickFn) await pickFn()
           await saveShot(page, 'studio', sizeKey, shotName)
         }
 
         await page.click('[data-panel="studio"] .st-tab[data-tab="ops"]')
-        await page.evaluate(() => [...document.querySelectorAll('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Load Schedules'))?.click())
+        await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-panel="studio"] button')].find((b) => b.textContent?.includes('Load Schedules'))?.click())
         await sleep(300)
         await saveShot(page, 'studio', sizeKey, '14-studio-envs-ops')
 
         if (sizeKey === 'desktop') {
           await page.click('[data-panel="studio"] .st-tab[data-tab="lab"]')
-          await page.evaluate(() => [...document.querySelectorAll('[data-panel="studio"] .st-pill')].find((b) => b.textContent?.includes('Render Lab'))?.click())
+          await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-panel="studio"] .st-pill')].find((b) => b.textContent?.includes('Render Lab'))?.click())
           await sleep(250)
           await page.click('[data-panel="studio"] button[title*="Cycle Dock Layout"]')
           await sleep(250)
@@ -734,7 +780,7 @@ async function runStudioFlow(browser, urls) {
         await sleep(2200)
         await saveShot(page, 'studio', sizeKey, '17-workbench-studio-podium')
         if (sizeKey === 'desktop') {
-          await page.evaluate(() => globalThis.engine.workbench.setDebugView('normal'))
+          await page.evaluate(() => globalThis.engine.workbench!.setDebugView('normal'))
           await sleep(500)
           await saveShot(page, 'studio', sizeKey, '18-workbench-shader-normal')
         }
@@ -752,12 +798,12 @@ async function runStudioFlow(browser, urls) {
         await page.waitForFunction(() => { const l = document.querySelector('#podium-load'); return !l || l.classList.contains('done') }, null, { timeout: 60_000 }).catch(() => {})
         await sleep(1400)
         await saveShot(page, 'studio', sizeKey, '19-car-podium-hero')
-        await page.evaluate(() => document.querySelector('#podium-gear')?.click())
+        await page.evaluate(() => document.querySelector<HTMLElement>('#podium-gear')?.click())
         await page.waitForSelector('#podium-panel:not([hidden])', { timeout: 10_000 })
         await sleep(450)
         await saveShot(page, 'studio', sizeKey, '20-car-podium-panel')
       } catch (err) {
-        failShot('studio', sizeKey, '20-car-podium-panel', err.message)
+        failShot('studio', sizeKey, '20-car-podium-panel', (err as Error).message)
       } finally {
         await ctx.close()
       }
@@ -771,7 +817,7 @@ async function runStudioFlow(browser, urls) {
         await page.waitForSelector('#sidebar-body .cue-row, #sidebar-body button', { timeout: 20_000 }).catch(() => {})
         await sleep(1000)
         await saveShot(page, 'studio', sizeKey, '21-audio-studio-sfx', { raw: true, requireCanvas: false })
-        await page.evaluate(() => document.querySelector('[data-tab="radio"]')?.click())
+        await page.evaluate(() => document.querySelector<HTMLElement>('[data-tab="radio"]')?.click())
         await sleep(600)
         await saveShot(page, 'studio', sizeKey, '22-audio-studio-radio', { raw: true, requireCanvas: false })
       } finally {
@@ -781,7 +827,7 @@ async function runStudioFlow(browser, urls) {
   }
 }
 
-function buildGallery(rootDir: string, manifestEntries, ext: string, partialCount: number) {
+function buildGallery(rootDir: string, manifestEntries: SavedShot[], ext: string, partialCount: number) {
   const items = manifestEntries.map((m) => {
     const file = ext === 'webp' ? m.file.replace(/\.png$/, '.webp') : m.file
     const rel = `${m.group}/${m.vp}/${file}`
@@ -810,7 +856,7 @@ button.filter.active{background:#1d4ed8;border-color:#60a5fa;color:#fff}
 #lb{position:fixed;inset:0;background:rgba(4,7,12,.94);display:none;align-items:center;justify-content:center;flex-direction:column;padding:24px}
 #lb.open{display:flex}#lb img{max-width:96vw;max-height:86vh;object-fit:contain}#lb .cap{margin-top:10px;font-size:13px}</style></head>
 <body><header><div><h1>Voxelwright Surface Pack${statusTag}</h1><div style="color:var(--muted)">Desktop 1280&times;720 &middot; Mobile Portrait 390&times;844 @3x &middot; Mobile Landscape 844&times;390 @3x</div></div><div id="cnt">${items.length} captures (${ext.toUpperCase()})</div></header>
-<div class="controls"><button class="filter active" data-g="all" data-v="all">All (${items.length})</button><button class="filter" data-g="game" data-v="all">Game (${items.filter((i: { group: string }) => i.group === 'game').length})</button><button class="filter" data-g="studio" data-v="all">Studio (${items.filter((i: { group: string }) => i.group === 'studio').length})</button><button class="filter" data-g="all" data-v="desktop">Desktop</button><button class="filter" data-g="all" data-v="mobile-portrait">Mobile Portrait</button><button class="filter" data-g="all" data-v="mobile-landscape">Mobile Landscape</button></div>
+<div class="controls"><button class="filter active" data-g="all" data-v="all">All (${items.length})</button><button class="filter" data-g="game" data-v="all">Game (${items.filter((i) => i.group === 'game').length})</button><button class="filter" data-g="studio" data-v="all">Studio (${items.filter((i) => i.group === 'studio').length})</button><button class="filter" data-g="all" data-v="desktop">Desktop</button><button class="filter" data-g="all" data-v="mobile-portrait">Mobile Portrait</button><button class="filter" data-g="all" data-v="mobile-landscape">Mobile Landscape</button></div>
 <main class="grid">${items.map((i) => `<article class="card" data-g="${i.group}" data-vp="${i.vp}"><div class="thumb" data-src="${i.rel}" data-cap="${i.rel} (${i.w}x${i.h})"><img loading="lazy" src="${i.rel}" alt="${i.rel}"></div><div class="info"><div class="title">${i.label}</div><div class="sub"><span>${i.group} / ${i.vp}</span><span>${i.w}&times;${i.h} &middot; ${i.kb} KB</span></div></div></article>`).join('')}</main>
 <div id="lb"><img alt=""><div class="cap"></div></div>
 <script>const cs=[...document.querySelectorAll('.card')],bs=[...document.querySelectorAll('.filter')],cnt=document.getElementById('cnt');bs.forEach(b=>b.onclick=()=>{bs.forEach(x=>x.classList.remove('active'));b.classList.add('active');let n=0;cs.forEach(c=>{const ok=(b.dataset.g==='all'||c.dataset.g===b.dataset.g)&&(b.dataset.v==='all'||c.dataset.vp===b.dataset.v);c.hidden=!ok;if(ok)n++});cnt.textContent=n+' captures'});const lb=document.getElementById('lb');document.querySelectorAll('.thumb').forEach(t=>t.onclick=()=>{lb.querySelector('img').src=t.dataset.src;lb.querySelector('.cap').textContent=t.dataset.cap;lb.classList.add('open')});lb.onclick=()=>lb.classList.remove('open');addEventListener('keydown',e=>{if(e.key==='Escape')lb.classList.remove('open')});</script></body></html>`
@@ -823,12 +869,12 @@ rmSync(WEBP_DIR, { recursive: true, force: true })
 mkdirSync(PNG_DIR, { recursive: true })
 
 const workDir = mkdtempSync(join(tmpdir(), 'vw-pack-work-'))
-const cleanup = []
+const cleanup: (() => unknown)[] = []
 const back = await quiet()
-let browser = null
+let browser: Browser | null = null
 
 try {
-  browser = await launchChrome()
+  browser = await launchChrome() as Browser
   if (values.only === 'all' || values.only === 'game') {
     const sfSite = await overlay(DIST_SF, ENGINE)
     cleanup.push(() => sfSite.stop())
@@ -845,7 +891,7 @@ try {
   }
   if (values.only === 'all' || values.only === 'studio') {
     const mockT3 = createSyntheticT3Server()
-    await new Promise((r) => mockT3.listen(0, '127.0.0.1', r))
+    await new Promise<void>((r) => mockT3.listen(0, '127.0.0.1', r))
     cleanup.push(() => mockT3.close())
 
     const bridge = await createStudioBridge({ port: 0, studioDir: join(workDir, 'studio-state'), capturesDir: join(workDir, 'captures'), writeRuntimeState: false, autoConnectT3: false })
@@ -854,19 +900,19 @@ try {
     const pairRes = await fetch(`${bridge.url}/studio/api/t3/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Studio-Secret': bridge.secret },
-      body: JSON.stringify({ pairingUrl: `http://127.0.0.1:${mockT3.address().port}/pair#token=studio_shot` }),
+      body: JSON.stringify({ pairingUrl: `http://127.0.0.1:${(mockT3.address() as AddressInfo).port}/pair#token=studio_shot` }),
     })
     if (!pairRes.ok) throw new Error(`Synthetic T3 Studio pairing failed: HTTP ${pairRes.status}`)
 
     const studioHash = `studio=${encodeURIComponent(bridge.url)}&secret=${encodeURIComponent(bridge.secret)}`
-    let sfStudioUrl = null
+    let sfStudioUrl: string | null = null
     if (needsFullViewport && hasSf) {
       const s = await overlay(DIST_SF, ENGINE, { extraHandler: studioModuleHandler(ENGINE), injectStudio: { prefix: STUDIO_MODULE_PREFIX, hash: studioHash } })
       cleanup.push(() => s.stop())
       sfStudioUrl = s.url
     }
 
-    let wbUrl = null
+    let wbUrl: string | null = null
     if (hasWb) {
       const wbAssetDir = join(workDir, 'wb-assets')
       cpSync(WB_DIR, wbAssetDir, { recursive: true })
@@ -876,14 +922,14 @@ try {
       wbUrl = devSrv.url
     }
 
-    let podiumUrl = null
+    let podiumUrl: string | null = null
     if (hasPodium) {
       const podSrv = await plain(PODIUM_DIR, '127.0.0.1', 0)
       cleanup.push(() => podSrv.stop())
       podiumUrl = podSrv.url
     }
 
-    let audioUrl = null
+    let audioUrl: string | null = null
     if (needsFullViewport) {
       const audioSrv = await createAudioWorkbenchServer({ port: 0, mode: 'local', writeRuntimeState: false })
       cleanup.push(() => audioSrv.close())
@@ -894,7 +940,7 @@ try {
   }
 } finally {
   if (browser) await browser.close().catch(() => {})
-  back()
+  back!() // null only for a wait that was given `within`
   for (const fn of cleanup.reverse()) await Promise.resolve().then(() => fn()).catch(() => {})
   rmSync(workDir, { recursive: true, force: true })
 }
