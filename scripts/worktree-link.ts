@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Link the main checkout's shared engine/dist-sf and read-only engine/home packages.
 // Build SF changes into a private --out folder. Writing through dist-sf changes every checkout.
 // Never run npm ci in a linked worktree. Update the manifest and lockfile, then rerun this script.
@@ -8,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync,
-  readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, type Stats,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -33,6 +32,23 @@ Options:
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
+/** What a build is, or why it cannot be used. */
+export type Build = { ok: true; release: string; builtMs: number; builtAt: string } | { ok: false; why: string }
+/** What there is to link, and how. */
+export interface LinkOptions {
+  /** A directory inside the worktree. */ dir?: string
+  /** The build to link; null: the main checkout's. */ from?: string | null
+  /** Changes nothing. */ check?: boolean
+  unlink?: boolean
+  /** Replaces a link that points somewhere else. */ force?: boolean
+}
+/** What came of linking the build. `state` is one of those `linkDistSf` lists. */
+export interface LinkedBuild { state: string; ok: boolean; message: string; worktree: string; target: string; source: string | null; release?: string; builtAt?: string; warning?: string }
+/** What came of linking one package folder (`what`). `warning`: none is given today. */
+export interface LinkedModules { what: string; state: string; ok: boolean; message: string; target: string; source: string | null; warning?: string }
+/** What is read of a package-lock.json, which npm writes. */
+interface Lock { packages: Record<string, { optional?: boolean }> }
+
 /** The checkout where `dist-sf` is built, and the worktree root, for any directory inside a worktree. */
 export function locate(dir: string) {
   const worktree = realpathSync(git(dir, 'rev-parse', '--show-toplevel'))
@@ -43,16 +59,17 @@ export function locate(dir: string) {
 }
 
 /** What a build is, from its own files, or why it is not usable. */
-export function describeBuild(dir: string) {
+export function describeBuild(dir: string): Build {
   if (!existsSync(join(dir, 'sf', 'index.html'))) return { ok: false, why: `no sf/index.html in ${dir} (build one: node sf/build.ts, in engine/)` }
-  let pointer = null
+  let pointer: { release?: unknown } | null = null
   try { pointer = JSON.parse(readFileSync(join(dir, 'sf', 'current.json'), 'utf8')) } catch { return { ok: false, why: `${dir}/sf/current.json is missing or not JSON: the build is incomplete` } }
+  // (A build writes an object there.)
   const builtMs = statSync(join(dir, 'sf', 'current.json')).mtimeMs
-  return { ok: true, release: String(pointer.release ?? '').slice(0, 12), builtMs, builtAt: new Date(builtMs).toISOString().slice(0, 10) }
+  return { ok: true, release: String(pointer!.release ?? '').slice(0, 12), builtMs, builtAt: new Date(builtMs).toISOString().slice(0, 10) }
 }
 
 /** A warning when the branch changed the SF build's inputs after the build was made, else null. */
-function staleness(worktree: string, builtMs: number | undefined) {
+function staleness(worktree: string, builtMs: number) {
   try {
     const last = Number(git(worktree, 'log', '-1', '--format=%ct', '--', 'engine/sf', 'engine/page', 'engine/core', 'engine/kit')) * 1000
     if (last > builtMs) return `the build is from ${new Date(builtMs).toISOString().slice(0, 10)}, before this branch's last change to engine/sf, page, core or kit (${new Date(last).toISOString().slice(0, 10)}): checks that read it can see old assets. network-opt only checks that the build agrees with itself, not that it is current.`
@@ -73,13 +90,13 @@ function exclude(excludeFile: string, line = '/engine/dist-sf') {
  * Link (or check, or unlink) one worktree. Returns { state, ok, message, ... }; never throws for an expected situation.
  * states: linked, already, own-build, main, missing, unlinked, wrong, blocked, no-source
  */
-export function linkDistSf({ dir = process.cwd(), from = null, check = false, unlink = false, force = false }: { from?: string | null; dir?: string; check?: boolean; unlink?: boolean; force?: boolean } = {}) {
+export function linkDistSf({ dir = process.cwd(), from = null, check = false, unlink = false, force = false }: LinkOptions = {}): LinkedBuild {
   const { worktree, main, excludeFile } = locate(dir)
   const target = join(worktree, 'engine', 'dist-sf')
   const source = from ? resolve(from) : main ? join(main, 'engine', 'dist-sf') : null
-  const done = (state: string, ok: boolean, message: string | undefined, extra: { release?: string; warning?: string; builtAt?: string } = {}) => ({ state, ok, message, worktree, target, source, ...extra })
+  const done = (state: string, ok: boolean, message: string, extra: Pick<LinkedBuild, 'release' | 'warning' | 'builtAt'> = {}): LinkedBuild => ({ state, ok, message, worktree, target, source, ...extra })
 
-  let entry: import('node:fs').Stats | null = null
+  let entry: Stats | null = null
   try { entry = lstatSync(target) } catch { /* nothing there */ }
   const isLink = entry?.isSymbolicLink()
 
@@ -129,7 +146,7 @@ function permissions(path: string, seal: boolean) {
   if (seal) chmodSync(path, stat.mode & 0o555)
 }
 
-function problem(path: string, lock: { packages: ArrayLike<unknown> | { [s: string]: unknown } }) {
+function problem(path: string, lock: Lock) {
   if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) return `missing directory ${path}`
   if (!readdirSync(path).length) return `${path} is empty`
   // Include hoisted dependencies, but not platform-specific optional binaries.
@@ -141,7 +158,7 @@ function problem(path: string, lock: { packages: ArrayLike<unknown> | { [s: stri
   return null
 }
 
-function fill(folder: string, manifest: string, bytes: NonSharedBuffer, lock: { packages: ArrayLike<unknown> | { [s: string]: unknown } }) {
+function fill(folder: string, manifest: string, bytes: Buffer, lock: Lock) {
   mkdirSync(dirname(folder), { recursive: true })
   const temp = mkdtempSync(join(dirname(folder), '.install-'))
   try {
@@ -155,7 +172,7 @@ function fill(folder: string, manifest: string, bytes: NonSharedBuffer, lock: { 
       renameSync(temp, folder)
       return
     } catch (e) {
-      if (!['ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e
+      if (!['ENOTEMPTY', 'EEXIST'].includes((e as { code: string }).code)) throw e
       // Another process published first. The caller checks the winner.
     }
   } finally {
@@ -167,7 +184,7 @@ function fill(folder: string, manifest: string, bytes: NonSharedBuffer, lock: { 
 }
 
 /** Share only installs from the same lockfile. Real installs (including CI) stay in place. */
-export function linkNodeModules({ dir = process.cwd(), check = false, unlink = false, force = false }: { dir?: string; check?: boolean; unlink?: boolean; force?: boolean } = {}) {
+export function linkNodeModules({ dir = process.cwd(), check = false, unlink = false, force = false }: Omit<LinkOptions, 'from'> = {}): LinkedModules[] {
   const { worktree, main, excludeFile } = locate(dir)
   const root = resolve(process.env.VW_NODE_MODULES_STORE || join(homedir(), '.cache', 'vw-node-modules'))
   // Current branches have no home package. Older branches may still need it.
@@ -188,7 +205,7 @@ export function linkNodeModules({ dir = process.cwd(), check = false, unlink = f
     }
     try {
       const bytes = readFileSync(join(dirname(target), 'package-lock.json'))
-      const lock = JSON.parse(bytes)
+      const lock: Lock = JSON.parse(bytes as Buffer & string) // (it makes a string of what it is given)
       const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16)
       const store = join(root, name)
       const folder = join(store, hash)
@@ -216,7 +233,7 @@ export function linkNodeModules({ dir = process.cwd(), check = false, unlink = f
       exclude(excludeFile, '/' + rel)
       return done('linked', true, `${legacy ? 'replaced old shared link' : 'linked'} ${target} -> ${source}`)
     } catch (e) {
-      return done('blocked', false, `${rel}: ${e.message}`)
+      return done('blocked', false, `${rel}: ${(e as Error).message}`)
     }
   })
 }
@@ -235,14 +252,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     },
   })
   if (values.help) { console.log(USAGE); process.exit(0) }
-  let result
-  let modules: { what: string; state: string; ok: boolean; message: string; target: string; source: string | null }[] = []
+  let result: LinkedBuild
+  let modules: LinkedModules[] = []
   try {
     const opts = { dir: values.worktree ?? process.cwd(), check: values.check, unlink: values.unlink, force: values.force }
     result = linkDistSf({ ...opts, from: values.from ?? null })
     if (!values['no-modules']) modules = linkNodeModules(opts)
   } catch (e) {
-    console.error(`worktree-link: ${values.worktree ?? process.cwd()} is not inside a git worktree (${String(e.message).split('\n')[0]})`)
+    console.error(`worktree-link: ${values.worktree ?? process.cwd()} is not inside a git worktree (${String((e as Error).message).split('\n')[0]})`)
     process.exit(2)
   }
   const everyOk = result.ok && modules.every((m) => m.ok)
