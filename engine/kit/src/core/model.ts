@@ -1,10 +1,12 @@
-// @ts-nocheck
 // A model is a few rigid parts; a part is a set of voxels on the integer grid.
 // Axes: x right, y down, z toward the viewer. z = 0 is the page; nothing goes below it.
 
 import { MATERIALS, hash3 } from './materials.ts';
 import { BASE, tableOf } from './look.ts';
 import { FONTS, raster } from './fonts/index.ts';
+import type { Look } from './look.ts';
+import type { Theme } from './materials.ts';
+import type { PartEffect, SurfaceKind } from './motion.ts';
 
 // x: 11 bits (-1024..1023), y: 13 bits (-4096..4095, so a long list fits), z: 8 bits (-128..127)
 const key = (x: number, y: number, z: number) => ((x + 1024) << 21) | ((y + 4096) << 8) | (z + 128);
@@ -22,7 +24,7 @@ const FACES = [
 // Corner order per face: (-a,-b), (+a,-b), (+a,+b), (-a,+b). Matches gl.ts.
 const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 
-function neighborhoodKey(cells, ground) {
+function neighborhoodKey(cells: Map<number, number>, ground: boolean) {
   if (cells.size < 1024) return null;
   let xmin = Infinity, ymin = Infinity, zmin = Infinity, xmax = -Infinity, ymax = -Infinity, zmax = -Infinity;
   for (const cell of cells.keys()) {
@@ -47,7 +49,10 @@ function neighborhoodKey(cells, ground) {
 // Estimate a moulded surface normal from occupied neighbours. Sample three
 // parallel pairs of planes in the voxel grid. Geometry and shadow depth still
 // use the six cube faces, including the tread and riser of every step.
-function mouldNormals(part: this, radius: number) {
+/** A part whose has() is counted with: in a subtraction, yes is 1 and no is 0. */
+type Counted = Omit<Part, 'has'> & { has(x: number, y: number, z: number): number };
+
+function mouldNormals(part: Counted, radius: number) {
   const normals = new Int8Array(part.count * 4);
   const half = Math.round(radius / 2);
   const offsets = [...new Set([-radius, -half, 0, half, radius])];
@@ -70,8 +75,54 @@ function mouldNormals(part: this, radius: number) {
   return normals;
 }
 
+/** A group of voxels that moves as one. Fill it with the builders, which return it; move it with tx, ty and tz. */
 export class Part {
-  constructor(name: string | number) {
+  declare name: string;
+  /** Material id by packed place: see key(). */
+  declare cells: Map<number, number>;
+  /** When each voxel appears, 0 to 1, for a part that grows. */
+  declare births?: Map<number, number>;
+  /** Its pose: how far it stands from where it was built, in voxels. */
+  declare tx: number;
+  declare ty: number;
+  declare tz: number;
+  /** The per-voxel effect it is in, or null. */
+  declare fx: PartEffect | null;
+  /** Not drawn. */
+  declare hidden: boolean;
+  /** Voxels that can be seen. 0 before bake(). */
+  declare count: number;
+  declare grounded: boolean;
+  declare masked: boolean;
+  /** It goes below the page, in a well: the page does not hide its underside. */
+  declare sunk?: boolean;
+  /** Smooth its normals over this many voxels, so steps shade as a curve. */
+  declare mouldRadius?: number;
+  /** Turn it as one solid about the point x, y in voxels, by this angle in radians. */
+  declare axle?: { x: number; y: number; angle: number };
+  /** How deep its inlay is cut, in voxels (components/lettering.ts). */
+  declare inlayDepth?: number;
+  /** For whoever builds it to mark a face that something lies on. */
+  declare covered?: boolean;
+
+  // What bake() makes, for the voxels that can be seen: `rest` has three numbers for each (its centre), `col` four
+  // (colour, and glow), `ao` two. The part's `build` runs before it; `pose` and `step` after it.
+  declare rest: Float32Array<ArrayBuffer>;
+  declare ao: Uint32Array<ArrayBuffer>;
+  /** Its material's id. */
+  declare mats: Uint8Array<ArrayBuffer>;
+  declare birth: Float32Array<ArrayBuffer>;
+  /** 1 where only the front face shows. */
+  declare flat: Uint8Array<ArrayBuffer>;
+  declare col: Float32Array<ArrayBuffer>;
+  /** Each voxel's size, 0 to 1, if they show one by one. */
+  declare scales: Float32Array<ArrayBuffer> | null;
+  /** How far grow() has got with each voxel. */
+  declare shown?: Float32Array<ArrayBuffer>;
+  /** Four numbers a voxel, for a part with a mouldRadius. */
+  declare normals?: Int8Array<ArrayBuffer>;
+
+  constructor(name: string) {
     this.name = name;
     this.cells = new Map(); // key -> material id
     this.tx = 0; this.ty = 0; this.tz = 0; // pose, in voxels
@@ -83,7 +134,7 @@ export class Part {
   }
 
   /** One voxel. birth (0 to 1) is when it appears as the part grows; see grow(). */
-  plot(x: number, y: number, z: number, mat: string | number, birth) {
+  plot(x: number, y: number, z: number, mat: string, birth?: number): this {
     const k = key(x, y, z);
     this.cells.set(k, MATERIALS[mat].id);
     if (birth !== undefined) { (this.births ??= new Map()).set(k, birth); this.masked = true; }
@@ -95,7 +146,7 @@ export class Part {
    * (and to go, if g falls back), however fast g moves. Pass dt in seconds; dt of 0 sets it at once.
    * Returns true while any voxel is still on its way.
    */
-  grow(g: number, dt = 0) {
+  grow(g: number, dt = 0): boolean {
     const sc = this.scales, b = this.birth;
     if (!sc || !b) return false;
     const shown = (this.shown ??= new Float32Array(this.count));
@@ -116,20 +167,21 @@ export class Part {
   }
 
   /** Fill a box. x, y, z is its top-left-back corner; w, h, d its size. */
-  box(x: number, y: number, z: number, w: number, h: number, d: number, mat: string | number) {
+  box(x: number, y: number, z: number, w: number, h: number, d: number, mat: string): this {
     const id = MATERIALS[mat].id;
     for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) for (let k = 0; k < d; k++) this.cells.set(key(x + i, y + j, z + k), id);
     return this;
   }
 
   /** A box with stepped corners. r = 1 drops the four corner columns; r = 2 steps twice. */
-  slab(x: number, y: number, z: number, w: number, h: number, d: number, mat: string | number, r = 1) {
+  slab(x: number, y: number, z: number, w: number, h: number, d: number, mat: string, r = 1): this {
     this.box(x, y, z, w, h, d, mat);
     if (r > 0) this.notch(x, y, z, w, h, d, r);
     return this;
   }
 
-  notch(x: number, y: number, z: number, w: number, h: number, d: number, r = 1) {
+  /** Take off the corner columns of a box: see slab. */
+  notch(x: number, y: number, z: number, w: number, h: number, d: number, r = 1): this {
     // quarter-circle steps: for r = 1 one voxel; r = 2: 2 + 1; r = 3: 3 + 2 + 1 (minus the diagonal).
     const cut = r === 1 ? [[0, 0]] : r === 2 ? [[0, 0], [1, 0], [0, 1]] : [[0, 0], [1, 0], [2, 0], [0, 1], [0, 2], [1, 1]];
     for (const [cx, cy] of cut) {
@@ -143,7 +195,8 @@ export class Part {
     return this;
   }
 
-  carve(x: number, y: number, z: number, w: number, h: number, d: number) {
+  /** Empty a box. */
+  carve(x: number, y: number, z: number, w: number, h: number, d: number): this {
     for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) for (let k = 0; k < d; k++) this.cells.delete(key(x + i, y + j, z + k));
     return this;
   }
@@ -152,22 +205,22 @@ export class Part {
    * Lettering. y is the cap line; scale is voxels per glyph cell; font is a glyph set's id
    * ("block", "sign", "sentence"). Returns the width used, in voxels.
    */
-  text(str: string, x, y, z: number, d: number, mat: string | number, scale = 1, font = 'sign') {
+  text(str: string, x: number, y: number, z: number, d: number, mat: string, scale = 1, font = 'sign'): number {
     const { cells, width } = raster(FONTS[font], str, scale);
     for (const [cx, cy] of cells) this.box(x + cx, y + cy, z, 1, 1, d, mat);
     return width;
   }
 
-  has(x: number, y: number, z: number) {
+  has(x: number, y: number, z: number): boolean {
     return this.cells.has(key(x, y, z));
   }
 
   /** Turn the cells into flat arrays the renderer can draw. Hidden interior voxels are dropped. */
-  bake(theme: string, look) {
+  bake(theme: Theme, look?: Look): this {
     const cells = this.cells;
     const grounded = this.grounded;
     const occ = (x: number, y: number, z: number) => (grounded && z < 0 && !this.sunk) || cells.has(key(x, y, z));
-    const signature = neighborhoodKey(cells, grounded && !this.sunk), cache = new Map();
+    const signature = neighborhoodKey(cells, grounded && !this.sunk), cache = new Map<number | undefined, number[] | null>();
     const surface = (x: number, y: number, z: number) => {
       // exposed at all?
       if (occ(x + 1, y, z) && occ(x - 1, y, z) && occ(x, y + 1, z) && occ(x, y - 1, z) && occ(x, y, z + 1) && occ(x, y, z - 1)) return null;
@@ -188,7 +241,7 @@ export class Part {
       const frontOnly = !occ(x, y, z + 1) && occ(x + 1, y, z) && occ(x - 1, y, z) && occ(x, y + 1, z) && occ(x, y - 1, z);
       return [lo, hi, +frontOnly];
     };
-    const pos: number[] = [], ao = [], mats = [], births = [], flat = [];
+    const pos: number[] = [], ao: number[] = [], mats: number[] = [], births: number[] = [], flat: number[] = [];
     for (const [k, id] of cells) {
       const x = (k >>> 21) - 1024, y = ((k >>> 8) & 8191) - 4096, z = (k & 255) - 128;
       const hash = signature?.(k);
@@ -207,7 +260,7 @@ export class Part {
     }
     this.count = mats.length;
     this.rest = new Float32Array(pos);
-    if (this.mouldRadius) this.normals = mouldNormals(this, this.mouldRadius);
+    if (this.mouldRadius) this.normals = mouldNormals(this as unknown as Counted, this.mouldRadius); // has() says yes or no: see Counted
     this.ao = new Uint32Array(ao);
     this.mats = new Uint8Array(mats);
     this.birth = new Float32Array(births);
@@ -219,7 +272,7 @@ export class Part {
   }
 
   /** Recolour for a theme, in a look's colours, without rebuilding the shape. */
-  tint(theme: string, look = BASE) {
+  tint(theme: Theme, look: Look = BASE): void {
     const { rest, mats, col, flat } = this;
     const table = tableOf(look);
     for (let i = 0; i < this.count; i++) {
@@ -248,13 +301,25 @@ export class Part {
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
+/** What a part's `build` fills: its rigid parts, by name, drawn in the order they were first asked for. */
 export class Model {
+  declare parts: Part[];
+  /** One that nobody asked for with part() is not there. */
+  declare byName: Record<string, Part>;
+  /** How far down its keys go, in voxels, where that is not the look's `travel` (light.ts seatedKey). */
+  declare keyTravel?: number;
+  /** Where a held key of its own drawing stops, in voxels: components/toggle-button.ts then gives it a held state. */
+  declare keyStop?: number;
+  /** Which parts a menu builds as it opens, and how. Left out: its panel, by the rim (components/menu.ts). */
+  declare menuMotion?: { parts: string[]; surface: SurfaceKind };
+
   constructor() {
     this.parts = [];
     this.byName = {};
   }
 
-  part(name: string | number) {
+  /** The part of that name, made if it is not there yet. */
+  part(name: string): Part {
     if (this.byName[name]) return this.byName[name];
     const p = new Part(name);
     this.parts.push(p);
@@ -262,16 +327,16 @@ export class Model {
     return p;
   }
 
-  bake(theme, look) {
+  bake(theme: Theme, look?: Look): this {
     for (const p of this.parts) p.bake(theme, look);
     return this;
   }
 
-  tint(theme, look) {
+  tint(theme: Theme, look?: Look): void {
     for (const p of this.parts) p.tint(theme, look);
   }
 
-  get count() {
+  get count(): number {
     let n = 0;
     for (const p of this.parts) if (!p.hidden) n += p.count;
     return n;

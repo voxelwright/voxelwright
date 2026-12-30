@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Vox Block. The billboard: capitals eleven cells tall with a stroke two cells wide.
 // Because the stroke is two cells, a corner can lose one cell and still be a corner, and a
 // diagonal can step one cell at a time. At one voxel per cell it is a 44 px heading, as tall as a

@@ -1,9 +1,9 @@
-// @ts-nocheck
 // A plant, grown from a number. Every voxel has a birth between 0 and 1, so the same plant can be
 // shown at any moment of its life by calling part.grow(g): seed, sprout, sapling, bud, bloom.
 // Up is toward the top of the page (smaller y). The plant stands on y = base.
 
 import { hash3 } from './materials.ts';
+import type { Part } from './model.ts';
 
 export const STAGES = [
   { name: 'seed', at: 0.0 },
@@ -13,7 +13,7 @@ export const STAGES = [
   { name: 'bloom', at: 0.88 },
 ];
 
-export function stageOf(g: number) {
+export function stageOf(g: number): string {
   let s = STAGES[0];
   for (const st of STAGES) if (g >= st.at) s = st;
   return s.name;
@@ -30,11 +30,24 @@ const FLOWER = [
 ];
 const PETALS = ['petal', 'signal', 'ivory', 'enamel', 'brick'];
 
+export interface PlantOptions {
+  /** Where it stands: x of its stem, the y under its foot, and its layer. */
+  x?: number;
+  base?: number;
+  z?: number;
+  /** The number it is grown from. */
+  seed?: number;
+  /** Voxels from the foot to the bloom. */
+  height?: number;
+  /** The material of its petals. Left out: the seed chooses. */
+  petal?: string;
+}
+
 /**
  * Fill a part with a plant. opts: { x, base, z, seed, height (voxels, default 17), petal }
  * Returns { top: [x, y, z], height }.
  */
-export function plant(part, opts = {}) {
+export function plant(part: Part, opts: PlantOptions = {}): { top: [number, number, number]; height: number } {
   const x0 = opts.x ?? 0, base = opts.base ?? 0, z0 = opts.z ?? 2, seed = opts.seed ?? 1;
   const H = opts.height ?? 17;
   const r = (n: number) => hash3(seed * 13 + n, seed * 7 - n, n * 3 + seed);
@@ -97,7 +110,7 @@ export function plant(part, opts = {}) {
 }
 
 /** A pot with soil. Its rim is at y = base; it is `w` wide and stands 5 tall. */
-export function pot(part, x: number, base: number, z: number, w = 7, mat = 'brick') {
+export function pot(part: Part, x: number, base: number, z: number, w = 7, mat = 'brick'): Part {
   const d = 5;
   part.box(x - 1, base, z, w + 2, 2, d, mat);          // rim
   part.box(x, base + 2, z, w, 4, d, mat);              // body

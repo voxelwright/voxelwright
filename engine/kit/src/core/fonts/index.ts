@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Lettering in voxels: glyph sets, and the layout that turns a string into voxels.
 //
 // A glyph set is drawn in cells. One cell is `scale` voxels on a side. A set knows its own
@@ -11,8 +10,64 @@
 
 const INF = 99;
 
-export function parse(src: string) {
-  const glyphs: Record<string, { ch: string; y: number; w: number; rows: string[] }> = {};
+/** A glyph as it is drawn: '#' is a cell. */
+export interface GlyphShape {
+  ch: string;
+  /** The row it starts on; 0 is the cap line. */
+  y: number;
+  w: number;
+  rows: string[];
+}
+/** A glyph of a font, measured by makeFont. */
+export interface Glyph extends GlyphShape {
+  /** Empty cells before its first and after its last one, for each row a profile covers. INF for a row without any. */
+  left: number[];
+  right: number[];
+  /** [column, row] of every cell. */
+  cells: [number, number][];
+  top: number;
+  bottom: number;
+}
+
+/** What a font is made from: see makeFont. */
+export interface FontSource {
+  id: string;
+  /** What a person calls it. */
+  name?: string;
+  cap: number;
+  /** Its glyphs, as text for parse() or already parsed. */
+  src?: string;
+  glyphs?: Record<string, GlyphShape>;
+  xHeight?: number;
+  descent?: number;
+  gap?: number;
+  space?: number;
+  lineGap?: number;
+  upper?: boolean;
+  maxKern?: number;
+  /** Cells that kerning always leaves between two shapes. */
+  kernKeep?: number;
+  kern?: Record<string, number>;
+  /** How deep its strokes are at a scale, in voxels. Left out: as deep as the scale. */
+  depth?: (scale: number) => number;
+  alias?: Record<string, string>;
+}
+
+/** A glyph set, ready to be set in. */
+export interface Font extends Required<Omit<FontSource, 'name' | 'src' | 'glyphs' | 'alias' | 'kernKeep' | 'depth'>>, Pick<FontSource, 'name' | 'kernKeep' | 'depth'> {
+  /** By character. One that it does not have is not there. */
+  glyphs: Record<string, Glyph>;
+  /** The kerning worked out so far, by pair. */
+  pairs: Map<string, number>;
+  /** Its own kerning, in place of what the shapes give. */
+  kernPair?: (a: string, b: string) => number;
+}
+
+/** [x, y] of a voxel. */
+export type Dot = [number, number];
+
+export function parse(src: string): Record<string, GlyphShape> {
+  const glyphs: Record<string, GlyphShape> = {};
   for (const block of src.replace(/\r/g, '').split(/\n\s*\n/)) {
     const lines = block.split('\n').map((l: string) => l.trimEnd()).filter((l) => l.length);
     if (!lines.length) continue;
@@ -34,9 +89,10 @@ export function parse(src: string) {
  * be drawn together, in cells. kern: pairs corrected by hand, e.g. { LT: -2 }. alias: letters that
  * share a glyph, e.g. { 'А': 'A' }.
  */
-export function makeFont(o) {
-  const glyphs = typeof o.src === 'string' ? parse(o.src) : o.glyphs;
-  const font = { gap: 1, space: 2, lineGap: 3, descent: 0, xHeight: o.cap, upper: false, maxKern: 1, kern: {}, ...o, glyphs };
+export function makeFont(o: FontSource): Font {
+  // Shapes until the loop below has measured them. One or the other is always given.
+  const glyphs = (typeof o.src === 'string' ? parse(o.src) : o.glyphs) as Record<string, Glyph>;
+  const font = { gap: 1, space: 2, lineGap: 3, descent: 0, xHeight: o.cap, upper: false, maxKern: 1, kern: {}, ...o, glyphs } as Font & Pick<FontSource, 'src' | 'alias'>; // `pairs` comes last
   delete font.src;
   // alias: letters that are the same shape as a glyph already drawn (Cyrillic А is Latin A)
   for (const [ch, as] of Object.entries(o.alias || {})) if (glyphs[as] && !glyphs[ch]) glyphs[ch] = { ...glyphs[as], ch };
@@ -60,7 +116,7 @@ export function makeFont(o) {
 const DIGIT = /[0-9]/;
 
 /** How far glyph b may move toward glyph a, in cells (zero or negative). */
-export function kern(font, a: string, b: string) {
+export function kern(font: Font, a: string, b: string): number {
   const k = a + b;
   if (k in font.kern) return font.kern[k];
   let v = font.pairs.get(k);
@@ -86,12 +142,12 @@ export function kern(font, a: string, b: string) {
   return v;
 }
 
-const chars = (font, text: string) => [...(font.upper ? String(text).toUpperCase() : String(text))];
-const glyphOf = (font, ch: string) => font.glyphs[ch] ?? font.glyphs[ch.toUpperCase()] ?? font.glyphs['?'];
+const chars = (font: Font, text: string) => [...(font.upper ? String(text).toUpperCase() : String(text))];
+const glyphOf = (font: Font, ch: string) => font.glyphs[ch] ?? font.glyphs[ch.toUpperCase()] ?? font.glyphs['?'];
 
 /** Width of a string, in cells. */
-export function measure(font: { gap: number; space: number }, text: string) {
-  let x = 0, prev = null;
+export function measure(font: Font, text: string): number {
+  let x = 0, prev: string | null = null;
   for (const ch of chars(font, text)) {
     // a space is a width, not a glyph: it is never kerned, and nothing is kerned across it
     if (ch === ' ') { if (prev !== null) x += font.gap; x += font.space; prev = ' '; continue; }
@@ -103,13 +159,16 @@ export function measure(font: { gap: number; space: number }, text: string) {
   return x;
 }
 
+/** A string laid out, in cells. */
+export interface Line { glyphs: { g: Glyph; x: number }[]; width: number; top: number; bottom: number }
+
 /**
  * Lay a string out. Returns { glyphs: [{ g, x }], width, top, bottom } in cells; top is negative
  * when something rises above the cap line, bottom exceeds cap when something descends.
  */
-export function layout(font, text: string) {
-  const out = [];
-  let x = 0, prev = null, top = 0, bottom = font.cap;
+export function layout(font: Font, text: string): Line {
+  const out: Line['glyphs'] = [];
+  let x = 0, prev: string | null = null, top = 0, bottom = font.cap;
   for (const ch of chars(font, text)) {
     if (ch === ' ') { if (prev !== null) x += font.gap; x += font.space; prev = ' '; continue; }
     const g = glyphOf(font, ch);
@@ -123,7 +182,7 @@ export function layout(font, text: string) {
 
 // ---- drawing a glyph at a scale
 
-const cache = new WeakMap();
+const cache = new WeakMap<GlyphShape, Map<number, Dot[]>>();
 
 /**
  * The voxels of one glyph at `scale` voxels per cell, as [[x, y], ...] from the glyph's own origin
@@ -131,7 +190,7 @@ const cache = new WeakMap();
  * enlarged: where two cells touch only at a corner, the notch on each side is stepped in, so a
  * diagonal becomes a staircase of single voxels and a round corner steps once per voxel.
  */
-export function voxels(g: WeakKey, scale: number, refine = true) {
+export function voxels(g: GlyphShape, scale: number, refine = true): Dot[] {
   let byScale = cache.get(g);
   if (!byScale) cache.set(g, (byScale = new Map()));
   const key = scale * 2 + (refine ? 1 : 0);
@@ -158,21 +217,22 @@ export function voxels(g: WeakKey, scale: number, refine = true) {
     }
   }
   // a cell can be stepped from two corners at once; keep each voxel once
-  const seen = new Set();
+  const seen = new Set<number>();
   v = v.filter(([x, y]) => { const k = x * 4096 + y; if (seen.has(k)) return false; seen.add(k); return true; });
   byScale.set(key, v);
   return v;
 }
 
 /** All voxels of a laid-out line, at a scale: [[x, y], ...] with y = 0 on the cap line. */
-export function raster(font, text: string, scale = 1, refine = true) {
+export function raster(font: Font, text: string, scale = 1, refine = true): { cells: Dot[]; width: number; top: number; bottom: number } {
   const l = layout(font, text);
-  const out = [];
+  const out: Dot[] = [];
   for (const { g, x } of l.glyphs) for (const [vx, vy] of voxels(g, scale, refine)) out.push([x * scale + vx, vy]);
   return { cells: out, width: l.width * scale, top: l.top * scale, bottom: l.bottom * scale };
 }
 
 // ---- the registry
 
-export const FONTS = {};
-export function registerFont(font: { id: string | number }) { FONTS[font.id] = font; return font; }
+/** Every glyph set by id. One that nobody registered is not there. */
+export const FONTS: Record<string, Font> = {};
+export function registerFont(font: Font): Font { FONTS[font.id] = font; return font; }
