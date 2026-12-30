@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Builds the whole site into one directory.
 import { eggOverlay, landingVideos } from "../lib/egg-overlay.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -6,7 +5,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildKit } from "./kit.ts";
 import { loadPosts } from "./posts.ts";
+import type { FilePost } from "./posts.ts";
 import { renderPost, ContentError } from "./markdown.ts";
+import type { RenderResult } from "./markdown.ts";
+import type { Page } from "./pages.ts";
 import { homePage } from "./landing.ts";
 import { personalHomeOn, litePage } from "./front.ts";
 import { layout, notFoundPage } from "./pages.ts";
@@ -20,35 +22,89 @@ import { plainScripts } from "./scripts.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
+/** A link out of the site. */
+export interface Link {
+  name: string;
+  url: string;
+}
+
+/** A section of the rail: a note is in it when it has one of these tags. */
+export interface SectionConfig {
+  name: string;
+  slug: string;
+  tags: string[];
+}
+
+/** The site's settings: what site.config.mjs holds, as far as the generator reads it. */
+export interface Site {
+  title: string;
+  author: string;
+  description: string;
+  language: string;
+  origin: string;
+  /** Where the site is mounted on its origin (lib/paths.ts). */
+  base: string;
+  /** The line under the index's title. */
+  blogLead: string;
+  sections?: SectionConfig[];
+  /** Which features are on, by folder name (lib/flags.ts). */
+  flags: Record<string, boolean>;
+  links?: Link[];
+  heroAlt?: string;
+  /** Which of the hero's pictures are in static/rack. The build adds it. */
+  rackPictures?: string[];
+}
+
+export interface BuildOptions {
+  /** Output directory; emptied first. */
+  outDir: string;
+  /** Include draft posts (dev only). */
+  drafts?: boolean;
+  /** Add the live-reload script. */
+  dev?: boolean;
+  /** Build the personal front page at "/". Defaults to what SITE_PERSONAL_HOME says (front.ts). */
+  personalHome?: boolean;
+  /** Defaults to ./posts. */
+  postsDir?: string;
+  /** Defaults to ./features. Only features whose flag is on are read. */
+  featuresDir?: string;
+  /**
+   * Defaults to site.config.mjs. Its `base` mounts the site below its origin (lib/paths.ts); the output then
+   * mirrors the origin: <outDir><base>…, plus robots.txt, 404.html and _headers at <outDir>.
+   */
+  site?: Site;
+  /**
+   * The build a deploy takes: no posts and none of the blog's pages, which the Worker makes from the post store
+   * (store.ts), and what it needs for that. Only for a mounted site with no features on.
+   */
+  shell?: boolean;
+}
+
+export interface BuildResult {
+  posts: FilePost[];
+  pages: Page[];
+  /** The settings as the build used them. */
+  site: Site;
+}
+
 /**
- * @param {object} options
- * @param {string} options.outDir      Output directory; emptied first.
- * @param {boolean} [options.drafts]   Include draft posts (dev only).
- * @param {boolean} [options.dev]      Add the live-reload script.
- * @param {string} [options.postsDir]  Defaults to ./posts.
- * @param {object} [options.site]      Defaults to site.config.mjs. Its `base` mounts the site below
- *   its origin (lib/paths.ts); the output then mirrors the origin: <outDir><base>…, plus robots.txt,
- *   404.html and _headers at <outDir>.
- * @param {boolean} [options.shell]     The build a deploy takes: no posts and none of the blog's pages, which the Worker
- *   makes from the post store (store.ts), and what it needs for that. Only for a mounted site with no features on.
- * @param {string} [options.featuresDir]  Defaults to ./features. Only features whose flag is on are read.
- * @returns {Promise<{ posts: object[], pages: object[] }>}
  * @throws {ContentError} listing every content problem found.
  */
-export async function build({ outDir, drafts = false, dev = false, personalHome = personalHomeOn(), postsDir = path.join(ROOT, "posts"), featuresDir = path.join(ROOT, "features"), site, shell = false }) {
-  site ??= (await import(path.join(ROOT, "site.config.mjs"))).default;
+export async function build({ outDir, drafts = false, dev = false, personalHome = personalHomeOn(), postsDir = path.join(ROOT, "posts"), featuresDir = path.join(ROOT, "features"), site, shell = false }: BuildOptions): Promise<BuildResult> {
+  // the config file is JavaScript: what it exports is taken for a Site
+  site ??= (await import(path.join(ROOT, "site.config.mjs"))).default as Site;
   site = { ...site, origin: site.origin.replace(/\/+$/, ""), base: normalizeBase(site.base), rackPictures: rackPictures() };
   const { base } = site;
   const mounted = isMounted(base);
   const front = mounted && Boolean(personalHome);
 
-  const { posts, errors } = shell ? { posts: [], errors: [] } : loadPosts(postsDir, { includeDrafts: drafts });
+  const { posts, errors }: { posts: FilePost[]; errors: string[] } = shell ? { posts: [], errors: [] } : loadPosts(postsDir, { includeDrafts: drafts });
   const loaded = await loadFeatures(site, { featuresDir, dev });
   const features = loaded.features;
   errors.push(...loaded.errors);
   if (shell && (!mounted || features.length)) errors.push("a deploy's build needs the blog mounted below its origin, and no feature flag on: the Worker makes its pages (store.ts)");
 
-  const rendered = new Map();
+  const rendered = new Map<string, RenderResult>();
   for (const post of posts) {
     const result = renderPost(post.body, {
       file: post.file,
@@ -86,7 +142,8 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
       else if (!path.posix.normalize(page.path).startsWith(base)) problems.push(`features/${f.name}: the page ${made.path} would be published outside the site's ${base}.`);
       else if (pages.some((p) => p.path === page.path)) problems.push(`features/${f.name}: the page ${page.path} already exists.`);
       else if (typeof page.html !== "string" || typeof page.markdown !== "string" || !page.title) problems.push(`features/${f.name}: the page ${page.path} needs a title, html and markdown.`);
-      else pages.push({ kind: "feature", description: "", ...page });
+      // the checks above found the path, the words and the title
+      else pages.push({ kind: "feature", description: "", ...page } as Page);
     }
   }
   if (problems.length) throw new ContentError(`Build failed:\n  ${problems.join("\n  ")}`);
@@ -121,7 +178,8 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
 
   for (const page of shell ? [] : pages) {
     write(outDir, path.join(page.path, "index.html"), inject(layout(page, site, { dev, kitCss, siteCss, all }), page, site, features));
-    write(outDir, markdownTwin(page.path, base), page.markdown);
+    // every page is a route under the base, so it has a twin
+    write(outDir, markdownTwin(page.path, base)!, page.markdown);
   }
   const notFound = notFoundPage(site);
   write(outDir, "404.html", inject(layout(notFound, site, { dev, kitCss, siteCss, all }), notFound, site, features));
@@ -141,7 +199,8 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   const homes = front ? [(await import("./home.ts")).homePage(site, { dev }), litePage(site, { dev })] : [];
   for (const page of homes) {
     write(outDir, path.join(page.path, "index.html"), page.html);
-    write(outDir, frontTwin(page.path), page.markdown);
+    // the front pages are the two that have a twin of their own
+    write(outDir, frontTwin(page.path)!, page.markdown);
   }
 
   if (shell) {
@@ -172,17 +231,17 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
 }
 
 /** Which of the hero's pictures there are (rack.ts `hero`). */
-export const rackPictures = () => ["hero.webp", "hero-phone.webp"].filter((name) => fs.existsSync(path.join(ROOT, "static/rack", name)));
+export const rackPictures = (): string[] => ["hero.webp", "hero-phone.webp"].filter((name) => fs.existsSync(path.join(ROOT, "static/rack", name)));
 
 /** Every file under dir, as paths relative to it. */
-function walk(dir: string, rel = "") {
+function walk(dir: string, rel = ""): string[] {
   return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((entry) => {
     const next = path.join(rel, entry.name);
     return entry.isDirectory() ? walk(dir, next) : [next];
   });
 }
 
-function hashRename(dir: string, name: string) {
+function hashRename(dir: string, name: string): string {
   const from = path.join(dir, name);
   const ext = path.extname(name);
   const stem = name.slice(0, -ext.length);
@@ -192,7 +251,7 @@ function hashRename(dir: string, name: string) {
   return hashed;
 }
 
-function write(outDir: string, rel: string | null, content: string | NodeJS.ArrayBufferView<ArrayBufferLike>) {
+function write(outDir: string, rel: string, content: string) {
   const file = path.join(outDir, rel);
   // Two routes can name one file (/blog// and /blog/, or /Blog/ where case does not count).
   // The build writes each file once, so the second is a mistake, never a replacement.

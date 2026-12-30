@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The front page's controls as markup (static/home/controls.js makes them work, controls.css places them), and the one
 // sheet they need. Two pieces of hardware in the blog's default finish: a settings unit behind a gear, top right, and
 // a small radio, bottom left. Every `data-home`, `data-picture`, `data-glow`, `data-live` and `data-needs` is what
@@ -11,7 +10,9 @@ import { BUILD_ATTRS } from "./rack.ts";
 import { KIT_ROOT, trimmedHardwareCss } from "./trim-css.ts";
 import { sitePath } from "../lib/paths.ts";
 
-const { digitsMarkup } = await import(pathToFileURL(["src", "browser/kit/src"].map((dir) => path.join(KIT_ROOT, dir, "core/seven-segment.js")).find((file) => fs.existsSync(file))));
+// The module is named at run time, so its type is said here. import() takes the URL object, which Node reads as its
+// string; the types only know the string. One of the two layouts of the kit is there.
+const { digitsMarkup }: { digitsMarkup: (time: string) => string } = await import(pathToFileURL(["src", "browser/kit/src"].map((dir) => path.join(KIT_ROOT, dir, "core/seven-segment.js")).find((file) => fs.existsSync(file))!) as unknown as string);
 
 const icon = (body: string) => `<svg class="vx-craft-legend home-icon" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
 const ICONS = {
@@ -32,8 +33,7 @@ const bank = (name: string, attribute: string, choices: string[][], attrs = "") 
   choices.map(([id, label]) => key(word(label), `data-${attribute}="${id}" aria-pressed="false"`, { lamp: true })).join("")}</div></fieldset>`;
 const fader = (input: string, at: number, ticks: number) => `<span class="vx-craft-range" style="--vx-craft-position:${at};--vx-craft-ticks:${ticks}">${input}<span class="vx-craft-scale" aria-hidden="true"></span><span class="vx-craft-track" aria-hidden="true"><span class="vx-craft-fader-thumb"></span></span></span>`;
 
-/** @param {readonly { name: string, url?: string }[]} credits */
-export function homeControls(credits: readonly { name: string; url?: string }[] = []) {
+export function homeControls(credits: readonly { name: string; url?: string }[] = []): string {
   return `<div class="home-controls" data-vx-surface="hardware"${BUILD_ATTRS}>
 ${key(ICONS.gear, 'data-home="settings" aria-label="Settings" aria-expanded="false" aria-controls="home-panel"', { className: "home-gear" })}
 <section class="vx-craft-cheeks home-panel" id="home-panel" data-home="panel" role="dialog" aria-labelledby="home-panel-title" hidden>
@@ -68,7 +68,7 @@ ${key(ICONS.next, 'data-home="radio-next" data-needs="radio-on" aria-label="Next
  * It names one font, the blog's own Inter.
  * @param {string} base where the site is mounted (site.config.mjs `base`)
  */
-export function homeControlsCss(base: string = "/") {
+export function homeControlsCss(base: string = "/"): string {
   const own = fs.readFileSync(path.resolve(import.meta.dirname, "../static/home/controls.css"), "utf8");
   // (With what controls.js puts on the meter as it fills.)
   const states = '<div class="home-wait" data-ready><i data-next></i><span class="vx-craft-meter"><i data-next></i></span></div>';

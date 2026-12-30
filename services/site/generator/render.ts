@@ -1,12 +1,12 @@
-// @ts-nocheck
 // Markdown → HTML for pages and feed, and Markdown → Markdown for the agent twins.
 // One markdown-it parse feeds both, so embeds are understood the same way in each.
 //
 // Runs in Node (markdown.ts, for the build) and in the owner's browser (lib/editor/publish-render.ts,
 // for a post published without a deploy), so no node: imports: the caller gives the highlighter
 // (useHighlighter) and what the post's folder holds (ctx.folder).
-import type { Env } from "markdown-it"
+import type { Env, StateBlock, Token } from "markdown-it";
 import MarkdownIt from "markdown-it";
+import type { ShikiTransformer } from "shiki";
 import { validateSession } from "../lib/session/format.ts";
 import { findLeaks } from "../lib/session/redact.ts";
 import { sessionHtml, sessionFeedHtml, sessionMarkdown } from "../lib/session/render.ts";
@@ -14,6 +14,89 @@ import { sitePath } from "../lib/paths.ts";
 import { modelNoteHtml } from "../lib/model-note.ts";
 import { RAMBLE_END, RAMBLE_START, rambleHtml } from "../lib/ramble.ts";
 import { escapeHtml } from "../lib/html.ts";
+
+/** What a post's folder holds: files beside its index.md, on disk or in the post store. */
+export interface PostFolder {
+  /** How errors name the folder. */
+  name: string;
+  has(path: string): boolean;
+  text(path: string): string;
+}
+
+/** What resolving a post's links takes. */
+export interface LinkContext {
+  /** The post's address: what a relative link starts from. */
+  basePath: string;
+  origin: string;
+  /** Where the site is mounted (lib/paths.ts). */
+  base?: string;
+  /** How errors name the post. */
+  file?: string;
+}
+
+/** What `renderPost` needs beside the Markdown. */
+export interface RenderContext extends LinkContext {
+  file: string;
+  /** How many lines of the file come before the body. */
+  lineOffset: number;
+  folder: PostFolder;
+  /** The build passes it; nothing here reads it. */
+  dev?: boolean;
+}
+
+/** A post's body in the three forms the site publishes. */
+export interface Rendered {
+  html: string;
+  feedHtml: string;
+  markdown: string;
+}
+
+export interface RenderResult extends Rendered {
+  errors: string[];
+}
+
+/** markdown-it's `env` as far as resolving a link needs it. */
+interface LinkEnv {
+  ctx: LinkContext;
+  /** Where a link that leaves the site is reported, when anyone listens. */
+  errors?: string[];
+  /** True for the feed and the Markdown twin, whose addresses carry the origin. */
+  absolute: boolean;
+  /** The links already reported. */
+  left?: Set<string>;
+}
+
+/** markdown-it's `env` for a post's body. */
+interface RenderEnv extends Env, LinkEnv {
+  ctx: RenderContext;
+  errors: string[];
+  /** How often each session file's id is taken on the page. */
+  sessionIds?: Map<string, number>;
+  /** True once the session stylesheet and script are on the page. */
+  sessionAssets?: boolean;
+}
+
+/** An ai-session/1 as lib/session/render.ts takes it. */
+type Session = Parameters<typeof sessionHtml>[0];
+
+/** What the embed block rule leaves on its token. A type, not an interface, so that it fits `Token.meta`. */
+type EmbedMeta = {
+  name: string;
+  attrs: Record<string, string>;
+  body: string;
+  /** The line of the file the embed starts on. */
+  line: number;
+  /** An ai-session's file, once read and found good. */
+  session?: Session;
+};
+
+/** What a custom element may and must have. */
+export interface EmbedSpec {
+  required: string[];
+  equivalent?: boolean;
+  bodiless?: boolean;
+  files: string[];
+}
 
 export const LANGS = ["ts", "tsx", "js", "jsx", "json", "bash", "shell", "html", "css", "md", "yaml", "toml", "rust", "python", "glsl", "wgsl", "diff", "sql"];
 // Code on a page is shown in the instrument's code window, which is dark by day and at night,
@@ -30,14 +113,14 @@ export function useHighlighter(shiki: import('shiki').HighlighterCore | import('
   loadedLangs = new Set(shiki.getLoadedLanguages());
 }
 
-const basename = (p: string | string[]) => p.slice(p.lastIndexOf("/") + 1);
+const basename = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 
 /**
  * The custom elements a post may use. `required` attributes must be present and non-empty;
  * `equivalent` embeds need alt text or a poster (or both); `files` are resolved against the
  * post folder and must exist.
  */
-export const EMBEDS = {
+export const EMBEDS: Record<string, EmbedSpec> = {
   "engine-scene": { required: ["src"], equivalent: true, bodiless: true, files: ["src", "poster"] },
   "model-compare": { required: ["before", "after"], equivalent: true, bodiless: true, files: ["before", "after", "poster"] },
   "model-note": { required: ["model", "maker"], files: [] },
@@ -54,13 +137,10 @@ export class ContentError extends Error {}
 /**
  * Renders one post body.
  * @param {string} source  Markdown body (front matter removed).
- * @param {object} ctx     { file, lineOffset, folder, basePath, origin, base } (base: the site's mount, lib/paths.ts;
- *   folder: the post's, as { name, has(path), text(path) })
- * @returns {{ html: string, feedHtml: string, markdown: string, errors: string[] }}
  */
-export function renderPost(source: string, ctx): { html: string; feedHtml: string; markdown: string; errors: string[] } {
-  const errors = [];
-  const env = { ctx, errors, absolute: false };
+export function renderPost(source: string, ctx: RenderContext): RenderResult {
+  const errors: string[] = [];
+  const env: RenderEnv = { ctx, errors, absolute: false };
   const tokens = md.parse(source, env);
   findStrayEmbeds(tokens, ctx, errors);
   let html: string;
@@ -76,20 +156,20 @@ export function renderPost(source: string, ctx): { html: string; feedHtml: strin
 }
 
 /** Renders a short Markdown string (no embeds expected), e.g. the home page intro. */
-export function renderInline(text: string) {
+export function renderInline(text: string): string {
   // Relative links resolve from the site root, as on the home page.
-  return md.renderInline(text, { ctx: { basePath: "/", origin: "" }, errors: [], absolute: false });
+  return md.renderInline(text, { ctx: { basePath: "/", origin: "" }, errors: [], absolute: false } satisfies LinkEnv);
 }
 
-const FEED_CODE = { themes: { light: BASELINE_CODE[0], dark: BASELINE_CODE[1] }, defaultColor: "light-dark()" };
+const FEED_CODE: { themes: { light: string; dark: string }; defaultColor: "light-dark()" } = { themes: { light: BASELINE_CODE[0], dark: BASELINE_CODE[1] }, defaultColor: "light-dark()" };
 // The window paints its own glass: the theme gives the words their colours and nothing else.
-const PAGE_CODE_OPTIONS = {
+const PAGE_CODE_OPTIONS: { theme: string; colorReplacements: Record<string, string>; transformers: ShikiTransformer[] } = {
   theme: PAGE_CODE,
   // the theme's comment grey is 4.1:1 on the window's lighter edge; its next grey up passes
   colorReplacements: { "#859289": "#9da9a0" },
   transformers: [{ pre(node) { delete node.properties.style; node.properties.role = "region"; node.properties["aria-label"] = this.options.lang && this.options.lang !== "text" ? `Code (${this.options.lang})` : "Code"; } }],
 };
-let codeOptions = FEED_CODE;
+let codeOptions: typeof FEED_CODE | typeof PAGE_CODE_OPTIONS = FEED_CODE;
 
 const md = new MarkdownIt({
   html: true,
@@ -99,7 +179,8 @@ const md = new MarkdownIt({
     const language = (lang || "").trim().toLowerCase();
     const onPage = codeOptions === PAGE_CODE_OPTIONS;
     const html = loadedLangs.has(language)
-      ? highlighter.codeToHtml(code, { lang: language, ...codeOptions })
+      // a language is loaded only when there is a highlighter
+      ? highlighter!.codeToHtml(code, { lang: language, ...codeOptions })
       : `<pre class="shiki"${onPage ? ' tabindex="0" role="region" aria-label="Code"' : ""}><code>${escapeHtml(code)}</code></pre>`;
     // on a page, code is set into the kit's code block: a recess, a level below the reading surface
     return onPage ? `<div class="vx-code vx-recess">${html}</div>` : html;
@@ -107,37 +188,39 @@ const md = new MarkdownIt({
 });
 
 md.block.ruler.before("html_block", "embed", embedRule, { alt: ["paragraph"] });
-md.renderer.rules.embed = (tokens, idx, _opts, env) => renderEmbedHtml(tokens[idx].meta, env);
+// Every render here passes a RenderEnv, and embedRule leaves an EmbedMeta on its token.
+md.renderer.rules.embed = (tokens, idx, _opts, env) => renderEmbedHtml(tokens[idx].meta as EmbedMeta, env as RenderEnv);
 
 // Resolve relative links and images against the post folder: root-absolute on pages,
 // fully absolute in the feed.
 const defaultImage = md.renderer.rules.image;
 md.renderer.rules.image = (tokens, idx, opts, env, self) => {
   const token = tokens[idx];
-  token.attrSet("src", resolveUrl(token.attrGet("src"), env));
+  // an image token always has a src, and the parser writes it as text
+  token.attrSet("src", resolveUrl(token.attrGet("src") as string, env as RenderEnv));
   token.attrSet("loading", "lazy");
-  const img = defaultImage(tokens, idx, opts, env, self);
+  const img = defaultImage!(tokens, idx, opts, env, self);
   // on a page a picture is set in a recess (the kit's figure); the feed keeps a bare <img>
-  return env.absolute ? img : `<span class="vx-figure"><span class="vx-recess">${img}</span></span>`;
+  return env!.absolute ? img : `<span class="vx-figure"><span class="vx-recess">${img}</span></span>`;
 };
 // A table is the kit's: it scrolls inside itself, never the page.
-md.renderer.rules.table_open = (_t, _i, _o, env) => (env.absolute ? "<table>\n" : '<div class="vx-table"><div class="vx-table-scroll" tabindex="0" role="region" aria-label="Table"><table>\n');
-md.renderer.rules.table_close = (_t, _i, _o, env) => (env.absolute ? "</table>\n" : "</table></div></div>\n");
+md.renderer.rules.table_open = (_t, _i, _o, env) => (env!.absolute ? "<table>\n" : '<div class="vx-table"><div class="vx-table-scroll" tabindex="0" role="region" aria-label="Table"><table>\n');
+md.renderer.rules.table_close = (_t, _i, _o, env) => (env!.absolute ? "</table>\n" : "</table></div></div>\n");
 md.renderer.rules.link_open = (tokens, idx, opts, env, self) => {
   const token = tokens[idx];
   const href = token.attrGet("href");
-  if (href) token.attrSet("href", resolveUrl(href, env));
+  if (href) token.attrSet("href", resolveUrl(href as string, env as RenderEnv));
   return self.renderToken(tokens, idx, opts);
 };
 
 // Raw HTML in a post is published as written; its root-absolute addresses are checked like a link's.
 for (const kind of ["html_block", "html_inline"]) {
-  const plain = md.renderer.rules[kind];
+  const plain = md.renderer.rules[kind]!;
   md.renderer.rules[kind] = (tokens, idx, opts, env, self) => {
     const published = tokens[idx].content.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
     for (const [, , quoted, bare] of published.matchAll(/\b(src|href|poster)\s*=\s*(?:["'](\/(?!\/)[^"']*)["']|(\/(?!\/)[^\s>"']*))/gi)) {
       const u = quoted ?? bare;
-      staysInSite(u, new URL(u, "https://site.invalid").pathname, env);
+      staysInSite(u, new URL(u, "https://site.invalid").pathname, env as RenderEnv);
     }
     return plain(tokens, idx, opts, env, self);
   };
@@ -146,7 +229,7 @@ for (const kind of ["html_block", "html_inline"]) {
 // ---------------------------------------------------------------------------
 // Embed block rule
 
-function embedRule(state, startLine: string | number, endLine: number, silent) {
+function embedRule(state: StateBlock, startLine: number, endLine: number, silent: boolean) {
   const start = state.bMarks[startLine] + state.tShift[startLine];
   const firstLine = state.src.slice(start, state.eMarks[startLine]);
   const match = EMBED_START.exec(firstLine);
@@ -173,7 +256,7 @@ function embedRule(state, startLine: string | number, endLine: number, silent) {
     }
   }
 
-  const env = state.env;
+  const env = state.env as RenderEnv;
   const lineNo = env.ctx.lineOffset + startLine + 1;
   if (!closed) {
     env.errors.push(`${env.ctx.file}:${lineNo} <${name}> is not closed. Write <${name} …></${name}> or <${name} … />.`);
@@ -232,7 +315,7 @@ function parseAttrs(text: string) {
   return attrs;
 }
 
-function validateEmbed(meta, env) {
+function validateEmbed(meta: EmbedMeta, env: RenderEnv) {
   const { ctx, errors } = env;
   const spec = EMBEDS[meta.name];
   const where = `${ctx.file}:${meta.line} <${meta.name}>`;
@@ -263,14 +346,14 @@ function validateEmbed(meta, env) {
 }
 
 /** Reads, validates and leak-checks a session file; the parsed session rides on the token. */
-function loadSession(meta, ctx, errors: string[], where: string) {
+function loadSession(meta: EmbedMeta, ctx: RenderContext, errors: string[], where: string) {
   const src = meta.attrs.src;
   if (!src || isExternal(src) || src.startsWith("/") || src !== basename(src)) {
     if (src) errors.push(`${where} src must be a file in the post folder.`);
     return;
   }
   if (!ctx.folder.has(src)) return; // reported above
-  let session;
+  let session: unknown;
   try {
     session = JSON.parse(ctx.folder.text(src));
   } catch (e) {
@@ -283,11 +366,12 @@ function loadSession(meta, ctx, errors: string[], where: string) {
   if (leaks.length) errors.push(`${where} ${src} still contains ${leaks.join(", ")}. Re-import it with npm run session, or remove them.`);
   const open = meta.attrs.open;
   if (open && open !== "all" && !/^\d+(\s*,\s*\d+)*$/.test(open)) errors.push(`${where} open="${open}" must be "all" or prompt numbers like "1,3".`);
-  if (!problems.length && !leaks.length) meta.session = session;
+  // validateSession found nothing wrong, so it is one
+  if (!problems.length && !leaks.length) meta.session = session as Session;
 }
 
-function findStrayEmbeds(tokens: import('markdown-it').Token[], ctx, errors) {
-  const visit = (list: import('markdown-it').Token[]) => {
+function findStrayEmbeds(tokens: Token[], ctx: RenderContext, errors: string[]) {
+  const visit = (list: Token[]) => {
     for (const t of list) {
       if ((t.type === "html_block" || t.type === "html_inline") && EMBED_ANYWHERE.test(t.content)) {
         const line = t.map ? ctx.lineOffset + t.map[0] + 1 : "?";
@@ -302,21 +386,21 @@ function findStrayEmbeds(tokens: import('markdown-it').Token[], ctx, errors) {
 // ---------------------------------------------------------------------------
 // Embed output
 
-const LABELS = {
+const LABELS: Record<string, string> = {
   "engine-scene": "Interactive engine scene. A still for now.",
   "model-compare": "Model comparison. A still for now.",
 };
 
-function renderEmbedHtml(meta: Record<string, unknown> | null, env: import('markdown-it').Env | undefined) {
+function renderEmbedHtml(meta: EmbedMeta, env: RenderEnv) {
   const a = meta.attrs;
-  const url = (v) => (v ? resolveUrl(v, env) : "");
+  const url = (v: string) => (v ? resolveUrl(v, env) : "");
   if (meta.name === "ai-session") return renderSessionHtml(meta, env, url);
   if (meta.name === "model-note") {
     const body = md.render(meta.body, env);
     // a feed reader has none of the site's styles: a plain quote that says who speaks
     const quote = env.absolute
       ? `<blockquote class="model-note"><p class="model-note-by">Note from <strong>${escapeHtml(a.model)}</strong> (${escapeHtml(a.maker)}). Not the author’s words.</p>\n${body}</blockquote>`
-      : modelNoteHtml(a, body);
+      : modelNoteHtml(a as { model: string; maker: string }, body);
     return `<model-note model="${attr(a.model)}" maker="${attr(a.maker)}">${quote}</model-note>\n`;
   }
   if (meta.name === "ramble") {
@@ -338,9 +422,9 @@ function renderEmbedHtml(meta: Record<string, unknown> | null, env: import('mark
   );
 }
 
-function renderEmbedMarkdown(meta: Record<string, unknown> | null, ctx) {
+function renderEmbedMarkdown(meta: EmbedMeta, ctx: RenderContext) {
   const a = meta.attrs;
-  const url = (v: string | number | URL | null) => resolveUrl(v, { ctx, absolute: true });
+  const url = (v: string) => resolveUrl(v, { ctx, absolute: true });
   if (meta.name === "ai-session") return meta.session ? sessionMarkdown(meta.session, { src: url(a.src), caption: a.caption }) : "";
   if (meta.name === "model-note" || meta.name === "ramble") {
     const label = meta.name === "ramble" ? "**Pasha’s ramble:**" : `**Note from ${a.model} (${a.maker}):**`;
@@ -357,9 +441,10 @@ function renderEmbedMarkdown(meta: Record<string, unknown> | null, ctx) {
   return `${still}\n\n*${caption}Model comparison${a.poster ? ", shown as a still" : ""}. Models: [before](${url(a.before)}) and [after](${url(a.after)}).*`;
 }
 
-const highlightTurn = (code: string, lang: string) => md.options.highlight(code, lang);
+// the highlight set on `md` above, which takes no attributes
+const highlightTurn = (code: string, lang: string) => (md.options.highlight as (code: string, lang: string) => string)(code, lang);
 
-function renderSessionHtml(meta: Record<string, unknown> | null, env: import('markdown-it').Env | undefined, url) {
+function renderSessionHtml(meta: EmbedMeta, env: RenderEnv, url: (v: string) => string) {
   const a = meta.attrs;
   if (!meta.session) return "";
   if (env.absolute) return sessionFeedHtml(meta.session, { src: url(a.src), caption: a.caption, highlight: highlightTurn }) + "\n";
@@ -385,17 +470,18 @@ function renderSessionHtml(meta: Record<string, unknown> | null, env: import('ma
 // ---------------------------------------------------------------------------
 // Markdown twin
 
-function toMarkdown(source: string, tokens: import('markdown-it').Token[], ctx) {
+function toMarkdown(source: string, tokens: Token[], ctx: RenderContext) {
   const lines = source.split("\n");
   const replace = new Map<number, { end: number; text: string }>(); // start line → { end, text }
   const verbatim = new Set<number>();
   for (const t of tokens) {
-    if (t.type === "embed") replace.set(t.map[0], { end: t.map[1], text: renderEmbedMarkdown(t.meta, ctx) });
+    // an embed token carries the map and the meta embedRule gave it
+    if (t.type === "embed") replace.set(t.map![0], { end: t.map![1], text: renderEmbedMarkdown(t.meta as EmbedMeta, ctx) });
     if ((t.type === "fence" || t.type === "code_block") && t.map) {
       for (let i = t.map[0]; i < t.map[1]; i++) verbatim.add(i);
     }
   }
-  const out = [];
+  const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const r = replace.get(i);
     if (r) {
@@ -411,16 +497,16 @@ function toMarkdown(source: string, tokens: import('markdown-it').Token[], ctx) 
 }
 
 /** Makes link, image and src/href URLs absolute, leaving inline code spans alone. */
-function rewriteMarkdownUrls(text, ctx) {
+function rewriteMarkdownUrls(text: string, ctx: RenderContext) {
   const env = { ctx, absolute: true };
   return text
     .split(/(`+[^`]*`+)/)
     .map((part: string, i: number) => {
       if (i % 2 === 1) return part;
       return part
-        .replace(/(\]\()(<[^>]*>|[^)\s]+)/g, (_, open, u: string) => open + resolveUrl(u.replace(/^<|>$/g, ""), env))
-        .replace(/^(\s*\[[^\]]+\]:\s*)(\S+)/, (_, open, u) => open + resolveUrl(u, env))
-        .replace(/\b(src|href|poster)="([^"]+)"/g, (_, k, u) => `${k}="${resolveUrl(u, env)}"`);
+        .replace(/(\]\()(<[^>]*>|[^)\s]+)/g, (_, open: string, u: string) => open + resolveUrl(u.replace(/^<|>$/g, ""), env))
+        .replace(/^(\s*\[[^\]]+\]:\s*)(\S+)/, (_, open: string, u: string) => open + resolveUrl(u, env))
+        .replace(/\b(src|href|poster)="([^"]+)"/g, (_, k: string, u: string) => `${k}="${resolveUrl(u, env)}"`);
     })
     .join("");
 }
@@ -428,7 +514,7 @@ function rewriteMarkdownUrls(text, ctx) {
 // ---------------------------------------------------------------------------
 // Helpers
 
-export function isExternal(u: string) {
+export function isExternal(u: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(u) || u.startsWith("//");
 }
 
@@ -438,7 +524,7 @@ const ROOT_FILES = new Set(["/", "/robots.txt"]);
  * Mounted under a base (zahynailo.dev/blog/), a root-absolute link outside it leaves the site for the realm, where
  * the page it meant is not: an error, once a post and link. The base without its slash is the base.
  */
-function staysInSite(u: string, pathname: string, env: Env | undefined) {
+function staysInSite(u: string, pathname: string, env: LinkEnv) {
   const base = env.ctx.base;
   if (!env.errors || !base || base === "/" || ROOT_FILES.has(pathname) || `${pathname}/`.startsWith(base)) return;
   // Once a post and address: "/blog/../x" and "/x" are one address.
@@ -449,7 +535,7 @@ function staysInSite(u: string, pathname: string, env: Env | undefined) {
 }
 
 /** Root-absolute on pages, absolute with the origin when env.absolute is set. */
-function resolveUrl(u: string | number | URL | null, env: Env | undefined) {
+function resolveUrl(u: string, env: LinkEnv) {
   if (!u || isExternal(u)) return u;
   const { basePath, origin } = env.ctx;
   if (u.startsWith("#")) return env.absolute ? origin + basePath + u : u;
@@ -461,7 +547,7 @@ function resolveUrl(u: string | number | URL | null, env: Env | undefined) {
 
 function dedent(text: string) {
   const lines = text.replace(/^\n+/, "").split("\n");
-  const indents = lines.filter((l) => l.trim()).map((l) => l.match(/^\s*/)[0].length);
+  const indents = lines.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length);
   const min = indents.length ? Math.min(...indents) : 0;
   return lines.map((l) => l.slice(min)).join("\n");
 }
