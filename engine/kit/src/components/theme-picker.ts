@@ -265,7 +265,7 @@ export const themePicker = {
   name: 'theme-picker',
   selector: '.vx-theme-picker, .vx-theme-lamp',
   draws: isLamp,
-  refresh(binding) { binding.state.seats(); },
+  refresh(live) { live.state.seats(); },
   pad: 6,
   glowRadius: 3.4,
   glowStrength: halo(0.16),
