@@ -15,7 +15,9 @@
     "allowJs": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    // The address the kit is served at, which the proof page of the blocks imports it by.
+    "paths": { "/kit/*": ["./kit/*"] }
   },
   "include": [
     "runtime/**/*.ts", "render/**/*.ts", "probe/**/*.ts", "page/**/*.ts", "player/**/*.ts", "landing/**/*.ts", "blocks/**/*.ts",

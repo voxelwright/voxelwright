@@ -5,9 +5,7 @@
 //   &frames=120  &dark  &shots (opens the dialog and the menu at the end, for a picture)
 // The kit is imported by the address the proof's server gives it (blocks/serve.ts), so that the page has one kit and not
 // two. engine/tsconfig.json has no path for /kit/, so the compiler does not find it: what comes of it is given its type below.
-// @ts-expect-error -- an address, not a file: see above
 import { use, adopt, ready } from '/kit/src/index.ts'
-// @ts-expect-error -- an address, not a file: see above
 import { Renderer as GL } from '/kit/src/core/gl.ts'
 import { renderer } from '../renderer.ts'
 import type { Renderer as KitGl } from '../../kit/src/core/gl.ts'
