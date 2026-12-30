@@ -1103,3 +1103,36 @@ test('sloped stepped Clay St 18-22% sidewalk wells clear every discrete voxel st
     }
   }
 })
+
+test('applyEdit deduplicates repeated Edit objects per tile and matches per-cell editLeaf (#2855)', () => {
+  const s = fixture(words(hedge(1, 240, 240, 0), record(2, 260, 250)))
+  const sRef = fixture(words(hedge(1, 240, 240, 0), record(2, 260, 250)))
+  const blast = ball(240, 102, 240, 25, 0)
+  let editLeafCalls = 0
+  const orig = s.editLeaf.bind(s)
+  s.editLeaf = (...args) => { editLeafCalls++; return orig(...args) }
+
+  const log = { done: () => 1, editCount: 0, editsSince: () => [] }
+  s.followEdits(log)
+  s.applyEdit(blast)
+  const firstCalls = editLeafCalls
+  assert.ok(firstCalls > 0, 'blast edit must reach overlapping lobe clumps')
+  s.followEdits({ done: () => 1, editCount: 1, editsSince: () => [blast] })
+  assert.equal(editLeafCalls, firstCalls, 'followEdits must skip an Edit object already applied via applyEdit')
+
+  // Compare resulting tear mask against brute-force cell-by-cell editLeaf over the blast sphere.
+  const rad = Math.max(1, Math.floor((25 * 20) / 16))
+  for (let dy = -rad; dy <= rad; dy++) {
+    for (let dz = -rad; dz <= rad; dz++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        if (dx * dx + dy * dy + dz * dz <= rad * rad) sRef.editLeaf(240 + dx, 102 + dy, 240 + dz, true)
+      }
+    }
+  }
+  s.pack(); sRef.pack()
+  assert.equal(
+    s.uints[ids(s).indexOf(1) * INSTANCE_WORDS + 7],
+    sRef.uints[ids(sRef).indexOf(1) * INSTANCE_WORDS + 7],
+    'clump-driven applyEdit blast tear mask must match brute-force editLeaf',
+  )
+})

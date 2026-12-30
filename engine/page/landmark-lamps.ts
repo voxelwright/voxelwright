@@ -74,11 +74,25 @@ function emitLamps(
   sink: Pick<LocalLightSink, 'dark' | 'eyeX' | 'eyeY' | 'eyeZ' | 'addPoint' | 'addSpot'>,
   night: number,
 ): void {
+  const eyeX = sink.eyeX, eyeY = sink.eyeY, eyeZ = sink.eyeZ
+  const isDay = night <= 0
+  const boxReach = isDay ? DAY_FAR : REACH
+  const roomReach = isDay ? ROOM_FAR : ROOM_REACH
+  const roomReachSq = roomReach * roomReach
+  const hallReach = isDay ? ROOM_FAR : HALL_REACH
+  const hallReachSq = hallReach * hallReach
+  const dayFarSq = DAY_FAR * DAY_FAR
   for (let i = 0; i < buf.length; i += 4) {
-    const dx = buf[i] - sink.eyeX, dz = buf[i + 2] - sink.eyeZ
-    if (Math.abs(dx) > REACH || Math.abs(dz) > REACH) continue
-    if (buf[i + 3] >= 6) {
-      const off = Math.hypot(dx, buf[i + 1] - sink.eyeY, dz), warm = buf[i + 3] - 6, dark = night / POWER
+    const dx = buf[i] - eyeX
+    if (dx > boxReach || dx < -boxReach) continue
+    const dz = buf[i + 2] - eyeZ
+    if (dz > boxReach || dz < -boxReach) continue
+    const tag = buf[i + 3]
+    if (tag >= 6) {
+      const high = buf[i + 1] - eyeY
+      const d2 = dx * dx + high * high + dz * dz
+      if (d2 >= hallReachSq) continue
+      const off = Math.sqrt(d2), warm = tag - 6, dark = night / POWER
       const fade = Math.min(1, Math.max(0, (HALL_REACH - off) / (HALL_REACH * 0.25)))
       const power = HALL_NIGHT * dark * fade + HALL_DAY * (1 - dark) * Math.min(1, Math.max(0, (ROOM_FAR - off) / (ROOM_FAR - ROOM_NEAR)))
       if (power <= 0) continue
@@ -88,10 +102,13 @@ function emitLamps(
       sink.addSpot(buf[i], buf[i + 1], buf[i + 2], 0, -1, 0, r, g, b, HALL_RANGE, HALL_HALF, -2, -1, 0, 1, 0.5, 60, LIGHT_EXTRA, true)
       continue
     }
-    if (buf[i + 3] >= 2) {
-      const high = buf[i + 1] - sink.eyeY, off = Math.hypot(dx, high, dz)
-      if (off > ROOM_REACH) continue
-      const out = buf[i + 3] >= 4, warm = buf[i + 3] - (out ? 4 : 2), dark = night / POWER
+    if (tag >= 2) {
+      const high = buf[i + 1] - eyeY
+      if (isDay && (high > SHOP_OVER + OFF || high < -(SHOP_UNDER + OFF))) continue
+      const d2 = dx * dx + high * high + dz * dz
+      if (d2 >= roomReachSq) continue
+      const off = Math.sqrt(d2)
+      const out = tag >= 4, warm = tag - (out ? 4 : 2), dark = night / POWER
       const home = warm > 0.55, over = home ? HOME_OVER : SHOP_OVER, under = home ? HOME_UNDER : SHOP_UNDER
       const within = (near: number, far: number) => Math.min(1, Math.max(0, (far - off) / (far - near)))
       const near = within(ROOM_NEAR, ROOM_FAR), level = Math.min(1, Math.max(0, 1 - Math.max(high - over, -high - under) / OFF))
@@ -111,9 +128,10 @@ function emitLamps(
       continue
     }
     let power = night
-    if (buf[i + 3]) {
-      const off = Math.hypot(dx, buf[i + 1] - sink.eyeY, dz)
-      power = Math.max(power, DAY_POWER * Math.min(1, (DAY_FAR - off) / (DAY_FAR - DAY_NEAR)))
+    if (tag) {
+      const high = buf[i + 1] - eyeY
+      const d2 = dx * dx + high * high + dz * dz
+      if (d2 < dayFarSq) power = Math.max(power, DAY_POWER * Math.min(1, (DAY_FAR - Math.sqrt(d2)) / (DAY_FAR - DAY_NEAR)))
     }
     if (power <= 0) continue
     sink.addPoint(buf[i], buf[i + 1], buf[i + 2], WARM[0] * power, WARM[1] * power, WARM[2] * power, RANGE, HALF, 0.8, 60, LIGHT_EXTRA)

@@ -139,6 +139,10 @@ type Loaded = ReadyTreeTile & {
   /** Hedge record offsets by the squares their lobes reach over. */
   bins: Map<number, number[]>
   tears: Map<number, Tear>
+  /** Cached non-zero `bay_tree_well` results keyed by stem word offset `i` so leaf tears never re-probe all ~500 stems (#2855). */
+  wellFits: Map<number, bigint>
+  /** Cached valid `probeStemWell` fallback masks keyed by stem word offset `i`. */
+  wellFallback: Map<number, number>
   minX: number; minZ: number; maxX: number; maxZ: number
   /** World edit sequence already replayed onto this tile's records. */
   replayedSeq: number
@@ -155,6 +159,45 @@ type Tile = {
 // Each clump samples the cell at its centre and its six face neighbours.
 // Seven membership bits are sufficient even for repeated erases, overlapping
 // edits and undo. No edit log or growing set of world coordinates.
+function editCrownPrecomputed(
+  tile: Loaded,
+  i: number,
+  worldClumps: Float64Array,
+  x: number,
+  y: number,
+  z: number,
+  erase: boolean,
+): boolean {
+  let tear = tile.tears.get(i)
+  if (!erase && !tear) return false
+  const before = tear?.mask ?? INTACT
+  for (let c = 0; c < 32; c++) {
+    const o = 3 * c
+    const ax = worldClumps[o] - x
+    if (ax < -1 || ax >= 2) continue
+    const ay = worldClumps[o + 1] - y
+    if (ay < -1 || ay >= 2) continue
+    const az = worldClumps[o + 2] - z
+    if (az < -1 || az >= 2) continue
+    const a = Math.floor(ax), b = Math.floor(ay), d = Math.floor(az)
+    if (Math.abs(a) + Math.abs(b) + Math.abs(d) > 1) continue
+    const bit = 1 << (3 + a + 2 * b + 3 * d)
+    if (!tear) {
+      tear = { samples: new Uint8Array(32), mask: INTACT }
+      tile.tears.set(i, tear)
+    }
+    const old = tear.samples[c], next = erase ? old | bit : old & ~bit
+    if (old === next) continue
+    tear.samples[c] = next
+    let hits = 0
+    for (let m = next; m; m &= m - 1) hits++
+    tear.mask = (hits >= 4 ? tear.mask & ~(1 << c) : tear.mask | (1 << c)) >>> 0
+  }
+  if (!tear) return false
+  if (!erase && !tear.samples.some(Boolean)) tile.tears.delete(i)
+  return before !== tear.mask
+}
+
 function editCrown(tile: Loaded, i: number, x: number, y: number, z: number, erase: boolean): boolean {
   const w = tile.words
   let tear = tile.tears.get(i)
@@ -214,40 +257,59 @@ function lobeOverlapsBox(w: Int32Array, i: number, x0: number, y0: number, z0: n
   return x1 - 1 >= x - r && x0 <= x + r && y1 - 1 >= y - hy && y0 <= y + hy && z1 - 1 >= z - r && z0 <= z + r
 }
 
-function lobeClumpCells(w: Int32Array, i: number): Int32Array {
-  const out = new Int32Array(96)
+type LobeEditHit = {
+  i: number
+  clumps: Int32Array
+  worldClumps: Float64Array
+  minX: number; maxX: number
+  minY: number; maxY: number
+  minZ: number; maxZ: number
+}
+
+function lobeEditHit(w: Int32Array, i: number): LobeEditHit {
+  const clumps = new Int32Array(96)
+  const worldClumps = new Float64Array(96)
   const ox = w[i + 2] / SCALE, oy = w[i + 3] / SCALE, oz = w[i + 4] / SCALE
   const rx = w[i + 5] / SCALE, ry = w[i + 6] / SCALE, rz = w[i + 7] / SCALE
   const form = forms[(w[i + 1] >>> 8) & 255]
   const xyz = clumpCentres(form === 'shrub' ? 'broadleaf' : form)
   const pull = form === 'shrub' ? HEDGE_TEAR : 1
   const angle = (w[i + 8] & 65535) * (2 * Math.PI / TURN), cos = Math.cos(angle), sin = Math.sin(angle)
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity
   for (let c = 0; c < 32; c++) {
     const u = pull * rx * xyz[3 * c], v = pull * rz * xyz[3 * c + 2]
-    out[3 * c] = Math.floor(ox + u * cos - v * sin)
-    out[3 * c + 1] = Math.floor(oy + pull * ry * xyz[3 * c + 1])
-    out[3 * c + 2] = Math.floor(oz + u * sin + v * cos)
+    const wx = ox + u * cos - v * sin
+    const wy = oy + pull * ry * xyz[3 * c + 1]
+    const wz = oz + u * sin + v * cos
+    const o = 3 * c
+    worldClumps[o] = wx; worldClumps[o + 1] = wy; worldClumps[o + 2] = wz
+    const ix = Math.floor(wx), iy = Math.floor(wy), iz = Math.floor(wz)
+    clumps[o] = ix; clumps[o + 1] = iy; clumps[o + 2] = iz
+    if (ix < minX) minX = ix; if (ix > maxX) maxX = ix
+    if (iy < minY) minY = iy; if (iy > maxY) maxY = iy
+    if (iz < minZ) minZ = iz; if (iz > maxZ) maxZ = iz
   }
-  return out
+  return { i, clumps, worldClumps, minX: minX - 1, maxX: maxX + 1, minY: minY - 1, maxY: maxY + 1, minZ: minZ - 1, maxZ: maxZ + 1 }
 }
 
 /**
  * Tests only the 32 clump centres and their 6 face neighbours of lobes overlapping `edit.box`, routing affected
- * integer leaf cells to `visit`. Runs in O(overlapping lobes × 224) even for large building cuts or blasts.
+ * integer leaf cells (along with the exact overlapping lobe hit) to `visit`. Runs in O(overlapping lobes × 224)
+ * even for large building cuts or blasts (#2855).
  */
 function applyEditToTile(
   tile: Loaded,
   edit: Edit,
-  visit: (x: number, y: number, z: number, erase: boolean) => void,
+  visit: (hit: LobeEditHit, x: number, y: number, z: number, erase: boolean) => void,
 ): void {
   const [bx0, by0, bz0, bx1, by1, bz1] = edit.box
   if (bx1 <= bx0 || by1 <= by0 || bz1 <= bz0) return
   if (bx1 - 1 < tile.minX || bx0 > tile.maxX || bz1 - 1 < tile.minZ || bz0 > tile.maxZ) return
   const w = tile.words
-  const hits: { i: number; clumps: Int32Array }[] = []
+  const hits: LobeEditHit[] = []
   for (let i = 0; i < tile.treeWords; i += TREE_STRIDE) {
     if ((w[i + 1] & 255) !== 1 && lobeOverlapsBox(w, i, bx0, by0, bz0, bx1, by1, bz1)) {
-      hits.push({ i, clumps: lobeClumpCells(w, i) })
+      hits.push(lobeEditHit(w, i))
     }
   }
   if (tile.bins.size) {
@@ -262,7 +324,7 @@ function applyEditToTile(
           if (seen.has(i)) continue
           seen.add(i)
           if (lobeOverlapsBox(w, i, bx0, by0, bz0, bx1, by1, bz1)) {
-            hits.push({ i, clumps: lobeClumpCells(w, i) })
+            hits.push(lobeEditHit(w, i))
           }
         }
       }
@@ -280,15 +342,16 @@ function applyEditToTile(
       const rad = kind === 0 && r > 0 ? Math.max(1, Math.floor((r * LEAF_BLAST_GIVE) / 16)) : r
       if (rad >= 0) {
         const rad2 = rad * rad
-        for (const hit of hits) {
-          if (!lobeOverlapsBox(w, hit.i, cx - rad, cy - rad, cz - rad, cx + rad + 1, cy + rad + 1, cz + rad + 1)) continue
+        for (let hi = 0; hi < hits.length; hi++) {
+          const hit = hits[hi]
+          if (cx + rad < hit.minX || cx - rad > hit.maxX || cy + rad < hit.minY || cy - rad > hit.maxY || cz + rad < hit.minZ || cz - rad > hit.maxZ) continue
           const cl = hit.clumps
           for (let c = 0; c < 96; c += 3) {
             const clx = cl[c], cly = cl[c + 1], clz = cl[c + 2]
             if (Math.abs(clx - cx) > rad + 1 || Math.abs(cly - cy) > rad + 1 || Math.abs(clz - cz) > rad + 1) continue
             for (const [ox, oy, oz] of FACE_NEIGHBORS) {
               const px = clx + ox, py = cly + oy, pz = clz + oz
-              if ((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2 <= rad2) visit(px, py, pz, erase)
+              if ((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2 <= rad2) visit(hit, px, py, pz, erase)
             }
           }
         }
@@ -314,15 +377,16 @@ function applyEditToTile(
       }
       if (x0 >= x1 || y0 >= y1 || z0 >= z1) continue
       const erase = (kind & LEAF_KIND_MASK) !== LEAF_KIND
-      for (const hit of hits) {
-        if (!lobeOverlapsBox(w, hit.i, x0, y0, z0, x1, y1, z1)) continue
+      for (let hi = 0; hi < hits.length; hi++) {
+        const hit = hits[hi]
+        if (x1 <= hit.minX || x0 > hit.maxX || y1 <= hit.minY || y0 > hit.maxY || z1 <= hit.minZ || z0 > hit.maxZ) continue
         const cl = hit.clumps
         for (let c = 0; c < 96; c += 3) {
           const clx = cl[c], cly = cl[c + 1], clz = cl[c + 2]
           if (clx + 1 < x0 || clx - 1 >= x1 || cly + 1 < y0 || cly - 1 >= y1 || clz + 1 < z0 || clz - 1 >= z1) continue
           for (const [ox, oy, oz] of FACE_NEIGHBORS) {
             const px = clx + ox, py = cly + oy, pz = clz + oz
-            if (px >= x0 && px < x1 && py >= y0 && py < y1 && pz >= z0 && pz < z1) visit(px, py, pz, erase)
+            if (px >= x0 && px < x1 && py >= y0 && py < y1 && pz >= z0 && pz < z1) visit(hit, px, py, pz, erase)
           }
         }
       }
@@ -395,7 +459,7 @@ function load(tile: Tile, reply: Int32Array): Loaded {
   tile.hedges = (words.length - treeWords) / TREE_STRIDE
   return {
     x: tile.x, z: tile.z, words, trees, treeWords, hedged: true, bins, minX, minZ, maxX, maxZ,
-    slots: new Int32Array(words.length / TREE_STRIDE), tears: new Map(), replayedSeq: 0,
+    slots: new Int32Array(words.length / TREE_STRIDE), tears: new Map(), wellFits: new Map(), wellFallback: new Map(), replayedSeq: 0,
   }
 }
 
@@ -405,6 +469,12 @@ function carry(from: Loaded, to: Loaded) {
   for (const tree of to.trees) tree.hidden = hidden.has(tree.id)
   for (const [i, tear] of from.tears) {
     if (i < to.treeWords && to.words[i] === from.words[i] && to.words[i + 1] === from.words[i + 1]) to.tears.set(i, tear)
+  }
+  for (const [i, fit] of from.wellFits) {
+    if (i < to.treeWords && to.words[i] === from.words[i] && to.words[i + 1] === from.words[i + 1]) to.wellFits.set(i, fit)
+  }
+  for (const [i, packed] of from.wellFallback) {
+    if (i < to.treeWords && to.words[i] === from.words[i] && to.words[i + 1] === from.words[i + 1]) to.wellFallback.set(i, packed)
   }
 }
 
@@ -501,6 +571,9 @@ export class StreetTrees {
   private editLog: readonly Edit[] | null = null
   private editSeq = 0
   private needsReplay = false
+  private appliedEdits = new WeakSet<Edit>()
+  private editTargetTile: Loaded | null = null
+  private editTargetHit: LobeEditHit | null = null
   anchorX = 0
   anchorZ = 0
   count = 0
@@ -763,6 +836,10 @@ export class StreetTrees {
   /** Integer world leaf cell. Pass false when the authoritative edit set restores it. */
   editLeaf(x: number, y: number, z: number, erase = true) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) throw new RangeError('Leaf cell')
+    if (this.editTargetTile !== null && this.editTargetHit !== null) {
+      if (editCrownPrecomputed(this.editTargetTile, this.editTargetHit.i, this.editTargetHit.worldClumps, x, y, z, erase)) this.invalidate()
+      return
+    }
     for (const { loaded } of this.tiles) {
       if (loaded && editTileLeaf(loaded, x, y, z, erase)) this.invalidate()
     }
@@ -773,9 +850,19 @@ export class StreetTrees {
    * resident tree or hedge lobe. Calling this on `showEdit` tears clumps immediately before a tree falls.
    */
   applyEdit(edit: Edit): void {
+    this.appliedEdits.add(edit)
     for (const { loaded } of this.tiles) {
       if (!loaded) continue
-      applyEditToTile(loaded, edit, (x, y, z, erase) => this.editLeaf(x, y, z, erase))
+      this.editTargetTile = loaded
+      try {
+        applyEditToTile(loaded, edit, (hit, x, y, z, erase) => {
+          this.editTargetHit = hit
+          this.editLeaf(x, y, z, erase)
+        })
+      } finally {
+        this.editTargetTile = null
+        this.editTargetHit = null
+      }
     }
   }
 
@@ -796,14 +883,15 @@ export class StreetTrees {
       if (hadTears) this.invalidate()
       this.editLog = now
       this.editSeq = 0
+      this.appliedEdits = new WeakSet<Edit>()
     }
     if (this.needsReplay) {
       for (const { loaded } of this.tiles) {
         if (!loaded || loaded.replayedSeq >= this.editSeq) continue
         const history = world.editsSince(loaded.replayedSeq)
         for (const edit of history) {
-          applyEditToTile(loaded, edit, (x, y, z, erase) => {
-            if (editTileLeaf(loaded, x, y, z, erase)) this.invalidate()
+          applyEditToTile(loaded, edit, (hit, x, y, z, erase) => {
+            if (editCrownPrecomputed(loaded, hit.i, hit.worldClumps, x, y, z, erase)) this.invalidate()
           })
         }
         loaded.replayedSeq = seq
@@ -811,7 +899,9 @@ export class StreetTrees {
       this.needsReplay = false
     }
     if (seq > this.editSeq) {
-      for (const edit of world.editsSince(this.editSeq)) this.applyEdit(edit)
+      for (const edit of world.editsSince(this.editSeq)) {
+        if (!this.appliedEdits.has(edit)) this.applyEdit(edit)
+      }
       for (const { loaded } of this.tiles) if (loaded) loaded.replayedSeq = seq
       this.editSeq = seq
     }
@@ -884,12 +974,12 @@ export class StreetTrees {
       for (const tree of loaded.trees) {
         if (tree.selected) {
           for (let i = tree.start; i < tree.end; i += TREE_STRIDE) {
-            loaded.slots[i / TREE_STRIDE] = this.put(w, i, tree.id, loaded.tears.get(i)?.mask ?? INTACT, this.anchorX, 0, this.anchorZ)
+            loaded.slots[i / TREE_STRIDE] = this.put(w, i, tree.id, loaded.tears.get(i)?.mask ?? INTACT, this.anchorX, 0, this.anchorZ, loaded)
           }
         } else if (tree.down) {
           loaded.slots.fill(DOWN_SLOT, tree.start / TREE_STRIDE, tree.end / TREE_STRIDE)
           if (tree.stub) {
-            const j = this.put(w, tree.start, tree.id, INTACT, this.anchorX, 0, this.anchorZ) * INSTANCE_WORDS
+            const j = this.put(w, tree.start, tree.id, INTACT, this.anchorX, 0, this.anchorZ, loaded) * INSTANCE_WORDS
             f[j + 5] = tree.stub + 1 // up to the top of its last cell
             f[j + 6] = 0
           }
@@ -1127,7 +1217,7 @@ export class StreetTrees {
   }
 
   /** Writes a record as the next instance of its group, its place counted from here, and returns its slot. */
-  private put(w: Int32Array, i: number, id: number, mask: number, fromX: number, fromY: number, fromZ: number): number {
+  private put(w: Int32Array, i: number, id: number, mask: number, fromX: number, fromY: number, fromZ: number, tile?: Loaded): number {
     const f = this.floats, u = this.uints, group = this.groups[family(w[i + 1])]
     const slot = group.first + group.count++, j = slot * INSTANCE_WORDS
     f[j] = (w[i + 2] - fromX * SCALE) / SCALE
@@ -1142,18 +1232,27 @@ export class StreetTrees {
     u[j + 9] = w[i + 1]
     if ((w[i + 1] & 255) === 1 && fromY === 0 && this.ground) {
       if (this.ground.wellAt) {
-        const x = Math.floor(w[i + 2] / SCALE), z = Math.floor(w[i + 4] / SCALE)
-        const minR = ((w[i + 1] >>> 8) & 255) < 5
-          ? Math.min(2.75, Math.max(1.40, f[j + 5] * 0.021))
-          : Math.min(2.55, Math.max(1.35, f[j + 5] * 0.020))
-        const fit = this.ground.wellAt(x, z, w[i + 3] / SCALE, Math.max(w[i + 5], Math.round(minR * SCALE)))
-        if (!fit && !this.pendingSlopeProbe) this.pendingSlopeProbe = [x, z]
+        let fit = tile?.wellFits.get(i)
+        if (fit === undefined) {
+          const x = Math.floor(w[i + 2] / SCALE), z = Math.floor(w[i + 4] / SCALE)
+          const minR = ((w[i + 1] >>> 8) & 255) < 5
+            ? Math.min(2.75, Math.max(1.40, f[j + 5] * 0.021))
+            : Math.min(2.55, Math.max(1.35, f[j + 5] * 0.020))
+          fit = this.ground.wellAt(x, z, w[i + 3] / SCALE, Math.max(w[i + 5], Math.round(minR * SCALE)))
+          if (fit !== 0n) tile?.wellFits.set(i, fit)
+          else if (!this.pendingSlopeProbe) this.pendingSlopeProbe = [x, z]
+        }
         // The index byte is only used by lobes. Keep the original
         // TreeWire intact for cuts, shadows and floating-origin changes.
         u[j + 7] = Number(fit & 0xffffffffn)
         u[j + 9] = (w[i + 1] & 0xff00ffff) | Number(fit >> 32n) << 16
       } else {
-        u[j + 7] = this.probeStemWell(w, i)
+        let packed = tile?.wellFallback.get(i)
+        if (packed === undefined) {
+          packed = this.probeStemWell(w, i)
+          if ((packed & (1 << 30)) !== 0) tile?.wellFallback.set(i, packed)
+        }
+        u[j + 7] = packed
       }
     }
     u[j + 10] = w[i + 9]

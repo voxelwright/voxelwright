@@ -174,10 +174,23 @@ export function flushWorldOp(host: WorldDispatchHost): void {
   flushedLevels.length = host.levels.length
   for (let i = 0; i < host.levels.length; i++) flushedLevels[i] = false
   for (const level of host.levels) {
+    if (level.statsDirty || level.dirty) {
+      level.statsDirty = false
+      let r = 0, wa = 0, fl = 0, st = 0, words = 0
+      const state = level.state, size = level.size
+      for (let i = 0; i < state.length; i++) {
+        const s = state[i]
+        if (s >= READY) r++; else wa++
+        if (s === FLYING || s === STALE_FLYING) fl++
+        if (s >= STALE) st++
+        words += size[i]
+      }
+      level.ready = r; level.wanted = wa; level.flying = fl; level.stale = st; level.words = words
+      host.stats.boxes[level.index].words = words
+    }
     if (level.dirty) {
       unreadyLevelOp(level)
       level.dirty = false
-      level.statsDirty = true
       const prev = level.topOrigin, o = level.origin
       const full = !prev || prev[0] !== o[0] || prev[1] !== o[1] || prev[2] !== o[2] || level.topHigh[0] < 0
       host.roofs(level, full)
@@ -201,20 +214,6 @@ export function flushWorldOp(host: WorldDispatchHost): void {
       level.isWhole = w.high[0] - w.low[0] === g[0] && w.high[1] - w.low[1] === g[1] && w.high[2] - w.low[2] === g[2]
     }
     if (level.previousCore && !level.previousCore.includes(1)) level.previousCore = null
-    if (level.statsDirty) {
-      level.statsDirty = false
-      let r = 0, wa = 0, fl = 0, st = 0, words = 0
-      const state = level.state, size = level.size
-      for (let i = 0; i < state.length; i++) {
-        const s = state[i]
-        if (s >= READY) r++; else wa++
-        if (s === FLYING || s === STALE_FLYING) fl++
-        if (s >= STALE) st++
-        words += size[i]
-      }
-      level.ready = r; level.wanted = wa; level.flying = fl; level.stale = st; level.words = words
-      host.stats.boxes[level.index].words = words
-    }
     ready += level.ready; wanted += level.wanted; flying += level.flying; stale += level.stale
     if (level.isWhole) wholeLevels++
   }

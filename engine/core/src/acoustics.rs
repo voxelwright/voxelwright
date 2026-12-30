@@ -503,6 +503,10 @@ fn trace_room_ray<W: VoxelQuery>(
         f32::INFINITY
     };
 
+    let mut air_key = [i32::MIN; 3];
+    let mut air_sector = false;
+    let mut span_cache = (i32::MIN, i32::MIN, 0i32, -1i32);
+
     for _ in 0..max_steps {
         let t_enter;
         
@@ -528,8 +532,17 @@ fn trace_room_ray<W: VoxelQuery>(
             break;
         }
 
-        if world.is_solid_fast(ix, iy, iz) {
-            let k = world.voxel_kind(ix, iy, iz);
+        let key = [ix >> 6, iy >> 6, iz >> 6];
+        if key != air_key {
+            air_key = key;
+            air_sector = world.as_ground_mut().is_some_and(|g| g.is_sector_air(key, &mut span_cache));
+        }
+        if air_sector {
+            continue;
+        }
+
+        let k = world.voxel_kind_fast(ix, iy, iz);
+        if k != 0 {
             let mat = (k & 15) as u8;
             if mat != 0 {
                 // Upward-facing horizontal surface or steep downward ground below the listener's head
@@ -983,6 +996,10 @@ fn trace_segment_absorption<W: VoxelQuery>(
     let mut first_hit_axis = 0u8;
     let mut hit_any = false;
 
+    let mut air_key = [i32::MIN; 3];
+    let mut air_sector = false;
+    let mut span_cache = (i32::MIN, i32::MIN, 0i32, -1i32);
+
     for _ in 0..max_steps {
         let t_enter;
         
@@ -1007,8 +1024,17 @@ fn trace_segment_absorption<W: VoxelQuery>(
             break;
         }
 
-        if world.is_solid_fast(ix, iy, iz) {
-            let k = world.voxel_kind(ix, iy, iz);
+        let key = [ix >> 6, iy >> 6, iz >> 6];
+        if key != air_key {
+            air_key = key;
+            air_sector = world.as_ground_mut().is_some_and(|g| g.is_sector_air(key, &mut span_cache));
+        }
+        if air_sector {
+            continue;
+        }
+
+        let k = world.voxel_kind_fast(ix, iy, iz);
+        if k != 0 {
             let mat = (k & 15) as usize;
             let att = MATERIAL_ATTENUATION[mat];
             if att > 0.0 {
@@ -1174,6 +1200,17 @@ impl PathJob {
                 self.looked = all;
                 break;
             }
+            // Exact branch-and-bound: once aperture_boost is saturated (open_hits >= 9), no opening on this
+            // or any wider ring can beat `best_diff_trans` if even a zero-absorption, zero-bend detour falls short.
+            if self.open_hits >= 9 && self.best_diff_trans > 0.0 {
+                let min_total = 2.0 * (self.dist * 0.5).hypot(radius);
+                let min_detour_m = (min_total - self.dist).max(0.0) * METERS_PER_CELL;
+                let max_ring_trans = ((self.dist / min_total).clamp(0.15, 1.0) * (-min_detour_m * 0.14).exp()).clamp(0.0, 0.96);
+                if max_ring_trans <= self.best_diff_trans {
+                    self.looked = all;
+                    break;
+                }
+            }
             let around = DIFFRACT_RING[self.looked % DIFFRACT_RING.len()];
             self.looked += 1;
             self.opening(world, radius, around);
@@ -1192,11 +1229,8 @@ impl PathJob {
         let wix = wx.floor() as i32;
         let wiy = wy.floor() as i32;
         let wiz = wz.floor() as i32;
-        if world.is_solid_fast(wix, wiy, wiz) {
-            let k = world.voxel_kind(wix, wiy, wiz);
-            if (k & 15) != 0 {
-                return;
-            }
+        if (world.voxel_kind_fast(wix, wiy, wiz) & 15) != 0 {
+            return;
         }
 
         let w = [wx, wy, wz];

@@ -1623,10 +1623,11 @@ export class World {
   private tookFlushes = 0
   /** Applies one worker column answer, releasing its transferred ArrayBuffers and logging stream timing. */
   private applyAnswer(msg: Answer, began: number) {
+    let wordsTransferred = false
     try {
-      this.take(msg)
+      wordsTransferred = this.take(msg)
     } finally {
-      releaseBuffer(msg.words?.buffer)
+      if (!wordsTransferred) releaseBuffer(msg.words?.buffer)
       releaseBuffer(msg.sizes?.buffer)
     }
     if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
@@ -1742,7 +1743,7 @@ export class World {
     return drained
   }
 
-  private take(answer: Answer) { takeAnswerOp(this.host, answer) }
+  private take(answer: Answer): boolean { return takeAnswerOp(this.host, answer) }
 
   /** Writes each changed box to the GPU and works out how much of it is whole. */
   flush() { flushWorldOp(this.host) }

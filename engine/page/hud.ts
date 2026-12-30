@@ -419,6 +419,35 @@ export function hud(input: Input): Hud {
   let cachedChromeAt = -1e9
   let cachedNoticeAt = -1e9
   let cachedVw = 0, cachedVh = 0
+  let noticeCheckTimer: ReturnType<typeof setTimeout> | null = null
+  let chromeCheckTimer: ReturnType<typeof setTimeout> | null = null
+  const refreshChromeCache = (vw: number, vh: number) => {
+    cachedVw = vw; cachedVh = vh
+    const visibleRect = (el: Element): HudRect | null => {
+      const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+      if (!node || node.hidden || node.closest?.('[hidden]')) return null
+      if (typeof node.checkVisibility === 'function') {
+        if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+      } else if (typeof getComputedStyle === 'function') {
+        const st = getComputedStyle(node)
+        if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
+      }
+      const b = node.getBoundingClientRect?.()
+      return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
+    }
+    cachedClear = []
+    for (const el of document.querySelectorAll('[data-hud-clear]')) { const r = visibleRect(el); if (r) cachedClear.push(r) }
+    cachedChrome = []
+    cachedRightCol = []
+    cachedAimBox = null
+    for (const el of document.querySelectorAll(CHROME_SEL)) {
+      const r = visibleRect(el)
+      if (!r) continue
+      cachedChrome.push(r)
+      if (r.right > vw * 0.55 && r.bottom > vh * 0.45) cachedRightCol.push(r)
+      if (el.id === 'aim') cachedAimBox = r
+    }
+  }
   const invalidateHudCache = () => { cachedChromeAt = -1e9; cachedNoticeAt = -1e9 }
   if (typeof addEventListener === 'function') addEventListener('resize', invalidateHudCache, { passive: true })
   const panels = new Map<string, HTMLElement>()
@@ -503,50 +532,42 @@ export function hud(input: Input): Hud {
     frame(project, avoid) {
       const nowMs = typeof performance !== 'undefined' ? performance.now() : 0
       // Keep any live notice clear of top-center [data-hud-clear] panels (such as stunts) that appear or grow while it is up.
-      // Throttled to ~8 Hz while displayed (notice() already positions immediately on insertion) to avoid per-frame layout reflows.
+      // Deferred to a post-frame macrotask so DOM layout reads run against Chrome's already-clean layout tree instead of
+      // forcing a synchronous mid-rAF style+layout reflow after HUD writes (#2855).
       if (notices.childElementCount > 0) {
-        if (nowMs - cachedNoticeAt >= 120) {
+        if (nowMs - cachedNoticeAt >= 120 && noticeCheckTimer === null) {
           cachedNoticeAt = nowMs
-          const need = noticeClearTop()
-          if (need > 0) {
-            const curTop = notices.getBoundingClientRect().top
-            if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need / hudZoom(notices))}px`
-          }
+          noticeCheckTimer = setTimeout(() => {
+            noticeCheckTimer = null
+            if (notices.childElementCount === 0) return
+            const need = noticeClearTop()
+            if (need > 0) {
+              const curTop = notices.getBoundingClientRect().top
+              if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need / hudZoom(notices))}px`
+            }
+          }, 0)
         }
       } else {
         cachedNoticeAt = -1e9
+        if (noticeCheckTimer !== null) { clearTimeout(noticeCheckTimer); noticeCheckTimer = null }
       }
       if (!shown.size) return
       const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
       const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
-      // Cache static/slow-changing HUD obstacle rects (~7 Hz, invalidated on resize) instead of running a 15-selector
-      // querySelectorAll + checkVisibility + getBoundingClientRect pass every single frame.
-      if (nowMs - cachedChromeAt >= 150 || vw !== cachedVw || vh !== cachedVh) {
-        cachedChromeAt = nowMs; cachedVw = vw; cachedVh = vh
-        const visibleRect = (el: Element): HudRect | null => {
-          const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
-          if (!node || node.hidden || node.closest?.('[hidden]')) return null
-          if (typeof node.checkVisibility === 'function') {
-            if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
-          } else if (typeof getComputedStyle === 'function') {
-            const st = getComputedStyle(node)
-            if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
-          }
-          const b = node.getBoundingClientRect?.()
-          return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
-        }
-        cachedClear = []
-        for (const el of document.querySelectorAll('[data-hud-clear]')) { const r = visibleRect(el); if (r) cachedClear.push(r) }
-        cachedChrome = []
-        cachedRightCol = []
-        cachedAimBox = null
-        for (const el of document.querySelectorAll(CHROME_SEL)) {
-          const r = visibleRect(el)
-          if (!r) continue
-          cachedChrome.push(r)
-          if (r.right > vw * 0.55 && r.bottom > vh * 0.45) cachedRightCol.push(r)
-          if (el.id === 'aim') cachedAimBox = r
-        }
+      // Seed HUD obstacle rects synchronously on first cue frame, then refresh in post-frame macrotasks (~6 Hz)
+      // so periodic DOM queries never force synchronous layout recalculation inside rAF (#2855).
+      if (cachedChromeAt < 0 || vw !== cachedVw || vh !== cachedVh) {
+        cachedChromeAt = nowMs
+        refreshChromeCache(vw, vh)
+      } else if (nowMs - cachedChromeAt >= 150 && chromeCheckTimer === null) {
+        cachedChromeAt = nowMs
+        chromeCheckTimer = setTimeout(() => {
+          chromeCheckTimer = null
+          if (!shown.size) return
+          const w = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
+          const h = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
+          refreshChromeCache(w, h)
+        }, 0)
       }
       const clear = cachedClear
       const chrome = cachedChrome

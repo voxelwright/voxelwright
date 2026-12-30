@@ -164,10 +164,10 @@ export function createPedSystem(
     }
 
     flow.updateAwnings()
-    // (The frames between two steps have the time for it.)
-    if (warmedBetween) warmedBetween = false
-    else warmNav(o.land, navWarm, eye[0], eye[2], dt, DEVICE === 'phone' ? WARM_TILES_PHONE : WARM_TILES)
     const activeThreats = flow.syncPanicFlow(eye, t)
+    // (The frames between two steps have the time for it; skip upkeep on frames where panic flow already did Wasm nav work, #2855.)
+    if (warmedBetween) warmedBetween = false
+    else if (!flow.didNavWork) warmNav(o.land, navWarm, eye[0], eye[2], dt, DEVICE === 'phone' ? WARM_TILES_PHONE : WARM_TILES)
     const nowPerf = simTime
     const hp = hooks.getHornPulse()
     const activeHorn = hp && nowPerf - hp.t < 2.6 ? hp : null

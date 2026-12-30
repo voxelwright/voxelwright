@@ -74,8 +74,8 @@ export interface AcousticProbe {
   searchPath?(source: readonly [number, number, number], listener: readonly [number, number, number], maxDist?: number): PathSearch
 }
 
-/** Rays of a look at the room and openings of a search for a way that are tried in one frame: each about half a millisecond in a street of houses. */
-const RAYS_A_FRAME = 8, OPENINGS_A_FRAME = 8
+/** Rays of a look at the room and openings of a search for a way that are tried in one frame (4 rays keeps canyon room slices under 0.5 ms, #2855). */
+const RAYS_A_FRAME = 4, OPENINGS_A_FRAME = 8
 
 /** Base spatialization result returned by `Sound.hear()`. */
 export interface HearBase {

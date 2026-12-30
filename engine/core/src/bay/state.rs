@@ -20,6 +20,41 @@ impl FootingEntry {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct GroundEntry {
+    pub(super) x: i32,
+    pub(super) z: i32,
+    pub(super) epoch: u32,
+    pub(super) y: i32,
+}
+
+impl GroundEntry {
+    pub(super) const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, y: 0 };
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct UnderEntry {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) z: i32,
+    pub(super) depth: i32,
+    pub(super) epoch: u32,
+    pub(super) hit: i32,
+}
+
+impl UnderEntry {
+    pub(super) const EMPTY: Self = Self { x: 0, y: 0, z: 0, depth: 0, epoch: 0, hit: i32::MIN };
+}
+
+pub(super) const SOLID_CACHE_DESKTOP: usize = 8192;
+pub(super) const SOLID_CACHE_PHONE: usize = 2048;
+pub(super) const FOOTING_CACHE_DESKTOP: usize = 2048;
+pub(super) const FOOTING_CACHE_PHONE: usize = 1024;
+pub(super) const GROUND_CACHE_DESKTOP: usize = 2048;
+pub(super) const GROUND_CACHE_PHONE: usize = 256;
+pub(super) const UNDER_CACHE_DESKTOP: usize = 2048;
+pub(super) const UNDER_CACHE_PHONE: usize = 256;
+
+#[derive(Clone, Copy)]
 pub(super) struct SolidEntry {
     pub(super) x: i32,
     pub(super) z: i32,
@@ -101,8 +136,10 @@ pub(super) struct BayState {
     /// Their name by their bytes (`fit_cache::rules`), 0 where there are none.
     pub(super) rules_key: Cell<u64>,
     pub(super) sector_cols: RefCell<SectorColCache>,
-    pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
-    pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
+    pub(super) solid_cache: RefCell<Vec<SolidEntry>>,
+    pub(super) footing_cache: RefCell<Vec<FootingEntry>>,
+    pub(super) ground_cache: RefCell<Vec<GroundEntry>>,
+    pub(super) under_cache: RefCell<Vec<UnderEntry>>,
     pub(super) cell_cache: RefCell<Box<[CellEntry; CELL_CACHE]>>,
     /// Whole columns that single reads worked out (`with_kept_column`), by place; empty until the first is asked for.
     pub(super) kept_columns: RefCell<Vec<Option<KeptColumn>>>,
@@ -135,11 +172,105 @@ impl BayState {
             rules: RefCell::new(PlaceRules::default()),
             rules_key: Cell::new(0),
             sector_cols: RefCell::new(SectorColCache::default()),
-            solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
-            footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
+            solid_cache: RefCell::new(Vec::new()),
+            footing_cache: RefCell::new(Vec::new()),
+            ground_cache: RefCell::new(Vec::new()),
+            under_cache: RefCell::new(Vec::new()),
             cell_cache: RefCell::new(Box::new([CellEntry::EMPTY; CELL_CACHE])),
             kept_columns: RefCell::new(Vec::new()),
         }
+    }
+
+    #[inline]
+    pub(super) fn solid_get(&self, x: i32, z: i32, epoch: u32) -> Option<SolidEntry> {
+        let cache = self.solid_cache.borrow();
+        let len = cache.len();
+        if len == 0 {
+            return None;
+        }
+        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & (len - 1);
+        let e = cache[idx];
+        (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
+    }
+
+    #[inline]
+    pub(super) fn solid_put(&self, entry: SolidEntry) {
+        let want = if self.reuse_packs.get() { SOLID_CACHE_PHONE } else { SOLID_CACHE_DESKTOP };
+        let mut cache = self.solid_cache.borrow_mut();
+        if cache.len() != want {
+            *cache = vec![SolidEntry::EMPTY; want];
+        }
+        let idx = ((entry.x.wrapping_mul(73856093) ^ entry.z.wrapping_mul(19349663)) as usize) & (want - 1);
+        cache[idx] = entry;
+    }
+
+    #[inline]
+    pub(super) fn footing_get(&self, x: i32, z: i32, epoch: u32) -> Option<(i32, bool)> {
+        let cache = self.footing_cache.borrow();
+        let len = cache.len();
+        if len == 0 {
+            return None;
+        }
+        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & (len - 1);
+        let e = cache[idx];
+        (e.epoch == epoch && e.x == x && e.z == z).then_some((e.y, e.paved))
+    }
+
+    #[inline]
+    pub(super) fn footing_put(&self, entry: FootingEntry) {
+        let want = if self.reuse_packs.get() { FOOTING_CACHE_PHONE } else { FOOTING_CACHE_DESKTOP };
+        let mut cache = self.footing_cache.borrow_mut();
+        if cache.len() != want {
+            *cache = vec![FootingEntry::EMPTY; want];
+        }
+        let idx = ((entry.x.wrapping_mul(73856093) ^ entry.z.wrapping_mul(19349663)) as usize) & (want - 1);
+        cache[idx] = entry;
+    }
+
+    #[inline]
+    pub(super) fn ground_get(&self, x: i32, z: i32, epoch: u32) -> Option<i32> {
+        let cache = self.ground_cache.borrow();
+        let len = cache.len();
+        if len == 0 {
+            return None;
+        }
+        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & (len - 1);
+        let e = cache[idx];
+        (e.epoch == epoch && e.x == x && e.z == z).then_some(e.y)
+    }
+
+    #[inline]
+    pub(super) fn ground_put(&self, entry: GroundEntry) {
+        let want = if self.reuse_packs.get() { GROUND_CACHE_PHONE } else { GROUND_CACHE_DESKTOP };
+        let mut cache = self.ground_cache.borrow_mut();
+        if cache.len() != want {
+            *cache = vec![GroundEntry::EMPTY; want];
+        }
+        let idx = ((entry.x.wrapping_mul(73856093) ^ entry.z.wrapping_mul(19349663)) as usize) & (want - 1);
+        cache[idx] = entry;
+    }
+
+    #[inline]
+    pub(super) fn under_get(&self, x: i32, y: i32, z: i32, depth: i32, epoch: u32) -> Option<i32> {
+        let cache = self.under_cache.borrow();
+        let len = cache.len();
+        if len == 0 {
+            return None;
+        }
+        let idx = ((x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ z.wrapping_mul(83492791) ^ depth.wrapping_mul(2654435761u32 as i32)) as usize) & (len - 1);
+        let e = cache[idx];
+        (e.epoch == epoch && e.x == x && e.y == y && e.z == z && e.depth == depth).then_some(e.hit)
+    }
+
+    #[inline]
+    pub(super) fn under_put(&self, entry: UnderEntry) {
+        let want = if self.reuse_packs.get() { UNDER_CACHE_PHONE } else { UNDER_CACHE_DESKTOP };
+        let mut cache = self.under_cache.borrow_mut();
+        if cache.len() != want {
+            *cache = vec![UnderEntry::EMPTY; want];
+        }
+        let idx = ((entry.x.wrapping_mul(73856093) ^ entry.y.wrapping_mul(19349663) ^ entry.z.wrapping_mul(83492791) ^ entry.depth.wrapping_mul(2654435761u32 as i32)) as usize) & (want - 1);
+        cache[idx] = entry;
     }
 
     #[inline]
@@ -205,6 +336,8 @@ impl BayState {
         self.fit_roofs.set(true);
         self.solid_cache.borrow_mut().fill(SolidEntry::EMPTY);
         self.footing_cache.borrow_mut().fill(FootingEntry::EMPTY);
+        self.ground_cache.borrow_mut().fill(GroundEntry::EMPTY);
+        self.under_cache.borrow_mut().fill(UnderEntry::EMPTY);
         self.cell_cache.borrow_mut().fill(CellEntry::EMPTY);
         self.bump_gen();
     }
@@ -563,9 +696,21 @@ pub fn packs_mem() -> (usize, usize) {
 pub fn reuse_packs(on: bool) {
     STATE.with(|s| {
         if s.reuse_packs.replace(on) != on {
-            // The phone page and mover also keep a smaller column table.
-            // Release the old allocation when the budget changes in play.
+            // The phone page and mover also keep smaller column caches.
+            // Pre-allocate phone caches immediately (before first pack load) so they never fragment mid-heap,
+            // and drop them when switching back to desktop so desktop reallocates full-size caches on demand.
             *s.kept_columns.borrow_mut() = Vec::new();
+            if on {
+                *s.solid_cache.borrow_mut() = vec![SolidEntry::EMPTY; SOLID_CACHE_PHONE];
+                *s.footing_cache.borrow_mut() = vec![FootingEntry::EMPTY; FOOTING_CACHE_PHONE];
+                *s.ground_cache.borrow_mut() = vec![GroundEntry::EMPTY; GROUND_CACHE_PHONE];
+                *s.under_cache.borrow_mut() = vec![UnderEntry::EMPTY; UNDER_CACHE_PHONE];
+            } else {
+                *s.solid_cache.borrow_mut() = Vec::new();
+                *s.footing_cache.borrow_mut() = Vec::new();
+                *s.ground_cache.borrow_mut() = Vec::new();
+                *s.under_cache.borrow_mut() = Vec::new();
+            }
         }
         if !on {
             s.spare_packs.borrow_mut().clear();

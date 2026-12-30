@@ -32,6 +32,9 @@ export interface CoreBrowserExports {
   bay_wall_field(x: number, z: number): number
   bay_wall_field_words(): number
   bay_far_wall_field(x: number, z: number): number
+  bay_far_wall_begin(x: number, z: number): number
+  bay_far_wall_step(budget: number): number
+  bay_far_wall_field_ptr(): number
   bay_far_wall_field_words(): number
   // crash_field.rs
   crash_field_impacts_room(count: number): number

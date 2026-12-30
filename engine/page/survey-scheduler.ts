@@ -9,7 +9,7 @@ import type { Marcher } from './march.ts'
 import { ROAD_BASE_WORDS, ROAD_STRIDE, ROAD_WORDS, roadFieldUpdater } from './road-surface.ts'
 import { FAR_WALLS_ON, FAR_WALL_WORDS, WALL_WORDS, farWallFieldUpdater, wallFieldUpdater } from './wall-surface.ts'
 import { BRIDGE_DECKS_ON, BRIDGE_WORDS, bridgeFieldUpdater } from './bridge-surface.ts'
-import { roadFinishInstaller } from './wasm.ts'
+import { roadFinishInstaller, wasmView } from './wasm.ts'
 
 export type SurveyCore = Pick<
   Core,
@@ -22,6 +22,9 @@ export type SurveyCore = Pick<
   | 'bay_wall_field'
   | 'bay_wall_field_words'
   | 'bay_far_wall_field'
+  | 'bay_far_wall_begin'
+  | 'bay_far_wall_step'
+  | 'bay_far_wall_field_ptr'
   | 'bay_far_wall_field_words'
   | 'bay_bridge_field'
   | 'bay_bridge_field_words'
@@ -67,6 +70,8 @@ export interface SurveyScheduler {
 
 const WALL_STRIDE = 120
 const FAR_WALL_STRIDE = 400
+/** Houses gathered per post-frame slice when `bay_far_wall_begin`/`step` are available (~1 ms per slice, #2855). */
+const FAR_WALL_SLICE_HOUSES = 250
 const SIDEWALK_INITIAL_WORDS = 16_384
 const ROAD = 0, WALL = 1, FAR_WALL = 2, BRIDGE = 3
 
@@ -112,6 +117,11 @@ export function createSurveyScheduler(
   let farWallBack = 0
   let farWallReadySlot = -1
   let farWallReadyLen = 0
+  let farWallStepping = false
+  let farWallTargetX = 0
+  let farWallTargetZ = 0
+  let farWallTargetEpoch = -1
+  let farWallTargetMemory: WebAssembly.Memory | undefined
 
   let bridgeBack = 0
   let bridgeReadySlot = -1
@@ -296,11 +306,49 @@ export function createSurveyScheduler(
         break
       }
       if (stage === 3 && wantFarWall) {
-        wantFarWall = false
-        updateFarWallField(core, stageSink, latestEyeX, latestEyeZ, latestActive)
-        lastReqFarWallX = Math.floor(latestEyeX)
-        lastReqFarWallZ = Math.floor(latestEyeZ)
-        made(FAR_WALL, core)
+        const sliced = Boolean(
+          farWallsEnabled
+            && core.bay_far_wall_begin
+            && core.bay_far_wall_step
+            && core.bay_far_wall_field_ptr
+            && core.bay_far_wall_field_words
+            && core.bay_road_epoch,
+        )
+        if (sliced) {
+          const current = core.bay_road_epoch!()
+          if (!farWallStepping || farWallTargetMemory !== core.memory) {
+            if (!latestActive && (madeMemory[FAR_WALL] === undefined || (madeMemory[FAR_WALL] === core.memory && madeEpoch[FAR_WALL] === current))) {
+              wantFarWall = false
+              farWallStepping = false
+              break
+            }
+            farWallTargetX = Math.floor(latestEyeX)
+            farWallTargetZ = Math.floor(latestEyeZ)
+            farWallTargetEpoch = current
+            farWallTargetMemory = core.memory
+            core.bay_far_wall_begin!(farWallTargetX, farWallTargetZ)
+            farWallStepping = true
+          }
+          const done = core.bay_far_wall_step!(FAR_WALL_SLICE_HOUSES) !== 0
+          if (done) {
+            const ptr = core.bay_far_wall_field_ptr!()
+            const words = core.bay_far_wall_field_words!()
+            stageSink.farWallField!(wasmView(Float32Array, core.memory, ptr, words))
+            lastReqFarWallX = farWallTargetX
+            lastReqFarWallZ = farWallTargetZ
+            madeEpoch[FAR_WALL] = farWallTargetEpoch
+            madeMemory[FAR_WALL] = core.memory
+            farWallStepping = false
+            wantFarWall = false
+          }
+        } else {
+          farWallStepping = false
+          wantFarWall = false
+          updateFarWallField(core, stageSink, latestEyeX, latestEyeZ, latestActive)
+          lastReqFarWallX = Math.floor(latestEyeX)
+          lastReqFarWallZ = Math.floor(latestEyeZ)
+          made(FAR_WALL, core)
+        }
         asyncStages++
         break
       }
@@ -367,6 +415,7 @@ export function createSurveyScheduler(
         // Cancel any stale async work and run synchronously for Frame-1 boot or deterministic `burst()`.
         if (timer !== null) { cancelTask(timer); timer = null }
         wantFinish = false; wantRoad = false; wantWall = false; wantFarWall = false; wantBridge = false; needKick = false
+        farWallStepping = false
         roadReadySlot = -1; wallReadySlot = -1; farWallReadySlot = -1; bridgeReadySlot = -1
         if (active && roadProfiles && core.bay_road_field && core.bay_road_epoch) {
           nearbyProfiles = roadProfiles(eyeX, eyeZ)
@@ -472,6 +521,7 @@ export function createSurveyScheduler(
       latestCore = null
       latestProfiles = null
       wantFinish = false; wantRoad = false; wantWall = false; wantFarWall = false; wantBridge = false; needKick = false
+      farWallStepping = false
       roadReadySlot = -1; wallReadySlot = -1; farWallReadySlot = -1; bridgeReadySlot = -1
     },
   }

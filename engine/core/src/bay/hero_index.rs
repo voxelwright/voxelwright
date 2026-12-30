@@ -814,7 +814,8 @@ thread_local! {
 
 /// Columns of a side of a tile of `NearTiles`, as a shift (1.6 m).
 const NEAR_SHIFT: i32 = 4;
-const NEAR_TILES: usize = 1024;
+const NEAR_TILES_PHONE: usize = 1024;
+const NEAR_TILES_DESKTOP: usize = 4096;
 /// Heroes a tile may keep. Three meet behind a party wall at a corner; a tile with more is asked of the index.
 pub(super) const NEAR_MOST: usize = 5;
 
@@ -856,16 +857,19 @@ impl NearTiles {
 #[inline]
 pub(super) fn near_heroes(x: i32, z: i32, half: f32, mut visit: impl FnMut(&Hero, f32, f32)) -> bool {
     let at = [x >> NEAR_SHIFT, z >> NEAR_SHIFT];
-    let slot = bucket_hash(cell_key(at[0], at[1])) & (NEAR_TILES - 1);
+    let hash = bucket_hash(cell_key(at[0], at[1]));
     STATE.with(|st| {
         let epoch = st.hero_epoch.get();
-        let kept = |tiles: &NearTiles| tiles.0.get(slot).is_some_and(|t| t.epoch == epoch && t.at == at);
+        let want_len = if st.reuse_packs.get() { NEAR_TILES_PHONE } else { NEAR_TILES_DESKTOP };
         let mut tiles = st.near_tiles.borrow();
-        if !kept(&tiles) {
+        let slot = if tiles.0.is_empty() { hash & (want_len - 1) } else { hash & (tiles.0.len() - 1) };
+        let kept = tiles.0.get(slot).is_some_and(|t| t.epoch == epoch && t.at == at);
+        if !kept {
             drop(tiles);
-            keep_near(&mut st.near_tiles.borrow_mut(), slot, at, epoch);
+            keep_near(&mut st.near_tiles.borrow_mut(), want_len, hash, at, epoch);
             tiles = st.near_tiles.borrow();
         }
+        let slot = hash & (tiles.0.len() - 1);
         let tile = &tiles.0[slot];
         let Some(n) = tile.n else { return false };
         for near in tile.heroes[..usize::from(n)].iter().flatten() {
@@ -889,11 +893,12 @@ fn plan_reach(r: [f32; 6]) -> [f32; 4] {
 
 #[cold]
 #[inline(never)]
-fn keep_near(tiles: &mut NearTiles, slot: usize, at: [i32; 2], epoch: u32) {
+fn keep_near(tiles: &mut NearTiles, want_len: usize, hash: usize, at: [i32; 2], epoch: u32) {
     if tiles.0.is_empty() {
         // No epoch is 0 (`bump_hero_epoch`).
-        tiles.0 = vec![NearTile { epoch: 0, at: [0; 2], n: None, heroes: [None; NEAR_MOST] }; NEAR_TILES];
+        tiles.0 = vec![NearTile { epoch: 0, at: [0; 2], n: None, heroes: [None; NEAR_MOST] }; want_len];
     }
+    let slot = hash & (tiles.0.len() - 1);
     let tile = &mut tiles.0[slot];
     (tile.epoch, tile.at) = (epoch, at);
     let (x0, z0) = (at[0] << NEAR_SHIFT, at[1] << NEAR_SHIFT);
