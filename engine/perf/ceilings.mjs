@@ -15,7 +15,7 @@
 
 import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { DEFAULT_TARGETS, formatCeilings, fuseCeilings, mergeTargets, mergeThresholds } from './ceilings-lib.mjs'
@@ -45,6 +45,7 @@ Examples:
 Note: --out expects a directory (writes ceilings.json, ceilings.md, and raw-*.json inside it), not a file path.`
 
 const OUT_FILE_EXT_RE = /\.(json|md|txt)$/i
+const TRAILING_OUT_FILE_EXTS_RE = /(?:\.(?:json|md|txt))+$/i
 
 /**
  * Validates that `--out` is a directory path before any GPU work runs or directories are created.
@@ -69,11 +70,15 @@ export function validateOutDir(out) {
   }
   const base = basename(abs)
   if (OUT_FILE_EXT_RE.test(base)) {
-    const trimmed = out.trim().replace(/[\\/]+$/, '')
-    const strippedBase = base.replace(OUT_FILE_EXT_RE, '')
-    const suggested = strippedBase
-      ? trimmed.replace(OUT_FILE_EXT_RE, '')
-      : join(dirname(trimmed), 'ceilings')
+    const strippedBase = base.replace(TRAILING_OUT_FILE_EXTS_RE, '').trim()
+    const normInput = normalize(out).replace(/[\\/]+$/, '')
+    const parent = normInput && normInput !== '.' && normInput !== '..' ? dirname(normInput) : dirname(abs)
+    const leaf = strippedBase && strippedBase !== '.' && strippedBase !== '..' ? strippedBase : 'ceilings'
+    let suggested = parent === '.' ? leaf : join(parent, leaf)
+    const absSuggested = resolve(suggested)
+    if (existsSync(absSuggested) && !statSync(absSuggested).isDirectory()) {
+      suggested = parent === '.' ? `${leaf}-dir` : join(parent, `${leaf}-dir`)
+    }
     const err = new Error(
       `--out expects a directory (ceilings writes ceilings.json, ceilings.md, and raw-*.json inside it), not a file path "${out}". Pass e.g. --out "${suggested}"`,
     )

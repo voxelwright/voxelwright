@@ -958,18 +958,39 @@ await test('ceilings.mjs --out guard rejects file paths and existing files upfro
     const jsonOut = join(dir, 'ceilings-base.json')
     const mdOut = join(dir, 'report.md')
     const txtOut = join(dir, 'summary.TXT')
-    assert.throws(
-      () => validateOutDir(jsonOut),
-      (err) => err.exitCode === 2 && /not a file path/.test(err.message) && err.message.includes(`--out "${join(dir, 'ceilings-base')}"`),
-    )
-    assert.throws(
-      () => validateOutDir(mdOut),
-      (err) => err.exitCode === 2 && /not a file path/.test(err.message) && err.message.includes(`--out "${join(dir, 'report')}"`),
-    )
-    assert.throws(
-      () => validateOutDir(txtOut),
-      (err) => err.exitCode === 2 && /not a file path/.test(err.message) && err.message.includes(`--out "${join(dir, 'summary')}"`),
-    )
+    const stackedOut = join(dir, 'foo.md.json')
+    const dotSlashOut = `${dir}/foo.json/.`
+    const relDotSlashOut = 'foo.json/.'
+    const spaceExtOut = join(dir, ' .json')
+    const relSpaceExtOut = ' .json'
+    const relNestedSpaceOut = 'nested/ .json'
+    for (const [badInput, expectedSuggestion] of [
+      [jsonOut, join(dir, 'ceilings-base')],
+      [mdOut, join(dir, 'report')],
+      [txtOut, join(dir, 'summary')],
+      [stackedOut, join(dir, 'foo')],
+      [dotSlashOut, join(dir, 'foo')],
+      [relDotSlashOut, 'foo'],
+      [spaceExtOut, join(dir, 'ceilings')],
+      [relSpaceExtOut, 'ceilings'],
+      [relNestedSpaceOut, join('nested', 'ceilings')],
+    ]) {
+      let thrown = null
+      try {
+        validateOutDir(badInput)
+      } catch (err) {
+        thrown = err
+      }
+      assert.ok(thrown, `expected validateOutDir(${JSON.stringify(badInput)}) to throw`)
+      assert.equal(thrown.exitCode, 2)
+      assert.match(thrown.message, /not a file path/)
+      assert.ok(
+        thrown.message.includes(`--out "${expectedSuggestion}"`),
+        `expected suggestion --out "${expectedSuggestion}" in: ${thrown.message}`,
+      )
+      // Every suggested directory must itself pass validateOutDir!
+      assert.doesNotThrow(() => validateOutDir(expectedSuggestion), `suggested --out "${expectedSuggestion}" must itself be valid`)
+    }
 
     // Existing regular file rejected with exitCode 2
     const existingFile = join(dir, 'already-a-file')

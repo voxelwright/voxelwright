@@ -3,11 +3,11 @@ import { spawnSync } from 'node:child_process'
 import { lstatSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { here, launchChrome, quiet, turn } from '../test/kit.mjs'
-import { overlay } from '../test/sf-overlay.mjs'
-import { abba, clockDriftWarning, encodePNG, initScript, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
+import { abba, clockDriftWarning, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
+
+const ENGINE_DIR = fileURLToPath(new URL('..', import.meta.url))
 
 export const VIEWS = Object.freeze({
   'clay-calm': Object.freeze({ at: [51992.5, null, 66891], look: [80.6, -3], above: 3, size: '1920x1080' }),
@@ -56,7 +56,7 @@ function checkGitStaleness({ engineDir, paths, targetMtimeMs, spawn }) {
 export function detectStaleLinkedDist({
   distArg,
   envDist = process.env.ENGINE_SF_DIST,
-  engineDir = here,
+  engineDir = ENGINE_DIR,
   spawn = spawnSync,
 } = {}) {
   if (distArg || envDist) return null
@@ -87,7 +87,7 @@ export function detectStaleLinkedDist({
  * Fast and never throws on non-git directories.
  */
 export function detectStaleCoreWasm({
-  engineDir = here,
+  engineDir = ENGINE_DIR,
   spawn = spawnSync,
 } = {}) {
   const wasmPath = resolve(engineDir, 'page', 'core.wasm')
@@ -123,6 +123,11 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
   if (staleDistWarning) console.error('warn: ' + staleDistWarning)
   const staleCoreWarning = detectStaleCoreWasm()
   if (staleCoreWarning) console.error('warn: ' + staleCoreWarning)
+  const [{ here, launchChrome, quiet, turn }, { overlay }, { encodePNG, initScript }] = await Promise.all([
+    import('../test/kit.mjs'),
+    import('../test/sf-overlay.mjs'),
+    import('./frame-lab-lib.mjs'),
+  ])
   const resolvedDist = dist ?? process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf')
   const query = new URLSearchParams({ at: [x, y ?? 120, z], look: [yaw, pitch], walk: 0, first: 0, arrival: 0,
     intro: 0, cars: 0, people: 0, hour: 13, rain: 0, scale, sound: 0 })
@@ -246,11 +251,16 @@ export function markdown(rows, { passes = false } = {}) {
   const summary = [...(warning ? ['**Warning** ' + warning, ''] : []),
     '| Variant | Base ms | Candidate ms | Median saved ms | Min saved | Max saved | Saved % | Differing / total |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
-    ...rows.map(r => '| ' + [escapeCell(r.name), ...[r.baseMs, r.candMs, r.medianSavedMs, r.minSavedMs, r.maxSavedMs].map(n => fmtFixed(n, 4)),
-      fmtFixed(r.savedPct, 2), r.differingPixels + ' / ' + r.totalPixels].join(' | ') + ' |')].join('\n')
+    ...rows.map(r => '| ' + [r.name.replaceAll('|', '\\|'), ...[r.baseMs, r.candMs, r.medianSavedMs, r.minSavedMs, r.maxSavedMs].map(n => n.toFixed(4)),
+      r.savedPct?.toFixed(2) ?? 'n/a', r.differingPixels + ' / ' + r.totalPixels].join(' | ') + ' |')].join('\n')
   if (!passes) return summary
   const subpasses = formatPassTimings(rows)
   return subpasses ? summary + '\n\n' + subpasses : summary
+}
+const REQUIRED_TIMING_FIELDS = ['baseMs', 'candMs', 'medianSavedMs', 'minSavedMs', 'maxSavedMs']
+const REQUIRED_PIXEL_FIELDS = ['differingPixels', 'totalPixels']
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
 }
 function isReportRow(value) {
   return Boolean(
@@ -259,8 +269,8 @@ function isReportRow(value) {
     !Array.isArray(value) &&
     typeof value.name === 'string' &&
     value.name.trim().length > 0 &&
-    typeof value.baseMs === 'number' &&
-    Number.isFinite(value.baseMs),
+    REQUIRED_TIMING_FIELDS.every(k => isFiniteNumber(value[k])) &&
+    REQUIRED_PIXEL_FIELDS.every(k => isFiniteNumber(value[k]) && value[k] >= 0),
   )
 }
 export async function inspectReport(filePath, { passes = false, json = false } = {}) {
@@ -296,7 +306,7 @@ export async function inspectReport(filePath, { passes = false, json = false } =
   if (Array.isArray(data.rows)) {
     if (!data.rows.length) throw Error(`Report file ${abs} has an empty "rows" array.`)
     if (!data.rows.every(isReportRow)) {
-      throw Error(`Report file ${abs} contains invalid row entries (expected objects with "name" and numeric "baseMs").`)
+      throw Error(`Report file ${abs} contains invalid row entries (expected objects with "name", finite timing fields, and non-negative "differingPixels"/"totalPixels").`)
     }
     rows = data.rows
     kind = 'ablate'
@@ -304,7 +314,7 @@ export async function inspectReport(filePath, { passes = false, json = false } =
     rows = [data]
     kind = 'bench'
   } else {
-    throw Error(`Report file ${abs} is not a frame-lab report (expected a JSON object with a non-empty "rows" array or a bench row with "name" and "baseMs").`)
+    throw Error(`Report file ${abs} is not a frame-lab report (expected a JSON object with a non-empty "rows" array or a bench row with "name", finite timing fields, and non-negative "differingPixels"/"totalPixels").`)
   }
   const table = markdown(rows, { passes })
   if (json) {
@@ -321,6 +331,7 @@ export async function inspectReport(filePath, { passes = false, json = false } =
   }
   return table
 }
+const INSPECT_DISALLOWED_OPTS = ['view', 'at', 'look', 'size', 'scale', 'dist', 'pass', 'iters', 'preset', 'matrix', 'patch', 'wgsl', 'diff-png']
 export async function main(args) {
   const string = { type: 'string' }, repeated = { ...string, multiple: true, default: [] }
   const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -334,8 +345,7 @@ export async function main(args) {
     if (positionals.length !== 2) {
       throw Error('inspect expects a single report JSON file path: node engine/perf/frame-lab.mjs inspect <report.json> [--passes] [--json]')
     }
-    if (opts.view || opts.at || opts.look || opts.size || opts.scale || opts.dist || opts.pass || opts.iters ||
-        opts.preset || opts.matrix || opts.patch || opts.wgsl || opts.replace.length || opts.const.length || opts['diff-png']) {
+    if (INSPECT_DISALLOWED_OPTS.some(k => opts[k] !== undefined) || opts.replace.length || opts.const.length) {
       throw Error('inspect is offline and only accepts <report.json> with --passes and/or --json')
     }
     return inspectReport(positionals[1], { passes: Boolean(opts.passes), json: Boolean(opts.json) })
