@@ -473,7 +473,7 @@ export function createVehicleDamageBridge(
         const dims: readonly [number, number, number] = [built.dims[0], built.dims[1], built.dims[2]]
         const newTex = device.createTexture({
           label: `sculpted-crash-${dims[0]}x${dims[1]}x${dims[2]}`,
-          size: dims,
+          size: [...dims],
           dimension: '3d',
           format: 'rgba16float',
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,

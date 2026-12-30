@@ -760,7 +760,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
           device === 'pad' ? 'Hold the left stick sideways to flip' : 'Steer left or right to flip') : ''
       if (label.textContent !== text) label.textContent = text
       put(touch, !sense.stuck || device !== 'touch')
-      put(prompt, !text && touch.hidden)
+      put(prompt, !text && Boolean(touch.hidden))
     },
   }
 }

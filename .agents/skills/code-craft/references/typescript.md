@@ -9,6 +9,10 @@ How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free
   `strictBindCallApply`, `strictBuiltinIteratorReturn`, `strictFunctionTypes`, `strictPropertyInitialization`,
   `noImplicitAny`, `noImplicitThis`, `useUnknownInCatchVariables`. "Future versions of TypeScript may introduce
   additional stricter checking under this flag."
+- Not in `strict`, and on in `engine/tsconfig.json`: `noFallthroughCasesInSwitch` (a non-empty case must break,
+  return or throw) and `noImplicitOverride` (a renamed base method cannot silently orphan its override).
+- `tsc` is TypeScript 7 (the `@typescript/native` package). Its new API lives under `typescript/sync`, so
+  `import 'typescript'` in our scripts gets the 6.0 compatibility package, which still has `createSourceFile`.
 - Not in `strict`, and off in `engine/tsconfig.json`:
   - `noUncheckedIndexedAccess` "will add undefined to any un-declared field in the type". Without it,
     `arr[i]` is typed as present even past the end; Vanderkam's Effective TypeScript blog gives this as an
@@ -19,9 +23,6 @@ How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free
     outside (message ids, JSON), or check those reads by hand.
   - `exactOptionalPropertyTypes`: "colorThemeOverride: undefined is not the same as colorThemeOverride not being
     defined". Matters for messages, where `'x' in ask` and `ask.x !== undefined` disagree.
-  - `noFallthroughCasesInSwitch`: "Ensures that any non-empty case inside a switch statement includes either
-    break, return, or throw." Cheap; worth turning on.
-  - `noImplicitOverride`: protects subclasses from a renamed base method. We use few classes; low value.
 - Node's stripper: "Node.js will replace TypeScript syntax with whitespace, and no type checking is performed",
   and it "ignores tsconfig.json files". Only erasable syntax runs; enums, runtime namespaces, parameter
   properties and import aliases "will error"; file extensions "are mandatory in import statements"; a type
