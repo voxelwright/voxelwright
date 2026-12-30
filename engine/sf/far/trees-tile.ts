@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Per-tile far-face baking for surveyed SF street & park trees (#2836).
 // Queries `core.bay_trees(x, z, size)` over each 500 m tile's level-0 `BAY1` packs,
 // voxelizes stems, broadleaf lobe unions, and arched palm crowns into greedy-merged FAR1 faces
@@ -8,9 +7,34 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliDecompressSync } from 'node:zlib'
+import type { CoreExports } from '../../page/core-abi.d.ts'
 import { give } from '../houses.ts'
-import { BANDS, SIZE, extent, sizeOf, wayOf } from './codec.ts'
-import { kindRgb, mergeHouseFaces2D } from './houses-tile.ts'
+import type { TileList } from '../place-rules.ts'
+import { BANDS, SIZE, extent, sizeOf, wayOf, type FarFrame } from './codec.ts'
+import type { LoadedPack, PlaceTest, TileRing } from './ground-tile.ts'
+import { kindRgb, mergeHouseFaces2D, type BakedSection, type MergedFace, type RankedFace } from './houses-tile.ts'
+
+/** A stem, a lobe of leaves or a palm's crown as the core tells of it, in cells: its middle, how far it reaches, its low and its top. */
+export interface TreePart {
+  part: number
+  form: number
+  x: number
+  y: number
+  z: number
+  rx: number
+  ry: number
+  rz: number
+  yaw: number
+  foot: number
+  top: number
+}
+/** A surveyed tree. A palm has a crown, any other its lobes. */
+export interface SurveyedTree { id: number; form: number; leafKind: number; barkKind: number; stem: TreePart | null; lobes: TreePart[]; palm: TreePart | null }
+/** The squares of a tile where the core's own trees take the place of the old faces. */
+export interface TreeReplaceMask { wide: number; mask: Uint8Array; marked: number; replaces: PlaceTest }
+/** A tile's trees as far sections. */
+interface TreeSections { sectionsByBand: BakedSection[][]; facesByBand: number[]; treeCount: number; stemCount: number }
+export interface TreeBake extends TreeSections { trees: SurveyedTree[]; replaceMask: TreeReplaceMask; loadedL0: number }
 
 /** Wire stride (`i32` words) of `bay_trees` records (`core/src/bay/trees.rs` `TREE_STRIDE`). */
 export const TREE_STRIDE = 12
@@ -72,8 +96,8 @@ const clumps = (x: number, y: number, z: number) => {
 const packRgb = (r: number, g: number, b: number) => ((r << 16) | (g << 8) | b) >>> 0
 
 /** Loads the up to 4 level-0 `BAY1` packs covering 500 m far tile `(tx, tz)`. Returns drop descriptors `[gx0, gz0, gstep]`. */
-export function loadTileL0Packs(core: WebAssembly.Exports, releaseDir: string, tiles0, tx: number, tz: number) {
-  const loaded: number[][] = []
+export function loadTileL0Packs(core: Pick<CoreExports, 'memory' | 'bay_room' | 'bay_load'>, releaseDir: string, tiles0: TileList | null | undefined, tx: number, tz: number): LoadedPack[] {
+  const loaded: LoadedPack[] = []
   if (!tiles0 || !releaseDir) return loaded
   for (let dx = 0; dx < 2; dx++) {
     for (let dz = 0; dz < 2; dz++) {
@@ -100,7 +124,7 @@ export function loadTileL0Packs(core: WebAssembly.Exports, releaseDir: string, t
 }
 
 /** Drops level-0 packs previously loaded by `loadTileL0Packs`. */
-export function dropTileL0Packs(core: { bay_drop: (arg0: number, arg1: number, arg2: number) => void }, loaded: number[][]) {
+export function dropTileL0Packs(core: Pick<CoreExports, 'bay_drop'>, loaded: LoadedPack[]) {
   for (let i = 0; i < loaded.length; i++) {
     const [gx0, gz0, gstep] = loaded[i]
     core.bay_drop(gx0, gz0, gstep)
@@ -112,8 +136,8 @@ export function dropTileL0Packs(core: { bay_drop: (arg0: number, arg1: number, a
  * using 2×2 quadrant queries (recursively subdividing if a query ever saturates `MAX_QUERY_RECORDS`),
  * returning deterministic tree objects sorted by `(id)`.
  */
-export function queryTileTrees(core, x0: number, z0: number, size = SIZE) {
-  const byId = new Map()
+export function queryTileTrees(core: Pick<CoreExports, 'memory' | 'bay_trees' | 'bay_trees_told'>, x0: number, z0: number, size = SIZE): SurveyedTree[] {
+  const byId = new Map<number, SurveyedTree>()
   const seenParts = new Set<string>()
 
   const collectRect = (rx: number, rz: number, rSize: number) => {
@@ -158,7 +182,7 @@ export function queryTileTrees(core, x0: number, z0: number, size = SIZE) {
         byId.set(treeId, t)
       }
       const veil = words[o + 11]
-      const rec = {
+      const rec: TreePart = {
         part,
         form,
         x: words[o + 2] / POS_SCALE,
@@ -193,7 +217,7 @@ export function queryTileTrees(core, x0: number, z0: number, size = SIZE) {
  * A square is marked `1` when any core tree part (expanded by `TREE_REPLACE_PAD = 4 m`) touches it,
  * meaning old lidar canopy faces in that square are dropped and replaced by the core's own trees.
  */
-export function buildTreeReplaceMask(trees, tileX0: number, tileZ0: number) {
+export function buildTreeReplaceMask(trees: SurveyedTree[], tileX0: number, tileZ0: number): TreeReplaceMask {
   const wide = Math.ceil(SIZE / TREE_REPLACE_SQUARE)
   const mask = new Uint8Array(wide * wide)
   let marked = 0
@@ -234,7 +258,7 @@ export function buildTreeReplaceMask(trees, tileX0: number, tileZ0: number) {
 }
 
 /** Packs one axis-aligned FAR1 face word tuple into `out` if coordinates fit 11/10/16-bit fields. */
-function pushFarFace(out, x: number, z: number, lu: number, lw: number, y0: number, y1: number, axis: number, side: number, rgbWord: number) {
+function pushFarFace(out: number[], x: number, z: number, lu: number, lw: number, y0: number, y1: number, axis: number, side: number, rgbWord: number) {
   if (x < 0 || x > 2047 || z < 0 || z > 2047) return
   if (lu <= 0 || lu > 1023 || lw <= 0 || lw > 1023) return
   if (y0 < 0 || y1 < 0 || y0 > 65535 || y1 > 65535) return
@@ -252,7 +276,7 @@ function pushFarFace(out, x: number, z: number, lu: number, lw: number, y0: numb
  * Emits a merged detailed face into `out`, splitting any face with `sizeOf >= BANDS[0]` (4.0 m)
  * so detailed `TREE_CELL` faces stay strictly in Band 1 / Band 2 while Band 0 holds only cheap proxies.
  */
-function emitDetailedTreeFace(out, f, baseGx: number, baseGz: number, baseGy: number, posY: number, rgbWord: number) {
+function emitDetailedTreeFace(out: number[], f: MergedFace, baseGx: number, baseGz: number, baseGy: number, posY: number, rgbWord: number) {
   const s = TREE_CELL / 10
   const maxBand1Area = (BANDS[0] - 0.05) * (BANDS[0] - 0.05)
   const { axis, side, slice, c, r, w, h } = f
@@ -299,8 +323,8 @@ function emitDetailedTreeFace(out, f, baseGx: number, baseGz: number, baseGy: nu
  * Turns all core trees belonging to tile `tk` into FAR1 sections per band (`[band0, band1, band2]`).
  * Returns `{ sectionsByBand, facesByBand, treeCount, stemCount }`.
  */
-export function bakeTileTrees(tk, trees, tileX0: number, tileZ0: number) {
-  const sectionsByBand = [[], [], []]
+export function bakeTileTrees(tk: string, trees: SurveyedTree[], tileX0: number, tileZ0: number): TreeSections {
+  const sectionsByBand: BakedSection[][] = [[], [], []]
   const facesByBand = [0, 0, 0]
   if (!trees.length) return { sectionsByBand, facesByBand, treeCount: 0, stemCount: 0 }
 
@@ -320,8 +344,8 @@ export function bakeTileTrees(tk, trees, tileX0: number, tileZ0: number) {
   const originGx = Math.round(originX / TREE_CELL)
   const originGz = Math.round(originZ / TREE_CELL)
 
-  const crownRaw = [] // cell = TREE_CELL (1.0 m), detailed Band 1/2
-  const stemProxyRaw = [] // cell = STEM_CELL (0.5 m), stems + Band 0 inscribed crown proxies
+  const crownRaw: number[] = [] // cell = TREE_CELL (1.0 m), detailed Band 1/2
+  const stemProxyRaw: number[] = [] // cell = STEM_CELL (0.5 m), stems + Band 0 inscribed crown proxies
   let stemCount = 0
 
   for (let ti = 0; ti < trees.length; ti++) {
@@ -559,17 +583,17 @@ export function bakeTileTrees(tk, trees, tileX0: number, tileZ0: number) {
     }
   }
 
-  const emitGrouped = (rawList, cell: number) => {
+  const emitGrouped = (rawList: number[], cell: number) => {
     const count = rawList.length / 5
     if (!count) return
-    const perBand = [[], [], []]
+    const perBand: RankedFace[][] = [[], [], []]
     for (let f = 0; f < count; f++) {
       const o = f * 5
       const sz = sizeOf(extent(rawList[o], rawList[o + 1], rawList[o + 2]), cell)
       const band = BANDS.findIndex((least) => sz >= least)
       perBand[band].push([f, sz, wayOf(rawList[o + 2])])
     }
-    const frame = {
+    const frame: FarFrame = {
       layer: TREE_LAYER,
       pos: [originX, posY, originZ],
       cell,
@@ -605,10 +629,18 @@ export function bakeTileTrees(tk, trees, tileX0: number, tileZ0: number) {
  * Loads tile `tk`'s L0 `BAY1` packs into `core` (unless an already-loaded `ring` is supplied), queries its trees,
  * builds its replacement mask and FAR1 sections, and drops any L0 packs it loaded so worker memory stays bounded.
  */
-export function bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0, ring = null }) {
+export function bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0, ring = null }: {
+  core: Pick<CoreExports, 'memory' | 'bay_room' | 'bay_load' | 'bay_drop' | 'bay_trees' | 'bay_trees_told'>
+  releaseDir: string
+  tiles0: TileList | null | undefined
+  tk: string
+  tileX0: number
+  tileZ0: number
+  ring?: TileRing | null
+}): TreeBake {
   const [tx, tz] = tk.split('_').map(Number)
   const loaded = ring ? null : loadTileL0Packs(core, releaseDir, tiles0, tx, tz)
-  const loadedCount = ring ? ring.coveredQuads : loaded.length
+  const loadedCount = ring ? ring.coveredQuads : loaded!.length
   if (!loadedCount) {
     return {
       trees: [],

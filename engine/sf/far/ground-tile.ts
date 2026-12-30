@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Per-tile far-face baking for SF ground, streets, pavements, lawns, piers, retaining walls,
 // elevated bridges/viaducts (decks, parapets, piers), and tunnel portals (#2838).
 // Samples the game's own core cells over each 500 m tile's level-0 `BAY1` packs (with a 1-pack
@@ -8,10 +7,63 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliDecompressSync } from 'node:zlib'
 import { place } from '../../page/bay.ts'
+import type { Landmark } from '../../page/bay/context.ts'
+import type { CoreExports } from '../../page/core-abi.d.ts'
 import { give } from '../houses.ts'
 import { loadLandmarksInto } from '../landmarks.mjs'
-import { BANDS, SIZE, extent, sizeOf, wayOf } from './codec.ts'
-import { kindRgb, mergeHouseFaces2D } from './houses-tile.ts'
+import type { Box, TileList } from '../place-rules.ts'
+import { BANDS, SIZE, extent, sizeOf, wayOf, type FarFrame } from './codec.ts'
+import { kindRgb, mergeHouseFaces2D, type BakedSection, type RankedFace } from './houses-tile.ts'
+
+/** Whether a place of the world, cells, is one of some. */
+export type PlaceTest = (mx: number, mz: number) => boolean
+
+/** What a length of a bridge and a pier have both: the reach round the line or the point, squared too, the wider one for clearing old faces, and its low and high. */
+interface BridgeBody { r: number; r2: number; rMask2: number; y0: number; y1: number }
+interface BridgeSpan extends BridgeBody { pier: false; ax: number; az: number; bx: number; bz: number }
+interface BridgePier extends BridgeBody { pier: true; x: number; z: number }
+export type BridgeItem = BridgeSpan | BridgePier
+/** The box round a tunnel and its approaches, cells. */
+export interface TunnelBox { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }
+/** What the city's own surveys gave a core, and what a tile is baked by of them. A list is by far tile. */
+export interface GroundSurveys {
+  bayDir: string | null
+  hasKerbs: boolean
+  hasBridges: boolean
+  hasTunnels: boolean
+  hasLandmarks: boolean
+  bridgesByTile: Map<string, BridgeItem[]> | null
+  tunnelsByTile: Map<string, TunnelBox[]> | null
+  makeBridgeMask(tk: string): PlaceTest
+}
+
+/** What a level 0 pack was loaded with, which is what drops it again. */
+export type LoadedPack = [gx0: number, gz0: number, gstep: number]
+/** A quarter of a far tile's surface classes, from its level 0 pack. */
+interface QuadCanopy { tstep: number; tw: number; tx0: number; tz0: number; cl: Uint8Array }
+/** The level 0 packs round a far tile, while a core holds them. A quarter of the tile is covered where its own pack is there. */
+export interface TileRing {
+  loaded: LoadedPack[]
+  loadedKeys: Set<string>
+  hasQuad: boolean[]
+  coveredQuads: number
+  allQuadsCovered: boolean
+  inCoveredQuad: PlaceTest
+  hasL0Canopy: PlaceTest
+}
+
+/** The ground and bridges of a tile as far sections, and what of the old ground they replace. */
+export interface GroundBake {
+  sectionsByBand: BakedSection[][]
+  facesByBand: number[]
+  groundFaces: number[]
+  bridgeFaces: number[]
+  coveredQuads: number
+  allQuadsCovered: boolean
+  inCoveredQuad: PlaceTest
+  hasL0Canopy: PlaceTest
+  onBridge: PlaceTest
+}
 
 /** FAR1 layer name mapped to `b.whole = 6` in `engine/page/far.ts`. */
 export const GROUND_LAYER = 'ground-own'
@@ -71,13 +123,13 @@ export function resolveBayDir(releaseDir: string) {
 }
 
 /** Parses `bay/bridges.bin` (`BRDG`) into per-tile span segments and piers for both extraction and cleanup masks. */
-function parseBridgesBin(buf: NonSharedBuffer) {
+function parseBridgesBin(buf: Buffer) {
   if (!buf || buf.length < 20 || buf.subarray(0, 4).toString('latin1') !== 'BRDG') return null
   const nSpans = buf.readInt32LE(8)
   const nPiers = buf.readInt32LE(16)
   let off = 20
-  const byTile = new Map()
-  const addItem = (x0: number, x1: number, z0: number, z1: number, item: { pier: boolean; ax?: number; az?: number; bx?: number; bz?: number; r: number; r2: number; rMask2: number; y0: number; y1: number; x?: number; z?: number }) => {
+  const byTile = new Map<string, BridgeItem[]>()
+  const addItem = (x0: number, x1: number, z0: number, z1: number, item: BridgeItem) => {
     const tx0 = Math.floor(x0 / SIZE), tx1 = Math.floor(x1 / SIZE)
     const tz0 = Math.floor(z0 / SIZE), tz1 = Math.floor(z1 / SIZE)
     for (let tx = tx0; tx <= tx1; tx++) {
@@ -107,7 +159,7 @@ function parseBridgesBin(buf: NonSharedBuffer) {
       const cy = Math.floor(cy4 / 4), ny = Math.floor(ny4 / 4)
       const r = Math.max(hl0, hr0, hl1, hr1) + 12
       const rMask = r + 60
-      const item = {
+      const item: BridgeSpan = {
         pier: false,
         ax: cx, az: cz, bx: nx, bz: nz,
         r, r2: r * r, rMask2: rMask * rMask,
@@ -127,7 +179,7 @@ function parseBridgesBin(buf: NonSharedBuffer) {
     off += 20
     const r = Math.max(rad, capL, capR) + 16
     const rMask = r + 60
-    const item = {
+    const item: BridgePier = {
       pier: true,
       x: px, z: pz,
       r, r2: r * r, rMask2: rMask * rMask,
@@ -140,11 +192,11 @@ function parseBridgesBin(buf: NonSharedBuffer) {
 }
 
 /** Parses `bay/tunnels.bin` (`TUN1`) into conservative world-space AABBs per tile for portal & retaining-wall baking. */
-function parseTunnelsBin(buf: NonSharedBuffer) {
+function parseTunnelsBin(buf: Buffer) {
   if (!buf || buf.length < 16 || buf.subarray(0, 4).toString('latin1') !== 'TUN1') return null
   const count = buf.readUInt32LE(8)
   let off = 16
-  const byTile = new Map()
+  const byTile = new Map<string, TunnelBox[]>()
   for (let i = 0; i < count; i++) {
     if (off + 76 > buf.length) break
     const px = buf.readInt32LE(off) + buf.readFloatLE(off + 8)
@@ -200,10 +252,10 @@ function parseTunnelsBin(buf: NonSharedBuffer) {
  * into a worker's `core.wasm` instance and returns parsed spatial indices for per-tile ground & bridge baking.
  * Missing optional files degrade cleanly so synthetic unit tests work without full SF assets.
  */
-export function loadGroundSurveys(core: WebAssembly.Exports, releaseDir: string, heroesJsonPath = null) {
+export function loadGroundSurveys(core: CoreExports, releaseDir: string, heroesJsonPath: string | null = null): GroundSurveys {
   const bayDir = resolveBayDir(releaseDir)
-  let bridgesByTile = null
-  let tunnelsByTile = null
+  let bridgesByTile: GroundSurveys['bridgesByTile'] = null
+  let tunnelsByTile: GroundSurveys['tunnelsByTile'] = null
   let hasKerbs = false
   let hasBridges = false
   let hasTunnels = false
@@ -241,7 +293,7 @@ export function loadGroundSurveys(core: WebAssembly.Exports, releaseDir: string,
         const lndPath = join(bayDir, 'landmarks.bin')
         const lndBytes = existsSync(lndPath) ? readFileSync(lndPath) : undefined
         loadLandmarksInto(core, lndBytes)
-        const heroes = JSON.parse(readFileSync(resolvedHeroes, 'utf8'))
+        const heroes: Landmark[] = JSON.parse(readFileSync(resolvedHeroes, 'utf8')) // (this folder's own heroes.json, or the build's copy)
         for (const h of heroes) {
           if (h.only === 'night') continue
           const p = place(h.at[0], h.at[1])
@@ -270,7 +322,7 @@ export function loadGroundSurveys(core: WebAssembly.Exports, releaseDir: string,
     bridgesByTile,
     tunnelsByTile,
     /** Fast per-tile predicate: is world point `(mx, mz)` within a bridge span/pier footprint? */
-    makeBridgeMask(tk) {
+    makeBridgeMask(tk: string) {
       const items = bridgesByTile?.get(tk)
       if (!items?.length) return () => false
       return (mx: number, mz: number) => {
@@ -298,11 +350,11 @@ export function loadGroundSurveys(core: WebAssembly.Exports, releaseDir: string,
  * Records exact 2×2 interior quadrant coverage and parses the interior `cl` (canopy/surface) grids so tree cleanup
  * and ground baking share a single L0 load/drop cycle per tile.
  */
-export function loadTileL0Ring(core: WebAssembly.Exports, releaseDir: string, tiles0, tx: number, tz: number) {
-  const loaded: number[][] = []
+export function loadTileL0Ring(core: Pick<CoreExports, 'memory' | 'bay_room' | 'bay_load'>, releaseDir: string, tiles0: TileList | null | undefined, tx: number, tz: number): TileRing {
+  const loaded: LoadedPack[] = []
   const loadedKeys = new Set<string>()
   const hasQuad = [false, false, false, false] // [dz * 2 + dx]
-  const quadCanopy = [null, null, null, null]
+  const quadCanopy: (QuadCanopy | null)[] = [null, null, null, null]
   let coveredQuads = 0
 
   if (tiles0 && releaseDir) {
@@ -386,7 +438,7 @@ export function loadTileL0Ring(core: WebAssembly.Exports, releaseDir: string, ti
 }
 
 /** Drops all level-0 packs loaded by `loadTileL0Ring`. */
-export function dropTileL0Ring(core, ring) {
+export function dropTileL0Ring(core: Pick<CoreExports, 'bay_drop'>, ring: Pick<TileRing, 'loaded'> | null | undefined) {
   if (!ring?.loaded?.length) return
   for (let i = 0; i < ring.loaded.length; i++) {
     const [gx0, gz0, gstep] = ring.loaded[i]
@@ -431,7 +483,7 @@ export function groundFaceWord(normKind: number, isShallowRiser = false) {
 }
 
 /** Packs one axis-aligned FAR1 face word tuple into `out` if coordinates fit 11/10/16-bit fields. */
-function pushFarFace(out, x: number, z: number, lu: number, lw: number, y0: number, y1: number, axis: number, side: number, word3: number) {
+function pushFarFace(out: number[], x: number, z: number, lu: number, lw: number, y0: number, y1: number, axis: number, side: number, word3: number) {
   if (x < 0 || x > 2047 || z < 0 || z > 2047) return
   if (lu <= 0 || lu > 1023 || lw <= 0 || lw > 1023) return
   if (y0 < 0 || y1 < 0 || y0 > 65535 || y1 > 65535) return
@@ -454,7 +506,7 @@ const bitHas = (lo: number, hi: number, b: number) => (b < 32 ? (lo >>> b) & 1 :
 const bitsBefore = (lo: number, hi: number, b: number) => (b < 32 ? pop32(lo & ((1 << b) - 1)) : pop32(lo) + (b === 32 ? 0 : pop32(hi & ((1 << (b - 32)) - 1))))
 
 /** Walks every filled cell `(x, y, z, kind)` of a packed `core.make_sector` tree buffer. */
-export function walkSectorTree(words, visit: (lx: number, ly: number, lz: number, k: number) => void) {
+export function walkSectorTree(words: Uint32Array, visit: (lx: number, ly: number, lz: number, k: number) => void) {
   if (!words.length) return
   if (words[3] & 0x80000000) {
     const k = words[3] & 0xffff
@@ -500,10 +552,10 @@ export function walkSectorTree(words, visit: (lx: number, ly: number, lz: number
 }
 
 /** Buckets raw FAR1 face tuples into Bands `[0, 1, 2]`, sorting deterministically by `(way, -size, idx)`. */
-function emitBandSections(tk, rawList, frame, sectionsByBand, facesByBand: number[]) {
+function emitBandSections(tk: string, rawList: number[], frame: FarFrame, sectionsByBand: BakedSection[][], facesByBand: number[]) {
   const count = rawList.length / 5
   if (!count) return
-  const perBand = [[], [], []]
+  const perBand: RankedFace[][] = [[], [], []]
   for (let f = 0; f < count; f++) {
     const o = f * 5
     const sz = sizeOf(extent(rawList[o], rawList[o + 1], rawList[o + 2]), frame.cell)
@@ -532,8 +584,17 @@ function emitBandSections(tk, rawList, frame, sectionsByBand, facesByBand: numbe
  * Bakes core ground (1.6 m heightfield, 0.8 m vertical quantization) and elevated bridges/viaducts/parapets/piers
  * + tunnel portals (0.8 m 3D LOD-3 sectors) for 500 m tile `tk` using its already-loaded L0 `BAY1` ring.
  */
-export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, houseBoxes = null }) {
-  const sectionsByBand = [[], [], []]
+export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, houseBoxes = null }: {
+  core: Pick<CoreExports, 'memory' | 'ground_at' | 'world_kind' | 'make_sector' | 'tree_words'>
+  surveys: GroundSurveys | null | undefined
+  ring: TileRing | null | undefined
+  tk: string
+  tileX0: number
+  tileZ0: number
+  /** The outlines of the tile's buildings: the ground under them is all one kind. */
+  houseBoxes?: Box[] | null
+}): GroundBake {
+  const sectionsByBand: BakedSection[][] = [[], [], []]
   const groundFaces = [0, 0, 0]
   const bridgeFaces = [0, 0, 0]
   const onBridge = surveys?.makeBridgeMask?.(tk) ?? (() => false)
@@ -625,7 +686,7 @@ export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, hou
 
   if (landCells > 0) {
     const posY = minY < 0 ? Math.floor(minY / GROUND_YQ) * GROUND_YQ : 0
-    const groundRaw = []
+    const groundRaw: number[] = []
 
     // Precompute top-face w3 word for interior cells
     const topWord = new Uint32Array(nx * nz)
@@ -716,7 +777,7 @@ export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, hou
     }
     if (backCells > 0) {
       const bUsed = new Uint8Array(bnx * bnz)
-      const backRaw = []
+      const backRaw: number[] = []
       for (let bz = 0; bz < bnz; bz++) {
         const ro = bz * bnx
         for (let bx = 0; bx < bnx; bx++) {
@@ -743,7 +804,7 @@ export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, hou
         }
       }
       if (backRaw.length) {
-        const backFrame = {
+        const backFrame: FarFrame = {
           layer: GROUND_LAYER,
           pos: [gx0 * GROUND_CELL, posY, gz0 * GROUND_CELL],
           cell: BACK_CELL,
@@ -828,7 +889,7 @@ export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, hou
       }
     }
 
-    const groundFrame = {
+    const groundFrame: FarFrame = {
       layer: GROUND_LAYER,
       pos: [gx0 * GROUND_CELL, posY, gz0 * GROUND_CELL],
       cell: GROUND_CELL,
@@ -918,7 +979,7 @@ export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, hou
       if (!wc) continue
       const words = new Uint32Array(core.memory.buffer, core.tree_words(), wc)
       const sx0 = sx * 512, sy0 = sy * 512, sz0 = sz * 512
-      walkSectorTree(words, (lx: number, ly: number, lz: number, k: number) => {
+      walkSectorTree(words, (lx, ly, lz, k) => {
         const mat = k & 15
         if (mat !== CONCRETE && mat !== ASPHALT && mat !== ROCK && mat !== STEEL) return
         const wx = sx0 + lx * BRIDGE_CELL + 4
@@ -956,7 +1017,7 @@ export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, hou
       }
       const merged = mergeHouseFaces2D(two, bNx, ny, bNz)
       const posY = minIy < 0 ? minIy * BRIDGE_CELL : 0
-      const bridgeRaw = []
+      const bridgeRaw: number[] = []
       for (let m = 0; m < merged.length; m++) {
         const f = merged[m]
         const mat = f.kind & 15
@@ -976,7 +1037,7 @@ export function bakeGroundForTile({ core, surveys, ring, tk, tileX0, tileZ0, hou
           pushFarFace(bridgeRaw, f.slice, f.c, 1, f.w, y0, y1, 1, f.side, word)
         }
       }
-      const bridgeFrame = {
+      const bridgeFrame: FarFrame = {
         layer: GROUND_LAYER,
         pos: [tileX0, posY, tileZ0],
         cell: BRIDGE_CELL,

@@ -1,11 +1,32 @@
-// @ts-nocheck
 // San Francisco streamed world rules & facade override pack (`WRL1`, #1505).
 // Moved out of `engine/core/src/bay/` so `core.wasm` carries zero hardcoded SF
 // palette overrides or building coordinates. Loaded at runtime via `world_rules_load`.
 
-import { createHash, type BinaryLike } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { housesIn } from '../page/building-inputs.ts'
+import { housesIn, type Houses } from '../page/building-inputs.ts'
+import type { CoreExports } from '../page/core-abi.d.ts'
+import type { FarListing } from './far/codec.ts'
+import type { Bytes } from './shapes.ts'
+
+/** Along x and z, in the world's 10 cm cells. */
+export type Point = [x: number, z: number]
+/** The box round an outline, in cells: its low corner and its high one. */
+export type Box = [x0: number, z0: number, x1: number, z1: number]
+
+/** An object of a release as its manifest lists it: where it is from the manifest's own folder, and what it must be. */
+export interface ReleaseFile { path: string; bytes: number; sha256: string }
+/** The tiles of one level of detail by their place, `<x>_<z>` in tiles. */
+export type TileList = Record<string, ReleaseFile>
+/** One level of detail of a release's survey. Level 0 is the finest. `size` is a tile's side and `gstep` the ground grid's step, in cells. */
+export interface ReleaseLevel { level: number; size: number; gstep: number; tiles: TileList; sea: string[] }
+/** A release's manifest (engine/sf/release.py `manifest.json`), as far as the buildings and the far view read it. */
+export interface ReleaseManifest { levels: ReleaseLevel[]; houses?: Houses; far?: FarListing }
+/** What `sf/current.json` of a built city says is played: the release, its manifest from `sf/`, and the digest of the rules it needs, if any. */
+export interface ReleasePointer { release: string; manifest: string; rulesSha256?: string | null; trial?: number }
+
+/** What the reviewed lots ask of a tile: which survey it holds. A tile that says nothing of it holds none that was reviewed. */
+type SurveyedTiles = Readonly<Record<string, { readonly sha256?: string }>>
 
 const MAGIC_WRL1 = 0x314c5257 // 'WRL1'
 const WRL1_VERSION = 1
@@ -71,6 +92,58 @@ export const TRAIT_SOCKETS = Object.freeze({
   socketsAuthoritative: 64,
   sockets_authoritative: 64,
 })
+
+/**
+ * What one building's record says of its front, for `encodeBuildingTraits`. A name may be written in either way, and what is
+ * left out is inherited from the survey. The building is told by its `key`, its `bounds`, or its `low` and `high` corner.
+ */
+export interface BuildingTraits {
+  key?: bigint | number | string
+  bounds?: number[]
+  low?: number[]
+  high?: number[]
+  /** Palette indices. */
+  wall?: number
+  trim?: number
+  floors?: number
+  /** A name of `BAY_FORMS` or its number, and how many bays: together in one byte where `bayFormCount` is given. */
+  bayForm?: string | number
+  bay_form?: string | number
+  bayCount?: number
+  bay_count?: number
+  bayFormCount?: number
+  bay_form_count?: number
+  /** Names of `GROUND_STYLES` and `ROOF_EDGES`: together in one byte where `groundRoof` is given. */
+  ground?: string | number
+  roofEdge?: string | number
+  roof_edge?: string | number
+  groundRoof?: number
+  ground_roof?: number
+  /** Names of `TRAIT_SOCKETS` or their bits, or all bits at once. */
+  sockets?: number | (string | number)[]
+  baseKind?: number
+  base_kind?: number
+  /** A name of `WINDOW_STYLES`, or its number as `winFlags`. */
+  windowStyle?: string | number
+  window_style?: string | number
+  winFlags?: number
+  win_flags?: number
+}
+
+/** The same as an `ARC1` record has it: every field, each name as its number. */
+export interface PackedTraits {
+  key: bigint
+  wall: number
+  trim: number
+  floors: number
+  bayForm: number
+  bayCount: number
+  ground: number
+  roofEdge: number
+  sockets: number
+  baseKind: number
+  windowStyle: number
+}
 
 /** Whole-building architectural styles stored in byte 28 (`style`) of `HSE1` records (#2580). */
 export const HOUSE_STYLES = Object.freeze({
@@ -142,8 +215,40 @@ const grey = (step: number) => 1 + Math.min(step, 14)
 const colour = (hue: number, tone: number) => 16 + (hue % 24) * 10 + (tone % 10)
 const bitmask = (indices: number[]) => indices.reduce((m, i) => (m | (1 << i)) >>> 0, 0)
 
+/** A colour of its own for the walls seen in a box of cells: those of one building, by its outline's low and high corner. */
+export interface WallOverride {
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
+  minY: number
+  minRoof: number
+  bldgLow: Point
+  bldgHigh: Point
+  colour: number
+}
+/** What a place decides of its buildings' colours. A colour is an index of the palette, and a mask has a bit for each hue or tone. */
+export interface PlaceRules {
+  /** A roof's deck and its lip. */
+  roofPairs: [deck: number, lip: number][]
+  loudHueMask: number
+  offPlateMask: number
+  guessHueMask: number
+  guessToneMask: number
+  /** What each of the 24 hues is drawn as. */
+  hueRemap: number[]
+  splitHue: number
+  splitTone: number
+  splitTarget: number
+  wallOverrides: WallOverride[]
+  /** Outlines that were looked at and stay clear of buildings (`reviewedLots`). */
+  clearedLots?: Box[]
+  /** Records of 16 bytes, one for each building whose shop front nothing speaks for (`noShops`). */
+  noShops?: Uint8Array
+}
+
 /** San Francisco Style C palette & facade overrides (`WRL1`). */
-export const SF_PLACE_RULES = {
+export const SF_PLACE_RULES: PlaceRules = {
   roofPairs: [
     [grey(8), grey(7)],
     [grey(10), grey(7)],
@@ -189,8 +294,8 @@ export const SF_PLACE_RULES = {
 
 // #1826. The original 25 cm returns and aerial imagery cover the whole
 // outline. Keep each decision only while every tile it covers is unchanged.
-export function reviewedLots(tiles: { [x: string]: { sha256: string } }) {
-  const lots: number[][] = []
+export function reviewedLots(tiles: SurveyedTiles): Box[] {
+  const lots: Box[] = []
   if (tiles?.['212_277']?.sha256 === 'c5f40762fcc81e8fe2929fdc9823b9d0e22dcd1f03a783c005a85b2b84263d12' &&
       tiles?.['213_277']?.sha256 === '796c3d50c7a28235b8940652717573d36a1530a5e1fd03228b35b70fbdf47dec') {
     lots.push([532330, 693860, 533029, 694556]) // ground on both sides of the seam
@@ -208,13 +313,13 @@ export function noShops() {
   return readFileSync(new URL('no-shops.bin', import.meta.url))
 }
 
-const sha256 = (bytes: BinaryLike) => createHash('sha256').update(bytes).digest('hex')
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 /**
  * The rules of a release's place as a core takes them: this checkout's, and behind them the generated buildings the
  * release holds (its manifest's `houses`, #2844), where it has any. `read` gives an object of the release by its path there.
  */
-export function releaseRules(manifest, read: (path: string) => NonSharedBuffer) {
+export function releaseRules(manifest: Pick<ReleaseManifest, 'levels' | 'houses'>, read: (path: string) => Uint8Array | undefined) {
   const place = Buffer.from(placeRulesBin(manifest.levels?.[0]?.tiles)), { houses } = manifest
   if (!houses) return place
   const pack = read(houses.path)
@@ -222,26 +327,29 @@ export function releaseRules(manifest, read: (path: string) => NonSharedBuffer) 
   return Buffer.concat([place, pack])
 }
 
+/** Generated buildings as a release or a landing's view names them. A view's record is not checked before it comes here. */
+type NamedHouses = Partial<Pick<Houses, 'bytes' | 'sha256'>> & { of?: string }
+
 /**
  * Whether these are the rules of a place with `houses` behind them, told without their pack: this checkout's, and the
  * very buildings that are named. (A deploy checks the landing, whose file has them together, by its shipped files alone.)
  */
-export function areReleaseRules(rules: NonSharedBuffer, manifest) {
+export function areReleaseRules(rules: Uint8Array, manifest: Partial<Pick<ReleaseManifest, 'levels'>> & { houses?: NamedHouses }) {
   const place = Buffer.from(placeRulesBin(manifest.levels?.[0]?.tiles)), { houses } = manifest
   if (!houses) return place.equals(rules)
-  const behind = housesIn(rules, houses)
+  const behind = housesIn(rules, houses as Pick<Houses, 'bytes'>) // (without a length it finds none, and the answer is no)
   return !!behind && sha256(behind) === houses.sha256 && place.equals(rules.subarray(0, rules.length - behind.length))
 }
 
 // Only the digest comes from a release pointer, never a relative path.
-export function rulesFile(pointer: { rulesSha256: string | null }) {
+export function rulesFile(pointer: Pick<ReleasePointer, 'rulesSha256'>) {
   if (pointer.rulesSha256 == null) return 'rules.bin'
   if (!/^[a-f0-9]{64}$/.test(pointer.rulesSha256)) throw Error('invalid place rules digest')
   return `rules-${pointer.rulesSha256}.bin`
 }
 
 /** Encodes a place rules object into compact little-endian `WRL1` binary bytes. */
-export function encodePlaceRules(rules = SF_PLACE_RULES) {
+export function encodePlaceRules(rules: PlaceRules = SF_PLACE_RULES): Bytes {
   const roofN = rules.roofPairs.length
   const ovN = rules.wallOverrides.length
   const lots = rules.clearedLots ?? []
@@ -302,13 +410,13 @@ export function encodePlaceRules(rules = SF_PLACE_RULES) {
 
 /** SF place rules. Unlisted tiles keep the ordinary survey checks. Without tiles this is the original pack, which
  * cores from before the reviewed lots and the no-shop list can still read. */
-export function placeRulesBin(tiles) {
+export function placeRulesBin(tiles?: SurveyedTiles | null): Bytes {
   if (!tiles) return encodePlaceRules()
   return encodePlaceRules({ ...SF_PLACE_RULES, clearedLots: reviewedLots(tiles), noShops: noShops() })
 }
 
 /** Stages and loads SF's streamed `WRL1` rules into a Wasm core instance. */
-export function loadPlaceRulesInto(core) {
+export function loadPlaceRulesInto(core: Pick<CoreExports, 'memory' | 'bay_room' | 'world_rules_load'>) {
   if (typeof core.world_rules_load !== 'function') return 0
   const bytes = placeRulesBin()
   const ptr = core.bay_room(bytes.length)
@@ -318,8 +426,8 @@ export function loadPlaceRulesInto(core) {
   return n
 }
 
-/** Building footprint key matching `houses::record::key(low, high)` bit-for-bit. */
-export function buildingKey(low, high) {
+/** Building footprint key matching `houses::record::key(low, high)` bit-for-bit. Takes the two corners, or the whole box alone. */
+export function buildingKey(low: readonly number[], high?: readonly number[]) {
   const [x0, z0, x1, z1] = high ? [low[0], low[1], high[0], high[1]] : low
   const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
   const corner = (v: number) => BigInt(clamp(Math.trunc(v) + (1 << 20), 0, (1 << 21) - 1))
@@ -327,7 +435,8 @@ export function buildingKey(low, high) {
   return (corner(x0) << 43n) | (corner(z0) << 22n) | (size(x0, x1) << 11n) | size(z0, z1)
 }
 
-function parseEnum(value, table, max: number, label: string) {
+/** One of a table's names, or its number. */
+function parseEnum(value: string | number | null | undefined, table: Readonly<Record<string, number>>, max: number, label: string) {
   if (value == null) return 0
   if (typeof value === 'string') {
     const code = table[value] ?? table[value.toLowerCase()]
@@ -340,7 +449,7 @@ function parseEnum(value, table, max: number, label: string) {
   return value
 }
 
-function parseSockets(value) {
+function parseSockets(value: BuildingTraits['sockets']) {
   if (value == null) return 0
   if (typeof value === 'number') {
     if (!Number.isInteger(value) || value < 0 || value > 0x7f) {
@@ -351,7 +460,7 @@ function parseSockets(value) {
   if (Array.isArray(value)) {
     let mask = 0
     for (const item of value) {
-      const bit = typeof item === 'number' ? item : (TRAIT_SOCKETS[item] ?? TRAIT_SOCKETS[String(item).toLowerCase()])
+      const bit = typeof item === 'number' ? item : ((TRAIT_SOCKETS as Readonly<Record<string, number>>)[item] ?? (TRAIT_SOCKETS as Readonly<Record<string, number>>)[String(item).toLowerCase()])
       if (!Number.isInteger(bit) || bit < 0 || bit > 0x7f) {
         throw new RangeError(`unknown trait socket flag: ${item}`)
       }
@@ -362,7 +471,7 @@ function parseSockets(value) {
   throw new RangeError(`invalid sockets value: ${value}`)
 }
 
-function parseKey(rec) {
+function parseKey(rec: BuildingTraits) {
   if (rec.key != null) {
     const k = typeof rec.key === 'bigint' ? rec.key : BigInt(rec.key)
     if (k < 0n || k > 0xffff_ffff_ffff_ffffn) throw new RangeError(`out-of-range trait key: ${rec.key}`)
@@ -375,13 +484,13 @@ function parseKey(rec) {
   throw new RangeError('building trait record requires key, bounds [x0,z0,x1,z1], or low/high')
 }
 
-function parseU16(v: number, label: string) {
+function parseU16(v: number | null | undefined, label: string) {
   const n = v ?? 0
   if (!Number.isInteger(n) || n < 0 || n > 0xffff) throw new RangeError(`invalid ${label}: ${v}`)
   return n
 }
 
-function parseU8(v: number, max: number, label: string) {
+function parseU8(v: number | null | undefined, max: number, label: string) {
   const n = v ?? 0
   if (!Number.isInteger(n) || n < 0 || n > max) throw new RangeError(`invalid ${label}: ${v}`)
   return n
@@ -391,7 +500,7 @@ function parseU8(v: number, max: number, label: string) {
  * Encodes per-building compositional trait records into a sorted `ARC1` binary trailer (`20` bytes/record).
  * Returns an empty `Uint8Array` when `records` is empty so omitted traits add zero bytes.
  */
-export function encodeBuildingTraits(records) {
+export function encodeBuildingTraits(records: BuildingTraits[] | null | undefined): Bytes {
   if (!records || records.length === 0) return new Uint8Array(0)
   const normalized = records.map((rec) => {
     const key = parseKey(rec)
@@ -420,7 +529,7 @@ export function encodeBuildingTraits(records) {
     }
     const sockets = parseSockets(rec.sockets)
     const baseKind = parseU16(rec.baseKind ?? rec.base_kind, 'baseKind')
-    let winFlags
+    let winFlags: number
     if (rec.winFlags != null || rec.win_flags != null) {
       winFlags = parseU16(rec.winFlags ?? rec.win_flags, 'winFlags')
       if ((winFlags & ~0x000f) !== 0 || (winFlags & 0x000f) > 5) {
@@ -431,7 +540,7 @@ export function encodeBuildingTraits(records) {
     }
     return { key, wall, trim, floors, bayFormCount, groundRoof, sockets, baseKind, winFlags }
   })
-  normalized.sort((a: { key: number }, b: { key: number }) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  normalized.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
   for (let i = 1; i < normalized.length; i++) {
     if (normalized[i].key === normalized[i - 1].key) {
       throw new RangeError(`duplicate ARC1 building trait key: ${normalized[i].key}`)
@@ -459,7 +568,7 @@ export function encodeBuildingTraits(records) {
 }
 
 /** Decodes an `ARC1` binary buffer back into normalized trait objects (validating magic, length, and key order). */
-export function decodeBuildingTraits(bytes: NonSharedBuffer) {
+export function decodeBuildingTraits(bytes: Uint8Array | ArrayBuffer): PackedTraits[] {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
   if (u8.byteLength === 0) return []
   if (u8.byteLength < 8) throw new RangeError('ARC1 buffer truncated')
@@ -469,7 +578,7 @@ export function decodeBuildingTraits(bytes: NonSharedBuffer) {
   if (u8.byteLength !== 8 + count * ARC1_RECORD_BYTES) {
     throw new RangeError(`ARC1 length mismatch: expected ${8 + count * ARC1_RECORD_BYTES}, got ${u8.byteLength}`)
   }
-  const out = []
+  const out: PackedTraits[] = []
   let prevKey: bigint | null = null
   for (let i = 0; i < count; i++) {
     const off = 8 + i * ARC1_RECORD_BYTES
@@ -501,13 +610,14 @@ export function decodeBuildingTraits(bytes: NonSharedBuffer) {
 }
 
 /** Reads an `ARC1` binary file or JSON trait list (`[...]` or `{ traits: [...] }`) into validated `ARC1` bytes. */
-export function readBuildingTraits(file: string) {
+export function readBuildingTraits(file: string): Bytes {
   const raw = readFileSync(file)
   if (raw.byteLength >= 4 && raw.readUInt32LE(0) === MAGIC_ARC1) {
     decodeBuildingTraits(raw)
     return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
   }
-  const parsed = JSON.parse(raw.toString('utf8'))
+  // (Written by hand or by a survey's script. `encodeBuildingTraits` checks every field of it.)
+  const parsed: BuildingTraits[] | { traits?: BuildingTraits[] } | null = JSON.parse(raw.toString('utf8'))
   const list = Array.isArray(parsed) ? parsed : parsed?.traits
   if (!Array.isArray(list)) throw new Error(`${file}: expected JSON array or { traits: [...] }`)
   return encodeBuildingTraits(list)

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Bakes generated buildings (HSE1/HSX2/HSV1, core/src/houses/) into FAR1 distant faces in all three bands, removes
 // replaced surveyed building faces, and writes changed tiles and listing (`far.json`) for a private build (#2580).
 //
@@ -25,9 +24,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HOUSE_BYTES, give, openCore, readHouseSection } from '../houses.ts'
-import { placeRulesBin } from '../place-rules.ts'
-import { BANDS, SIZE, extent, measure, packFaces, readFaces } from './codec.ts'
+import { HOUSE_BYTES, give, openCore, readHouseSection, type OfflineCore } from '../houses.ts'
+import { placeRulesBin, type ReleaseFile, type ReleaseManifest, type ReleasePointer, type TileList } from '../place-rules.ts'
+import { BANDS, SIZE, extent, measure, packFaces, readFaces, type BandFiles, type FarFaces, type FarHead, type FarListing, type FarSection } from './codec.ts'
 import { NUMBER, boxOf, tilesOf } from './codec.ts'
 import { loadGroundSurveys } from './ground-tile.ts'
 import {
@@ -47,6 +46,13 @@ import {
   scanSpecialOutlines,
   selectProtectedSpecials,
   sha,
+  type AmbiguousFace,
+  type BakedSection,
+  type CityBake,
+  type CityTileResult,
+  type HousePack,
+  type PlacedHouse,
+  type SpecialOutline,
 } from './houses-tile.ts'
 
 export { HOUSES_SORT, HOUSE_FACE_ID, mergeHouseFaces2D }
@@ -61,37 +67,91 @@ const CITY_TALL = 2_060
 const CITY_ALL = 184_000
 const TALL_M = 25
 
-const expandHome = (p: string) => (p ? resolve(p.replace(/^~(?=\/|$)/, homedir())) : null)
+const expandHome = (p: string | null) => (p ? resolve(p.replace(/^~(?=\/|$)/, homedir())) : null)
+
+/** A release to bake on: its folder and far listing, and its manifest and level 0 tiles where it has them. */
+export interface FarRelease { releaseDir: string; manifestPath: string | null; far: FarListing; tiles0: TileList | undefined }
+
+/** What a bake gives back: the new listing, the changed files by their path in the release, and the report of the way it was baked. */
+export type HouseFarBake = ReturnType<typeof bakePartial> | Awaited<ReturnType<typeof bakeWholeCity>>
+
+/** What the two ways to bake are both told. */
+interface BakeSettings {
+  releaseDir: string
+  far: FarListing
+  tiles0: TileList | undefined
+  out: string | null
+  /** The cells a building is sampled at. */
+  step: number
+  wasmPath: string
+  quiet: boolean
+  tStart: number
+}
+
+/** One building of a partial bake, its numbers by band. */
+interface BuildingReport {
+  index: number
+  key: string
+  faceId: number
+  heightM: number
+  bakeMs: number
+  oldFaces: number[]
+  newFaces: number[]
+  oldBytes: number[]
+  newBytes: number[]
+  replacedBids: number[]
+}
+
+/** A building of a partial bake, with its key, its lot's size (metres) and the tiles it touches. */
+interface SelectedHouse extends PlacedHouse { index: number; key: string; turn: number; wide: number; deep: number; tiles: string[] }
+
+/** What houses-worker.ts is told once, before its tiles: a `CityBake` as a message can hold it. */
+export interface WorkerInit extends Required<Pick<CityBake, 'releaseDir' | 'outDir' | 'step' | 'protectedSpecials' | 'authoredLandmarks' | 'brotliQuality' | 'tiles0'>> {
+  type: 'init'
+  wasmPath: string
+  wrlBase64: string
+  housesPath: string
+  heroesJsonPath: string | null
+}
+export type WorkerOrder = WorkerInit | { type: 'tile'; tk: string; houseIndices: number[]; oldRecs: BandFiles } | { type: 'done' }
+/** What a tile came to, without its files: a worker sends those beside it, as base64, where they were not written. */
+export type CityTileMeta = Omit<CityTileResult, 'outFiles'>
+/** What it answers. */
+export type WorkerReply =
+  | { type: 'ready' }
+  | { type: 'result'; meta: CityTileMeta; files: [path: string, base64: string][] | null; rssBytes: number }
+  | { type: 'error'; message: string }
 
 /**
  * Resolves a `--release` directory (built SF dist, release folder, or far folder) into its `far` listing, the base
  * folder holding `far/<band>/<x>_<z>.far`, and optional level-0 tiles map for `placeRulesBin` and `special` discovery.
  */
-export function resolveRelease(dir: string) {
+export function resolveRelease(dir: string): FarRelease {
+  // (Every file read here is the city build's own: sf/build.ts, sf/release.py and far/pack.ts write them.)
   const root = expandHome(dir)
   if (!root || !existsSync(root)) throw new Error(`missing release directory: ${dir}`)
   const current = join(root, 'sf', 'current.json')
   if (existsSync(current)) {
-    const pointer = JSON.parse(readFileSync(current, 'utf8'))
+    const pointer: ReleasePointer = JSON.parse(readFileSync(current, 'utf8'))
     const manifestPath = join(root, 'sf', pointer.manifest)
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    const manifest: ReleaseManifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
     if (!manifest.far) throw new Error(`manifest has no far listing: ${manifestPath}`)
     return {
       releaseDir: dirname(manifestPath),
       manifestPath,
       far: manifest.far,
-      tiles0: manifest.levels?.find((l: { level: number }) => l.level === 0)?.tiles,
+      tiles0: manifest.levels?.find((l) => l.level === 0)?.tiles,
     }
   }
   const manifestPath = join(root, 'manifest.json')
   if (existsSync(manifestPath)) {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    const manifest: ReleaseManifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
     if (!manifest.far) throw new Error(`manifest has no far listing: ${manifestPath}`)
     return {
       releaseDir: root,
       manifestPath,
       far: manifest.far,
-      tiles0: manifest.levels?.find((l: { level: number }) => l.level === 0)?.tiles,
+      tiles0: manifest.levels?.find((l) => l.level === 0)?.tiles,
     }
   }
   const farJson = join(root, 'far.json')
@@ -105,7 +165,7 @@ function insideBox(box: number[], x: number, z: number, pad = BESIDE) {
   return x >= box[0] - pad && x <= box[2] + pad && z >= box[1] - pad && z <= box[3] + pad
 }
 
-function inHouseLot(core: WebAssembly.Exports, h, wx: number, wz: number) {
+function inHouseLot(core: OfflineCore, h: PlacedHouse, wx: number, wz: number) {
   if (wx < h.wx0 - 15 || wx > h.wx1 + 15 || wz < h.wz0 - 15 || wz > h.wz1 + 15) return false
   const dx = wx - h.x, dz = wz - h.z
   const u = (dx * h.cos + dz * h.sin) * 0.1
@@ -115,17 +175,17 @@ function inHouseLot(core: WebAssembly.Exports, h, wx: number, wz: number) {
 }
 
 /** Fast in-process partial bake: replaces only selected lots, leaves untouched tiles byte-identical. */
-function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, quiet, tStart }) {
+function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, quiet, tStart }: BakeSettings & { hseBytes: Buffer }) {
   const wrl = placeRulesBin(tiles0)
   const count = hseBytes.readUInt32LE(4)
   if (!count) throw new Error('houses file contains 0 records')
 
-  const core = openCore(wasmPath)
+  const core = openCore(wasmPath) as OfflineCore
   give(core, Buffer.concat([wrl, hseBytes]), core.world_rules_load, 'houses')
 
-  const list = []
+  const list: SelectedHouse[] = []
   const BUCKET = 500
-  const grid = new Map()
+  const grid = new Map<string, number[]>()
   for (let i = 0; i < count; i++) {
     const key = hseBytes.readBigUInt64LE(8 + i * HOUSE_BYTES).toString(16).padStart(16, '0')
     const [sort, x, y, z, turn, wide, deep] = [0, 1, 2, 3, 4, 5, 6].map((w) => core.whole_house(i, w))
@@ -164,8 +224,8 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
 
   // Step 1: Bake each house from the core rule.
   const tBake0 = performance.now()
-  const newByTileBand = new Map()
-  const buildingReport: { oldBytes: number[] }[] = []
+  const newByTileBand = new Map<string, BakedSection[][]>()
+  const buildingReport: BuildingReport[] = []
   for (const h of list) {
     const t0 = performance.now()
     const baked = bakeTallHouse(core, h, step, null)
@@ -192,12 +252,12 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
 
   // Step 2: Inspect touched release tiles using spatial grid to identify replaced old building IDs.
   const touchedTiles = [...new Set([...list.flatMap((h) => h.tiles), ...newByTileBand.keys()])].filter((tk) => far.tiles[tk]).sort()
-  const decodedRelease = new Map()
-  const bidTotal = new Map()
-  const bidByHouse = new Map()
+  const decodedRelease = new Map<string, ({ rec: ReleaseFile; raw: Uint8Array; decoded: FarFaces } | null)[]>()
+  const bidTotal = new Map<number, number>()
+  const bidByHouse = new Map<number, Map<number, number>>()
   for (const tk of touchedTiles) {
     const recs = far.tiles[tk]
-    const bands = recs.map((rec: { path: string }) => {
+    const bands = recs.map((rec) => {
       if (!rec) return null
       const raw = readFileSync(join(releaseDir, rec.path))
       return { rec, raw, decoded: readFaces(raw) }
@@ -231,7 +291,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
     }
   }
 
-  const replacedBidOwner = new Map()
+  const replacedBidOwner = new Map<number, SelectedHouse>()
   for (const [bid, hm] of bidByHouse) {
     let sum = 0, bestH = -1, bestN = 0
     for (const [hi, n] of hm) { sum += n; if (n > bestN) { bestN = n; bestH = hi } }
@@ -244,12 +304,12 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
 
   // Step 3: Filter old faces out of touched tiles, splice in new `layer: 'house'` sections, and repack.
   const listing = structuredClone(far)
-  const changedFiles = new Map()
-  const changedTiles = []
+  const changedFiles = new Map<string, Uint8Array>()
+  const changedTiles: string[] = []
   let oldTileBytesTotal = 0, newTileBytesTotal = 0
 
   for (const tk of touchedTiles) {
-    const bands = decodedRelease.get(tk)
+    const bands = decodedRelease.get(tk)!
     const addedBands = newByTileBand.get(tk) ?? [[], [], []]
     const nextRecs = [...listing.tiles[tk]]
     let tileChanged = false
@@ -260,17 +320,17 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
       if (!entry && !added.length) continue
       const oldHead = entry?.decoded.head
       const oldWords = entry?.decoded.words
-      const sections = []
-      const chunks = []
+      const sections: FarSection[] = []
+      const chunks: Uint32Array[] = []
       let start = 0
       let removedHere = 0
 
       for (const s of oldHead?.sections ?? []) {
-        const w = oldWords.subarray(s.start * 5, (s.start + s.count) * 5)
+        const w = oldWords!.subarray(s.start * 5, (s.start + s.count) * 5)
         if (s.layer.startsWith('ground') || s.layer === 'hero' || s.layer.includes('crown') || s.layer === 'land') {
           const kept = w.slice()
           const at = start
-          sections.push({ ...s, start: at, runs: s.runs.map((r: { start: number }) => ({ ...r, start: r.start - s.start + at })) })
+          sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
           chunks.push(kept)
           start += s.count
           continue
@@ -321,7 +381,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
         if (keepIndices.length === s.count) {
           const kept = w.slice()
           const at = start
-          sections.push({ ...s, start: at, runs: s.runs.map((r: { start: number }) => ({ ...r, start: r.start - s.start + at })) })
+          sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
           chunks.push(kept)
           start += s.count
         } else if (keepIndices.length > 0) {
@@ -362,7 +422,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
       let at = 0
       for (const c of chunks) { flat.set(c, at); at += c.length }
       const styles = oldHead?.styles?.length ? oldHead.styles : DEFAULT_STYLES
-      const baseHead = oldHead
+      const baseHead: FarHead = oldHead
         ? { version: oldHead.version ?? 1, sections, styles, sun: oldHead.sun, grouped: true }
         : { version: 1, sections, styles, sun: null, grouped: true }
       const body = packFaces(baseHead, new Uint8Array(flat.buffer), oldHead ? Boolean(oldHead.delta) : band === 1)
@@ -381,7 +441,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
 
   const tall = buildingReport.filter((b) => b.heightM >= TALL_M)
   const low = buildingReport.filter((b) => b.heightM < TALL_M)
-  const avg = (arr: { oldBytes: number[]; }[], fn) => arr.length ? arr.reduce((s, x) => s + fn(x), 0) / arr.length : 0
+  const avg = (arr: BuildingReport[], fn: (b: BuildingReport) => number) => arr.length ? arr.reduce((s, x) => s + fn(x), 0) / arr.length : 0
   const tallFaces = avg(tall, (b) => b.newFaces.reduce((a, c) => a + c, 0))
   const tallMs = avg(tall, (b) => b.bakeMs)
   const lowFaces = low.length ? avg(low, (b) => b.newFaces.reduce((a, c) => a + c, 0)) : tallFaces * 0.15
@@ -429,7 +489,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
   }
 
   if (out) {
-    const outDir = expandHome(out)
+    const outDir = expandHome(out)!
     mkdirSync(outDir, { recursive: true })
     for (const [relPath, bytes] of changedFiles) {
       const dest = join(outDir, relPath)
@@ -452,6 +512,16 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
 async function bakeWholeCity({
   housesPathOnDisk, packSha, pack, releaseDir, far, tiles0, out, step, wasmPath, quiet, workers, brotliQuality,
   extraSpecials, heroesJsonPath, onlyTiles = null, tStart,
+}: BakeSettings & {
+  /** Where the pack lies as it is, or null where the workers need a copy written. */
+  housesPathOnDisk: string | null
+  packSha: string
+  pack: HousePack
+  workers: number
+  brotliQuality: number | null
+  extraSpecials: SpecialOutline[]
+  heroesJsonPath: string
+  onlyTiles?: string[] | null
 }) {
   const outDir = out ? expandHome(out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })
@@ -464,7 +534,7 @@ async function bakeWholeCity({
   // Map every release tile to the sorted list of valid house indices touching it (+ seam margin).
   const onlySet = onlyTiles?.length ? new Set(onlyTiles) : null
   const allTiles = Object.keys(far.tiles).filter((tk) => !onlySet || onlySet.has(tk)).sort()
-  const tileHouses = new Map(allTiles.map((tk) => [tk, []]))
+  const tileHouses = new Map<string, number[]>(allTiles.map((tk) => [tk, []]))
   for (let i = 0; i < pack.count; i++) {
     if (!pack.valid[i]) continue
     const [b0, b1, b2, b3] = pack.spans.subarray(i * 4, i * 4 + 4)
@@ -481,11 +551,11 @@ async function bakeWholeCity({
   }
 
   // Sort work queue heaviest-tiles-first for balanced 2-worker utilization (output assembly still uses sorted `allTiles`!).
-  const workOrder = [...allTiles].sort((a, b) => tileHouses.get(b).length - tileHouses.get(a).length || (a < b ? -1 : a > b ? 1 : 0))
-  const resultsByTile = new Map()
-  const changedFiles = new Map()
+  const workOrder = [...allTiles].sort((a, b) => tileHouses.get(b)!.length - tileHouses.get(a)!.length || (a < b ? -1 : a > b ? 1 : 0))
+  const resultsByTile = new Map<string, CityTileMeta>()
+  const changedFiles = new Map<string, Uint8Array>()
   let peakRssBytes = process.memoryUsage().rss
-  const workerRss = new Map()
+  const workerRss = new Map<number, number>()
   const updatePeakRss = () => {
     let total = process.memoryUsage().rss
     for (const r of workerRss.values()) total += r
@@ -494,13 +564,13 @@ async function bakeWholeCity({
 
   const tBake0 = performance.now()
   if (workers <= 1) {
-    const core = openCore(wasmPath)
+    const core = openCore(wasmPath) as OfflineCore
     const surveys = loadGroundSurveys(core, releaseDir, heroesJsonPath)
     let done = 0
     for (const tk of workOrder) {
       const res = processWholeCityTile({
         core, wrl, pack, tk,
-        houseIndices: tileHouses.get(tk),
+        houseIndices: tileHouses.get(tk)!,
         releaseDir,
         oldRecs: far.tiles[tk],
         outDir,
@@ -554,12 +624,12 @@ async function bakeWholeCity({
             if (settled) return
             if (nextIdx < workOrder.length) {
               const tk = workOrder[nextIdx++]
-              child.send({ type: 'tile', tk, houseIndices: tileHouses.get(tk), oldRecs: far.tiles[tk] })
+              child.send({ type: 'tile', tk, houseIndices: tileHouses.get(tk)!, oldRecs: far.tiles[tk] })
             } else {
               child.send({ type: 'done' })
             }
           }
-          child.on('message', (msg) => {
+          child.on('message', (msg: WorkerReply) => {
             if (settled) return
             if (msg.type === 'ready') {
               sendNext()
@@ -623,11 +693,11 @@ async function bakeWholeCity({
   const oldBandRawBytes = [0, 0, 0], newBandRawBytes = [0, 0, 0]
   const oldBandBrBytes = [0, 0, 0], newBandBrBytes = [0, 0, 0]
   const removedOldFaces = [0, 0, 0]
-  const keptReasons = {}
-  const ambiguousExamples = []
+  const keptReasons: Record<string, number> = {}
+  const ambiguousExamples: AmbiguousFace[] = []
 
   for (const tk of allTiles) {
-    const res = resultsByTile.get(tk)
+    const res = resultsByTile.get(tk)!
     tallCount += res.tallCount
     lowCount += res.lowCount
     treeCount += res.treeCount ?? 0
@@ -745,6 +815,25 @@ async function bakeWholeCity({
   return { listing, files: changedFiles, report }
 }
 
+/** What to bake and how. What is left out is decided from the pack and its note. */
+export interface HouseFarOptions {
+  /** A pack or a list of records by its path, or a whole city's pack as bytes. */
+  houses: string | Uint8Array
+  release: string
+  out?: string | null
+  step?: number
+  wasmPath?: string
+  quiet?: boolean
+  wholeCity?: boolean | null
+  workers?: number | null
+  brotliQuality?: number | null
+  /** Outlines to keep besides those the release's own tiles tell of. */
+  extraSpecials?: SpecialOutline[]
+  heroesJsonPath?: string
+  /** Bake only these tiles, `<x>_<z>`. */
+  onlyTiles?: string[] | null
+}
+
 /**
  * Bakes generated buildings in `houses` into FAR1 tiles against `release`, removing replaced old building faces and
  * writing changed tiles, updated `far.json`, and `report.json` into `out` (when provided).
@@ -762,13 +851,13 @@ export async function bakeHouseFar({
   extraSpecials = [],
   heroesJsonPath = DEFAULT_HEROES,
   onlyTiles = null,
-}) {
+}: HouseFarOptions): Promise<HouseFarBake> {
   const tStart = performance.now()
   const { releaseDir, manifestPath, far, tiles0 } = resolveRelease(release)
   const resolvedPath = typeof houses === 'string' ? expandHome(houses) : null
 
   // Peek raw HSE1 vs JSON without running `core.world_rules_load` on a 192K whole-city file up front.
-  let rawHse: NonSharedBuffer | Buffer<ArrayBufferLike> | null = null
+  let rawHse: Buffer | null = null
   let isBinaryHseOnDisk = false
   if (resolvedPath) {
     const raw = readFileSync(resolvedPath)
@@ -781,12 +870,12 @@ export async function bakeHouseFar({
     if (b.length >= 8 && b.subarray(0, 4).toString('latin1') === 'HSE1') rawHse = b
   }
 
-  const note = isBinaryHseOnDisk ? packNote(resolvedPath, rawHse) : null
+  const note = isBinaryHseOnDisk ? packNote(resolvedPath, rawHse!) : null
   const isWholeCity = isCity({ asked: wholeCity, note, count: rawHse?.readUInt32LE(4) ?? 0, manifestPath, far })
   const clampedWorkers = Math.max(1, Math.min(2, workers ?? (isWholeCity ? 2 : 1)))
 
   if (isWholeCity) {
-    const hseBytes = rawHse ?? readHouseSection(resolvedPath ?? houses, wasmPath, placeRulesBin(tiles0))
+    const hseBytes = rawHse ?? readHouseSection(resolvedPath ?? houses as string /* bytes that are no pack: read as a path, and refused */, wasmPath, placeRulesBin(tiles0))
     const pack = parseHousePack(hseBytes)
     if (!pack.count) throw new Error('houses file contains 0 records')
     return await bakeWholeCity({
@@ -812,19 +901,20 @@ export async function bakeHouseFar({
   const wrl = placeRulesBin(tiles0)
   const hseBytes = resolvedPath
     ? readHouseSection(resolvedPath, wasmPath, wrl)
-    : readHouseSection(houses, wasmPath, wrl)
+    // A pack's bytes come here too, and are read as a path: only a whole city can be given in memory.
+    : readHouseSection(houses as string, wasmPath, wrl)
   return bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, quiet, tStart })
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
-  const arg = (name: string, fallback = null) => {
+  const arg = (name: string, fallback: string | null = null) => {
     const i = process.argv.indexOf(`--${name}`)
     return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : fallback
   }
   const has = (flag: string) => process.argv.includes(flag)
   const houses = arg('houses'), release = arg('release'), out = arg('out')
   const step = Number(arg('step', '8'))
-  const wasmPath = arg('wasm', DEFAULT_WASM)
+  const wasmPath = arg('wasm', DEFAULT_WASM)!
   const workers = arg('workers', null) !== null ? Number(arg('workers')) : null
   const wholeCity = has('--whole-city') ? true : has('--partial') ? false : null
   const brotliArg = arg('brotli', null)
