@@ -7,6 +7,29 @@ import { getPipelineRegistrySnapshot } from '../../../../../engine/page/pipeline
 import type { EnginePlugin } from '../../../../../engine/runtime/create-engine.ts'
 import type { GameServices } from './services.ts'
 
+type Pipelines = NonNullable<GameServices['gpu']['pipelines']>
+type StreetTrees = NonNullable<Pipelines['streetTrees']>
+type Fittings = NonNullable<Pipelines['fittings']>
+type GraphStats = ReturnType<NonNullable<Pipelines['march']['renderGraphStats']>> | null
+
+/** The plugin's reports on `globalThis.engine`: `satisfies` below holds the values to it, and
+ *  scripts/typescript/page-globals.ts gives it to the scripts that run in the page. */
+export interface PluginSurface {
+  readonly renderGraphStats: () => { march: GraphStats; overlay: GraphStats }
+  readonly streetTrees: () => {
+    enabled: boolean
+    store: ReturnType<StreetTrees['stats']> | null
+    view: (NonNullable<Pipelines['streetTreeView']>['stats'] & { triangles: number; inViewTriangles: number }) | null
+    nearCrowns: (maxDistM?: number) => ReturnType<StreetTrees['nearCrowns']>
+  }
+  readonly fittings: () => {
+    enabled: boolean
+    store: ReturnType<Fittings['stats']> | null
+    view: NonNullable<Pipelines['fittingsView']>['stats'] | null
+    nearFittings: (maxDistM?: number) => ReturnType<Fittings['nearFittings']>
+  }
+}
+
 export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
   return {
     id: 'compat-harness',
@@ -79,7 +102,7 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
         },
         recoveryCount: () => gpuSvc.deviceLoss?.recoveryCount() ?? 0,
         drawnFrames: () => gpuSvc.frameLoop?.drawnFrames ?? 0,
-      })
+      } satisfies Partial<PluginSurface> & Record<string, unknown>)
     },
     teardown(ctx) {
       ctx.services.compat.detach()
