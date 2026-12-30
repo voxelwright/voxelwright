@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A kept car's detail atlas (#257). A shelf car's cells are a copy, 2.5 cm and 256 colours, of the five-view sheet it
 // was made from (its left and right sides, front, rear and top, each a parallel view): a headlamp is a dozen cells, a
 // badge two, a door's seam a stair. Here the sheet itself is laid over the car's outside look, four texels to a cell,
@@ -23,14 +22,32 @@
 //
 // No dependencies: PNGs are read and written here with node:zlib.
 import { deflateSync, inflateSync } from 'node:zlib'
-import { loadBadge, stampAtlasBadge } from './badges.ts'
+import type { BrandId } from '../page/brands.ts'
+import { loadBadge, stampAtlasBadge, type AtlasSlot } from './badges.ts'
+import type { Bytes, DeepPicture, Floats, IsPaint, Kinds, Mask, Picture, Vec3, WheelWell } from './shapes.ts'
 import { standingOut } from './standing-out.ts'
+
+/** A picture that is only read: RGBA, eight bits a sample, in bytes of any kind. */
+export interface Sheet { width: number; height: number; data: Uint8Array }
+/** What hangs together in a mask: its box, both ends within it. */
+interface Box { x0: number; y0: number; x1: number; y1: number }
+/** One of a sheet's five views: its box on the sheet, its mask there and its middle on the sheet. */
+export interface SheetView { x0: number; y0: number; w: number; h: number; m: Mask; cx: number; cy: number }
+/** A look's outline from one way, in cells: the whole grid, its mask, and the box of what is in it (`x1` and `y1` are one past the end). */
+interface Outline extends Box { W: number; H: number; m: Mask }
+/** How a view is laid over an outline: a stretch, a shift in cells, and how well the two then agree (0 to 1). */
+interface Fit { iou: number; sx: number; sy: number; dx: number; dy: number }
+/** A view over the look, in texels: its colours (RGB, 0 to 255), how much of the sheet's thing each has, and its class on the material map. */
+interface PlacedView { W: number; H: number; col: Floats; m: Floats; cls: Bytes }
+/** What each texel of a view is, rows as the atlas has them, and the wheels it shows (in cells). */
+export interface ViewClasses { W: number; H: number; cls: Uint8Array; wells: WheelWell[] }
+export type LookClasses = Record<AtlasSlot, ViewClasses>
 
 /** Texels to a cell of the finest outside look. */
 const T = 4
 /** One layer of the atlas, and where each view lies in it (page/pieces.ts `detailAt` reads the same places). */
-export const DETAIL_SIZE = [1416, 1040]
-const SLOTS = { right: [0, 0, 1024, 320], left: [0, 328, 1024, 320], top: [0, 656, 1024, 384], front: [1032, 0, 384, 320], rear: [1032, 328, 384, 320] }
+export const DETAIL_SIZE: readonly [width: number, height: number] = [1416, 1040]
+const SLOTS: Record<AtlasSlot, readonly [x: number, y: number, w: number, h: number]> = { right: [0, 0, 1024, 320], left: [0, 328, 1024, 320], top: [0, 656, 1024, 384], front: [1032, 0, 384, 320], rear: [1032, 328, 384, 320] }
 /** Where the lamps and panes are kept: the whole layout again from here, a texel to a cell. */
 const LAMPS = [1032, 656]
 /** The material map's flat colours, by class. */
@@ -51,15 +68,15 @@ const LAMPS_ABOVE = 0.62
 
 // ── PNG ──
 const CRC = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c } return t })()
-const crc = (bytes: Buffer<ArrayBuffer>) => { let c = -1; for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0 }
+const crc = (bytes: Uint8Array) => { let c = -1; for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0 }
 const paeth = (a: number, b: number, c: number) => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c }
 
 /**
  * An RGB or RGBA PNG (8 or 16 bits a sample, not interlaced) as its rows unfiltered: `{ width, height, depth, channels,
  * raw }`, `raw` the samples' bytes as stored (16-bit samples big-endian).
  */
-function unfilterPng(bytes: number[]) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts = []
+function unfilterPng(bytes: Uint8Array): { width: number; height: number; depth: number; channels: number; raw: Bytes } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts: Uint8Array[] = []
   let at = 8, width = 0, height = 0, depth = 0, channels = 0
   while (at < bytes.length) {
     const n = view.getUint32(at), name = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7])
@@ -92,7 +109,7 @@ function unfilterPng(bytes: number[]) {
 }
 
 /** An RGB or RGBA PNG as { width, height, data } (RGBA, 8 bits: a 16-bit PNG's samples are rounded to 8). */
-export function readPng(bytes: number[] | Buffer<ArrayBuffer> | Uint8Array<ArrayBuffer> | ({ width: number; height: number; data: Uint8Array<ArrayBuffer> } & Uint8Array<ArrayBufferLike>)) {
+export function readPng(bytes: Uint8Array): Picture {
   const { width, height, depth, channels, raw } = unfilterPng(bytes)
   if (depth === 8 && channels === 4) return { width, height, data: raw }
   const data = new Uint8Array(width * height * 4)
@@ -107,7 +124,7 @@ export function readPng(bytes: number[] | Buffer<ArrayBuffer> | Uint8Array<Array
 }
 
 /** An RGB or RGBA PNG at full precision as { width, height, depth, data } (RGBA, Uint16Array 0..65535; an 8-bit PNG's samples times 257). */
-export function readPng16(bytes: number[]) {
+export function readPng16(bytes: Uint8Array): DeepPicture {
   const { width, height, depth, channels, raw } = unfilterPng(bytes), data = new Uint16Array(width * height * 4)
   for (let t = 0, o = 0; t < width * height; t++, o += 4) {
     for (let c = 0; c < 4; c++) {
@@ -120,7 +137,7 @@ export function readPng16(bytes: number[]) {
 }
 
 /** RGBA as a PNG, each row filtered the way that leaves it smallest. */
-export function writePng(width: number, height: number, data, level = 9) {
+export function writePng(width: number, height: number, data: Uint8Array, level = 9): Buffer<ArrayBuffer> {
   const stride = width * 4, raw = Buffer.alloc((stride + 1) * height), tries = [0, 1, 2, 3, 4].map(() => new Uint8Array(stride))
   for (let y = 0; y < height; y++) {
     const row = data.subarray(y * stride, (y + 1) * stride), up = y ? data.subarray((y - 1) * stride, y * stride) : null, sums = [0, 0, 0, 0, 0]
@@ -134,7 +151,7 @@ export function writePng(width: number, height: number, data, level = 9) {
     raw[y * (stride + 1)] = best
     raw.set(tries[best], y * (stride + 1) + 1)
   }
-  const chunk = (name: string, body: Buffer<ArrayBuffer> | NonSharedBuffer) => {
+  const chunk = (name: string, body: Buffer) => {
     const out = Buffer.alloc(12 + body.length)
     out.writeUInt32BE(body.length, 0); out.write(name, 4, 'latin1'); body.copy(out, 8)
     out.writeUInt32BE(crc(out.subarray(4, 8 + body.length)), 8 + body.length)
@@ -147,7 +164,7 @@ export function writePng(width: number, height: number, data, level = 9) {
 
 // ── The five views of a sheet ──
 /** A mask's part within a box, stretched to a square of `side`, for comparing outlines. */
-const square = (p: { w: number; h: number; m: number[] }, flip: boolean, side = 64) => {
+const square = (p: SheetView, flip: boolean, side = 64) => {
   const out = new Uint8Array(side * side)
   for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
     const sx = Math.min(p.w - 1, Math.floor(((flip ? side - 1 - x : x) + 0.5) / side * p.w)), sy = Math.min(p.h - 1, Math.floor((y + 0.5) / side * p.h))
@@ -156,7 +173,7 @@ const square = (p: { w: number; h: number; m: number[] }, flip: boolean, side = 
   return out
 }
 /** How alike two outlines are once both are stretched to one square (1: the same), less where one is wider for its height than the other. */
-const same = (a, b, flip: boolean) => {
+const same = (a: SheetView, b: SheetView, flip: boolean) => {
   const A = square(a, false), B = square(b, flip)
   let both = 0, either = 0
   for (let i = 0; i < A.length; i++) { both += A[i] & B[i]; either += A[i] | B[i] }
@@ -169,14 +186,14 @@ const same = (a, b, flip: boolean) => {
  * sheet and its mask there. Two pairs of views show one outline mirrored (the sides; front and rear): the view left
  * over is the one from above, and the pair met first in reading order is the sides (the bench's reader, sheet5.py `cut`).
  */
-export function cutSheet(img) {
+export function cutSheet(img: Sheet): Record<AtlasSlot, SheetView> {
   const { width: W, height: H, data } = img, fg = new Uint8Array(W * H)
   for (let i = 0; i < W * H; i++) fg[i] = data[i * 4 + 3] >= 128 ? 1 : 0
   // Thin parts stay with their view: the parts are those of the sheet a little swollen.
   const r = Math.max(2, Math.round(0.004 * Math.max(W, H))), across = new Uint8Array(W * H), wide = new Uint8Array(W * H)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let v = 0; for (let k = Math.max(0, x - r); k <= Math.min(W - 1, x + r) && !v; k++) v = fg[y * W + k]; across[y * W + x] = v }
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let v = 0; for (let k = Math.max(0, y - r); k <= Math.min(H - 1, y + r) && !v; k++) v = across[k * W + x]; wide[y * W + x] = v }
-  const label = new Int32Array(W * H), stack = new Int32Array(W * H), found = []
+  const label = new Int32Array(W * H), stack = new Int32Array(W * H), found: (Box & { id: number; area: number; sx: number; sy: number })[] = []
   for (let start = 0; start < W * H; start++) {
     if (!wide[start] || label[start]) continue
     const id = found.length + 1, p = { x0: W, y0: H, x1: 0, y1: 0, area: 0, sx: 0, sy: 0 }
@@ -198,7 +215,7 @@ export function cutSheet(img) {
     return { x0: p.x0, y0: p.y0, w, h, m, cx: p.sx / p.area, cy: p.sy / p.area }
   })
   if (parts.length < 5) throw new Error(`${parts.length} views found on the sheet, five wanted`)
-  let best: { s: number; t: number; p: number[]; q: number[] } | null = null
+  let best: { s: number; t: number; p: [number, number]; q: [number, number] } | null = null
   for (let t = 0; t < 5; t++) {
     const o = [0, 1, 2, 3, 4].filter((i) => i !== t)
     for (const [a, b, c, d] of [[o[0], o[1], o[2], o[3]], [o[0], o[2], o[1], o[3]], [o[0], o[3], o[1], o[2]]]) {
@@ -207,22 +224,23 @@ export function cutSheet(img) {
       if (!best || s > best.s) best = { s, t, p: [a, b], q: [c, d] }
     }
   }
-  const first = (pair: (string | number)[]) => [Math.round((parts[pair[0]].cy + parts[pair[1]].cy) / 2 / (0.12 * H)), (parts[pair[0]].cx + parts[pair[1]].cx) / 2]
-  let { p, q } = best
+  const first = (pair: [number, number]) => [Math.round((parts[pair[0]].cy + parts[pair[1]].cy) / 2 / (0.12 * H)), (parts[pair[0]].cx + parts[pair[1]].cx) / 2]
+  let { p, q } = best!   // (the first way tried is kept, so there is a best)
   const fp = first(p), fq = first(q)
   if (fq[0] < fp[0] || (fq[0] === fp[0] && fq[1] < fp[1])) [p, q] = [q, p]
-  p.sort((a: string | number, b: string | number) => parts[a].cx - parts[b].cx); q.sort((a: string | number, b: string | number) => parts[a].cx - parts[b].cx)
-  return { left: parts[p[0]], right: parts[p[1]], front: parts[q[0]], rear: parts[q[1]], top: parts[best.t] }
+  p.sort((a, b) => parts[a].cx - parts[b].cx); q.sort((a, b) => parts[a].cx - parts[b].cx)
+  return { left: parts[p[0]], right: parts[p[1]], front: parts[q[0]], rear: parts[q[1]], top: parts[best!.t] }
 }
 
 // ── A view over the look ──
 /** How each view is turned into the look's own space: its columns run with +x (the sides, the top) or +z (front and rear). */
-const TURN = { right: [false, false], left: [true, false], top: [true, true], front: [true, false], rear: [false, false] }
-const OUTLINE = { right: 'side', left: 'side', top: 'top', front: 'end', rear: 'end' }
+const TURN: Record<AtlasSlot, readonly [flipX: boolean, flipY: boolean]> = { right: [false, false], left: [true, false], top: [true, true], front: [true, false], rear: [false, false] }
+const OUTLINE: Record<AtlasSlot, 'side' | 'top' | 'end'> = { right: 'side', left: 'side', top: 'top', front: 'end', rear: 'end' }
 
 /** The look's outlines: from the side (x across, y down from its top), from an end (z across, y down), from above (x across, z down). */
-function outlines(kinds, [w, h, d]) {
-  const side = { W: w, H: h, m: new Uint8Array(w * h) }, end = { W: d, H: h, m: new Uint8Array(d * h) }, top = { W: w, H: d, m: new Uint8Array(w * d) }
+function outlines(kinds: ArrayLike<number>, [w, h, d]: Readonly<Vec3>): Record<'side' | 'end' | 'top', Outline> {
+  // (Each gets its box in the second loop below.)
+  const side = { W: w, H: h, m: new Uint8Array(w * h) } as Outline, end = { W: d, H: h, m: new Uint8Array(d * h) } as Outline, top = { W: w, H: d, m: new Uint8Array(w * d) } as Outline
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0, i = (y * d + z) * w; x < w; x++, i++) if (kinds[i]) { side.m[(h - 1 - y) * w + x] = 1; end.m[(h - 1 - y) * d + z] = 1; top.m[z * w + x] = 1 }
   for (const o of [side, end, top]) {
     o.x0 = o.W; o.y0 = o.H; o.x1 = 0; o.y1 = 0
@@ -232,14 +250,14 @@ function outlines(kinds, [w, h, d]) {
 }
 
 /** Where a view's box lies over an outline, in cells, for a stretch and a shift: its feet kept on the ground. */
-const boxOf = (o: { x1: number; x0: number; y1: number; y0: number }, sx: number, sy: number, dx: number, dy: number) => {
+const boxOf = (o: Box, sx: number, sy: number, dx: number, dy: number) => {
   const bw = Math.round((o.x1 - o.x0) * sx), bh = Math.round((o.y1 - o.y0) * sy)
   return { bw, bh, x0: o.x0 + dx - Math.floor((bw - (o.x1 - o.x0)) / 2), y0: o.y1 - bh + dy }
 }
 
 /** The stretch and shift under which a view's mask agrees best with the look's outline (most in both over most in either). */
-function fit(part, [flipX, flipY], o) {
-  let best = { iou: -1 }
+function fit(part: SheetView, [flipX, flipY]: readonly [boolean, boolean], o: Outline): Fit {
+  let best = { iou: -1 } as Fit   // (the first way tried is better than this, and brings the rest)
   const at = (u: number, v: number) => part.m[Math.min(part.h - 1, Math.floor((flipY ? 1 - v : v) * part.h)) * part.w + Math.min(part.w - 1, Math.floor((flipX ? 1 - u : u) * part.w))]
   for (const sx of [0.97, 0.985, 1, 1.015, 1.03]) for (const sy of [0.97, 0.985, 1, 1.015, 1.03]) {
     const { bw, bh } = boxOf(o, sx, sy, 0, 0), m = new Uint8Array(bw * bh)
@@ -265,7 +283,7 @@ function fit(part, [flipX, flipY], o) {
  * A view laid over its outline at T texels a cell: for each texel its colour, how much of the sheet's thing is there
  * (0..1) and what the material map says it is (NONE where the sheet has nothing).
  */
-function place(sheet: { width: number; data: number[] }, part, mats: { width: number; data: number[] }, matPart, turn, o: { W: number; H: number }, how: { iou: number }) {
+function place(sheet: Sheet, part: SheetView, mats: Sheet, matPart: SheetView, turn: readonly [boolean, boolean], o: Outline, how: Fit): PlacedView {
   const W = o.W * T, H = o.H * T, col = new Float32Array(W * H * 3), m = new Float32Array(W * H), cls = new Uint8Array(W * H).fill(NONE)
   const b = boxOf(o, how.sx, how.sy, how.dx, how.dy), [flipX, flipY] = turn
   for (let ty = 0; ty < H; ty++) for (let tx = 0; tx < W; tx++) {
@@ -298,7 +316,7 @@ function place(sheet: { width: number; data: number[] }, part, mats: { width: nu
 }
 
 /** The most (or least) of a field within `r` texels each way, over the texels of a mask only. */
-function spread(field: Float32Array<ArrayBuffer>, mask: Uint8Array<ArrayBuffer>, W: number, H: number, r: number, most: boolean) {
+function spread(field: Float32Array, mask: Uint8Array, W: number, H: number, r: number, most: boolean) {
   const none = most ? -Infinity : Infinity, pick = most ? Math.max : Math.min, a = new Float32Array(W * H), out = new Float32Array(W * H)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let v = none; for (let k = Math.max(0, x - r); k <= Math.min(W - 1, x + r); k++) if (mask[y * W + k]) v = pick(v, field[y * W + k]); a[y * W + x] = v }
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let v = none; for (let k = Math.max(0, y - r); k <= Math.min(H - 1, y + r); k++) v = pick(v, a[k * W + x]); out[y * W + x] = v }
@@ -306,7 +324,7 @@ function spread(field: Float32Array<ArrayBuffer>, mask: Uint8Array<ArrayBuffer>,
 }
 
 /** How far each texel of a mask lies inside it: its way to the nearest texel that is not of it (or to the view's edge), in texels. */
-function depthIn(mask: Uint8Array<ArrayBuffer>, W: number, H: number) {
+function depthIn(mask: Uint8Array, W: number, H: number) {
   const far = new Float32Array(W * H), at = (x: number, y: number) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : far[y * W + x])
   for (let i = 0; i < W * H; i++) far[i] = mask[i] ? 1e6 : 0
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (far[y * W + x]) far[y * W + x] = Math.min(far[y * W + x], at(x - 1, y) + 1, at(x, y - 1) + 1, at(x - 1, y - 1) + 1.414, at(x + 1, y - 1) + 1.414)
@@ -314,12 +332,13 @@ function depthIn(mask: Uint8Array<ArrayBuffer>, W: number, H: number) {
   return far
 }
 
+interface MaskPart extends Box { texels: number[]; /** Their rows, added up. */ sy: number }
 /** The parts of a mask that hang together (by sides and corners): for each its texels, its box and its middle. */
-function partsOf(mask: Uint8Array<ArrayBuffer>, W: number, H: number) {
-  const seen = new Uint8Array(W * H), stack = new Int32Array(W * H), parts: { texels: number[]; x0: number; y0: number; x1: number; y1: number; sy: number }[] = []
+function partsOf(mask: Uint8Array, W: number, H: number): MaskPart[] {
+  const seen = new Uint8Array(W * H), stack = new Int32Array(W * H), parts: MaskPart[] = []
   for (let start = 0; start < W * H; start++) {
     if (!mask[start] || seen[start]) continue
-    const p = { texels: [] as number[], x0: W, y0: H, x1: 0, y1: 0, sy: 0 }
+    const p: MaskPart = { texels: [], x0: W, y0: H, x1: 0, y1: 0, sy: 0 }
     let top = 0
     stack[top++] = start; seen[start] = 1
     while (top) {
@@ -345,7 +364,7 @@ function partsOf(mask: Uint8Array<ArrayBuffer>, W: number, H: number) {
  * corner. `inner` says which end is the tailgate's (1: the high columns, -1: the low, 0: neither, a side's view of
  * it), where the band is left open. The page lights a lamp as bright as its picture is, so lit it is that band.
  */
-function loopLamp(col: Float32Array<ArrayBuffer>, part: { texels: number[]; x0: number; y0: number; x1: number; y1: number; sy: number }, W: number, H: number, inner: number) {
+function loopLamp(col: Float32Array, part: MaskPart, W: number, H: number, inner: number) {
   const LENS = [34, 10, 12], BAND = [215, 28, 26], CORE = [255, 96, 72], FAINT = [120, 16, 18]
   const mask = new Uint8Array(W * H)
   for (const t of part.texels) mask[t] = 1
@@ -362,6 +381,35 @@ function loopLamp(col: Float32Array<ArrayBuffer>, part: { texels: number[]; x0: 
   }
 }
 
+/** What `detailOf` takes. */
+export interface DetailSource {
+  kinds: ArrayLike<number>
+  size: Readonly<Vec3>
+  sheet: Sheet
+  mats: Sheet
+  paint: IsPaint
+  feet?: readonly number[]
+  badges?: boolean
+  brand?: BrandId | null
+  tail?: string | null
+}
+/** How many cells `rebase` changed, by why. */
+export type RebaseCounts = Record<'paint' | 'unlamp' | 'unglass' | 'glass' | 'cut' | 'flush' | 'arch' | 'well', number>
+/** What `detailOf` gives. */
+export interface Detail {
+  /** The atlas as a PNG, and its pixels. */
+  png: Buffer<ArrayBuffer>
+  rgba: Bytes
+  kinds: Kinds
+  /** By view: how well it agreed with the look's outline, 0 to 1. */
+  fit: Record<string, number>
+  counts: RebaseCounts
+  /** The paint's own colour on the sheet, sRGB. */
+  body: number[]
+  /** The atlas's PNG again, for the cells as they have come to be. */
+  pictureOf: (cells: ArrayLike<number>) => Buffer<ArrayBuffer>
+}
+
 /**
  * The detail atlas of a look and the look's cells made to agree with it.
  *   kinds, size   the finest outside look (x fastest, then z, then y), front toward +x
@@ -375,12 +423,12 @@ function loopLamp(col: Float32Array<ArrayBuffer>, part: { texels: number[]; x0: 
  * Gives { png, kinds, fit, counts }: the atlas (straight alpha, sRGB), the cells, how well each view agreed with the
  * look's outline, and what was changed.
  */
-export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = true, brand = null, tail = null }) {
+export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = true, brand = null, tail = null }: DetailSource): Detail {
   const [w, h, d] = size
   if (w * T > SLOTS.right[2] || h * T > SLOTS.right[3] || d * T > SLOTS.front[2]) throw new Error(`a look of ${size.join(' x ')} cells does not fit the atlas`)
   const badgeImg = brand && badges ? loadBadge(brand) : null
-  const views = cutSheet(sheet), matViews = cutSheet(mats), outline = outlines(kinds, size), placed: Record<string, { W: number; H: number; col: Float32Array<ArrayBuffer>; m: Float32Array<ArrayBuffer>; cls: Uint8Array<ArrayBuffer> }> = {}, fits: Record<string, number> = {}
-  for (const name of Object.keys(SLOTS)) {
+  const views = cutSheet(sheet), matViews = cutSheet(mats), outline = outlines(kinds, size), placed: Partial<Record<AtlasSlot, PlacedView>> = {}, fits: Record<string, number> = {}
+  for (const name of Object.keys(SLOTS) as AtlasSlot[]) {
     const o = outline[OUTLINE[name]], how = fit(views[name], TURN[name], o)
     fits[name] = +how.iou.toFixed(3)
     placed[name] = place(sheet, views[name], mats, matViews[name], TURN[name], o, how)
@@ -392,8 +440,8 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
   const body = hist.map((hc) => { let n = 0; for (let v = 0; v < 256; v++) { n += hc[v]; if (n * 2 >= painted) return v } return 0 })
   const hued = Math.max(...body) - Math.min(...body) > 60, hue = body.indexOf(Math.max(...body))
 
-  const atlas = new Uint8Array(DETAIL_SIZE[0] * DETAIL_SIZE[1] * 4), classes: Record<string, { W: number; H: number; cls: Uint8Array<ArrayBuffer>; wells: { x: number; y: number; r: number; }[] }> = {}
-  for (const [name, v] of Object.entries(placed)) {
+  const atlas = new Uint8Array(DETAIL_SIZE[0] * DETAIL_SIZE[1] * 4), classes = {} as LookClasses   // (every view's is put in by the loop below)
+  for (const [name, v] of Object.entries(placed) as [AtlasSlot, PlacedView][]) {
     const { W, H, col, m, cls } = v, n = W * H, lum = new Float32Array(n), isPaint = new Uint8Array(n)
     // Locate original hood/trunk/nose badge spots before erasing real-world badges.
     const badgeSpots: { cx: number; cy: number; sizePx: number; sizePy: number }[] = []
@@ -460,7 +508,7 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
     // map's rubber and metal round where a foot stands, from the ground to the top of the tyre in the lower half;
     // and above the hub the arch is drawn a cell wider than the sheet has it, whatever is there, so that the stepped
     // edge of the cells' own arch is lost in it.
-    const wheel = new Uint8Array(n), round = (c: number) => c === RUBBER || c === METAL, wells: { x: number; y: number; r: number }[] = []
+    const wheel = new Uint8Array(n), round = (c: number) => c === RUBBER || c === METAL, wells: WheelWell[] = []
     if (OUTLINE[name] === 'side') for (const foot of feet) {
       const cx = Math.round(foot * T)
       if (cx < 0 || cx >= W) continue
@@ -560,7 +608,7 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
   const based = rebase(kinds, size, classes, paint)
   // How far in each view's first cell lies (`depths`), for the cells as they are here; and again for the cells as
   // they come to be (`pictureOf`: a look is worked on after its picture is laid, its mirrors made, its skin hollowed).
-  const pictureOf = (cells: Uint16Array<ArrayBuffer>) => { depths(atlas, cells, size); return writePng(DETAIL_SIZE[0], DETAIL_SIZE[1], atlas) }
+  const pictureOf = (cells: ArrayLike<number>) => { depths(atlas, cells, size); return writePng(DETAIL_SIZE[0], DETAIL_SIZE[1], atlas) }
   return { png: pictureOf(based.kinds), rgba: atlas, kinds: based.kinds, fit: fits, counts: based.counts, body, pictureOf }
 }
 
@@ -571,16 +619,16 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
  * lays a view only on what that view sees: a face no deeper in than this, give or take the cells its corners may be
  * moved (page/pieces.ts `detailView`).
  */
-function depths(atlas: Uint8Array<ArrayBuffer>, kinds: Uint16Array<ArrayBuffer>, [w, h, d]) {
+function depths(atlas: Uint8Array, kinds: ArrayLike<number>, [w, h, d]: Readonly<Vec3>) {
   const first = (n: number, cell: (t: number) => number) => { for (let t = 0; t < n; t++) if (kinds[cell(t)]) return t; return 255 }
-  const VIEW = {
+  const VIEW: Record<AtlasSlot, [U: number, V: number, depth: (u: number, v: number) => number]> = {
     right: [w, h, (u: number, v: number) => first(d, (t: number) => (v * d + d - 1 - t) * w + u)],
     left: [w, h, (u: number, v: number) => first(d, (t: number) => (v * d + t) * w + u)],
     top: [w, d, (u: number, v: number) => first(h, (t: number) => ((h - 1 - t) * d + v) * w + u)],
     front: [d, h, (u: number, v: number) => first(w, (t: number) => (v * d + u) * w + w - 1 - t)],
     rear: [d, h, (u: number, v: number) => first(w, (t: number) => (v * d + u) * w + t)],
   }
-  for (const [name, [U, V, depth]] of Object.entries(VIEW)) {
+  for (const [name, [U, V, depth]] of Object.entries(VIEW) as [AtlasSlot, (typeof VIEW)[AtlasSlot]][]) {
     const [sx, sy] = SLOTS[name]
     for (let v = 0; v < V; v++) for (let u = 0; u < U; u++) atlas[((LAMPS[1] + sy / T + v) * DETAIL_SIZE[0] + LAMPS[0] + sx / T + u) * 4 + 2] = Math.min(255, depth(u, v))
   }
@@ -605,18 +653,18 @@ function depths(atlas: Uint8Array<ArrayBuffer>, kinds: Uint16Array<ArrayBuffer>,
  *   - a cell within a wheel's arch as the side's picture has it is the arch's dark lining, and round the wheel
  *     itself the arch is cut back to a well.
  */
-export function rebase(kinds, [w, h, d], classes: Record<string, { W: number; H: number; cls: Uint8Array<ArrayBuffer>; wells: { x: number; y: number; r: number; }[]; }>, paint) {
+export function rebase(kinds: ArrayLike<number>, [w, h, d]: Readonly<Vec3>, classes: LookClasses, paint: IsPaint): { kinds: Kinds; counts: RebaseCounts } {
   const MAT_GLASS = 11, MAT_LAMP = 15, W = w + 2, D = d + 2, Hh = h + 2, sy = W * D, N = W * D * Hh, mat = (k: number) => k & 15
   const counts = { paint: 0, unlamp: 0, unglass: 0, glass: 0, cut: 0, flush: 0, arch: 0, well: 0 }, LINING = 14 | (14 << 8)
   /** Whether a place is the outside air of these cells (or beyond them), filled from round them. */
-  const airOf = (cells) => {
+  const airOf = (cells: ArrayLike<number>) => {
     const solid = new Uint8Array(N), air = new Uint8Array(N), queue = new Int32Array(N)
     for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (cells[(y * d + z) * w + x]) solid[((y + 1) * D + z + 1) * W + x + 1] = 1
     let head = 0, tail = 0
     queue[tail++] = 0; air[0] = 1
     while (head < tail) {
       const i = queue[head++], x = i % W, z = Math.floor(i / W) % D, y = Math.floor(i / sy)
-      for (const [ok, j] of [[x > 0, i - 1], [x < W - 1, i + 1], [z > 0, i - W], [z < D - 1, i + W], [y > 0, i - sy], [y < Hh - 1, i + sy]]) if (ok && !solid[j] && !air[j]) { air[j] = 1; queue[tail++] = j }
+      for (const [ok, j] of [[x > 0, i - 1], [x < W - 1, i + 1], [z > 0, i - W], [z < D - 1, i + W], [y > 0, i - sy], [y < Hh - 1, i + sy]] satisfies [boolean, number][]) if (ok && !solid[j] && !air[j]) { air[j] = 1; queue[tail++] = j }
     }
     return (x: number, y: number, z: number) => x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d || air[((y + 1) * D + z + 1) * W + x + 1] === 1
   }
@@ -674,8 +722,8 @@ export function rebase(kinds, [w, h, d], classes: Record<string, { W: number; H:
     rear: { U: d, V: h, far: w >> 1, cell: (u: number, v: number, t: number) => (v * d + u) * w + t },
   }
   // (A pane is one both sides' pictures have, and both halves of an end's, so that the car stays the same either side.)
-  const glassIn = (c: { W: number; H: number; cls: Uint8Array<ArrayBuffer>; wells: { x: number; y: number; r: number; }[] }, u: number, v: number) => { let n = 0; for (let q = 0; q < T * T; q++) if (c.cls[(v * T + (q >> 2)) * c.W + u * T + (q & 3)] === GLASS) n++; return n === T * T }
-  for (const [name, { U, V, far, cell }] of Object.entries(SEEN)) {
+  const glassIn = (c: ViewClasses, u: number, v: number) => { let n = 0; for (let q = 0; q < T * T; q++) if (c.cls[(v * T + (q >> 2)) * c.W + u * T + (q & 3)] === GLASS) n++; return n === T * T }
+  for (const [name, { U, V, far, cell }] of Object.entries(SEEN) as [keyof typeof SEEN, (typeof SEEN)[keyof typeof SEEN]][]) {
     const c = classes[name], twin = name === 'left' ? classes.right : name === 'right' ? classes.left : null, first = new Int16Array(U * V).fill(-1), pane = new Uint8Array(U * V)
     let skin = new Float32Array(U * V), next = new Float32Array(U * V), panes = 0
     for (let v = 0; v < V; v++) for (let u = 0; u < U; u++) {
@@ -711,8 +759,8 @@ export function rebase(kinds, [w, h, d], classes: Record<string, { W: number; H:
   outside = airOf(kinds)
   // What the picture shows on a cell: its shares of paint, glass, lamp, anything else, how much of it has a picture
   // at all, and how much of it is glass in the view it looks along most.
-  const shares = new Map<number, Float32Array<ArrayBuffer>>(), R = 3
-  const view = (name: string, u: number, v: number, wt: number, into: Float32Array<ArrayBuffer>) => {
+  const shares = new Map<number, Floats>(), R = 3
+  const view = (name: AtlasSlot, u: number, v: number, wt: number, into: Float32Array) => {
     const c = classes[name]
     let glass = 0
     for (let b = 0; b < T; b++) for (let a = 0; a < T; a++) {
@@ -743,10 +791,11 @@ export function rebase(kinds, [w, h, d], classes: Record<string, { W: number; H:
     shares.set(i, s)
   }
   // The kinds it is made of: its paint and its dark trim.
-  const count = (ok) => { const n = new Map(); for (const i of shares.keys()) { const k = kinds[i]; if (ok(k)) n.set(k, (n.get(k) ?? 0) + 1) } return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
+  const count = (ok: IsPaint) => { const n = new Map<number, number>(); for (const i of shares.keys()) { const k = kinds[i]; if (ok(k)) n.set(k, (n.get(k) ?? 0) + 1) } return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
   const paintKind = count((k) => paint(k))
   const trimKind = count((k: number) => !paint(k) && mat(k) !== MAT_GLASS && mat(k) !== MAT_LAMP && ((k >> 8) & 255) >= 12 && ((k >> 8) & 255) <= 15) ?? (9 | (14 << 8))
-  const both = (i: number) => { const x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d)), own = shares.get(i), other = shares.get((y * d + (d - 1 - z)) * w + x); return other ? own.map((v, k) => (v + other[k]) / 2) : own }
+  // (`i` is always one of the cells in `shares`.)
+  const both = (i: number) => { const x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d)), own = shares.get(i)!, other = shares.get((y * d + (d - 1 - z)) * w + x); return other ? own.map((v, k) => (v + other[k]) / 2) : own }
   // A cell that is not glass and stands wholly in the picture's glass (a slab within a window) is glass, as dark as
   // the glass nearest it.
   for (const i of shares.keys()) {

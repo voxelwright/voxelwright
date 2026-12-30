@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Procedural mechanical interior & breakaway panel zone geometry for SF cars (#584).
 //
 // Fills the shut interior air behind a car's exterior voxel skin (`outsideAir` from page/voxel-shell.ts)
@@ -17,6 +16,7 @@
 // cell-for-cell with the solver's coarse 10 cm panels.
 
 import { outsideAir } from '../page/voxel-shell.ts'
+import type { Kinds, Vec3, WheelWell } from './shapes.ts'
 
 const PLASTER = 9
 const GLASS = 11
@@ -76,7 +76,7 @@ export const PANEL_NAMES = ['frontBumper', 'rearBumper', 'hood', 'trunk', 'doorL
  * Normalized breakaway panel zones `[s0, s1, y0, y1, w0, w1]` (`s`: 0=rear..1=front, `y`: 0=bottom..1=top,
  * `w`: 0=left..1=right). Must stay identical to `PANEL_ZONES` in `engine/core/src/bodies/living.rs`.
  */
-export const PANEL_ZONES = [
+export const PANEL_ZONES: readonly (readonly [s0: number, s1: number, y0: number, y1: number, w0: number, w1: number])[] = [
   [0.88, 1.00, 0.10, 0.48, 0.04, 0.96], // 0: frontBumper
   [0.00, 0.12, 0.10, 0.50, 0.04, 0.96], // 1: rearBumper
   [0.72, 0.92, 0.42, 0.68, 0.10, 0.90], // 2: hood (strictly ahead of windshield cowl)
@@ -85,19 +85,22 @@ export const PANEL_ZONES = [
   [0.29, 0.69, 0.14, 0.66, 0.82, 1.00], // 5: doorR
 ]
 
-function span(n: number, f0: number, f1: number) {
+function span(n: number, f0: number, f1: number): [from: number, to: number] {
   if (n <= 0) return [0, 0]
   const a = Math.min(n - 1, Math.max(0, Math.floor(n * f0)))
   const b = Math.min(n, Math.max(a + 1, Math.ceil(n * f1)))
   return [a, b]
 }
 
+/** Where a breakaway panel is, in fine cells and in the solver's coarse ones: `hi` is one past the end. */
+export interface PanelBox { id: number; name: string; lo: Vec3; hi: Vec3; coarseLo: Vec3; coarseHi: Vec3 }
+
 /**
  * Computes the 6 fine-grid breakaway panel bounding boxes aligned with Rust `panel_local_box` (front = +x).
  * `size`: fine grid `[w, h, d]`; `per`: fine cells per 10 cm coarse cell (default 4);
  * `wells`: optional wheel well array `[{ x, y, r }, ...]` in fine grid coordinates.
  */
-export function panelBoxesOf(size, per = 4, wells = null) {
+export function panelBoxesOf(size: Readonly<Vec3>, per = 4, wells: readonly WheelWell[] | null = null): PanelBox[] {
   const [w, h, d] = size
   const p = Math.max(1, Math.round(per || 4))
   const cw = Math.max(1, Math.ceil(w / p))
@@ -148,6 +151,38 @@ export function panelBoxesOf(size, per = 4, wells = null) {
   })
 }
 
+/** The parts whose cells are counted. */
+export type ChassisPart =
+  | 'rails' | 'crashBeams' | 'strutTowers' | 'firewall' | 'pillars' | 'engine' | 'valveCover' | 'intake' | 'radiator'
+  | 'frunk' | 'inverter' | 'hvCables' | 'battery'
+/** What of the cabin stays clear: fine cells, and the seats in cells of `per` to one, from `low`. */
+export interface CabinKeepOut {
+  x0?: number; x1?: number; y0?: number; y1?: number; z0?: number; z1?: number
+  seats?: readonly Readonly<Vec3>[]
+  per?: number
+  low?: Readonly<Vec3>
+}
+export interface InteriorOptions {
+  powertrain?: 'combustion' | 'electric'
+  wells?: readonly WheelWell[] | null
+  cabin?: CabinKeepOut | null
+  /** A kind that no cell may get (the car's paint), or 0. */
+  avoidKind?: number
+  /** Whether to shape the engine bay finely, and say in `authored` which cells are new. */
+  hero?: boolean
+}
+export interface MechanicalInterior {
+  kinds: Kinds
+  /** 1 for each cell written here: only of a combustion hero. */
+  authored?: Uint8Array<ArrayBuffer>
+  added: number
+  powertrain: 'combustion' | 'electric'
+  parts: Record<ChassisPart, number>
+  firewallX: number
+  rearBulkheadX: number
+  underbodyTop: number
+}
+
 /**
  * Builds the procedural mechanical interior inside a hollow car exterior shell (`outsideKinds`, `[w, h, d]`,
  * front = +x, y up, z across).
@@ -155,7 +190,7 @@ export function panelBoxesOf(size, per = 4, wells = null) {
  * Returns `{ kinds, added, powertrain, parts, firewallX, rearBulkheadX, underbodyTop }`.
  * Never mutates `outsideKinds`.
  */
-export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'combustion', wells = null, cabin = null, avoidKind = 0, hero = false } = {}) {
+export function buildMechanicalInterior(outsideKinds: ArrayLike<number>, size: Readonly<Vec3>, { powertrain = 'combustion', wells = null, cabin = null, avoidKind = 0, hero = false }: InteriorOptions = {}): MechanicalInterior {
   const shaped = hero && powertrain === 'combustion'
   const authored = shaped ? new Uint8Array(outsideKinds.length) : null
   const safeKind = (kind: number) => {
@@ -260,7 +295,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     intZ0 = bodyZ0
     intZ1 = bodyZ1
   }
-  const parts = {
+  const parts: Record<ChassisPart, number> = {
     rails: 0,
     crashBeams: 0,
     strutTowers: 0,
@@ -328,14 +363,14 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
 
   // Honor explicit cabin keep-out bounds or seat/eye coordinates when supplied.
   if (cabin && typeof cabin === 'object') {
-    if (Number.isFinite(cabin.x0)) cabKeepX0 = Math.min(cabKeepX0, Math.floor(cabin.x0))
-    if (Number.isFinite(cabin.x1)) cabKeepX1 = Math.max(cabKeepX1, Math.ceil(cabin.x1))
-    if (Number.isFinite(cabin.y0)) cabKeepY0 = Math.min(cabKeepY0, Math.floor(cabin.y0))
-    if (Number.isFinite(cabin.y1)) cabKeepY1 = Math.max(cabKeepY1, Math.ceil(cabin.y1))
-    if (Number.isFinite(cabin.z0)) cabKeepZ0 = Math.min(cabKeepZ0, Math.floor(cabin.z0))
-    if (Number.isFinite(cabin.z1)) cabKeepZ1 = Math.max(cabKeepZ1, Math.ceil(cabin.z1))
+    if (Number.isFinite(cabin.x0)) cabKeepX0 = Math.min(cabKeepX0, Math.floor(cabin.x0!))
+    if (Number.isFinite(cabin.x1)) cabKeepX1 = Math.max(cabKeepX1, Math.ceil(cabin.x1!))
+    if (Number.isFinite(cabin.y0)) cabKeepY0 = Math.min(cabKeepY0, Math.floor(cabin.y0!))
+    if (Number.isFinite(cabin.y1)) cabKeepY1 = Math.max(cabKeepY1, Math.ceil(cabin.y1!))
+    if (Number.isFinite(cabin.z0)) cabKeepZ0 = Math.min(cabKeepZ0, Math.floor(cabin.z0!))
+    if (Number.isFinite(cabin.z1)) cabKeepZ1 = Math.max(cabKeepZ1, Math.ceil(cabin.z1!))
     if (Array.isArray(cabin.seats) && cabin.seats.length && Number.isFinite(cabin.per)) {
-      const per = cabin.per
+      const per = cabin.per!
       const low = cabin.low ?? [0, 0, 0]
       for (const s of cabin.seats) {
         const syFine = Math.floor((s[1] - 1.8 - low[1]) * per)
@@ -352,7 +387,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
   // Helper: write a single cell ONLY if it is shut interior air, >= 2 cells from glass,
   // and outside the passenger cabin keep-out (unless `allowCabinMargin` is false/pillar core).
   let added = 0
-  const setCell = (x: number, y: number, z: number, kind: number, bucket: string, checkCabin = true) => {
+  const setCell = (x: number, y: number, z: number, kind: number, bucket: ChassisPart, checkCabin = true) => {
     if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return false
     const i = x + w * (z + d * y)
     if (outsideKinds[i] || air[i] || nearGlass[i]) return false
@@ -364,7 +399,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     return true
   }
 
-  const fillBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, kind: number, bucket: string, checkCabin = true) => {
+  const fillBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, kind: number, bucket: ChassisPart, checkCabin = true) => {
     const xa = Math.max(0, Math.floor(x0)), xb = Math.min(w - 1, Math.floor(x1))
     const ya = Math.max(0, Math.floor(y0)), yb = Math.min(h - 1, Math.floor(y1))
     const za = Math.max(0, Math.floor(z0)), zb = Math.min(d - 1, Math.floor(z1))
@@ -481,7 +516,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
 
   // Front & rear steel half-shaft drive axles, lower A-arm control arms, upright steering knuckles, and MacPherson
   // damper columns bridging the frame rails cleanly out to the wheel hubs so cleaved bays show grounded suspension!
-  const buildAxleSuspension = (wAnchor: { x: number; y: number; r: number }, topY: number) => {
+  const buildAxleSuspension = (wAnchor: WheelWell, topY: number) => {
     const ax = Math.round(wAnchor.x)
     const ay = Math.max(railY0, Math.min(beltY - 2, Math.round(wAnchor.y)))
     fillBox(ax - 1, ax + 1, Math.max(railY0, ay - 1), ay + 1, intZ0, intZ1, CHASSIS_KINDS.crashBeam, 'strutTowers')
