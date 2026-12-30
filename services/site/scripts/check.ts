@@ -1,4 +1,3 @@
-// @ts-nocheck
 // npm run check (part 1): builds, then checks the outputs.
 // Runs on the production build in dist/ and on a drafts-included build in a temp
 // directory, so the post, tag, embed and feed paths are exercised even when every
@@ -7,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { build, ContentError } from "../generator/build.ts";
+import { build, type BuildResult, ContentError, type Site } from "../generator/build.ts";
 import { personalHomeOn } from "../generator/front.ts";
 import { loadPosts } from "../generator/posts.ts";
 import { pictureSize } from "../lib/picture.ts";
@@ -17,8 +16,8 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const failures: string[] = [];
 const fail = (label: string, msg: string) => failures.push(`[${label}] ${msg}`);
 
-async function run(label: string, options: { outDir: string; personalHome: boolean; drafts?: boolean }) {
-  let result;
+async function run(label: string, options: { outDir: string; personalHome: boolean; drafts?: boolean }): Promise<BuildResult | null> {
+  let result: BuildResult;
   try {
     result = await build(options);
   } catch (e) {
@@ -33,7 +32,7 @@ async function run(label: string, options: { outDir: string; personalHome: boole
   return result;
 }
 
-function checkOutput(label: string, out: string, { posts, site }) {
+function checkOutput(label: string, out: string, { posts, site }: BuildResult) {
   const files = walk(out);
   const rel = (f: string) => "/" + path.relative(out, f).split(path.sep).join("/");
   const pageFiles = files.filter((f: string) => f.endsWith("index.html"));
@@ -42,14 +41,14 @@ function checkOutput(label: string, out: string, { posts, site }) {
   const front = mounted && fs.existsSync(path.join(out, "index.html"));
   // mounted below its origin without a personal front page, "/" is another app; with one, "/" is built here
   const home = mounted ? null : HOME;
-  for (const route of [home, front ? HOME : null, front ? LITE : null, blogPath(site.base)].filter(Boolean)) {
+  for (const route of [home, front ? HOME : null, front ? LITE : null, blogPath(site.base)].filter(Boolean) as string[]) {
     if (!pageRoutes.includes(route)) fail(label, `missing destination ${route}`);
   }
   for (const file of files) if (removed(rel(file), site.base)) fail(label, `${rel(file)}: /voxelmorphism/ was removed (#1355) and must not be built`);
   let embeds = 0;
   let links = 0;
 
-  const exists = (p: string | null) => {
+  const exists = (p: string) => {
     const file = path.join(out, decodeURIComponent(p));
     if (p.endsWith("/")) return fs.existsSync(path.join(file, "index.html"));
     return fs.existsSync(file) && fs.statSync(file).isFile();
@@ -77,7 +76,7 @@ function checkOutput(label: string, out: string, { posts, site }) {
         fail(label, "the landing must mount the enamel support button directly");
       }
     } else if (support.length) fail(label, `${route}: support belongs on the landing`);
-    const twin = (front && frontTwin(route)) || markdownTwin(route, site.base);
+    const twin = ((front && frontTwin(route)) || markdownTwin(route, site.base))!;
     if (!exists(twin)) fail(label, `${route}: missing Markdown twin ${twin}`);
     if (!html.includes(`<link rel="alternate" type="text/markdown" href="${twin}"`)) fail(label, `${route}: missing <link rel="alternate" type="text/markdown" href="${twin}">`);
     for (const m of html.matchAll(/\s(?:href|src|poster|before|after)="([^"]*)"/g)) checkLink(route, decode(m[1]));
@@ -147,7 +146,7 @@ function checkOutput(label: string, out: string, { posts, site }) {
   const sitemapValid = XMLValidator.validate(sitemapXml);
   if (sitemapValid !== true) fail(label, `sitemap.xml: ${JSON.stringify(sitemapValid.err)}`);
   else {
-    const urls = (parser.parse(sitemapXml).urlset?.url ?? []).map((u) => u.loc);
+    const urls = (parser.parse(sitemapXml).urlset?.url ?? []).map((u: { loc: string }) => u.loc);
     // the personal front page at "/" is listed too (generator/build.ts, #81)
     const sitemapRoutes = pageRoutes;
     for (const route of sitemapRoutes) if (!urls.includes(site.origin + route)) fail(label, `sitemap.xml: missing ${route}`);
@@ -165,7 +164,7 @@ function checkOutput(label: string, out: string, { posts, site }) {
  * its files and its share card, at the origin's root or under the base. The kit's own files keep
  * its name (vendor/village/kit/voxelmorphism-<hash>.css) and are not the page's.
  */
-function removed(p: string, base) {
+function removed(p: string, base: string) {
   return [p, p.startsWith(base) ? "/" + p.slice(base.length) : p].some((q) => /^\/(?:og\/)?voxelmorphism(?:$|\/|\.(?:md|png)$)/i.test(q));
 }
 
@@ -173,7 +172,7 @@ function removed(p: string, base) {
  * Open Graph and Twitter tags: all there, absolute on site.origin, and pointing at a share card
  * that exists in the built site (`out`) at the size the page states. Returns the problems.
  */
-export function shareProblems(route: string, html: string, site, out: string) {
+export function shareProblems(route: string, html: string, site: Pick<Site, "origin" | "base">, out: string): string[] {
   const problems: string[] = [];
   const meta = new Map<string, string>();
   for (const m of html.matchAll(/<meta (?:property|name)="((?:og|twitter):[^"]+)" content="([^"]*)">/g)) meta.set(m[1], decode(m[2]));
@@ -182,7 +181,7 @@ export function shareProblems(route: string, html: string, site, out: string) {
   for (const key of required) if (!meta.get(key)) problems.push(`${route}: missing <meta ${key}>`);
   if (meta.has("twitter:card") && meta.get("twitter:card") !== "summary_large_image") problems.push(`${route}: twitter:card must be summary_large_image`);
   for (const key of ["og:url", "og:image", "twitter:image"]) {
-    if (meta.has(key) && !meta.get(key).startsWith(site.origin + "/")) problems.push(`${route}: ${key} must be an absolute URL on ${site.origin}, got ${meta.get(key)}`);
+    if (meta.has(key) && !meta.get(key)!.startsWith(site.origin + "/")) problems.push(`${route}: ${key} must be an absolute URL on ${site.origin}, got ${meta.get(key)}`);
   }
   const image = meta.get("og:image");
   if (!image?.startsWith(site.origin + "/")) return problems;
@@ -201,7 +200,7 @@ export function shareProblems(route: string, html: string, site, out: string) {
 }
 
 /** Production builds must not mention a draft anywhere: pages, twins, llms.txt, feed, sitemap, tags, the search index, assets. */
-function checkNoDrafts(out: string, { base }) {
+function checkNoDrafts(out: string, { base }: Pick<Site, "base">): number {
   const { posts: all } = loadPosts(path.join(ROOT, "posts"), { includeDrafts: true });
   const drafts = all.filter((p) => p.draft);
   for (const d of drafts) if (fs.existsSync(path.join(out, postPath(base, d.slug)))) fail("production", `draft folder leaked: ${postPath(base, d.slug)}`);
@@ -209,14 +208,14 @@ function checkNoDrafts(out: string, { base }) {
     if (!/\.(html|md|txt|xml|json)$/.test(file)) continue;
     const text = fs.readFileSync(file, "utf8");
     for (const d of drafts) {
-      if (text.includes(postPath(base, d.slug)) || text.includes(markdownTwin(postPath(base, d.slug), base))) fail("production", `${path.relative(out, file)} mentions draft "${d.slug}"`);
+      if (text.includes(postPath(base, d.slug)) || text.includes(markdownTwin(postPath(base, d.slug), base)!)) fail("production", `${path.relative(out, file)} mentions draft "${d.slug}"`);
     }
     if (/class="draft"|^draft: true$/m.test(text)) fail("production", `${path.relative(out, file)} contains a draft marker`);
   }
   return drafts.length;
 }
 
-function walk(dir: string) {
+function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
 }
 

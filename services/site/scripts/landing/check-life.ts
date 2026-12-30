@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Browser check for the city's ambient life (static/landing/life.js) on the
 // production build. It counts the life pass's own draws and the city rebakes by
 // wrapping WebGPU's encoder, so it does not depend on pixel noise from fog or the plane.
@@ -6,10 +5,25 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { serveLanding } from "./serve-landing.ts";
+import type { Page } from "playwright";
+import { serveLanding, type LandingServer } from "./serve-landing.ts";
+
+interface LifeStats {
+  gull: number;
+  bakes: number;
+  frames: number;
+  clocks: string[];
+  [key: string]: number | string[];
+}
+
+declare global {
+  interface Window {
+    __life?: LifeStats;
+  }
+}
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
+const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
 const out = process.env.OUT ?? ".shots/life";
 const idle = Number(process.env.IDLE ?? 30);
 await mkdir(out, { recursive: true });
@@ -35,9 +49,9 @@ function count() {
   // The life pass's clock and strength are the first two floats of its uniform buffer.
   const { writeBuffer } = GPUQueue.prototype;
   GPUQueue.prototype.writeBuffer = function (buffer, offset, data, ...rest) {
-    const state = data[0] + " " + data[1];
+    const state = (data as Float32Array)[0] + " " + (data as Float32Array)[1];
     if (buffer.label === "City life clock" && life.clocks.at(-1) !== state) life.clocks.push(state);
-    return writeBuffer.call(this, buffer, offset, data, ...rest);
+    return writeBuffer.call(this, buffer, offset, data as BufferSource, ...rest);
   };
   const { submit } = GPUQueue.prototype;
   GPUQueue.prototype.submit = function (buffers) {
@@ -49,12 +63,12 @@ function count() {
 }
 
 const browser = await chromium.launch({ channel: "chrome", args: ["--enable-unsafe-webgpu"] });
-const errors = [];
-let server;
+const errors: string[] = [];
+let server: LandingServer | undefined;
 try {
   server = await serveLanding();
   const base = server.base;
-  async function open({ width = 1440, height = 900, scale = 2, scheme = "dark", graphics, motion = "no-preference", mobile = false }) {
+  async function open({ width = 1440, height = 900, scale = 2, scheme = "dark", graphics, motion = "no-preference", mobile = false }: { width?: number; height?: number; scale?: number; scheme?: "light" | "dark"; graphics?: { preset: string; scale: number; dynamic: boolean; target: number }; motion?: "no-preference" | "reduce"; mobile?: boolean }) {
     const storage = [{ name: "support-button-muted", value: "1" }];
     if (graphics) storage.push({ name: "village.graphics", value: JSON.stringify(graphics) });
     const context = await browser.newContext({
@@ -70,14 +84,14 @@ try {
     const page = await context.newPage();
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
-    assert.ok((await page.goto(base)).ok(), "home responds");
+    assert.ok((await page.goto(base))!.ok(), "home responds");
     return { context, page };
   }
-  const live = (page) => page.locator(".overlook[data-live]").waitFor({ timeout: 15000 });
-  const reset = (page) =>
-    page.evaluate(() => Object.keys(window.__life).forEach((k) => (window.__life[k] = k === "clocks" ? [] : 0)));
-  const read = (page) => page.evaluate(() => ({ ...window.__life }));
-  const preset = (page) => page.locator(".display-settings [name=preset]").inputValue();
+  const live = (page: Page) => page.locator(".overlook[data-live]").waitFor({ timeout: 15000 });
+  const reset = (page: Page) =>
+    page.evaluate(() => Object.keys(window.__life!).forEach((k) => (window.__life![k] = k === "clocks" ? [] : 0)));
+  const read = (page: Page) => page.evaluate(() => ({ ...window.__life! }));
+  const preset = (page: Page) => page.locator(".display-settings [name=preset]").inputValue();
 
   // Night on the fitted default: life draws every frame, the windows rebake about
   // once a step, and an idle half minute keeps the preset where it started.
@@ -85,12 +99,12 @@ try {
     const { context, page } = await open({});
     await live(page);
     await page.waitForTimeout(4000);
-    const before = { preset: await preset(page), width: await page.locator(".park-canvas").evaluate((c) => c.width) };
+    const before = { preset: await preset(page), width: await page.locator(".park-canvas").evaluate((c: HTMLCanvasElement) => c.width) };
     await page.screenshot({ path: join(out, "desk-night.png") });
     await reset(page);
     await page.waitForTimeout(idle * 1000);
     const { clocks, ...n } = await read(page);
-    const after = { preset: await preset(page), width: await page.locator(".park-canvas").evaluate((c) => c.width) };
+    const after = { preset: await preset(page), width: await page.locator(".park-canvas").evaluate((c: HTMLCanvasElement) => c.width) };
     await page.screenshot({ path: join(out, "desk-night-later.png") });
     console.log("night idle", idle, "s:", JSON.stringify(n), "preset", before.preset, "→", after.preset, "canvas", before.width, "→", after.width, "fps", (n.frames / idle).toFixed(1));
     assert.notEqual(before.preset, "low", "the default path is not Low");
@@ -163,7 +177,7 @@ try {
   }
 
   // Phone at 390 px, day and night: live, no sideways scroll.
-  for (const scheme of ["light", "dark"]) {
+  for (const scheme of ["light", "dark"] as const) {
     const { context, page } = await open({ width: 390, height: 844, scale: 3, mobile: true, scheme });
     await live(page);
     await page.waitForTimeout(3000);

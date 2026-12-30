@@ -1,4 +1,3 @@
-// @ts-nocheck
 // npm run build: what a deploy takes, into dist/: the front page at /, the blog's styles, scripts and renderer, and no
 // posts. The deployed Worker makes the blog's pages from the post store (generator/store.ts).
 // With --posts: the whole blog as static files instead, from the published posts in posts/, for the browser checks.

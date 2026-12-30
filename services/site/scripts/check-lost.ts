@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Browser check for the 404 page ("lost in the fog") on the production build in dist/.
 //   npm run build -- --posts && PLAYWRIGHT=/path/to/node_modules/playwright node scripts/check-lost.ts
 // Serves dist/ on a loopback port (or uses BASE), checks status, links, no-script, reduced
@@ -6,11 +5,13 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
+import type { BrowserContextOptions, Page } from "playwright";
 import { startServer } from "./serve.ts";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
+const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
 const out = resolve(process.env.OUT ?? ".shots/lost");
 await mkdir(out, { recursive: true });
 
@@ -19,7 +20,7 @@ const NIGHT_FOG = "#2c3651";
 const DEEP = "/blog/2019/an-old-post-that-moved/";
 const LONG = "/" + "a-very-long-address-without-a-single-break-".repeat(4) + "x".repeat(80) + "/";
 
-let server: import('node:http').Server<typeof import('node:http').IncomingMessage, typeof import('node:http').ServerResponse>;
+let server: import("node:http").Server<typeof import("node:http").IncomingMessage, typeof import("node:http").ServerResponse> | undefined;
 const browser = await chromium.launch({ channel: "chrome", args: ["--enable-unsafe-webgpu"] });
 const errors: string[] = [];
 const passed: string[] = [];
@@ -30,8 +31,8 @@ const ok = (name: string) => {
 
 try {
   if (!process.env.BASE) server = await startServer({ root: resolve(import.meta.dirname, "../dist"), port: 0, host: "127.0.0.1" });
-  const base = new URL(process.env.BASE ?? `http://127.0.0.1:${server.address().port}/`);
-  const url = (p: string | { Accept?: string }) => new URL(p, base).href;
+  const base = new URL(process.env.BASE ?? `http://127.0.0.1:${(server!.address() as AddressInfo).port}/`);
+  const url = (p: string) => new URL(p, base).href;
 
   // ---- status: every unknown address answers 404 with the page, at any depth ----
   for (const [path, headers] of [
@@ -40,7 +41,7 @@ try {
     [DEEP, {}],
     ["/blog/missing.png", {}],
     ["/nope/", { Accept: "text/markdown" }],
-  ]) {
+  ] as [string, Record<string, string>][]) {
     const res = await fetch(url(path), { headers, redirect: "manual" });
     const body = await res.text();
     assert.equal(res.status, 404, `${path} ${JSON.stringify(headers)} should be 404, got ${res.status}`);
@@ -57,30 +58,30 @@ try {
   // the page wears the saved finish: day in Ceramic, night in every other, whatever the system says
   const DAY = { cookies: [], origins: [{ origin: base.origin, localStorage: [{ name: "vw.hwBuild", value: '{"enclosure":"glazed-ceramic"}' }] }] };
   const NIGHT = { cookies: [], origins: [] };
-  const open = async (options, path = DEEP) => {
+  const open = async (options: BrowserContextOptions, path = DEEP) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, storageState: DAY, ...options });
     const page = await context.newPage();
     // with scripts off, Chrome still reports its own dropped page transition as an error
     if (options.javaScriptEnabled !== false) page.on("pageerror", (error) => errors.push(`${path}: ${error.message}`));
-    const res = await page.goto(url(path), { waitUntil: "networkidle" });
+    const res = (await page.goto(url(path), { waitUntil: "networkidle" }))!;
     assert.equal(res.status(), 404, "the page itself answers 404");
     return { context, page };
   };
-  const fogVar = (page) => page.evaluate(() => getComputedStyle(document.querySelector(".lost")).getPropertyValue("--fog").trim());
-  const live = (page) => page.waitForFunction(() => document.querySelector(".lost")?.dataset.fog === "live", null, { timeout: 5000 });
+  const fogVar = (page: Page) => page.evaluate(() => getComputedStyle(document.querySelector(".lost")!).getPropertyValue("--fog").trim());
+  const live = (page: Page) => page.waitForFunction(() => document.querySelector<HTMLElement>(".lost")?.dataset.fog === "live", null, { timeout: 5000 });
   // the fog's alpha (0 to 1) at a point in CSS px, read from the low-resolution canvas
-  const fogAt = (page, x: number, y: number) =>
+  const fogAt = (page: Page, x: number, y: number) =>
     page.evaluate(([x, y]) => {
-      const c = document.querySelector(".lost-fog");
+      const c = document.querySelector<HTMLCanvasElement>(".lost-fog")!;
       const k = c.width / innerWidth;
-      return c.getContext("2d").getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data[3] / 255;
-    }, [x, y]);
-  const fogRGB = (page, x: number, y: number) =>
+      return c.getContext("2d")!.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data[3] / 255;
+    }, [x, y] as const);
+  const fogRGB = (page: Page, x: number, y: number) =>
     page.evaluate(([x, y]) => {
-      const c = document.querySelector(".lost-fog");
+      const c = document.querySelector<HTMLCanvasElement>(".lost-fog")!;
       const k = c.width / innerWidth;
-      return [...c.getContext("2d").getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data].slice(0, 3);
-    }, [x, y]);
+      return [...c.getContext("2d")!.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data].slice(0, 3);
+    }, [x, y] as const);
 
   // ---- day, with motion: the address named, the fog drifting, the pointer clearing it ----
   {
@@ -90,9 +91,9 @@ try {
     assert.equal(await fogVar(page), DAY_FOG);
     assert.equal(await page.locator(".lost-banks").evaluate((e: Element) => getComputedStyle(e).display), "none", "the CSS banks step aside for the canvas");
     // the fog moves on its own
-    const before = await page.locator(".lost-fog").evaluate((c) => c.toDataURL());
+    const before = await page.locator(".lost-fog").evaluate((c: HTMLCanvasElement) => c.toDataURL());
     await page.waitForTimeout(1200);
-    assert.notEqual(await page.locator(".lost-fog").evaluate((c) => c.toDataURL()), before, "the fog drifts");
+    assert.notEqual(await page.locator(".lost-fog").evaluate((c: HTMLCanvasElement) => c.toDataURL()), before, "the fog drifts");
     // the pointer clears a little where it moves (right of the sign, in the bank)
     const [x, y] = [1000, 640];
     const thick = await fogAt(page, x, y);
@@ -119,7 +120,7 @@ try {
   // ---- links: each way out leads somewhere real, from a deep unknown address ----
   {
     const { context, page } = await open({ colorScheme: "light" });
-    const ways = await page.locator(".lost-ways a").evaluateAll((as) => as.map((a) => [a.textContent, a.getAttribute("href")]));
+    const ways = await page.locator(".lost-ways a").evaluateAll((as) => as.map((a) => [a.textContent!, a.getAttribute("href")!]));
     assert.deepEqual(ways, [["Home", "/"], ["Blog", "/blog/"]]);
     assert.equal((await fetch(url("/blog/voxelmorphism/"))).status, 404, "the removed page answers 404");
     // "/" is the realm's, which dist/ does not hold; the deploy serves it
@@ -129,7 +130,7 @@ try {
     }
     // and a real press follows one, from the page itself
     const [nav] = await Promise.all([page.waitForNavigation(), page.getByRole("link", { name: "Blog", exact: true }).last().click()]);
-    assert.equal(nav.status(), 200);
+    assert.equal(nav!.status(), 200);
     assert.equal(new URL(page.url()).pathname, "/blog/");
     // the keyboard reaches the plates, and their focus is visible
     await page.goto(url(DEEP));
@@ -145,13 +146,13 @@ try {
   {
     const { context, page } = await open({ colorScheme: "light", javaScriptEnabled: false });
     assert.equal(await page.locator(".lost-where").textContent(), "this address");
-    assert.match(await page.locator(".lost-note").textContent(), /^No page stands at this address\. Either it was never built, or Karl the Fog has it\.$/);
+    assert.match((await page.locator(".lost-note").textContent())!, /^No page stands at this address\. Either it was never built, or Karl the Fog has it\.$/);
     assert.equal(await page.locator(".lost-fog").isHidden(), true, "no canvas without a script");
     assert.notEqual(await page.locator(".lost-banks").evaluate((e: Element) => getComputedStyle(e).display), "none", "the CSS fog stands");
     assert.equal(await fogVar(page), NIGHT_FOG, "the page is written in the dark finish, and its fog with it");
     assert.equal(await page.locator(".lost-ways a").count(), 2);
     const [nav] = await Promise.all([page.waitForNavigation(), page.locator(".lost-home").click()]);
-    assert.equal(nav.status(), 200);
+    assert.equal(nav!.status(), 200);
     await page.goto(url(DEEP));
     await page.screenshot({ path: join(out, "no-script.png") });
     await context.close();
@@ -172,7 +173,7 @@ try {
     const second = await open({ colorScheme: "light" });
     await live(second.page);
     await second.page.emulateMedia({ reducedMotion: "reduce" });
-    await second.page.waitForFunction(() => !document.querySelector(".lost").dataset.fog);
+    await second.page.waitForFunction(() => !document.querySelector<HTMLElement>(".lost")!.dataset.fog);
     assert.equal(await second.page.locator(".lost-fog").isHidden(), true, "the fog stops when reduced motion turns on");
     await second.context.close();
   }
@@ -205,7 +206,7 @@ try {
     const wide = await page.evaluate(() => {
       const over = [...document.querySelectorAll(".lost-sign, .lost-sign *, .site-bar, .site-foot")]
         .filter((e) => getComputedStyle(e).display !== "none")
-        .map((e) => [e.className || e.tagName, e.getBoundingClientRect()])
+        .map((e) => [e.className || e.tagName, e.getBoundingClientRect()] as const)
         .filter(([, r]) => r.width && (r.right > innerWidth + 0.5 || r.left < -0.5))
         .map(([n, r]) => `${n} ${Math.round(r.left)}..${Math.round(r.right)}`);
       // the kit's own stage canvas may pass the edge (the page clips it, as on every page)
@@ -220,7 +221,7 @@ try {
     assert.ok(fontSize >= 16, "body text at least 16 px");
     if (time === "day") {
       // a tap on the scene, above the sign, parts the fog
-      const box = await page.locator(".lost-sign").boundingBox();
+      const box = (await page.locator(".lost-sign").boundingBox())!;
       const [x, y] = [195, Math.max(150, box.y - 60)];
       const before = await fogAt(page, x, y);
       await page.touchscreen.tap(x, y);
@@ -238,7 +239,7 @@ try {
   for (const [width, height] of [[768, 1024], [1280, 1800], [1920, 1080]]) {
     const { context, page } = await open({ viewport: { width, height }, colorScheme: "light" }, LONG);
     const fit = await page.evaluate(() => {
-      const r = document.querySelector(".lost-sign").getBoundingClientRect();
+      const r = document.querySelector(".lost-sign")!.getBoundingClientRect();
       return { left: r.left, right: r.right, scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight };
     });
     assert.ok(fit.left >= 0 && fit.right <= width && fit.scrollWidth <= width, `${width}×${height}: the sign fits (${Math.round(fit.left)}..${Math.round(fit.right)})`);

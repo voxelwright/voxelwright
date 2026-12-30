@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Regenerate the committed distribution. See README.md in this directory.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,7 +15,24 @@ const source = (ref: string, path: string) =>
   execFileSync("git", ["-C", repo, "show", ref + ":engine/" + path], { encoding: "utf8" });
 const write = (name: string, value: NonSharedBuffer | string) => writeFileSync(new URL(name, dest), value);
 const cachePath = join(cache, "home/.village/engine/place/ina");
-const index = JSON.parse(readFileSync(join(cachePath, "index.json")));
+interface PlaceBlock {
+  file?: string;
+  faces: number;
+  layer?: unknown;
+  size?: unknown;
+  low?: unknown;
+}
+interface PlaceIndex {
+  atlas?: unknown;
+  faces: number;
+  blocks: PlaceBlock[];
+  seenFrom?: unknown;
+}
+// Taken as the engine's unpainted place index manifest (checked for !atlas && faces === 707795 below).
+const index: PlaceIndex = JSON.parse(
+  // Node JSON.parse accepts a Buffer at runtime, though lib.es5 types its argument as string.
+  readFileSync(join(cachePath, "index.json")) as unknown as string,
+);
 if (index.atlas || index.faces !== 707795) throw Error("Expected the unpainted r12 geometry.");
 const capture = join(cache, "shots/r12-full.png");
 if (
@@ -39,12 +55,12 @@ execFileSync("cwebp", [
 const data = Buffer.alloc(index.faces * 20);
 let offset = 0;
 for (const block of index.blocks) {
-  const bytes = readFileSync(join(cachePath, block.file));
+  const bytes = readFileSync(join(cachePath, block.file!));
   if (bytes.length !== block.faces * 20) throw Error("Incomplete block");
   for (let i = 0; i < block.faces; i++)
     for (let j = 0; j < 20; j++) data[j * index.faces + offset + i] = bytes[i * 20 + j];
   offset += block.faces;
-  for (const key of ["file", "layer", "size", "low"]) delete block[key];
+  for (const key of ["file", "layer", "size", "low"] as const) delete block[key];
 }
 if (offset !== index.faces) throw Error("Incomplete place");
 write("ina.faces.gz", gzipSync(data, { level: 9 }));

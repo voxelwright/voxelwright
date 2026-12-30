@@ -1,4 +1,3 @@
-// @ts-nocheck
 // node scripts/seed-test.ts <base> <commit>
 //
 // Runs the site's tests on a commit an agent made, in a place the agent has never written.
@@ -26,7 +25,7 @@ import { git, tryGit } from "../lib/worktree.ts";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const quote = (s: string) => JSON.stringify(String(s)).replace(/[^\x20-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 const say = (message: string) => console.log(`seed-test: ${message}`);
-const stop = (code: number, message: string) => { console.error(`seed-test: ${message}`); process.exit(code); };
+const stop: (code: number, message: string) => never = (code, message) => { console.error(`seed-test: ${message}`); process.exit(code); };
 process.on("uncaughtException", (e) => stop(2, `could not run: ${quote(e?.message ?? e)}`));
 
 const [baseArg, commitArg, ...rest] = process.argv.slice(2);

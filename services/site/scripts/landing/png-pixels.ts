@@ -1,10 +1,9 @@
-// @ts-nocheck
 import { inflateSync } from "node:zlib";
 
 // Two screenshots of a held scene can encode to different PNG bytes; compare pixels.
-export function pixels(png: number[]) {
+export function pixels(png: Buffer): Buffer<ArrayBuffer> {
   let at = 8, width = 0, height = 0, channels = 3;
-  const data = [];
+  const data: Buffer[] = [];
   while (at < png.length) {
     const length = png.readUInt32BE(at), type = png.toString("ascii", at + 4, at + 8);
     if (type === "IHDR") {
