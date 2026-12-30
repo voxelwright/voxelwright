@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The world process (#140): one instance of the core, in a thread of its own behind the page
 // server, that everyone in a shared world sees through. It is asked things (a blast, a fire, a
 // thrown ball, an edit), does them one after another, moves on what is loose by its own clock,
@@ -19,6 +18,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, ren
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+// @ts-expect-error Both names are declared below as what they are here; "conflicts with local declaration" is all this hides.
 import { parentPort, workerData } from 'node:worker_threads'
 import { gzipSync } from 'node:zlib'
 import { controlsOf, numbers } from './page/living.ts'
@@ -41,8 +41,12 @@ import {
   unpackPhysicalDamage,
   VEHICLE_DENT_SPEED,
   worldHitToVehicleLocal,
-  type VehicleDamageSnapshot,
+  type BulletGlassEvent,
+  type BulletGlassSnapshot,
+  type DurableVehicleCut,
+  type DurableVehicleImpact,
   type PhysicalVehicleDamage,
+  type VehicleDamageSnapshot,
 } from './page/vehicle-damage.ts'
 import { PAGE_STAYS } from './rules/car-seats.ts'
 import { things as livingThings } from './rules/things.ts'
@@ -50,7 +54,7 @@ import { IN_FLIGHT, shooting } from './rules/shooting.ts'
 import { LASER_FAR, placeOf, ROUND, speedFor } from './rules/shots.ts'
 import { valet, type ValetAsk } from './rules/valet.ts'
 import { parked } from './page/living/parked.ts'
-import { sight, type Seen, type SightStats } from './rules/sight.ts'
+import { sight } from './rules/sight.ts'
 import { mark, markHeard, placed, leftOver } from './rules/sampled.ts'
 import { honestPlaces } from './rules/honest-place.ts'
 import { hits as hitting } from './rules/hits.ts'
@@ -58,7 +62,7 @@ import { DOWN, OUT } from './page/act.ts'
 import { rowsOf as keptRows } from './rules/kept.ts'
 import { about, REACH_MOST } from './about.ts'
 import { learnEmotes } from './page/emotes.ts'
-import { learnClips, lengthOf, moveName, moveOf, type Move } from './page/moves.ts'
+import { learnClips, lengthOf, moveName, moveOf } from './page/moves.ts'
 import { SF_PLAYER_SKIN, sfDonorSkins, sfPackedRoster } from './page/sf-resident-roster.ts'
 import { residents, whereabouts, type Shock } from './page/residents.ts'
 import { PASSING } from './page/told.ts'
@@ -71,12 +75,12 @@ import { harm as harms } from './rules/harm.ts'
 import { bodies, CAN } from './rules/bodies.ts'
 import { built } from './rules/built.ts'
 import { hands } from './rules/hands.ts'
-import { boxOf, holding, type PutAsk } from './rules/holding.ts'
-import { thinking, type Asker, type ThinkWords, type ReadWords } from './mind/think.ts'
+import { boxOf, holding, type HoldAsk, type PutAsk } from './rules/holding.ts'
+import { thinking, type Asker, type Thinker, type ThinkWords, type ReadWords } from './mind/think.ts'
 import { readDirectorCommand } from './page/connect.ts'
 import { miniGameCommands, miniGameRun, rules as ruling } from './rules/run.ts'
-import { createExtraction, createLivingCity, type CityBody, type CoPlayerAction, type CoPlayerGoal, type DirectorSummary, type Gaze, type MadeThing, type MadeThingAsk, type MindContextOptions, type Npc, type NpcOptions, type ObserveOptions, type SocialOptions, type SocialResult, type StimulusAsk, type StimulusResult, type ThoughtResult, type ExtractionTemplate } from './rules/living-city.ts'
-import { STIMULUS_KINDS, type Listener, type Perceived, type PerceiveOptions, type StimulusEvent, type StimulusInput, type StimulusKind } from './rules/stimulus.ts'
+import { createExtraction, createLivingCity, type DirectorSummary, type DistrictHeat, type ExtractionPhase, type ExtractionStep, type LivingCity, type StimulusAsk } from './rules/living-city.ts'
+import { STIMULUS_KINDS, type StimulusKind } from './rules/stimulus.ts'
 import { inferAffordances } from './make/affordances.ts'
 import { directorCityBrief } from './make/director.ts'
 import { text } from './text.ts'
@@ -85,17 +89,144 @@ import { mending } from './mends.ts'
 import { puttingBack } from './put-back.ts'
 import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.ts'
 import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, levels, owned, owning, prepare, shares, unpin } from './page/bay.ts'
+import type { Box, RealmKept, RuleKept, ThingAsked } from './serve/asks.ts'
 import type { Row } from './serve/protocol.ts'
-import type { Damage, Damage, Damage, KindAt, Living, Vec3 } from './rules/records.ts'
-import type { Living } from './rules/records.ts'
-import type { Living } from './rules/records.ts'
-import type { Living } from './rules/records.ts'
-import type { MassSpec } from './page/living/types.ts'
-import type { Living } from './rules/records.ts'
-import type { Person } from './rules/records.ts'
+import type { AnchorsKept, FromWorld, groundHanded, ToWorld, WorldHostContext } from './serve/world-host.ts'
+import type { Cell } from './anchor-zones.ts'
+import type { Source } from './page/bay/manifest.ts'
+import type { CoreExports } from './page/core-abi.d.ts'
+import type { Someone } from './page/link.ts'
+import type { Controls, FineKept, MassSpec, Motor } from './page/living/types.ts'
 import type { MiniGameRule } from './page/realms.ts'
-import type { Person } from './rules/records.ts'
-import type { RuleRef, Want, Wrong } from './rules/records.ts'
+import type { SkinClip } from './page/told.ts'
+import type { BlowsOptions } from './rules/blows.ts'
+import type { SmartObject } from './rules/smart-objects.ts'
+import type { Pane } from './rules/shots.ts'
+import type { Resident } from './page/residents.ts'
+import type { BuiltWorld } from './rules/built.ts'
+import type { Doer } from './rules/harm.ts'
+import type { DirectorCommand } from './page/connect.ts'
+import type { Ground, Living, Moving, Person, Pose, Quat, RuleRef, Vec3, Want, Wrong } from './rules/records.ts'
+import type { Running } from './rules/run.ts'
+import type { ShootingOptions } from './rules/shooting.ts'
+import type { Bring, ThingsOptions } from './rules/things.ts'
+
+
+// ── What the server says to this process, and what it hears back ───────────
+// (serve/world-host.ts has the names: what it sends is checked there, and arrives here as it was sent.)
+/** Each of some records, with the keys of all the others as ones it has not: which it is can then be asked by any key. */
+type Apart<Each, Keys extends PropertyKey = Each extends unknown ? keyof Each : never> = Each extends unknown ? Each & { [K in Exclude<Keys, keyof Each>]?: undefined } : never
+/** What is said under a key, of all that the server says. */
+type Of<Key extends PropertyKey> = Extract<ToWorld, { [K in Key]: unknown }>[Key & keyof Extract<ToWorld, { [K in Key]: unknown }>]
+type WorldAsk = Of<'ask'>
+/** What a rider says. Who gets on or off, and whose radio it is, is always named. */
+type Driving = { id: string } & (
+  | (Extract<Of<'drive'>, { on: boolean }> & { by: string })
+  | (Extract<Of<'drive'>, { radio: unknown }> & { by: string })
+  | Extract<Of<'drive'>, { go: number }>)
+/** What a seat does or asks, each with what the server has seen that it says. */
+type Seating = { by: string } & (
+  | { op: 'join'; at?: Ground; yaw?: number } | { op: 'leave' | 'me' } | { op: 'walk'; to: Ground } | { op: 'turn'; yaw: number }
+  | { op: 'say'; text: string } | { op: 'around'; since?: number; within?: number })
+/** Everything the server says. Which it is, is asked by its key. */
+type Heard = Apart<
+  | Exclude<ToWorld, { drive: unknown } | { seat: unknown } | { talked: unknown } | { anchors: unknown } | { rule: RuleKept }>
+  | { drive: Apart<Driving>; id?: number } | { seat: Seating; id: number } | { anchors: Apart<Of<'anchors'>>; id: number }
+  | { talked: object | null }
+  /** What a rule kept is read out of a file: any of it may be something else. */
+  | { rule: RuleKept; kept?: { actors?: unknown; marks?: unknown; keep?: unknown } | null }>
+/** An object of the release that was asked for, as it came. */
+type Got = Of<'got'>
+/** What is said to be done, or answered. */
+type Said = Exclude<Heard, { got: Got }>
+/** What this process says: something of its own (`FromWorld`), or the answer to a question, which stands under its number. */
+type Answered = { id: number | undefined } & Record<string, unknown>
+/** The thread's end of the line to the server. */
+interface ServerLine {
+  postMessage(m: FromWorld | Answered): void
+  on(event: 'message', hear: (m: Heard) => void): unknown
+  /** Says to this process what it might have been told by the server. */ emit(event: 'message', m: { ask: WorldAsk }): boolean
+}
+/** What a world's process is started with (serve/world-host.ts `open`). A host that stands alone gives a core and nothing more: its bytes, or where they lie. */
+interface WorldGiven {
+  core: string | Uint8Array<ArrayBuffer>
+  ground?: ReturnType<typeof groundHanded>
+  anchorZones?: AnchorsKept | null; mends?: { minutes: number; since: number } | null
+  plugins?: string; fineDir?: string; valet?: WorldHostContext['valet']
+}
+// This file is only ever run as a thread, so its port is there, and `workerData` is what the host gave. Node's own types say
+// `MessagePort | null` and `any`: these two say what the imported names are, once, and every message below is held to them.
+declare const parentPort: ServerLine
+declare const workerData: WorldGiven
+
+// ── What this process keeps ────────────────────────────────────────────────
+/** A column's rectangle on the ground: x0, z0, x1, z1. */
+type Columns = [x0: number, z0: number, x1: number, z1: number]
+/** Four numbers a car has, one a wheel or a corner; and six, one a panel or a side. */
+type Four = [number, number, number, number]
+type Six = [number, number, number, number, number, number]
+/** A car's damage as it is worked on here: whole, and the lists in it are this process's own (`cloneDamage`). */
+type Working = ReturnType<typeof cloneDamage>
+/** A living thing with what only this process keeps of it. */
+interface Alive extends Living {
+  damage: Working | null; size: Vec3
+  /** It has come to rest since its place was last written down, and when that was. */ rested?: boolean; wrote?: number
+  /** Since when nobody has been near it. */ out?: number | undefined
+}
+/** Everyone with a body, with what is kept here of how they are told of. */
+interface Body extends Person {
+  /** `told` and `toldAt`: which move's keys pages were last sent, and when, ms. `over`: an emote has taken over from it. */ move?: Moving & { told?: number; toldAt?: number; over?: boolean }
+  /** `on`: they are doing it still. */ emote?: Person['emote'] & { on?: boolean }
+}
+/** An actor, with what mind/think.ts keeps of one: only it and this file write `thinking`. */
+type Actor = Body & Thinker
+/** `Give` as this file fills it, with callbacks that know more of what they are handed than its own types say. */
+type Knowing<Give, Own> = Omit<Give, keyof Own> & Own
+/** What rules/shots.ts and rules/things.ts hand back of the living comes out of `alive`, and a place of theirs or of rules/blows.ts has three numbers. */
+interface OwnShots {
+  dent: (ref: string, a: Alive, hit: Parameters<ShootingOptions['dent']>[2]) => void
+  pane: (ref: string, a: Alive, hit: Pane | 'repair') => boolean
+  heard: (at: Vec3, radius: number) => void
+}
+interface OwnThings { retune: (a: Alive, motor: Motor) => void }
+interface OwnBlows { blast: (at: Vec3, radius: number, spark: boolean) => void }
+/** A resident a rule let go, on their way back to their round. */
+type Returning = Body & { was: number; home: Vec3; back: number }
+/** What about.ts gives: how bodies get about, and the places rules mark. */
+interface Getting {
+  /** The nearest place to (x, z) that nobody stands at and `can` allows, but for `but`. */ room(x: number, z: number, but: Person | null | undefined, can: (x: number, z: number) => boolean): number[]
+  /** A body's next step: whether it moved. */ step(p: Person, now: number, tick: number, seconds: number): boolean
+  mark: Does; nearness(): void; dropped(rule: string): void
+  /** A rule's marks as they are to be kept, and put back as they were. */ kept(rule: string): Record<string, unknown> | undefined; back(rule: string, kept: unknown): void
+}
+/** How the ground's files are read (ground.ts `reading`), as bay.ts asks for them. */
+type Reading = Required<Pick<Parameters<typeof hold>[0], 'read' | 'passed'>>
+/** What a rule sent, of which these are numbers if they are finite: each is looked at so before it is used. */
+type WithNumbers<Keys extends string> = Want & { [K in Keys]?: number }
+/** A page that has gone: when, where they stood, how a rule had them look, and the place in a thing that is kept for them, or was and is lost. */
+interface Away { t: number; at: Vec3; look: Person['look']; ridden: string | null; seat: string; lost?: string }
+/** Something said aloud. */
+interface Voice { n: number; by: string; name: string; text: string; at: number[]; t: number }
+/** A resident near somebody, as a rule may be told of them. */
+interface Neighbour { id: string; seed: number; home: Vec3; at: Vec3; yaw: number; stride: number; walking: boolean; far: number; archetype?: string; activity?: string; lod?: number }
+/** A rule with what is counted of it here: what it was refused, and what it asked of the city, each since when. */
+interface Counted extends Running { refusals?: { since: number; count: number }; stimSince?: number; stims?: number; socSince?: number; socs?: number }
+/** What is done for a rule that asks for it by name. */
+type Does = (rule: Counted, w: Want, now: number, wrong: Refuses) => unknown
+/** Tells a rule what it got wrong. `still`: what it asked for before stands. */
+type Refuses = (why: string, still?: boolean) => void
+/** How cells came to change, as the anchor zones and the mending take it (`witness`). */
+type How = 'loose' | 'kept' | 'replay' | 'before'
+/** A swap of the core under way: what was said meanwhile, when it began, where the fire was, and how long the new core took to start. */
+interface Swapping { held: Said[]; began: number; fire: Float32Array | null; ms?: number; error?: string }
+/** A change that waits for its ground: see `pending`. */
+interface Pending { said: Said; parts: Said[]; at: number[][]; whole: boolean; pins: object[]; why: string | null | undefined; over?: boolean; seat?: Arriving | null }
+/** Who joins or walks, and the ground they will need. */
+interface Arriving { by: string; box: number[] }
+/** Life on San Francisco's streets, as its index lists it: a file of walks by its square's name. */
+interface LifeIndex { life: Record<string, { path: string }> }
+/** How a square's walks are read: at once from the disk, or asked for. */
+type SquareLoader = (path: string) => { sync: () => WalkSquareData; async?: undefined } | { async: () => Promise<WalkSquareData | null>; sync?: undefined } | null
 
 // ── The ground (#526) ──────────────────────────────────────────────────────
 // A world is the generated town, or San Francisco from the release the server was started with (ground.ts): then
@@ -104,28 +235,28 @@ import type { RuleRef, Want, Wrong } from './rules/records.ts'
 // what was asked. It lets go of what nobody has been near for a while.
 const GROUND = workerData.ground ?? null
 /** Objects of an address's release asked of the server's thread, by number: what to do with each when it comes. */
-const fetches = new Map<number, (value: unknown) => void>()
+const fetches = new Map<number, (value: Got) => void>()
 let fetching = 0
 /** What is said to this process before it is ready to do it (it is still reading its ground): done in order once it is (`hearing`, below). */
-const early = []
-let hearing = null
+const early: Said[] = []
+let hearing: ((said: Said) => void) | null = null
 // One listener for everything, from the start: an object asked of the server is heard at once, before anything that
 // waits its turn (what is waiting may be waiting for it); the rest is done in order.
 parentPort.on('message', (m) => { if (m.got) { fetches.get(m.got.n)?.(m.got); fetches.delete(m.got.n) } else if (hearing) hearing(m); else early.push(m) })
 /** Shared deterministic SF pedestrian walk graph and lazy life/*.json loader (#164). */
 const sfWalks = createWalkGraph()
 const sfSquares = new Map<string, string>()
-let town = { at: 0, list: [], by: new Map() }
-let sfIndex: { life: { [s: string]: unknown } | ArrayLike<unknown> } | null = null
-let sfSquareLoader = null
-async function initSfLife(source: import('./page/bay.ts').Source, read, passed) {
+let town: { at: number; list: Neighbour[]; by: Map<string, Neighbour> } = { at: 0, list: [], by: new Map() }
+let sfIndex: LifeIndex | null = null
+let sfSquareLoader: SquareLoader | null = null
+async function initSfLife(source: Source, read: (url: string) => Promise<Response>, passed: (url: string, body: ArrayBuffer) => void) {
   const tryDiskIndex = (url: URL) => {
     try {
       const idx = JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
       if (!idx?.life) return null
       return {
         idx,
-        loader: (relPath: string | URL) => {
+        loader: (relPath: string) => {
           const sqUrl = new URL(relPath, url)
           return { sync: () => JSON.parse(readFileSync(fileURLToPath(sqUrl), 'utf8')) }
         },
@@ -166,8 +297,8 @@ async function initSfLife(source: import('./page/bay.ts').Source, read, passed) 
   }
   // 2. Local release directory with life/ beside current.json, else built-in engine/sf/pilot-life/.
   const candidates: URL[] = []
-  if (!GROUND.remote && typeof GROUND.pointer === 'string' && GROUND.pointer.startsWith('file:')) {
-    candidates.push(new URL('life/index.json', GROUND.pointer))
+  if (!GROUND!.remote && typeof GROUND!.pointer === 'string' && GROUND!.pointer.startsWith('file:')) {
+    candidates.push(new URL('life/index.json', GROUND!.pointer))
   }
   candidates.push(new URL('./sf/pilot-life/index.json', import.meta.url))
   for (const url of candidates) {
@@ -190,7 +321,7 @@ function ensureSfSquares(x: number, z: number, radius = 3500) {
       try { sfWalks.addSquare(name, loader.sync()) } catch { sfSquares.delete(name) }
     } else if (loader.async) {
       sfSquares.set(name, 'asked')
-      void loader.async().then((data: WalkSquareData) => {
+      void loader.async().then((data) => {
         if (data) { sfWalks.addSquare(name, data); sfSquares.set(name, 'held'); town.at = 0 }
         else sfSquares.delete(name)
       }, () => sfSquares.delete(name))
@@ -201,19 +332,19 @@ function ensureSfSquares(x: number, z: number, radius = 3500) {
 const sfFeetAt = (x: number, z: number) => { const ix = Math.round(x), iz = Math.round(z), f = core.feet_at(ix, iz), g = core.ground_at(ix, iz); return f - g > 25 ? g + 1 : f }
 if (GROUND) {
   // What is not yet on disk is asked of the server's own thread, which asks the host once for everyone (ground.ts `once`).
-  const fetcher = (url) => new Promise((resolve) => { const n = ++fetching; fetches.set(n, resolve); parentPort.postMessage({ wants: { n, url } }) })
-  const { read, passed } = reading({ pointer: GROUND.pointer, bytes: Buffer.from(GROUND.bytes), cache: GROUND.cache, remote: GROUND.remote, fetcher })
+  const fetcher = (url: string) => new Promise<Got>((resolve) => { const n = ++fetching; fetches.set(n, resolve); parentPort.postMessage({ wants: { n, url } }) })
+  const { read, passed } = reading({ pointer: GROUND.pointer, bytes: Buffer.from(GROUND.bytes), cache: GROUND.cache, remote: GROUND.remote, fetcher }) as Reading
   // A tile taken after the solver was asked about its place (it kept air there) has the solver make its cells there
   // again (lib.rs `world_regrow`), past its edge as far as a sector reaches. Done again once everything asked for has
   // come (`fresh`), for what was asked meanwhile of a place whose tile was still on its way.
-  const taken = (c: { world_regrow: (arg0: number) => void }, x0: number, z0: number, size: number) => { const b = [x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96]; c.world_regrow(...b); grew.push(b) }
+  const taken = (c: object, x0: number, z0: number, size: number) => { const b: Columns = [x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96]; (c as CoreExports).world_regrow(...b); grew.push(b) } // (bay.ts holds tiles for the cores given to it, and says of each only that it is an object.)
   const s = await hold({ pointer: GROUND.pointer, read, passed, heroes: JSON.parse(Buffer.from(GROUND.heroes).toString('utf8')), heroesFile: new Uint8Array(GROUND.heroes).slice().buffer, squares: GROUND.squares ? new Uint8Array(GROUND.squares).slice().buffer : null, kerbs: GROUND.kerbs ? new Uint8Array(GROUND.kerbs).slice().buffer : null, bridges: GROUND.bridges ? new Uint8Array(GROUND.bridges).slice().buffer : null, landmarks: GROUND.landmarks ? new Uint8Array(GROUND.landmarks).slice().buffer : null, tunnels: GROUND.tunnels ? new Uint8Array(GROUND.tunnels).slice().buffer : null, rules: GROUND.rules ? new Uint8Array(GROUND.rules).slice().buffer : null, taken, most: GROUND.most })
   if (s.release !== GROUND.release) throw new Error(`the world's process read release ${s.release}, the server ${GROUND.release}`)
   await initSfLife(s, read, passed)
   if (GROUND.arrive?.at) ensureSfSquares(GROUND.arrive.at[0], GROUND.arrive.at[GROUND.arrive.at.length - 1])
 }
 /** Where tiles have come since what was asked meanwhile was last made again (`fresh`): boxes of columns. */
-let grew: number[][] = []
+let grew: Columns[] = []
 /** After tiles were waited for: where any came, what was asked meanwhile while others were still on their way is made again. */
 const fresh = () => { for (const b of grew.splice(0)) core.world_regrow(...b) }
 /** Where one arrives in a released world, in cells: the realm's own word if it says one, else the server's (`--arrive`, sf/realm.json). */
@@ -232,15 +363,15 @@ const startupBytes = typeof workerData.core === 'string' ? await readFile(worker
 const { instance } = await WebAssembly.instantiate(startupBytes, {})
 // The core may be swapped for a newer build while this process runs (`swap`, below): everything here asks `core` for
 // what it needs at the moment it needs it, and keeps nothing of the core's memory from one call to the next.
-let core = instance.exports
+let core = instance.exports as unknown as CoreExports // what core.wasm exports, from the generated core-abi.d.ts
 // Cells may hold finer cells here (#259, #372): a made thing may be of cells of 2.5 or 1.25 cm.
 core.fine_cells(1)
 core.bodies_set_env?.(1, 0, 0)
-if (GROUND) await prepare(core, { roadMarks: GROUND.marks })
+if (GROUND) await prepare(core, { roadMarks: GROUND.marks as Uint8Array }) // (Or null where the release has none, which is as if none were given.)
 /** While the core is being swapped: what was said meanwhile, to be done in order when the new one is whole; when it began; where the fire was. */
-let swapping = null
+let swapping: Swapping | null = null
 /** Where the core last said some of its fire was (three numbers a cell), or null when nothing burns: to light it again in another core. */
-let fireSeen = null
+let fireSeen: Float32Array | null = null
 // ── Anchor zones (#226) ──────────────────────────────────────────────────
 // Where the server turns it on (serve.ts --anchor-regen-ttl), what is done outside every anchor zone is healed back
 // once it has been left alone for a while (anchor-zones.ts has the rules). Without it all of this does nothing.
@@ -251,15 +382,15 @@ const ZONES = workerData.anchorZones ?? null
 const zones = !ZONES ? null : ZONES.kept ? AnchorZoneManager.deserialize(ZONES.kept, ZONES.policy) : new AnchorZoneManager(ZONES.policy)
 /** The mark of a cell that holds finer cells (core kinds.rs `FINE`): never written. */
 const FINE_MARK = 64
-async function witnesses(bytes: BufferSource) {
-  const one = async () => { const c = (await WebAssembly.instantiate(bytes, {})).instance.exports; c.fine_cells(1); return c }
+async function witnesses(bytes: Uint8Array) {
+  const one = async () => { const c = (await WebAssembly.instantiate(bytes, {})).instance.exports as unknown as CoreExports /* the same file as the world's own */; c.fine_cells(1); return c }
   return { mirror: await one(), bare: await one() }
 }
 let seen = zones ? await witnesses(startupBytes) : null
 /** Whether what the zones remember has changed since the server was last given it, and when that was. */
 let zonesDirty = false, zonesKept = Date.now()
 /** Does an edit in a core's own form (page/edits.ts), put last. `back`: it gives the world cells it was made with (`world_mend_rows`). */
-function put(c: WebAssembly.Exports, words, back = false) {
+function put(c: CoreExports, words: ArrayLike<number>, back = false) {
   // The room first, then the memory: making room may grow it, and what was read before is then gone.
   const room = c.edits_room(words.length)
   new Int32Array(c.memory.buffer, room, words.length).set(words)
@@ -271,45 +402,45 @@ function put(c: WebAssembly.Exports, words, back = false) {
  * is the world's history or a heal, and nothing is to be remembered. `asked`: it is an edit someone or a rule asked for,
  * laid or dug, and no damage: mending (#2447) leaves it. Answers the rows of the cells a loose one changed.
  */
-function witness(words, how: string, asked = false) {
+function witness(words: ArrayLike<number>, how: How, asked = false): Row[] {
   if (how !== 'replay') mends?.heard(words, asked ? 'kept' : how)
   if (!zones) return []
-  if (how === 'replay') { put(seen.mirror, words); return [] }
-  const now = Date.now(), changed: import('./serve/protocol.ts').Row[] = []
-  for (const block of blocksOf(words)) {
+  if (how === 'replay') { put(seen!.mirror, words); return [] }
+  const now = Date.now(), changed: Row[] = []
+  for (const block of blocksOf(words as number[])) { // (A list, or the core's own Int32Array: it is read by place and cut with `slice`, which both have.)
     const touched = block.ball ? ballRows(...block.ball) : worldRows(block.runs, block.per)
     // (Finer cells are not healed: put back as the world's own cells they would not be what they were.)
-    if (how === 'kept' || block.per > 1) { if (zones.forget(touched)) { zonesDirty = true; zonesKept = 0 } put(seen.mirror, block.words); continue }
-    const was = []
-    for (const [x0, x1, y, z] of touched) for (let x = x0; x < x1; x++) was.push(seen.mirror.world_kind(x, y, z))
-    put(seen.mirror, block.words)
+    if (how === 'kept' || block.per! > 1) { if (zones.forget(touched)) { zonesDirty = true; zonesKept = 0 } put(seen!.mirror, block.words); continue }
+    const was: number[] = []
+    for (const [x0, x1, y, z] of touched) for (let x = x0; x < x1; x++) was.push(seen!.mirror.world_kind(x, y, z))
+    put(seen!.mirror, block.words)
     // A blast only takes away: what was air before it still is.
-    const blast = block.ball?.[4] === 0, cells = [], base = new Map()
+    const blast = block.ball?.[4] === 0, cells: Cell[] = [], base = new Map<string, number>()
     let k = 0
     for (const [x0, x1, y, z] of touched) for (let x = x0; x < x1; x++, k++) {
       if (blast && !was[k]) continue
-      const kind = seen.mirror.world_kind(x, y, z)
+      const kind = seen!.mirror.world_kind(x, y, z)
       if (kind === was[k]) continue
       cells.push({ x, y, z, kind })
       base.set(`${x},${y},${z}`, was[k])
     }
     if (!cells.length) continue
     const runs = cellRows(cells)
-    zones.recordEdit(runs, (x, y, z) => base.get(`${x},${y},${z}`), now)
+    zones.recordEdit(runs, (x, y, z) => base.get(`${x},${y},${z}`)!, now)
     for (const run of runs) changed.push(run)
     zonesDirty = true
   }
   return changed
 }
 /** Rows as one of the core's records of cells changed (bodies.rs): its tag, its length, the box round them, the rows. */
-function rowsRecord(runs: ArrayLike<number>[]) {
+function rowsRecord(runs: readonly number[][]) {
   const box = boxRound(runs), out = new Uint32Array(8 + runs.length * 5)
   out.set([1, 6 + runs.length * 5, ...box])
-  runs.forEach((r: ArrayLike<number>, i: number) => out.set(r, 8 + i * 5))
+  runs.forEach((r, i) => out.set(r, 8 + i * 5))
   return out
 }
 /** The box of cells round rows, high corner not included. */
-function boxRound(runs: Row[]) {
+function boxRound(runs: readonly number[][]): Box {
   const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
   for (const [x0, x1, y, z] of runs) [x0, y, z, x1, y + 1, z + 1].forEach((v, a) => { box[a] = a < 3 ? Math.min(box[a], v) : Math.max(box[a], v) })
   return box
@@ -319,24 +450,24 @@ let steppedAt = Date.now()
 /** Seconds the solver was given and has not stepped yet, less than one step of it (rules/sampled.ts `leftOver`). */
 let owed = 0
 /** What mends the holes made here (#2447, below), or null. */
-let mends = null
+let mends: ReturnType<typeof mending> | null = null
 /** The words of the last call, parted into what is log and what is state (`PASSING`: durable vehicle damage is snapshotted in controls.damage, #1151). `how` the cells it changed are to the anchor zones (`witness`); `also` are rows to be logged ahead of them. */
-function told(n: number | undefined, released: boolean, how = 'loose', also = [], of = undefined) {
+function told(n: number, released: boolean, how: How = 'loose', also: readonly number[][] = [], of: string | undefined = undefined) {
   const at = core.bodies_words()
   const words = new Uint32Array(core.memory.buffer, at, n)
-  const log: Uint32Array<ArrayBuffer>[] = [], state = [], bursts: ((number | number[])[])[] = []
+  const log: Uint32Array<ArrayBuffer>[] = [], state: Uint32Array<ArrayBuffer>[] = [], bursts: [at: Vec3, radius: number][] = []
   for (let i = 0; i < words.length;) {
     const size = 2 + words[i + 1]
     ;(PASSING.has(words[i]) ? state : log).push(words.subarray(i, i + size))
     if (words[i] === 9) {
       const at = new Float32Array(words.buffer, words.byteOffset + (i + 2) * 4, 3)
-      bursts.push([Array.from(at), words[i + 5]])
+      bursts.push([Array.from(at) as Vec3, words[i + 5]])
     }
     // Where some of the fire is (record 7: how many cells are alight, then three floats a cell): kept for a swap of the core.
     if (words[i] === 7) fireSeen = words[i + 2] ? new Float32Array(words.buffer.slice(words.byteOffset + (i + 3) * 4, words.byteOffset + (i + size) * 4)) : null
     i += size
   }
-  const join = (parts) => { const out = new Uint32Array(parts.reduce((sum, p) => sum + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length } return out }
+  const join = (parts: Uint32Array[]) => { const out = new Uint32Array(parts.reduce((sum, p) => sum + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length } return out }
   const counts = [core.bodies_count(), core.bodies_burning(), core.bodies_flowing(), released ? 1 : 0]
   if (!counts[1] && fireSeen) fireSeen = null
   if (zones) for (const r of log) if (r[0] === 1) { const rows = new Int32Array(r.length - 6); rows.set([1, (r.length - 8) / 5]); rows.set(new Int32Array(r.buffer, r.byteOffset + 32, r.length - 8), 2); witness(rows, how) }
@@ -356,21 +487,21 @@ function told(n: number | undefined, released: boolean, how = 'loose', also = []
 /** The id of a car the valet brought, or undefined: what is said of its coming and going alone is marked with it, and leaves the world's file with it (serve/world-host.ts `prune`). */
 const valeted = (id: string) => (id.startsWith('valet-') ? id : undefined)
 /** The living things, by their thing's id: the core's body, the controls, where it is, and whether it was awake when last told. */
-const alive = new Map()
+const alive = new Map<string, Alive>()
 /** Which bodies are left of each car that broke, by the body it was: its record is gone, and a page that joins is told by this what they were (#2590). */
-const wrecks = new Map()
+const wrecks = new Map<number, Set<number>>()
 /** True while `rise()` is replaying durable cuts so `heed()` updates `bornLow`/`bornCom` without re-appending cuts. */
 let restoringDamage = false
 /** Clones a durable damage snapshot into mutable server-side state. */
 const cloneDamage = (d: VehicleDamageSnapshot) => ({
   rev: d.rev,
-  impacts: d.impacts.map((m) => ({ at: [...m.at], speed: m.speed, push: m.push, ...(m.normal ? { normal: [...m.normal] } : {}) })),
+  impacts: d.impacts.map((m): DurableVehicleImpact => ({ at: [...m.at], speed: m.speed, push: m.push, ...(m.normal ? { normal: [...m.normal] } : {}) })),
   partMask: d.partMask >>> 0,
-  wheel_health: [...d.wheel_health],
+  wheel_health: [...d.wheel_health] as Four,
   charred: d.charred,
-  glassCrack: [...d.glassCrack],
-  ...(d.bulletGlass ? { bulletGlass: [...d.bulletGlass] } : {}),
-  planes: d.planes.map((p) => [...p]),
+  glassCrack: [...d.glassCrack] as Four,
+  ...(d.bulletGlass ? { bulletGlass: [...d.bulletGlass] as BulletGlassSnapshot } : {}),
+  planes: d.planes.map((p) => [...p] as Four),
   wear: d.wear ?? 0,
   wrecked: d.wrecked === true,
   carved: d.carved === true,
@@ -378,15 +509,15 @@ const cloneDamage = (d: VehicleDamageSnapshot) => ({
   detached_wheels: d.detached_wheels ?? 0,
   carved_wheels: d.carved_wheels ?? 0,
   detached_panels: d.detached_panels ?? 0,
-  panel_health: d.panel_health ? [...d.panel_health] : [1, 1, 1, 1, 1, 1],
-  hull_crush: d.hull_crush ? [...d.hull_crush] : [0, 0, 0, 0, 0, 0],
-  tire_pressure: d.tire_pressure ? [...d.tire_pressure] : [1, 1, 1, 1],
+  panel_health: (d.panel_health ? [...d.panel_health] : [1, 1, 1, 1, 1, 1]) as Six,
+  hull_crush: (d.hull_crush ? [...d.hull_crush] : [0, 0, 0, 0, 0, 0]) as Six,
+  tire_pressure: (d.tire_pressure ? [...d.tire_pressure] : [1, 1, 1, 1]) as Four,
   tire_punctured: (d.tire_punctured ?? 0) & 0x0f,
   tire_shredded: (d.tire_shredded ?? 0) & 0x0f,
-  cuts: d.cuts ? d.cuts.map((c) => ({ kind: c.kind, params: [...c.params] })) : [],
+  cuts: d.cuts ? d.cuts.map((c): DurableVehicleCut => ({ kind: c.kind, params: [...c.params] })) : [],
 })
 /** Serializes mutable server-side damage state into an isolated immutable `VehicleDamageSnapshot` copy. */
-const compactDamage = (d: Damage) => ({
+const compactDamage = (d: Working): VehicleDamageSnapshot => ({
   rev: d.rev,
   impacts: d.impacts.map((m) => ({ at: [...m.at], speed: m.speed, push: m.push, ...(m.normal ? { normal: [...m.normal] } : {}) })),
   partMask: d.partMask >>> 0,
@@ -402,20 +533,20 @@ const compactDamage = (d: Damage) => ({
   ...(d.detached_wheels ? { detached_wheels: d.detached_wheels } : {}),
   ...(d.carved_wheels ? { carved_wheels: d.carved_wheels } : {}),
   ...(d.detached_panels ? { detached_panels: d.detached_panels } : {}),
-  ...(d.panel_health.some((v: number) => v < 1) ? { panel_health: [...d.panel_health] } : {}),
-  ...(d.hull_crush.some((v: number) => v > 0) ? { hull_crush: [...d.hull_crush] } : {}),
-  ...(d.tire_pressure.some((v: number) => v < 1) ? { tire_pressure: d.tire_pressure.map(round4) } : {}),
+  ...(d.panel_health.some((v) => v < 1) ? { panel_health: [...d.panel_health] } : {}),
+  ...(d.hull_crush.some((v) => v > 0) ? { hull_crush: [...d.hull_crush] } : {}),
+  ...(d.tire_pressure.some((v) => v < 1) ? { tire_pressure: d.tire_pressure.map(round4) as Four } : {}),
   ...(d.tire_punctured ? { tire_punctured: d.tire_punctured & 0x0f } : {}),
   ...(d.tire_shredded ? { tire_shredded: d.tire_shredded & 0x0f } : {}),
   ...(d.cuts.length ? { cuts: d.cuts.map((c) => ({ kind: c.kind, params: [...c.params] })) } : {}),
 })
-const hasPhysicalDamage = (p: import('./page/vehicle-damage.ts').PhysicalVehicleDamage) =>
+const hasPhysicalDamage = (p: PhysicalVehicleDamage) =>
   p.wear > 0 || p.wrecked || p.carved || p.hurt || p.detached_wheels !== 0 || p.carved_wheels !== 0 || p.detached_panels !== 0
   || p.wheel_health.some((v) => v < 1) || p.panel_health.some((v) => v < 1) || p.hull_crush.some((v) => v > 0)
   || (p.tire_punctured ?? 0) !== 0 || (p.tire_shredded ?? 0) !== 0 || (p.tire_pressure?.some((v) => v < 0.999) ?? false)
-const physicalBitsOf = (p) => {
-  const hasTireDamage = (p.tire_punctured ?? 0) !== 0 || (p.tire_shredded ?? 0) !== 0 || (p.tire_pressure?.some((v: number) => v < 0.999) ?? false)
-  const needsRepair = ((p.detached_wheels & ~p.carved_wheels) !== 0 || p.detached_panels !== 0 || p.hull_crush.some((v: number) => v > 0) || hasTireDamage) ? 1 : 0
+const physicalBitsOf = (p: Working) => {
+  const hasTireDamage = (p.tire_punctured ?? 0) !== 0 || (p.tire_shredded ?? 0) !== 0 || (p.tire_pressure?.some((v) => v < 0.999) ?? false)
+  const needsRepair = ((p.detached_wheels & ~p.carved_wheels) !== 0 || p.detached_panels !== 0 || p.hull_crush.some((v) => v > 0) || hasTireDamage) ? 1 : 0
   const wearBucket = Math.round(Math.max(0, Math.min(1, p.wear ?? 0)) * 15) & 15
   return needsRepair | (p.wrecked ? 2 : 0) | (((p.detached_wheels ?? 0) & 15) << 2) | (wearBucket << 6)
 }
@@ -437,9 +568,9 @@ function writeCoreDamage(body: number, d: Partial<PhysicalVehicleDamage> & Pick<
 /** Minimum interval between incremental damage snapshot commits per vehicle (ms); structural changes commit immediately. */
 const DAMAGE_COMMIT_GAP_MS = 1000
 /** Canonical signature of a vehicle's durable damage excluding `rev`, so identical states never append redundant ECHO records. */
-const damageSignature = (d: Damage) => JSON.stringify({ ...compactDamage(d), rev: 0 })
+const damageSignature = (d: Working) => JSON.stringify({ ...compactDamage(d), rev: 0 })
 /** Replays durable structural cuts (`SKIN_CLIP` cutKind 1/2/3) into `core.wasm` without spawning duplicate debris. */
-function replayCoreCuts(body, cuts) {
+function replayCoreCuts(body: number, cuts: readonly DurableVehicleCut[]) {
   if (!body || !cuts?.length || typeof core.living_restore_cut !== 'function') return
   restoringDamage = true
   try {
@@ -459,17 +590,17 @@ function replayCoreCuts(body, cuts) {
   }
 }
 /** Ensures `a.damage` exists as mutable server-side damage state. */
-const ensureDamage = (a: Living) => (a.damage ??= cloneDamage(a.controls.damage ?? freshDamageSnapshot(0)))
+const ensureDamage = (a: Alive) => (a.damage ??= cloneDamage(a.controls.damage ?? freshDamageSnapshot(0)))
 /** Syncs authoritative physical damage from `core.wasm` into `a.damage` and checks whether anything changed. */
-function syncPhysicalIntoDamage(a: Living) {
+function syncPhysicalIntoDamage(a: Alive) {
   if (!a.body || a.controls.scheme !== 'drive') return false
   const phys = readCoreDamage(a.body)
   if (!phys) return false
   if (!a.damage && !hasPhysicalDamage(phys)) return false
   const d = ensureDamage(a)
   let changed = false
-  const set = (k: string, v: number | boolean) => { if (d[k] !== v) { d[k] = v; changed = true } }
-  const setArr = (k: string, arr: readonly [number, number, number, number] | readonly [number, number, number, number, number, number]) => { if (d[k].length !== arr.length || arr.some((v, i) => d[k][i] !== v)) { d[k] = [...arr]; changed = true } }
+  const set = <K extends 'wear' | 'wrecked' | 'carved' | 'hurt' | 'detached_wheels' | 'carved_wheels' | 'detached_panels' | 'tire_punctured' | 'tire_shredded'>(k: K, v: Working[K]) => { if (d[k] !== v) { d[k] = v; changed = true } }
+  const setArr = <K extends 'wheel_health' | 'panel_health' | 'hull_crush' | 'tire_pressure'>(k: K, arr: Readonly<Working[K]>) => { if (d[k].length !== arr.length || arr.some((v, i) => d[k][i] !== v)) { d[k] = [...arr] as number[] as Working[K]; changed = true } }
   set('wear', phys.wear)
   set('wrecked', phys.wrecked)
   set('carved', phys.carved)
@@ -491,7 +622,7 @@ function syncPhysicalIntoDamage(a: Living) {
   return changed
 }
 /** Mends a car whole, as the driver's own key does alone: its look, its panels and how it drives. */
-function mend(id: string, a) {
+function mend(id: string, a: Alive) {
   if (!core.living_repair(a.body)) return false
   const { damage: _, ...controls } = a.controls
   Object.assign(a, { controls, damage: null, lastDamageSig: null, damagePending: false, lastPhysBits: 0 })
@@ -499,7 +630,7 @@ function mend(id: string, a) {
   return true
 }
 /** Applies `motor` to living body `a` and re-restores authoritative physical damage clamped to the motor's wheel layout (#1151). */
-function applyMotorWithDamage(a: Living, motor: import('./page/living.ts').Motor, scheme: string = a.controls.scheme) {
+function applyMotorWithDamage(a: Alive, motor: Motor, scheme: Controls['scheme'] = a.controls.scheme) {
   if (!a.body || !motorOf(a.body, numbers(motor))) return { ok: false, trimmed: false }
   let trimmed = false
   if (scheme === 'drive' && a.damage) {
@@ -527,7 +658,7 @@ function applyMotorWithDamage(a: Living, motor: import('./page/living.ts').Motor
   return { ok: true, trimmed }
 }
 /** Persists `a.damage` as a new durable revision in `controls.damage` via durable `ECHO` if its state actually changed. */
-function commitDamage(id, a: Living, now = Date.now()) {
+function commitDamage(id: string, a: Alive, now = Date.now()) {
   if (!a.damage) return false
   const sig = damageSignature(a.damage)
   if (sig === a.lastDamageSig) {
@@ -543,10 +674,10 @@ function commitDamage(id, a: Living, now = Date.now()) {
   return true
 }
 /** A thing's cells (rows of x0, x1, y, z, kind) as a body's: the box round them, a kind for each cell. Only cells the world still has are taken: a blast since it was made may have had some. */
-function grid(rows, there: boolean) {
-  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+function grid(rows: number[], there: boolean) {
+  const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i + 4 < rows.length; i += 5) { lo[0] = Math.min(lo[0], rows[i]); hi[0] = Math.max(hi[0], rows[i + 1]); lo[1] = Math.min(lo[1], rows[i + 2]); hi[1] = Math.max(hi[1], rows[i + 2] + 1); lo[2] = Math.min(lo[2], rows[i + 3]); hi[2] = Math.max(hi[2], rows[i + 3] + 1) }
-  const size = hi.map((h, a) => h - lo[a])
+  const size = hi.map((h, a) => h - lo[a]) as Vec3
   // The core's own limit (bodies/living/mod.rs `spawn`).
   if (!size.every((s) => s >= 1 && s <= 160) || size[0] * size[1] * size[2] > 96 ** 3) return null
   const cells = new Int32Array(size[0] * size[1] * size[2])
@@ -559,7 +690,7 @@ function grid(rows, there: boolean) {
   return any ? { cells, size, low: lo } : null
 }
 /** Brings a thing to life, or gives one that lives a new motor. `fresh` is false for a world started again: its cells were taken when it first lived. */
-function live(id: string, value, rows: number[], fresh: boolean, name = '', beforePost?: () => void) {
+function live(id: string, value: Controls | undefined, rows: number[] | undefined, fresh: boolean, name = '', beforePost?: () => void) {
   const controls = controlsOf(value)
   if (!controls) return
   const cleanControls = fresh && controls.damage !== undefined ? (() => { const c = { ...controls }; delete c.damage; return c })() : controls
@@ -570,7 +701,7 @@ function live(id: string, value, rows: number[], fresh: boolean, name = '', befo
     // Asked by its own words, not by the weight `controlsOf` gives a model that names none: a car given its own weight
     // keeps it through controls that say nothing of it. The body keeps it too, and is told it again when it next rises.
     const asked = value?.motor?.mass === undefined && was ? was : cleanControls.motor.mass
-    const weighing = (mass) => { const { mass: _, ...motor } = cleanControls.motor; return mass ? { ...motor, mass } : motor }
+    const weighing = (mass: MassSpec | undefined): Motor => { const { mass: _, ...motor } = cleanControls.motor; return mass ? { ...motor, mass } : motor }
     known.controls = {
       ...cleanControls,
       motor: weighing(asked),
@@ -596,10 +727,10 @@ function live(id: string, value, rows: number[], fresh: boolean, name = '', befo
   if (!g) return
   // `born`: where it is until the core says it has moved (its middle where it was made, or where it last slept), for
   // `livesNow` only. It is not its pose: a pose is written into its record as where it sleeps.
-  const born = !fresh && cleanControls.rest ? { at: cleanControls.rest.at, rot: cleanControls.rest.rot } : { at: g.low.map((v: number, a: string | number) => v + g.size[a] / 2), rot: [0, 0, 0, 1] }
+  const born: Pose = !fresh && cleanControls.rest ? { at: cleanControls.rest.at, rot: cleanControls.rest.rot } : { at: g.low.map((v, a) => v + g.size[a] / 2) as Vec3, rot: [0, 0, 0, 1] }
   // `rows`: its cells as it was made, to stand it up again after it has slept (#526). `body` 0: asleep, no body in the core.
   const restoredDamage = !fresh && cleanControls.damage ? cloneDamage(cleanControls.damage) : null
-  const a = {
+  const a: Alive = {
     body: 0, controls: cleanControls, name, pose: null, born, size: g.size, awake: true, rows,
     origLow: [g.low[0], g.low[1], g.low[2]],
     bornLow: [g.low[0], g.low[1], g.low[2]],
@@ -620,7 +751,7 @@ const motorOf = (body: number, motor: Float32Array<ArrayBuffer>) => tellMotor(co
 /** Applies an optional intact mass / ballast spec to a living vehicle (#1497). Must be called after consuming `living_spawn` output words. */
 const massOf = (body: number, mass: MassSpec | undefined) => tellMass(core, body, mass)
 /** Has the core make a living thing's body, from its cells (`g`, or its rows as it was made), where it last slept. False where it could not. */
-function rise(id: string, a, fresh: boolean, g = grid(a.rows, false), beforePost?: (() => void) | undefined) {
+function rise(id: string, a: Alive, fresh: boolean, g = grid(a.rows, false), beforePost?: () => void) {
   if (!g) return false
   // The room first, then the memory: making room may grow it.
   const room = core.edits_room(g.cells.length)
@@ -674,7 +805,7 @@ function rests(now: number) {
     }
     if (!a.rested || a.awake || !a.pose || now - (a.wrote ?? -Infinity) < 20_000) continue
     a.rested = false
-    const was = a.controls.rest, at = a.pose.at.map((v: number) => Math.round(v * 100) / 100), rot = a.pose.rot.map((v: number) => Math.round(v * 10000) / 10000)
+    const was = a.controls.rest, at = a.pose.at.map((v) => Math.round(v * 100) / 100) as Vec3, rot = a.pose.rot.map((v) => Math.round(v * 10000) / 10000) as Quat
     if (was && Math.hypot(at[0] - was.at[0], at[1] - was.at[1], at[2] - was.at[2]) < 0.05 && Math.abs(rot[0] * was.rot[0] + rot[1] * was.rot[1] + rot[2] * was.rot[2] + rot[3] * was.rot[3]) > 0.9999) continue
     a.wrote = now
     a.controls = { ...a.controls, rest: { at, rot } }
@@ -685,7 +816,7 @@ function rests(now: number) {
  * Writes into a living thing's record that it has been got on or driven (`controls.driven`), the first time it is,
  * by a rider or a rule: in the world's file, so it holds after the world starts again (make.ts `asPut` goes by it).
  */
-function rode(a: Living) {
+function rode(a: Living | undefined) {
   if (!a || a.controls.driven) return
   const id = [...alive].find(([, x]) => x === a)?.[0]
   if (!id) return
@@ -693,17 +824,17 @@ function rode(a: Living) {
   parentPort.postMessage({ echo: { by: 'the world', thing: { id, controls: a.controls } } })
 }
 /** What the core said, for the living: where each is, which broke (it lives no more, and its record goes), which fell asleep (where is written in its record), and durable vehicle damage snapshots (#1151). */
-function heed(words) {
+function heed(words: Uint32Array<ArrayBuffer>) {
   const f = new Float32Array(words.buffer, words.byteOffset, words.length)
   const i32 = new Int32Array(words.buffer, words.byteOffset, words.length)
-  const awake = new Set(), broke = new Set(), damageDirty = new Set(), clipDirty = new Set()
+  const awake = new Set<number>(), broke = new Set<number>(), damageDirty = new Set<string>(), clipDirty = new Set<string>()
   /** Hardest STRUCK impact per living driving vehicle in this tick (matches `living.ts`). */
-  let hardestStruck = null
+  let hardestStruck: Map<string, { at: Vec3; speed: number; push: number }> | null = null
   let moved = false
   /** What was cut off each body in this answer, and what of the wrecks is no more. */
-  let cutOff = null
-  const over = wrecks.size ? new Set() : null
-  const bodies = new Map([...alive].map(([id, a]) => [a.body, id]))
+  let cutOff: Map<number, number[]> | null = null
+  const over = wrecks.size ? new Set<number>() : null
+  const bodies = new Map([...alive].map(([id, a]): [number, string] => [a.body, id]))
   for (let i = 0; i < words.length;) {
     const tag = words[i], n = words[i + 1], at = i + 2
     if (tag === 2 && n >= 11) {
@@ -715,23 +846,23 @@ function heed(words) {
     } else if (tag === 5) {
       moved = true
       for (let k = at; k < at + n; k += 8) {
-        const a = alive.get(bodies.get(words[k]))
+        const a = alive.get(bodies.get(words[k])!) // (No name for that body: nothing is kept under none.)
         if (a) a.pose = { at: [f[k + 1], f[k + 2], f[k + 3]], rot: [f[k + 4], f[k + 5], f[k + 6], f[k + 7]] }
       }
     } else if (tag === 10 && n >= 10 && !restoringDamage) {
       const sa = words[at], sb = words[at + 1], speed = f[at + 5], push = f[at + 6], flags = words[at + 9]
       if ((flags & 24) === 0 && speed >= VEHICLE_DENT_SPEED && Number.isFinite(speed) && Number.isFinite(push) && push >= 0) {
-        const hitAt = [f[at + 2], f[at + 3], f[at + 4]]
-        if (bodies.has(sa) && bodies.has(sb)) harm.met(bodies.get(sa), bodies.get(sb))
+        const hitAt: Vec3 = [f[at + 2], f[at + 3], f[at + 4]]
+        if (bodies.has(sa) && bodies.has(sb)) harm.met(bodies.get(sa)!, bodies.get(sb)!)
         for (const bid of [sa, sb]) {
           if (!bid) continue
           const id = bodies.get(bid), a = id ? alive.get(id) : undefined
           if (!a || a.controls.scheme !== 'drive') continue
           const other = bid === sa ? sb : sa
-          if (other && !bodies.has(other) && !harm.marks(id, hitAt)) continue
+          if (other && !bodies.has(other) && !harm.marks(id!, hitAt)) continue
           hardestStruck ??= new Map()
-          const prev = hardestStruck.get(id)
-          if (!prev || speed > prev.speed) hardestStruck.set(id, { at: hitAt, speed, push })
+          const prev = hardestStruck.get(id!) // (Where there is a thing there is its id, here and below.)
+          if (!prev || speed > prev.speed) hardestStruck.set(id!, { at: hitAt, speed, push })
         }
       }
     } else if (tag === 11) {
@@ -745,7 +876,7 @@ function heed(words) {
             const physBits = ((flags & 8) ? 1 : 0) | ((flags & 32) ? 2 : 0) | (((flags >>> 24) & 15) << 2) | (((flags >>> 28) & 15) << 6)
             if (physBits !== (a.lastPhysBits ?? 0)) {
               a.lastPhysBits = physBits
-              damageDirty.add(id)
+              damageDirty.add(id!)
             }
           }
         }
@@ -753,9 +884,9 @@ function heed(words) {
     } else if (tag === 16 && n >= 17 && !restoringDamage) {
       const childId = words[at], parentId = words[at + 1], cutKind = words[at + 8]
       // (Cut: not a panel that came off in a crash, nor a wreck's hulk.)
-      if (cutKind < 4 && bodies.has(parentId)) harm.harmed(bodies.get(parentId))
+      if (cutKind < 4 && bodies.has(parentId)) harm.harmed(bodies.get(parentId)!)
       if (childId !== parentId) {
-        if (wrecks.has(parentId)) wrecks.get(parentId).add(childId)
+        if (wrecks.has(parentId)) wrecks.get(parentId)!.add(childId)
         else if (bodies.has(parentId)) { cutOff ??= new Map(); cutOff.set(parentId, [...(cutOff.get(parentId) ?? []), childId]) }
       }
       if (childId === parentId) {
@@ -766,12 +897,12 @@ function heed(words) {
             if (pMask) {
               const d = ensureDamage(a)
               d.partMask = (d.partMask & ~pMask) >>> 0
-              clipDirty.add(id)
-              damageDirty.add(id)
+              clipDirty.add(id!)
+              damageDirty.add(id!)
             }
           } else if (cutKind === 1 || cutKind === 2 || cutKind === 3) {
             const d = ensureDamage(a)
-            const params = [
+            const params: SkinClip['params'] = [
               round4(f[at + 9]), round4(f[at + 10]), round4(f[at + 11]), round4(f[at + 12]),
               round4(f[at + 13]), round4(f[at + 14]), round4(f[at + 15]), round4(f[at + 16]),
             ]
@@ -786,13 +917,13 @@ function heed(words) {
               })
               if (plane) d.planes.push(plane)
             }
-            clipDirty.add(id)
-            damageDirty.add(id)
+            clipDirty.add(id!)
+            damageDirty.add(id!)
           }
         }
       }
     } else if (tag === 3) over?.add(words[at])
-    else if (tag === 6) { over?.add(words[at]); broke.add(words[at]); if (bodies.has(words[at])) harm.harmed(bodies.get(words[at])) }
+    else if (tag === 6) { over?.add(words[at]); broke.add(words[at]); if (bodies.has(words[at])) harm.harmed(bodies.get(words[at])!) }
     i = at + n
   }
   for (const [id, a] of [...alive]) {
@@ -820,7 +951,7 @@ function heed(words) {
     for (const id of over) left.delete(id)
     if (!left.size) { wrecks.delete(body); parentPort.postMessage({ wreck: { body, over: true } }) }
   }
-  const impactChanged = new Set()
+  const impactChanged = new Set<string>()
   if (hardestStruck) {
     for (const [id, hit] of hardestStruck) {
       const a = alive.get(id)
@@ -832,12 +963,12 @@ function heed(words) {
       // Normalize glass height & zone in the exterior's rest frame so server glassCrack matches `crash-field.ts` (#1151).
       const rb = a.controls.hero?.restBox
       const f0 = a.controls.fine?.[0]
-      const extLow = rb ? rb.low : f0 ? f0.low : [0, 0, 0]
-      const extSize = rb
+      const extLow: Readonly<Vec3> = rb ? rb.low : f0 ? f0.low : [0, 0, 0]
+      const extSize: Vec3 = rb
         ? [rb.size[0] / rb.per, rb.size[1] / rb.per, rb.size[2] / rb.per]
         : f0 ? [f0.size[0] / f0.per, f0.size[1] / f0.per, f0.size[2] / f0.per]
         : a.size
-      const extLocal = [local[0] - extLow[0], local[1] - extLow[1], local[2] - extLow[2]]
+      const extLocal: Vec3 = [local[0] - extLow[0], local[1] - extLow[1], local[2] - extLow[2]]
       accumulateGlassCrack(d.glassCrack, extLocal, extSize, a.controls.motor.front, hit.speed, hit.push)
       if (d.glassCrack[0] !== g0 || d.glassCrack[1] !== g1 || d.glassCrack[2] !== g2 || d.glassCrack[3] !== g3) changed = true
       if (changed) {
@@ -876,7 +1007,7 @@ function heed(words) {
 }
 
 /** Edits in the core's own form (page/edits.ts), put last. `how` they are to the anchor zones, and the answer: `witness`. */
-function edit(words: number[], how = 'kept') {
+function edit(words: ArrayLike<number>, how: How = 'kept') {
   put(core, words)
   return witness(words, how, true)
 }
@@ -884,13 +1015,13 @@ function edit(words: number[], how = 'kept') {
 /** How far a look goes, in cells. */
 const LOOK = 800
 /** The first cell along a line from a place that is not air, as a pair of eyes there would meet it. */
-function look(from, to: number[]) {
+function look(from: readonly number[], to: readonly number[]): { at: number[] | null; kind: number; far: number } {
   const long = Math.hypot(...to)
   if (!Number.isFinite(long) || long === 0) return { at: null, kind: 0, far: LOOK }
-  let last = []
+  let last: number[] = []
   for (let far = 0; far <= LOOK; far += 0.5) {
-    const c = from.map((v: number, a: string | number) => Math.floor(v + (to[a] / long) * far))
-    if (c.every((v, a: string | number) => v === last[a])) continue
+    const c = from.map((v, a) => Math.floor(v + (to[a] / long) * far))
+    if (c.every((v, a) => v === last[a])) continue
     last = c
     const kind = core.world_kind(c[0], c[1], c[2])
     if (kind) return { at: c, kind, far: Math.round(far) }
@@ -917,13 +1048,13 @@ const SEAT_STAYS = 180
  */
 const AWAY_KEPT = 600
 /** Pages that have gone, by id: when, where they stood, and how a rule had them look. */
-const away = new Map()
-const folk = new Map()
+const away = new Map<string, Away>()
+const folk = new Map<string, Body>()
 /** Where everybody stands: the town's residents go round them (residents.ts), here as on every page. */
 const standing = () => [...folk.values()].map((p) => p.at)
-const voices = []
+const voices: Voice[] = []
 /** What has gone off lately: the town's residents are moved by it, by their rule (residents.ts). */
-const shocks: readonly Shock[] | { t: number }[] | undefined = []
+const shocks: Shock[] = []
 let spoken = 0
 const solid = (x: number, y: number, z: number) => core.world_kind(x, y, z) !== 0
 /** Where feet come to rest in a column, coming to it at a height: on the ground there, up a step of two cells, or down a drop; null where there is no room to stand or the drop is too far. */
@@ -950,11 +1081,11 @@ const SEQ_AHEAD = 10000
 /** How far each stranger's word of where they are is taken (rules/honest-place.ts). `places.honest(by, performance.now())`: whether their nearness to something may be gone by. */
 const places = honestPlaces()
 /** What a body is doing with its limbs (page/moves.ts), as pages are told it: its name, or its keys when it has none (those once a second and when it changes, not with every step), when it began and what it is aimed at. */
-const doing = (p: Person, now: number) => {
+const doing = (p: Body, now: number): Pick<Someone, 'move'> => {
   // A rule's move first; else the emote someone at a page chose for themselves (#1968), told in the same form.
   // (A rule's move an emote has taken over from is over for good: told again when the emote ends, it would be played again.)
   if (!p.move || p.move.over) return p.emote?.on ? { move: { n: p.emote.since, since: p.emote.since, name: p.emote.name } } : {}
-  const whole = !p.move.name && (p.move.told !== p.move.n || now - p.move.toldAt > 1000)
+  const whole = !p.move.name && (p.move.told !== p.move.n || now - p.move.toldAt! > 1000) // (`told` and `toldAt` are set together.)
   if (whole) { p.move.told = p.move.n; p.move.toldAt = now }
   return { move: { n: p.move.n, since: p.move.since, ...(p.move.name ? { name: p.move.name } : whole ? { keys: p.move.data } : {}), ...(p.move.aim ? { aim: p.move.aim } : {}) } }
 }
@@ -971,10 +1102,12 @@ const DONOR_PACKS = {
   'npc-s03-doorsmash-rider': new URL('./sf/characters/npc-s03-doorsmash-rider.chr', import.meta.url),
   'resident-01-tech-founder': new URL('./sf/characters/resident-01-tech-founder.chr', import.meta.url),
 }
+/** A clip as the packer wrote it into a pack's header. */
+interface Clip { name: string; duration: number; loop?: boolean }
 /** A donor pack's clips (names and lengths), read from its header alone; none where it cannot be read. */
-function packClips(slug: string) {
+function packClips(slug: string): Clip[] {
   try {
-    const file = openSync(fileURLToPath(DONOR_PACKS[slug]), 'r')
+    const file = openSync(fileURLToPath(DONOR_PACKS[slug as keyof typeof DONOR_PACKS]), 'r') // (One with no name there is not read, and is said below: test/emotes.mjs sees that none is missing.)
     try {
       const head = Buffer.alloc(8)
       readSync(file, head, 0, 8, 0)
@@ -990,18 +1123,18 @@ function packClips(slug: string) {
 // Every donor's clips are names a rule may use; only the player's pack has the emotes a page may ask for (page/emotes.ts).
 const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name))
 {
-  let packed = { residents: [], specialists: [] }
+  let packed: ReturnType<typeof sfPackedRoster> = { residents: [], specialists: [] }
   try { packed = sfPackedRoster(JSON.parse(readFileSync(new URL('./sf/characters/manifest.json', import.meta.url), 'utf8'))) } catch (err) {
     console.warn(`the character manifest could not be read: ${err instanceof Error ? err.message : err}`)
   }
   for (const slug of sfDonorSkins(packed.residents, new Set(packed.specialists))) if (slug !== SF_PLAYER_SKIN) learnClips(packClips(slug), true)
 }
 /** Who holds what (rules/holding.ts): set where the rules are, below. What a hand carries is part of how its figure looks. */
-let grasp = null
-const tell = (p: Person) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now); hits.seen(p); const sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : p.lostRide ? { lostRide: p.lostRide } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...harm.told(p.by), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
-const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
+let grasp: ReturnType<typeof holding> | null = null
+const tell = (p: Body) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); const s = placed(p, steppedAt, now); hits.seen(p); const sits = s.riding ? driven.passenger(p.by) : undefined, radio = s.riding ? driven.radio(p.by) : undefined; parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, t: s.t, n: s.n, ...(s.riding ? { riding: s.riding } : p.lostRide ? { lostRide: p.lostRide } : {}), ...(sits ? { sits } : {}), ...(radio ? { radio } : {}), walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...wears(p, now), ...harm.told(p.by), ...(p.act ? { act: p.act } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } as Someone }) } // (As a page is told of them: page/told.ts says a little less of some of it than is kept here.)
+const state = (p: Person) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. `whose` it is decides whom it reaches (rules/harm.ts; false: no player's). */
-function shock(at: number | number[], radius: number | number[], by = null, whose = by) {
+function shock(at: Vec3, radius: number, by: string | null = null, whose: Doer = by) {
   const now = Date.now(), sim = simNow()
   shocks.push({ at, radius, t: now / 1000 })
   while (shocks.length > 32 || (shocks.length && now / 1000 - shocks[0].t > 60)) shocks.shift()
@@ -1028,7 +1161,7 @@ function shock(at: number | number[], radius: number | number[], by = null, whos
 /** Until when the world is stepped for shots on their way, though no body moves (rules/shooting.ts). */
 let shotsUntil = 0
 /** What people's weapons fired (rules/shooting.ts), done as a page alone does it: what they break is the world's, and a car's dents and panes are its record's. */
-const shoot = shooting({
+const shoot = (shooting as (given: Knowing<ShootingOptions, OwnShots>) => ReturnType<typeof shooting>)({
   core: () => core, look, alive, may: (by, shot) => harm.reaches(by, shot), hit: (by, id) => harm.hit(by, id),
   told: (n) => told(n, false),
   carved: (rows, at) => { const words = [1, rows.length, ...rows.flat()]; put(core, words); witness(words, 'loose'); told(core.bodies_release(...at, 0), false, 'loose', rows) },
@@ -1038,14 +1171,14 @@ const shoot = shooting({
   },
   pane: (ref, a, hit) => {
     if (hit === 'repair' || !isBulletGlassEvent(hit)) return false
-    ensureDamage(a).bulletGlass = nextBulletGlass(a.damage.bulletGlass, hit)
+    ensureDamage(a).bulletGlass = nextBulletGlass(a.damage!.bulletGlass, hit)
     commitDamage(ref, a)
     return true
   },
   // A bang, not a blast: people start at it and nobody is knocked down. One of a burst is enough.
   heard: (at, radius) => {
     const now = Date.now(), last = shocks.findLast((s) => s.kind === 'gunshot')
-    if (last && now / 1000 - last.t < 0.35 && Math.hypot(...last.at.map((v: number, i: string | number) => v - at[i])) < 60) return
+    if (last && now / 1000 - last.t < 0.35 && Math.hypot(...last.at.map((v, i) => v - at[i])) < 60) return
     shocks.push({ at, radius, t: now / 1000, kind: 'gunshot' })
     while (shocks.length > 32) shocks.shift()
     emitWorldStimulus('gunshot', at, { now })
@@ -1058,9 +1191,9 @@ function stand(x: number, z: number) {
   return null
 }
 /** Where a seat that joins is set down, before room is found for it: where it asked, else near the start. */
-const joinAt = (m) => { if (m.at) return m.at; const a = arrival(), spread = (spoken + folk.size * 7) % 40; return GROUND && a ? [Math.round(a[0]) + spread, Math.round(a[a.length - 1])] : [690 + spread, 4009] }
+const joinAt = (m: { at?: Ground }): Ground => { if (m.at) return m.at; const a = arrival(), spread = (spoken + folk.size * 7) % 40; return GROUND && a ? [Math.round(a[0]) + spread, Math.round(a[a.length - 1])] : [690 + spread, 4009] }
 /** What a seat asks about its own body. Answers what came of it, or `error`. */
-function seat(m) {
+function seat(m: Seating) {
   const now = Date.now()
   let p = folk.get(m.by)
   // A rule's actor is the rule's alone: nobody outside takes its body by using its name.
@@ -1069,7 +1202,7 @@ function seat(m) {
     // On the pavement north of where the town starts (in a released world, by where one arrives), unless a place is
     // given; at the height the world has ground there.
     const [jx, jz] = joinAt(m)
-    const [x, z] = getting.room(jx, jz, p, (x: number, z: number) => stand(x, z) !== null)
+    const [x, z] = getting.room(jx, jz, p, (x: number, z: number) => stand(x, z) !== null) as Ground
     const feet = stand(x, z)
     if (feet === null) return { error: 'there is no room to stand there' }
     p = { by: m.by, name: m.by, seat: true, at: [x, feet, z], yaw: m.yaw ?? Math.PI, goal: null, stopped: '', down: 0, flinch: 0, last: now, told: 0 }
@@ -1100,20 +1233,20 @@ function seat(m) {
   }
   if (m.op === 'me') return { you: state(p) }
   if (m.op === 'around') {
-    const within = Math.min(m.within || NEAR, 1200), people = [], sim = simNow()
+    const within = Math.min(m.within || NEAR, 1200), people: { name: string; what: string; at: number[]; far: number; towards: string; doing: string }[] = [], sim = simNow()
     for (const o of folk.values()) {
       if (o === p) continue
       const dx = o.at[0] - p.at[0], dz = o.at[2] - p.at[2], far = Math.hypot(dx, dz, o.at[1] - p.at[1])
       if (far <= within) people.push({ name: o.name, what: o.rule ? 'an actor of a rule' : o.seat ? 'in a seat' : 'at a page', at: o.at.map(Math.round), far: Math.round(far), towards: bearing(dx, dz), doing: o.down > sim ? 'on the ground' : o.thinking ? 'thinking' : o.goal ? 'walking' : 'standing' })
     }
     // The town's residents, or San Francisco's shared pedestrians (sf-walks.mjs), at the realm's hour & rain.
-    let town
+    let town: { far: number; towards: string; doing: string; archetype?: string; activity?: string; lod?: number }[]
     if (GROUND) {
       ensureSfSquares(p.at[0], p.at[2])
       const { people: sfPeople } = sfWalks.query([p.at[0], p.at[2]], { reach: Math.min(within, 400), t: now / 1000, hour: hourNow(), rain: rainNow(), taken, shocks, feetAt: sfFeetAt })
       town = sfPeople.map((r) => ({ far: Math.round(r.dist), towards: bearing(r.at[0] - p.at[0], r.at[2] - p.at[2]), doing: r.down > 0.5 ? 'on the ground' : r.flinch > 0.5 ? 'shrinking from a blast' : r.waiting ? 'waiting at a crossing' : r.walking > 0.5 ? 'walking' : 'standing', archetype: r.archetype, activity: r.activity, lod: r.lod })).filter((r) => r.far <= within).sort((a, b) => a.far - b.far)
     } else {
-      const found = [], n = residents(core, [p.at[0], p.at[2]], Math.min(within, 400), now / 1000, hourNow(), found, shocks, taken, standing())
+      const found: Resident[] = [], n = residents(core, [p.at[0], p.at[2]], Math.min(within, 400), now / 1000, hourNow(), found, shocks, taken, standing())
       town = found.slice(0, n).map((r) => ({ far: Math.round(Math.hypot(r.at[0] - p.at[0], r.at[2] - p.at[2])), towards: bearing(r.at[0] - p.at[0], r.at[2] - p.at[2]), doing: r.down > 0.5 ? 'on the ground' : r.flinch > 0.5 ? 'shrinking from a blast' : r.walking > 0.5 ? 'walking' : r.reading > 0.5 ? 'reading a phone' : 'standing' })).filter((r) => r.far <= within).sort((a, b) => a.far - b.far)
     }
     const heard = voices.filter((v) => v.n > (m.since || 0) && v.by !== p.by && Math.hypot(v.at[0] - p.at[0], v.at[1] - p.at[1], v.at[2] - p.at[2]) <= EARSHOT).map((v) => ({ n: v.n, name: v.name, text: v.text, far: Math.round(Math.hypot(v.at[0] - p.at[0], v.at[2] - p.at[2])), seconds_ago: Math.round((now - v.t) / 1000) }))
@@ -1137,12 +1270,12 @@ const TAKEN_MOST = 128, TOLD_MOST = 64, TOLD_WITHIN = 320
 /** How long one let go has to walk back to its round before it is simply back on it (ms), and how fast it goes (cells a second). */
 const BACK_WITHIN = 45_000, BACK_PACE = 22
 /** Who is off their round, by the rule's own number for them: the body that is them meanwhile. */
-const taken = new Map()
+const taken = new Map<number, Body>()
 const residentId = (seed: number) => `r${(seed >>> 0).toString(36)}`
 /** The residents near people now (nearest first), found again four times a second at most. */
 function townNear(now: number) {
   if (now - town.at < 250) return town
-  const by = new Map(), found = []
+  const by = new Map<string, Neighbour>(), found: Resident[] = []
   let persons = 0
   for (const p of folk.values()) {
     if (p.rule || persons++ >= 8) continue
@@ -1172,21 +1305,21 @@ const townTold = () => townNear(Date.now()).list.map((r) => ({ id: r.id, at: r.a
 const looked = new Map<number, { look: Look; tall: number; broad: number }>()
 const looksOf = (seed: number) => { let l = looked.get(seed); if (!l) { if (looked.size > 512) looked.clear(); looked.set(seed, l = ownLook(seed)) } return l }
 /** A resident becomes a body of a rule's, where they are this moment; or why not. */
-function take(rule, short: string, id, now: number, wrong: (arg0: string) => void) {
+function take(rule: RuleRef, short: string, id: unknown, now: number, wrong: Wrong): Body | null {
   const r = typeof id === 'string' ? townNear(now).by.get(id) : undefined
   if (!r) { wrong(`no resident "${String(id).slice(0, 16)}" is near anyone now: world.residents says who is`); return null }
   if (taken.has(r.seed)) { wrong(`resident "${r.id}" is somebody's actor already`); return null }
   if (taken.size >= TAKEN_MOST) { wrong(`the world's rules hold ${TAKEN_MOST} residents already: let one go first`); return null }
   // Where they are now, not a quarter of a second ago: nobody should see them jump.
-  let live
+  let live: { at: Vec3; yaw: number; stride: number }
   if (GROUND) {
     ensureSfSquares(r.home[0], r.home[1])
     live = sfWalks.whereabouts(r.seed, r.home, now / 1000, hourNow(), rainNow(), { shocks, feetAt: sfFeetAt }) ?? r
   } else {
-    const fresh = [], n = residents(core, [r.at[0], r.at[2]], 60, now / 1000, hourNow(), fresh, shocks, taken, standing())
+    const fresh: Resident[] = [], n = residents(core, [r.at[0], r.at[2]], 60, now / 1000, hourNow(), fresh, shocks, taken, standing())
     live = fresh.slice(0, n).find((f) => f.seed === r.seed) ?? r
   }
-  const p = { by: `${rule.id}/${short}`, short, rule: rule.id, name: '', seat: true, at: [...live.at], yaw: live.yaw, goal: null, stopped: '', down: 0, flinch: 0, last: now, told: 0, was: r.seed, home: [...r.home], stride: live.stride }
+  const p: Body = { by: `${rule.id}/${short}`, short, rule: rule.id, name: '', seat: true, at: [...live.at], yaw: live.yaw, goal: null, stopped: '', down: 0, flinch: 0, last: now, told: 0, was: r.seed, home: [...r.home], stride: live.stride }
   folk.set(p.by, p); taken.set(r.seed, p); town.at = 0
   return p
 }
@@ -1198,8 +1331,8 @@ function release(p: Person) {
   tell(p)
 }
 /** A body on its way back: towards where its round has got to; there (or out of time), it is a resident again. Says whether it has gone. */
-function goingBack(p: Person, now: number, sim = simNow()) {
-  let w: import('./sf-walks.mjs').WhereaboutsResult | { at: [number, number, number]; yaw: number } | null
+function goingBack(p: Returning, now: number, sim = simNow()) {
+  let w: { at: Vec3; yaw: number } | null
   if (GROUND) {
     ensureSfSquares(p.home[0], p.home[1])
     w = sfWalks.whereabouts(p.was, p.home, now / 1000, hourNow(), rainNow(), { feetAt: sfFeetAt })
@@ -1213,9 +1346,11 @@ function goingBack(p: Person, now: number, sim = simNow()) {
 }
 /** What is to be kept of the rules' people over a restart (the server writes it beside the world's file): each rule's actors as they stand. */
 /** What a kept actor could do, read back: only the numbers a body has, each within its range. */
-const canKept = (c: { [x: string]: number }) => { if (!c || typeof c !== 'object') return null; const out: Record<string, number> = {}; for (const k of ['jump', 'climb', 'fly', 'fall']) if (Number.isFinite(c[k])) out[k] = Math.max(CAN[k][0], Math.min(CAN[k][1], c[k])); return Object.keys(out).length ? out : null }
+const canKept = (c: { [k in Powers]?: number } | null | undefined): Person['can'] | undefined | null => { if (!c || typeof c !== 'object') return null; const out: Person['can'] = {}; for (const k of ['jump', 'climb', 'fly', 'fall'] as const) if (Number.isFinite(c[k])) out[k] = Math.max(CAN[k][0], Math.min(CAN[k][1], c[k]!)); return Object.keys(out).length ? out : null }
+/** What a body can do besides walk. */
+type Powers = 'jump' | 'climb' | 'fly' | 'fall'
 const actorsKept = () => {
-  const out = {}
+  const out: Record<string, object[]> = {}
   for (const p of folk.values()) if (p.rule && p.rule !== '~') {
     const seat = driven.seatOf(p.by)
     ;(out[p.rule] ??= []).push({
@@ -1231,31 +1366,35 @@ const actorsKept = () => {
   return out
 }
 /** A rule's actors as they were kept, put back before the rule starts again. What was kept is read as anything from outside is. */
-function actorsBack(ruleId: string | undefined, actors, now: number) {
-  const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
-  for (const a of Array.isArray(actors) ? actors.slice(0, 64) : []) {
+function actorsBack(ruleId: string, actors: unknown, now: number) {
+  /** An actor as the file is taken to have it. Any of it may be missing or something else: each is looked at before it is used (a number by Number.isFinite, which TypeScript does not follow). */
+  type Back = { [k in 'id' | 'name' | 'at' | 'home' | 'goal' | 'aloft' | 'look' | 'seat']?: unknown } & { [k in 'yaw' | 'was' | 'goalY' | 'reach' | 'pace']: number } & {
+    follow?: { by: unknown; flee: unknown; keep: number } | null; can?: { [k in Powers]?: number } | null; move?: { name?: unknown; keys?: unknown; aim?: unknown; aimAt?: unknown } | null
+  }
+  const three = (a: unknown): a is Vec3 => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
+  for (const a of (Array.isArray(actors) ? actors.slice(0, 64) : []) as (Back | null)[]) {
     if (!a || typeof a.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(a.id) || !three(a.at) || !Number.isFinite(a.yaw)) continue
     const was = Number.isInteger(a.was) && three(a.home) && !taken.has(a.was) ? a.was : undefined
     const follow = a.follow && typeof a.follow === 'object' && typeof a.follow.by === 'string' && a.follow.by.length <= 64
       ? { by: a.follow.by, flee: a.follow.flee === true, keep: Number.isFinite(a.follow.keep) ? Math.max(4, Math.min(2000, a.follow.keep)) : (a.follow.flee ? 150 : 15) }
       : undefined
-    const p = {
+    const p: Body = {
       by: `${ruleId}/${a.id}`, short: a.id, rule: ruleId, name: typeof a.name === 'string' ? text(a.name, 24) : a.id, seat: true,
       at: [...a.at], yaw: a.yaw,
-      goal: Array.isArray(a.goal) && a.goal.length === 2 && a.goal.every(Number.isFinite) ? a.goal : null,
+      goal: Array.isArray(a.goal) && a.goal.length === 2 && a.goal.every(Number.isFinite) ? a.goal as Ground : null,
       ...(Number.isFinite(a.goalY) ? { goalY: a.goalY } : {}),
       ...(Number.isFinite(a.reach) && a.reach > 0 ? { reach: Math.min(REACH_MOST, a.reach) } : {}),
       ...(follow ? { follow } : {}),
       stopped: '', down: 0, flinch: 0, last: now, told: 0,
       ...(Number.isFinite(a.pace) ? { pace: Math.max(0, Math.min(PACE_MOST, a.pace)) } : {}),
-      ...(canKept(a.can) ? { can: canKept(a.can) } : {}),
+      ...(canKept(a.can) ? { can: canKept(a.can)! } : {}),
       ...(a.aloft === true ? { aloft: true } : {}),
-      ...(was !== undefined ? { was, home: [...a.home], stride: 0 } : {}),
+      ...(was !== undefined ? { was, home: [...a.home as Vec3], stride: 0 } : {}),
     }
     if (a.look && typeof a.look === 'object') p.look = lookOf(a.look)
-    // A move it was held in (sitting, aiming, going round and round): it is in it still, at its end.
+    // A move it was held in (sitting, aiming, going round and round): it is in it still, at its end. (There is a `move` only where there was an `a.move`.)
     const move = a.move && typeof a.move === 'object' ? moveOf(typeof a.move.name === 'string' ? a.move.name : a.move.keys) : null
-    if (move && (move.hold || move.loop)) p.move = { n: moveNumber(), since: now - lengthOf(move) * 1000, simSince: simNow() - lengthOf(move) * 1000, ...(typeof a.move.name === 'string' ? { name: moveName(a.move.name) } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move.aim) ? a.move.aim : undefined, ...(typeof a.move.aimAt === 'string' && a.move.aimAt.length <= 64 ? { aimAt: a.move.aimAt } : {}) }
+    if (move && (move.hold || move.loop)) p.move = { n: moveNumber(), since: now - lengthOf(move) * 1000, simSince: simNow() - lengthOf(move) * 1000, ...(typeof a.move!.name === 'string' ? { name: moveName(a.move!.name)! } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move!.aim) ? a.move!.aim : undefined, ...(typeof a.move!.aimAt === 'string' && a.move!.aimAt.length <= 64 ? { aimAt: a.move!.aimAt } : {}) }
     folk.set(p.by, p)
     if (was !== undefined) taken.set(was, p)
     if (typeof a.seat === 'string') driven.restoreSeat(p.by, a.seat, ruleId, now)
@@ -1264,9 +1403,9 @@ function actorsBack(ruleId: string | undefined, actors, now: number) {
 }
 
 /** The middle of someone, for aiming at: lower when they are on the ground. */
-const middle = (p: { at: number[]; down: number }, sim: number) => [Math.round(p.at[0] * 10) / 10, Math.round(p.at[1]) + (p.down > sim ? 3 : 10), Math.round(p.at[2] * 10) / 10]
+const middle = (p: Person, sim: number): Vec3 => [Math.round(p.at[0] * 10) / 10, Math.round(p.at[1]) + (p.down > sim ? 3 : 10), Math.round(p.at[2] * 10) / 10]
 /** A body whose move is aimed turns to what it is aimed at while the move lasts, and its aim goes with whoever it is aimed at. Says whether anything changed. */
-function turned(p, sim: number) {
+function turned(p: Person, sim: number) {
   const m = p.move
   if (!m?.aim || !(m.stays || sim - (m.simSince ?? m.since) < m.long * 1000)) return false
   let changed = false
@@ -1288,20 +1427,26 @@ const inTheWay = (x: number, y: number, z: number) => { for (let k = 0; k < TALL
 // Lazily instantiated per world so idle worlds pay zero cost; stepped at ~3.3 Hz
 // (every 3rd 100 ms tick) while NPCs, active witness chains, or BOLOs exist.
 const SOCIAL_ACTIONS = new Set(['greet', 'antagonize', 'defuse', 'intimidate', 'apologize', 'bribe'])
-const STIMULUS_SET = new Set(STIMULUS_KINDS)
+const STIMULUS_SET = new Set<string>(STIMULUS_KINDS)
 const STIMULI_A_SECOND = 8, SOCIALS_A_SECOND = 8, SMART_OBJECTS_PER_RULE = 16
 const SMART_OBJ_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const CITY_FACINGS = ['south', 'north', 'east', 'west']
 const SHOUT_RE = /!|[A-Z]{4,}/
 const EMPTY_CITY_MOOD = Object.freeze({ dominant: 'calm', counts: Object.freeze({ calm: 0, warm: 0, wary: 0, annoyed: 0, angry: 0, alarmed: 0 }), panicRatio: 0, totalNpcs: 0 })
 const EMPTY_CITY_BRIEF = directorCityBrief({ maxHeat: 0, districtHeat: {}, activeWitnesses: [], crowdMood: EMPTY_CITY_MOOD, recentEvents: [], madeAffordances: [] })
-let livingCity = null
-let cityCache = null
+let livingCity: LivingCity | null = null
+/** What rules are told of the city, for a fifth of a second. */
+let cityCache: { at: number; data: CityTold } | null = null
 let cityDispatchDirty = false
-const syncedNpcs = new Set()
-const syncedPlayers = new Set()
-const thingMeta = new Map()
-const ruleSmartObjects = new Map()
+const syncedNpcs = new Set<string>()
+const syncedPlayers = new Set<string>()
+const thingMeta = new Map<string, ThingAsked>()
+const ruleSmartObjects = new Map<string, Set<string>>()
+/** The city as a rule reads it (`world.city`). */
+interface CityTold {
+  now: number; heat: number; districts: Record<string, DistrictHeat>; witnesses: DirectorSummary['activeWitnesses']; mood: DirectorSummary['crowdMood']
+  smartObjects: (DirectorSummary['madeAffordances'][number] & { at?: number[] })[]; recentEvents: DirectorSummary['recentEvents']; directorBrief: string
+}
 
 function ensureLivingCity() {
   if (livingCity) return livingCity
@@ -1348,7 +1493,7 @@ function syncLivingFolk(now = Date.now()) {
 }
 
 /** Emits a world-level stimulus into `livingCity` (blasts, crashes, shouts). */
-function emitWorldStimulus(kind: string, pos, opts = {}) {
+function emitWorldStimulus(kind: StimulusKind, pos: number[], opts: Omit<StimulusAsk, 'kind' | 'pos'> = {}) {
   const now = Number.isFinite(opts.now) ? opts.now : Date.now()
   const lc = ensureLivingCity()
   syncLivingFolk(now)
@@ -1359,12 +1504,12 @@ function emitWorldStimulus(kind: string, pos, opts = {}) {
 }
 
 /** Registers a player-made thing in `livingCity` when it has explicit or inferred affordances. */
-function syncMadeThingToCity(thing, { emit = false, now = Date.now() }: { emit?: boolean; now?: number } = {}) {
+function syncMadeThingToCity(thing: ThingAsked, { emit = false, now = Date.now() }: { emit?: boolean; now?: number } = {}) {
   if (!thing || typeof thing !== 'object' || !thing.id) return
   const prev = thingMeta.get(thing.id)
   const merged = prev ? { ...prev, ...thing } : { ...thing }
   thingMeta.set(thing.id, merged)
-  const rawAff = merged.affordances ?? merged.behaviour?.affordances ?? null
+  const rawAff = merged.affordances ?? (merged.behaviour as { affordances?: unknown } | undefined)?.affordances ?? null
   const inferred = rawAff == null && merged.name ? inferAffordances({ name: merged.name, size: merged.size ?? [16, 16, 16] }).slots : []
   if (rawAff != null || inferred.length > 0) {
     const lc = ensureLivingCity()
@@ -1395,11 +1540,11 @@ function removeMadeThingFromCity(id: string) {
   invalidateCity()
 }
 
-let extraction = null
-let extractionPhase = 'stopped'
-const games = new Map()
+let extraction: ReturnType<typeof createExtraction> | null = null
+let extractionPhase: ExtractionPhase | 'stopped' = 'stopped'
+const games = new Map<string, { rules: MiniGameRule[]; run: ReturnType<typeof miniGameRun>; since: number }>()
 
-function installGame(owner: string, rules) {
+function installGame(owner: string, rules: MiniGameRule[]) {
   let count = rules.length
   for (const [key, game] of games) if (key !== owner) count += game.rules.length
   if (count > 64) throw new Error('This world already has its limit of mini-game rules')
@@ -1408,15 +1553,15 @@ function installGame(owner: string, rules) {
   parentPort.postMessage({ minigame: { owner, rules, effects: [] } })
 }
 
-function advanceExtraction(event = {}) {
-  const state = extraction.advance({ ...event, now: simNow() })
+function advanceExtraction(event: Omit<ExtractionStep, 'now'> = {}) {
+  const state = extraction!.advance({ ...event, now: simNow() })
   if (state.phase !== extractionPhase || event.collected !== undefined) {
     extractionPhase = state.phase
     parentPort.postMessage({ extraction: state })
   }
 }
 
-function extractionAsk(by, command: ExtractionTemplate) {
+function extractionAsk(by: string, command: NonNullable<WorldAsk['extraction']>) {
   if (command.op === 'start') {
     extraction = createExtraction(command)
     extractionPhase = 'preparing'
@@ -1428,7 +1573,7 @@ function extractionAsk(by, command: ExtractionTemplate) {
   } else {
     const player = folk.get(by)
     if (!extraction || !player || player.gone) return 'Join the world and start an extraction first'
-    if (command.collected && grasp.of(by)?.thing !== command.collected) return 'Pick up the objective first'
+    if (command.collected && grasp!.of(by)?.thing !== command.collected) return 'Pick up the objective first'
     // A block is a 100-metre square, named "column,row" in world coordinates.
     const block = [player.at[0], player.at[2]].map(n => Math.floor(n / 1000)).join(',')
     advanceExtraction({ block, collected: command.collected, extract: command.extract })
@@ -1438,7 +1583,7 @@ function extractionAsk(by, command: ExtractionTemplate) {
 function tickGames(sim: number) {
   if (extraction && (extractionPhase === 'active' || extractionPhase === 'ready')) advanceExtraction()
   if (!games.size) return
-  const vehicles = []
+  const vehicles: { id: string; x: number; y: number; z: number }[] = []
   for (const [id, a] of alive) {
     const pose = a.pose ?? a.born
     if (!pose || !a.controls?.motor) continue
@@ -1455,10 +1600,10 @@ function tickGames(sim: number) {
 }
 
 // Rasterize a four-metre wedge in horizontal runs at the requested heading.
-function directorRamp(by, command: { kind: string; x: number; z: number; yaw: number }) {
+function directorRamp(by: string, command: Extract<DirectorCommand, { kind: 'spawn-ramp' }>) {
   const x = Math.round(command.x * 10), z = Math.round(command.z * 10)
   const y = core.feet_at(x, z), sin = Math.sin(command.yaw), cos = Math.cos(command.yaw)
-  const rows = []
+  const rows: number[] = []
   for (let dz = -24; dz <= 24; dz++) for (let h = 0; h < 10; h++) {
     let start: number | null = null
     for (let dx = -24; dx <= 25; dx++) {
@@ -1481,7 +1626,7 @@ function stepLivingCity(now: number) {
 }
 
 /** Resolves an actor id to a live rule actor in `folk`. */
-function resolveLivingNpc(actorId, ruleId = null) {
+function resolveLivingNpc(actorId: unknown, ruleId: string | null = null): Body | null {
   if (typeof actorId !== 'string' || !actorId) return null
   if (ruleId) {
     const own = folk.get(`${ruleId}/${actorId}`)
@@ -1489,7 +1634,7 @@ function resolveLivingNpc(actorId, ruleId = null) {
   }
   const direct = folk.get(actorId)
   if (direct && direct.rule && direct.rule !== '~') return direct
-  let found = null
+  let found: Body | null = null
   for (const p of folk.values()) {
     if (!p.rule || p.rule === '~') continue
     if (p.short === actorId || (p.name && p.name === actorId)) {
@@ -1509,7 +1654,7 @@ function citySnapshot(now = Date.now(), full = false) {
   const lc = ensureLivingCity()
   syncLivingFolk(now)
   const summary = lc.directorSummary(now)
-  const districts = {}
+  const districts: CityTold['districts'] = {}
   const orderedDistricts = Object.entries(summary.districtHeat)
     .sort((a, b) => (b[1]?.heat ?? 0) - (a[1]?.heat ?? 0) || (b[1]?.recentIncidents ?? 0) - (a[1]?.recentIncidents ?? 0))
     .slice(0, 8)
@@ -1517,7 +1662,7 @@ function citySnapshot(now = Date.now(), full = false) {
   const smartObjects = summary.madeAffordances.slice(0, 8).map((m) => {
     const meta = thingMeta.get(m.id)
     const obj = lc.smartObjects.getObject(m.id)
-    const pos = obj?.pos ?? meta?.at ?? null
+    const pos = (obj as SmartObject & { pos?: number[] } | null | undefined)?.pos ?? meta?.at ?? null
     return { ...m, ...(Array.isArray(pos) ? { at: pos.map(Math.round) } : {}) }
   })
   const data = {
@@ -1544,7 +1689,7 @@ function citySnapshot(now = Date.now(), full = false) {
 }
 
 /** Executes a 0 ms social exchange / witness interception (`POST /world/social`). */
-function handleSocial(req) {
+function handleSocial(req: Of<'social'>) {
   const now = Date.now()
   const p = resolveLivingNpc(req.actorId)
   if (!p) return { status: 404, error: `no actor "${String(req.actorId).slice(0, 32)}" is in the world` }
@@ -1581,7 +1726,7 @@ function handleSocial(req) {
 }
 
 /** How bodies get about: round what is in the way, after or away from someone, and who is near whom (about.ts). */
-const getting = about({ folk, footing, kind: (x, y, z) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule: string | undefined, event: string, e) => ruled.happen(event, e, rule), rate: () => 1, core: () => core, clock: simNow })
+const getting = about({ folk, footing, kind: (x: number, y: number, z: number) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule: string | undefined, event: string, e: object) => ruled.happen(event, e, rule), rate: () => 1, core: () => core, clock: simNow } as Parameters<typeof about>[0]) as Getting
 // Ten times a second: bodies with somewhere to go take a step by the world's own capped simulation clock, and everyone is told where they are.
 let ticks = 0, actorLastSim = worldClockMs
 setInterval(() => {
@@ -1609,41 +1754,41 @@ setInterval(() => {
       const ridden = driven.seatOf(p.by)
       if (p.seat) leaveHeld(p)
       else away.set(p.by, { t: now, at: p.at, look: p.look, ridden, seat: driven.passenger(p.by) ?? 'driver' })
-      if (ridden) driven.rides(p.by, ridden, false, now)
+      if (ridden) (driven.rides as (by: string, thing: string, on: boolean, now: number) => unknown)(p.by, ridden, false, now) // (Which seat is only asked of who gets in.)
       tell(p)
       continue
     }
     if (!p.seat) continue
     // A rule's actor where nobody's own ground is (a released world) sleeps where it stands until someone comes near.
     if (p.asleep) continue
-    if (p.back && goingBack(p, now, sim)) continue
+    if (p.back && goingBack(p as Returning, now, sim)) continue
     // Elapsed time since the last step: straight, or round what is in its way, or after whoever it follows (about.ts).
     const aimed = turned(p, sim)
     // (Told once more when they have stopped, or a page would carry them on for a moment as they were going.)
     const went = getting.step(p, now, ticks, stepDt) || aimed, halted = p.went && !went
     p.went = went
     if (went) { tell(p); p.told = now
-    } else if (halted || now - p.told > 1000) { if (p.stopped.startsWith('knocked') && p.down <= sim) p.stopped = ''; tell(p); p.told = now }
+    } else if (halted || now - p.told > 1000) { if (p.stopped!.startsWith('knocked') && p.down <= sim) p.stopped = ''; tell(p); p.told = now }
   }
   // Who has come near whom, and into what: the rules that asked are told.
   getting.nearness()
 }, 100)
 
 /** What a body looks like and does with its limbs, as a rule gives it: for a rule's actor, and for someone at a page (rules/bodies.ts). */
-function limbs(rule, p, w: { look: unknown; move: unknown; aim: number[] | null | undefined }, now: number | undefined, wrong: (arg0: string) => void) {
+function limbs(rule: RuleRef, p: Body, w: Want, now: number, wrong: Wrong) {
   const sim = simNow()
   if (w.look !== undefined) p.look = lookOf(w.look)
   // What it does with its limbs: a move that has a name, or keys of the rule's own; null ends it. And what it is aimed at.
   if (w.move !== undefined) {
     if (w.move === null) p.move = undefined
-    else { const move = moveOf(w.move); if (move) p.move = { n: moveNumber(), since: now, simSince: sim, ...(typeof w.move === 'string' ? { name: moveName(w.move) } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, a clip of the donor pack is one too, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
+    else { const move = moveOf(w.move); if (move) p.move = { n: moveNumber(), since: now, simSince: sim, ...(typeof w.move === 'string' ? { name: moveName(w.move)! } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, a clip of the donor pack is one too, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
   }
   // What the move is aimed at: a place, or someone (an id from world.people), who is then followed by it. The body turns to it while the move lasts.
   if (w.aim !== undefined && p.move) {
     const them = typeof w.aim === 'string' ? folk.get(`${rule.id}/${w.aim}`) ?? folk.get(w.aim) : undefined
     if (w.aim === null) { p.move.aim = undefined; p.move.aimAt = undefined }
     else if (them && them !== p) { p.move.aimAt = them.by; p.move.aim = middle(them, sim) }
-    else if (Array.isArray(w.aim) && w.aim.length === 3 && w.aim.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)) { p.move.aim = w.aim.map((v: number) => Math.round(v * 10) / 10); p.move.aimAt = undefined }
+    else if (Array.isArray(w.aim) && w.aim.length === 3 && w.aim.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)) { p.move.aim = w.aim.map((v: number) => Math.round(v * 10) / 10) as Vec3; p.move.aimAt = undefined }
     else wrong(typeof w.aim === 'string' ? `aim: nobody called "${w.aim.slice(0, 24)}" has a body here (world.people says who has)` : 'what a move is aimed at is aim: [x, y, z], or the id of someone in world.people, or null')
   }
 }
@@ -1662,15 +1807,15 @@ const ACTOR_ID = /^[a-z0-9][a-z0-9-]{0,23}$/, COLOUR = /^#[0-9a-f]{6}$/
 const ACTORS_MOST = 64, WANTS_MOST = 64, PEOPLE_MOST = 256
 /** The fastest an actor may go, cells a second (a walk is 13), and the most a rule's actors may say a second. */
 const PACE_MOST = CAN.pace[1], SAYS_A_SECOND = 8
-const pair = (a) => Array.isArray(a) && (a.length === 2 || a.length === 3) && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
+const pair = (a: unknown): a is Ground | Vec3 => Array.isArray(a) && (a.length === 2 || a.length === 3) && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
 /** Who sees whom (rules/sight.ts): a clear line through the world as it stands, and where each faces. */
 const eyes = sight({ folk, kind: (x, y, z) => core.world_kind(x, y, z) })
 /** Who is there, as a rule is told it: its own actors by the names it gave them, anyone else by the name the world knows them by. */
-function people(id) {
-  const now = Date.now(), sim = simNow(), out = [], seen = eyes.now(now)
+function people(id: string) {
+  const now = Date.now(), sim = simNow(), out: Record<string, unknown>[] = [], seen = eyes.now(now)
   /** Whom someone sees, by the ids this rule knows them by. */
-  const sees = (p: { by: string }) => { const s = seen.get(p.by); return s ? { sees: [...s].map((by) => folk.get(by)).filter(Boolean).map((q) => (q.rule === id ? q.short : q.by)) } : {} }
-  const pages = [], seats = [], mine = [], others = []
+  const sees = (p: { by: string }) => { const s = seen.get(p.by); return s ? { sees: ([...s].map((by) => folk.get(by)).filter(Boolean) as Body[]).map((q) => (q.rule === id ? q.short : q.by)) } : {} }
+  const pages: Body[] = [], seats: Body[] = [], mine: Body[] = [], others: Body[] = []
   for (const p of folk.values()) {
     if (p.rule === '~') continue
     if (!p.rule && !p.seat) pages.push(p)
@@ -1681,7 +1826,7 @@ function people(id) {
   for (const bucket of [pages, seats, mine, others]) {
     for (const p of bucket) {
       if (out.length >= PEOPLE_MOST) return out
-      out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > sim, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by).short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && !p.move.over && (p.move.stays || sim - (p.move.simSince ?? p.move.since) < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
+      out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > sim, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by)!.short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was!).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && !p.move.over && (p.move.stays || sim - (p.move.simSince ?? p.move.since) < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
     }
   }
   return out
@@ -1690,8 +1835,10 @@ function people(id) {
 let voiced = false
 /** Fine looks written by `bring` so kept cars and karts wear their 2.5 cm looks on every page (#61). */
 const FINE_DIR = workerData.fineDir || ''
-const fineKeptCache = new WeakMap()
-function keepFine(f) {
+/** A look in finer cells: a part of a thing, with its cells. */
+type Fine = Omit<FineKept, 'kept'> & { cells: Uint16Array }
+const fineKeptCache = new WeakMap<Uint16Array, FineKept>()
+function keepFine(f: Fine | null | undefined) {
   if (!FINE_DIR || !f?.cells) return null
   const hit = fineKeptCache.get(f.cells)
   if (hit) return hit
@@ -1708,7 +1855,7 @@ function keepFine(f) {
   return entry
 }
 /** Pending async `world.thing` brings (released worlds wait for `groundFor` before `handle` spawns the body). */
-const bringing = new Map<string, { mid: number[]; yaw: number | undefined; done: (ok: boolean, why?: string) => void }>()
+const bringing = new Map<string, { mid: number[]; yaw: Bring['yaw']; done: Bring['done'] }>()
 /** Takes a living thing out of the world, with its record. */
 function takeOut(id: string) {
   const a = alive.get(id)
@@ -1722,14 +1869,14 @@ function takeOut(id: string) {
   nudged = true
 }
 /** Living things as rules have them (rules/things.ts): told of, and driven. */
-const driven = livingThings({ alive, folk, reseated: () => harm.cover(), sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
+const driven = (livingThings as (given: Knowing<ThingsOptions, OwnThings>) => ReturnType<typeof livingThings>)({ alive, folk, reseated: () => harm.cover(), sampled: (p, thing) => mark(p, steppedAt, thing), clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
   // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked (once `handle` creates it, immediately in the town or after `groundFor` in a released world).
   bring: ({ id, rule, thing, low, yaw, done }) => {
     const rows = keptRows(thing, low), mid = [low[0] + thing.size[0] / 2, low[1] + thing.size[1] / 2 + 2, low[2] + thing.size[2] / 2]
-    const fine = (thing.fine ?? []).map(keepFine).filter(Boolean)
+    const fine = ((thing as Bring['thing'] & { fine?: Fine[] }).fine ?? []).map(keepFine).filter(Boolean)
     const controls = { scheme: thing.scheme, motor: thing.motor, seats: thing.seats, size: thing.size, ...(thing.eye ? { eye: thing.eye } : {}), ...(fine.length ? { fine } : {}) }
     bringing.set(id, { mid, yaw, done })
-    parentPort.emit('message', { ask: { by: 'the world', edit: [1, rows.length / 5, ...rows], box: [low[0], low[1], low[2], low[0] + thing.size[0], low[1] + thing.size[1], low[2] + thing.size[2]], release: [low[0] - 2, low[1] + 1, low[2]], thing: { id, name: thing.name, wish: '', by: 'the world', at: [Math.round(mid[0]), low[1], Math.round(mid[2])], size: thing.size, facing: 'east', rule, controls } } })
+    parentPort.emit('message', { ask: { by: 'the world', edit: [1, rows.length / 5, ...rows], box: [low[0], low[1], low[2], low[0] + thing.size[0], low[1] + thing.size[1], low[2] + thing.size[2]], release: [low[0] - 2, low[1] + 1, low[2]], thing: { id, name: thing.name, wish: '', by: 'the world', at: [Math.round(mid[0]), low[1], Math.round(mid[2])], size: thing.size, facing: 'east', rule, controls } as ThingAsked /* and the rule that brought it, which is not kept */ } })
     if (!bringing.has(id)) return alive.has(id)
     return 'pending'
   },
@@ -1747,20 +1894,20 @@ const valets = valet({ alive, folk, riders: (id) => driven.ridden(id), seatOf: (
   raise: ({ by, id, name, size, cells, controls }, spot) => {
     const low = [spot.x - (size[0] >> 1), spot.y + 1, spot.z - (size[2] >> 1)], rows = cells.slice()
     for (let i = 0; i < rows.length; i += 5) { rows[i] += low[0]; rows[i + 1] += low[0]; rows[i + 2] += low[1]; rows[i + 3] += low[2] }
-    const rest = parked(size, size.map((v) => v / 2), controls.motor, spot), thing = { id, name, wish: '', by, at: [spot.x, low[1], spot.z], size, facing: 'east', valet: true, controls }
+    const rest = parked(size, size.map((v) => v / 2), controls.motor, spot), thing = { id, name, wish: '', by, at: [spot.x, low[1], spot.z], size, facing: 'east', valet: true, controls } as ThingAsked // (`valet` is for whoever hears of it as it comes, and is not kept.)
     let echoed = false
     live(id, { ...controls, rest }, rows, false, name, () => { echoed = true; parentPort.postMessage({ echo: { by, thing, cells: rows, box: [...low, ...low.map((v, a) => v + size[a])] } }) })
     const a = alive.get(id)
     if (!a?.body) { alive.delete(id); if (echoed) parentPort.postMessage({ echo: { by: 'the world', gone: id } }); return false }
     // Its middle of mass is where the core found it, not the box's middle: it is set on its wheels by that.
-    const stands = parked(size, a.bornCom.map((v, k: string | number) => v + a.bornLow[k] - a.origLow[k]), controls.motor, spot)
+    const stands = parked(size, a.bornCom.map((v, k) => v + a.bornLow[k] - a.origLow[k]), controls.motor, spot)
     core.living_place(a.body, ...stands.at, ...stands.rot)
     a.pose = stands; a.born = stands; a.controls = { ...a.controls, rest: stands }
     nudged = true
     return true
   } })
 /** What someone asks of the valet (serve/valet.ts): a car, or the one they drive mended or put back on its wheels. */
-function valetDoes(ask: ValetAsk) {
+function valetDoes(ask: Of<'valet'>) {
   if (ask.op === 'bring') return valets.bring(ask)
   const a = alive.get(ask.id)
   if (!a?.body || a.controls.scheme !== 'drive' || driven.seatOf(ask.by) !== ask.id || !driven.steers(ask.by, ask.id)) return { error: 'only who drives a car may do that', status: 409 }
@@ -1782,7 +1929,7 @@ let directed = false
 const direct = () => { const now = directing(); if (now === directed) return; directed = now; if (now) happen('start', { why: 'woken' }, DIRECTOR); else if (ruled.has(DIRECTOR)) drop(DIRECTOR, true) }
 const ruled = ruling({ people, residents: townTold, things: (id) => driven.near(id), city: () => citySnapshot(), does: () => [...does.keys()], obey: (rule, wants, event, meta) => { during = event; duringMeta = meta ?? null; try { obey(rule, wants, Date.now()) } finally { during = ''; duringMeta = null } }, voiced: () => voiced, realm: () => (realmIs ? { name: String(realmIs.name ?? ''), about: String(realmIs.about ?? ''), director: realmIs.director === true } : null), still: (id) => id === DIRECTOR && !directing() })
 /** Something happened that rules may listen for: `only` names the one rule it is told to, when it is nobody else's to hear. */
-const happen = (event: string, e, only?: string) => ruled.happen(event, e, only)
+const happen = (event: string, e: object, only?: string) => ruled.happen(event, e, only)
 /** A rule is taken out, and its actors go with it. `rests`: the rule itself stays, with what it keeps, and only what it put into the world goes. */
 function drop(id: string, rests = false) {
   if (!rests) ruled.drop(id)
@@ -1810,13 +1957,13 @@ function drop(id: string, rests = false) {
  * something new to do, add an entry here (from a file of its own, if it is more than a few lines) and a line to
  * the guide in serve.ts: a rule is told the names with every call, so nothing in the interpreter changes.
  */
-const does = miniGameCommands((id, rule) => {
+const does: Map<string, Does> = miniGameCommands((id, rule) => {
   const owner = 'rule/' + id
   const previous = games.get(owner)?.rules ?? []
-  installGame(owner, [...previous.filter((r: { kind: string }) => r.kind !== rule.kind), rule])
+  installGame(owner, [...previous.filter((r) => r.kind !== rule.kind), rule])
 })
 /** What the rule whose answer is being done now was answering: the name of what it heard, or '' when nothing of a rule's is being done. */
-let during = '', duringMeta: {} | null = null
+let during = '', duringMeta: unknown = null
 /**
  * A rule's actor has finished saying something: rules that listen for `spoke` are told, the actor's own rule too
  * (`mine`). It is not `said`: a rule that answers what people say does not hear actors, so nothing that only
@@ -1824,16 +1971,16 @@ let during = '', duringMeta: {} | null = null
  * answering each other for ever: what an actor says while its rule is answering a `spoke` (`echo`) is heard by
  * everyone near and told to no rule. So talk between rules' actors goes one deep and stops.
  */
-function spoke(p, words: string, to: string, echo: boolean) {
+function spoke(p: Person, words: string, to: string, echo: boolean | undefined) {
   if (echo || !p.rule || p.rule === '~') return
   const e = { by: p.by, rule: p.rule, id: p.short, name: p.name || 'Someone', text: words, to, at: p.at.map(Math.round) }
   ruled.happen('spoke', { ...e, mine: true }, p.rule)
   ruled.happen('spoke', { ...e, mine: false }, undefined, p.rule)
 }
 /** A body says words: everyone near hears. Rules are not told here: `spoke` does that, once for a whole answer. */
-const utter = (p, words: string, now = Date.now()) => { const v = { n: ++spoken, by: p.by, name: p.name || 'Someone', text: words, at: p.at.map(Math.round), t: now }; voices.push(v); if (voices.length > 400) voices.shift(); parentPort.postMessage({ said: v }) }
+const utter = (p: Person, words: string, now = Date.now()) => { const v = { n: ++spoken, by: p.by, name: p.name || 'Someone', text: words, at: p.at.map(Math.round), t: now }; voices.push(v); if (voices.length > 400) voices.shift(); parentPort.postMessage({ said: v }) }
 /** What this world is called and is about, as the server last said (it keeps the realm's record): for the people of it who are asked to think. */
-let realmIs: { name?: unknown; about?: unknown } | null = null
+let realmIs: (Of<'called'> & Pick<RealmKept, 'look'>) | null = null
 /** The hour of the day and rain here (#264, #164): the realm's own if set, else 11h and dry. Pages go by the same clock and schedule. */
 const HOUR = 11
 /** The hour and the rain of the sky everyone is under (serve/sky.ts), where this world has one; else what its record says. */
@@ -1843,14 +1990,14 @@ let rainTold = -1
 const syncEnv = (c = core) => { rainTold = rainNow(); c.bodies_set_env?.(1, 0, rainTold) }
 // A sky's rain comes and goes by itself: the wheels are told as it does.
 setInterval(() => { if (realmIs?.sky && Math.abs(rainNow() - rainTold) > 0.02) syncEnv() }, 1000)
-const minds = thinking({ actor: (rule, id) => { const p = folk.get(`${rule}/${id}`); return p?.rule === rule ? p : undefined }, say: utter, show: (p) => tell(p), hand: (think) => parentPort.postMessage({ think }), happen, spoke, answering: () => during, realm: () => realmIs })
+const minds = thinking<Actor>({ actor: (rule, id) => { const p = folk.get(`${rule}/${id}`); return p?.rule === rule ? p as Actor : undefined }, say: utter, show: (p) => tell(p), hand: (think) => parentPort.postMessage({ think }), happen, spoke, answering: () => during, realm: () => realmIs })
 setInterval(() => minds.tidy(Date.now()), 1000)
 /** Makes an actor of the rule's, or changes one. */
-does.set('actor', (rule, w, now: number | undefined, wrong: (arg0: string) => void) => {
+does.set('actor', (rule, w: WithNumbers<'pace' | 'keep' | 'reach' | Powers>, now, wrong) => {
   const id = w.id
   if (typeof id !== 'string' || !ACTOR_ID.test(id)) return wrong('an actor has a name of its rule\'s own: lower-case letters, digits and dashes, up to 24')
   const by = `${rule.id}/${id}`
-  let p = folk.get(by)
+  let p: Body | null | undefined = folk.get(by)
   // Someone outside may have joined under that very name first: they are not the rule's to move.
   if (p && p.rule !== rule.id) { wrong(p.rule === '~' ? `"${id}" was let go and is still walking back to its round: use another name, or wait` : `the name "${id}" is taken by someone who is not this rule's actor`); return }
   // A resident of the town, taken as this rule's own: it stands where it stood.
@@ -1861,7 +2008,7 @@ does.set('actor', (rule, w, now: number | undefined, wrong: (arg0: string) => vo
   if (w.at !== undefined || !p) {
     if (!pair(w.at)) { wrong(p ? `actor "${id}": where to put it is at: [x, z]` : `actor "${id}" is not in the world yet: it needs a place, at: [x, z]`); return }
     // Where it was asked for, or a step to one side if someone stands there: nobody is put inside anybody.
-    const [x, z] = getting.room(Math.round(w.at[0]), Math.round(w.at[w.at.length - 1]), p, (x: number, z: number) => stand(x, z) !== null), feet = stand(x, z)
+    const [x, z] = getting.room(Math.round(w.at[0]), Math.round(w.at[w.at.length - 1]), p, (x: number, z: number) => stand(x, z) !== null) as Ground, feet = stand(x, z)
     if (feet === null) { wrong(`there is no room for actor "${id}" to stand at ${x}, ${z}`); return }
     if (!p) {
       let mine = 0
@@ -1875,7 +2022,7 @@ does.set('actor', (rule, w, now: number | undefined, wrong: (arg0: string) => vo
   if (w.name !== undefined) p.name = w.name === null ? '' : text(w.name, 24)
   if (w.pace !== undefined) { if (Number.isFinite(w.pace)) p.pace = Math.max(0, Math.min(PACE_MOST, w.pace)); else if (w.pace === null) p.pace = undefined; else wrong('a pace is a number of cells a second') }
   // What else its body can do, by the names and ranges a person's has (rules/bodies.ts): about.ts moves it by them.
-  for (const k of ['jump', 'climb', 'fly', 'fall']) {
+  for (const k of ['jump', 'climb', 'fly', 'fall'] as const) {
     if (w[k] === undefined) continue
     if (w[k] === null) { if (p.can) { delete p.can[k]; if (!Object.keys(p.can).length) p.can = undefined } }
     else if (Number.isFinite(w[k])) (p.can ??= {})[k] = Math.max(CAN[k][0], Math.min(CAN[k][1], w[k]))
@@ -1894,7 +2041,7 @@ does.set('actor', (rule, w, now: number | undefined, wrong: (arg0: string) => vo
     if (who === null) { if (p.follow && p.follow.flee === flee) { p.follow = undefined; p.goal = null; p.path = undefined } continue }
     const them = typeof who === 'string' ? folk.get(`${rule.id}/${who}`) ?? folk.get(who) : undefined
     if (!them || them === p) { wrong(`${flee ? 'flee' : 'follow'}: nobody called "${String(who).slice(0, 24)}" has a body here (world.people says who has)`); continue }
-    p.follow = { by: them.by, flee, keep: Number.isFinite(w.keep) ? Math.max(4, Math.min(2000, w.keep)) : flee ? 150 : 15 }
+    p.follow = { by: them.by, flee, keep: Number.isFinite(w.keep) ? Math.max(4, Math.min(2000, w.keep!)) : flee ? 150 : 15 }
     p.path = undefined; p.stopped = ''
   }
   if (w.keep !== undefined && p.follow && Number.isFinite(w.keep)) p.follow.keep = Math.max(4, Math.min(2000, w.keep))
@@ -1912,37 +2059,37 @@ does.set('actor', (rule, w, now: number | undefined, wrong: (arg0: string) => vo
 })
 // `world.gone(id)`, an actor of the rule's leaving, is a plugin (plugins/gone): the first of these moved into that form.
 /** An actor is asked to think (mind/think.ts): what a model on someone's own machine makes of it comes back to the rule as `thought`. */
-does.set('think', (rule: Asker, w: ThinkWords, now: number, wrong: (why: string, later?: boolean) => unknown) => minds.ask(rule, w, now, wrong))
+does.set('think', (rule: Asker, w: ThinkWords, now, wrong) => minds.ask(rule, w, now, wrong))
 /** A model reads what someone said for the notes a rule wants (mind/think.ts): nobody answers; the rule hears `read`. */
-does.set('read', (rule: Asker, w: ReadWords, now: number, wrong: (why: string, later?: boolean) => unknown) => minds.read(rule, w, now, wrong))
+does.set('read', (rule: Asker, w: ReadWords, now, wrong) => minds.read(rule, w, now, wrong))
 // What a realm puts in a person's hands (rules/hands.ts): things to do, and what the aim of one who does one met.
-const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postMessage(m), hear: (rule, event, e) => ruled.happen(event, e, rule), using: (by) => grasp.of(by) , clock: simNow })
+const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postMessage(m as FromWorld), hear: (rule, event, e) => ruled.happen(event, e, rule), using: (by) => grasp!.of(by) , clock: simNow })
 // Holding a thing (rules/holding.ts): picked up its cells leave the world, put down they go back where it is said.
-grasp = holding({ folk, kind: (x, y, z) => core.world_kind(x, y, z), hear: (event, e) => happen(event, e), seen: (p) => tell(p), want: (m) => parentPort.postMessage({ want: m }) })
+grasp = holding({ folk, kind: (x, y, z) => core.world_kind(x, y, z), hear: (event, e) => happen(event, e), seen: (p) => tell(p), want: (m) => parentPort.postMessage({ want: m } as FromWorld) })
 does.set('give', grasp.give)
 does.set('take', grasp.take)
 /** An ask the world's process made itself (what someone who left held is put down): done as any ask is, and told. Returns why not, or ''. */
-const lay = (ask: PutAsk) => {
+const lay = (ask: PutAsk & Pick<WorldAsk, 'put' | 'edit' | 'release'>) => {
   if (!ask) return ''
-  const why = grasp.put(ask)
+  const why = grasp!.put(ask)
   if (why) return why
-  edit(ask.edit)
-  const n = core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0)
-  parentPort.postMessage({ echo: ask })
+  edit(ask.edit!) // (`put` has made the ask whole: its edit, its box and where to let go.)
+  const n = core.bodies_release(ask.release![0], ask.release![1], ask.release![2], 0)
+  parentPort.postMessage({ echo: ask as WorldAsk })
   told(n, true, 'kept')
   nudged = true
   return ''
 }
 /** Puts down what a departing seat or expired page held (searching nearby clear room); if nowhere fits, clears their hand and tells the world the thing is gone so it is never stranded out of the world. */
-const leaveHeld = (p: Person) => {
-  const ask = grasp.left(p)
+const leaveHeld = (p: Pick<Person, 'by' | 'at'>) => {
+  const ask = grasp!.left(p as Person) // (It reads who, and where they stand: all that is kept of a page that has gone.)
   if (!ask) return
   if (!lay(ask)) return
-  const dropped = grasp.drop(p.by)
+  const dropped = grasp!.drop(p.by)
   if (dropped) parentPort.postMessage({ echo: { by: 'the world', gone: dropped.thing } })
 }
 // What a person's body can do, and how fast the world goes (rules/bodies.ts).
-const body = bodies({ folk, tell: (m) => parentPort.postMessage(m), limbs, shown: tell, seated: () => driven.seated(), kept: (by) => away.has(by) })
+const body = bodies({ folk, tell: (m) => parentPort.postMessage(m as FromWorld), limbs, shown: tell, seated: () => driven.seated(), kept: (by) => away.has(by) })
 does.set('person', body.person)
 // Blows (rules/blows.ts): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.ts `letGo`, rules/blows.ts `rested`).
@@ -1952,16 +2099,16 @@ const hits = hitting({
   folk, solid: (x, y, z) => core.world_solid(x, y, z) !== 0, honest: (by) => places.honest(by, performance.now()),
   may: (a, b, now) => harm.may(a, b, now), strikes: (a, b, now) => harm.strikes(a, b, now), lies: (p) => p.down > simNow() || ((p.act?.f ?? 0) & DOWN) !== 0,
   woke: (by, now, downed) => harm.woke(by, now, downed),
-  hurt: (whom, cost, by, way) => { const p = folk.get(whom), from = folk.get(by).at, now = Date.now(); parentPort.postMessage({ blow: { by: whom, hit: { damage: { kind: 'weapon', speed: speedFor(cost) }, from: { x: from[0], z: from[2] } } } }); if (!(now - p.struck?.t < 400)) blow.reel(p, [way[0], 0, way[2]], now) },
+  hurt: (whom, cost, by, way) => { const p = folk.get(whom), from = folk.get(by)!.at, now = Date.now(); parentPort.postMessage({ blow: { by: whom, hit: { damage: { kind: 'weapon', speed: speedFor(cost) }, from: { x: from[0], z: from[2] } } } }); if (!(now - (p!.struck?.t as number) < 400)) blow.reel(p!, [way[0], 0, way[2]], now) },
 })
 /** Whose doing it is when a player is hurt, and whether it reaches them (#2447, rules/harm.ts): passive mode. */
 const harm = harms({ core: () => core, folk, alive, driver: (id) => driven.driver(id), ghostOf: (by) => blow.ghostOf(by), tell, ruled: (id) => driven.ruled(id), home: (by) => places.excused(by, performance.now()) })
-const blow = blows({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => { if (m.blow) hits.struck(m.blow.by, Date.now()); parentPort.postMessage(m) }, told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
+const blow = (blows as (given: Knowing<BlowsOptions, OwnBlows>) => ReturnType<typeof blows>)({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => { if (m.blow) hits.struck((m.blow as { by: string }).by, Date.now()); parentPort.postMessage(m as FromWorld) }, told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
   blast: (at, radius, spark) => {
     rouse(at, radius)
     const torn = witness([0, ...at, radius, 0], 'loose')
     const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
-    const blastEcho = { by: 'the world', blast: at, radius, spark }
+    const blastEcho: WorldAsk = { by: 'the world', blast: at, radius, spark }
     if (zones) blastEcho.restated = true
     parentPort.postMessage({ echo: blastEcho })
     shock(at, radius, null, false)
@@ -1979,7 +2126,7 @@ does.set('push', blow.push)
 does.set('down', blow.down)
 does.set('blast', blow.blast)
 does.set('ignite', blow.ignite)
-does.set('clock', (rule: RuleRef, w: Want, now: number, wrong: Wrong) => { simNow(); body.clock(rule, w, now, wrong) })
+does.set('clock', (rule, w, now, wrong) => { simNow(); body.clock(rule, w, now, wrong) })
 does.set('drive', driven.drive)
 does.set('seat', driven.seat)
 does.set('thing', driven.thing)
@@ -1989,16 +2136,16 @@ does.set('offer', hand.offer)
 does.set('mark', getting.mark)
 does.set('show', hand.show)
 /** Emits a bounded acoustic/visual stimulus into the living-city coordinator (#164). */
-does.set('stimulus', (rule, w, now: number, wrong) => {
+does.set('stimulus', (rule, w: WithNumbers<'radius' | 'loudness' | 'severity' | 'threat' | 'decayMs'>, now, wrong) => {
   const kind = typeof w.kind === 'string' ? w.kind.trim().toLowerCase() : typeof w.id === 'string' ? w.id.trim().toLowerCase() : ''
   if (!STIMULUS_SET.has(kind)) return wrong(`stimulus kind must be one of: ${STIMULUS_KINDS.join(', ')}`)
   const rawAt = w.at ?? w.pos
   if (!pair(rawAt)) return wrong('stimulus needs a place: at: [x, z] or [x, y, z]')
   if (now - (rule.stimSince ?? 0) >= 1000) { rule.stimSince = now; rule.stims = 0 }
-  if (++rule.stims > STIMULI_A_SECOND) return wrong(`a rule may emit at most ${STIMULI_A_SECOND} stimuli a second`)
+  if (++rule.stims! > STIMULI_A_SECOND) return wrong(`a rule may emit at most ${STIMULI_A_SECOND} stimuli a second`)
   const x = Math.round(rawAt[0]), z = Math.round(rawAt[rawAt.length - 1])
   const y = rawAt.length === 3 ? Math.round(rawAt[1]) : (stand(x, z) ?? core.ground_at(x, z) + 1)
-  const opts = { now }
+  const opts: Parameters<typeof emitWorldStimulus>[2] = { now }
   if (w.radius !== undefined) {
     if (!Number.isFinite(w.radius) || w.radius < 1 || w.radius > 1200) return wrong('stimulus radius must be 1 to 1200 cells')
     opts.radius = w.radius
@@ -2027,15 +2174,15 @@ does.set('stimulus', (rule, w, now: number, wrong) => {
     opts.actorId = resolved ? resolved.by : text(rawActor, 48)
     opts.suspectId = opts.actorId
   }
-  emitWorldStimulus(kind, [x, y, z], opts)
+  emitWorldStimulus(kind as StimulusKind, [x, y, z], opts) // (It is in STIMULUS_SET.)
 })
 /** Runs a bounded 0 ms social exchange or witness interception on an actor (#164). */
-does.set('social', (rule, w, now: number | undefined, wrong) => {
+does.set('social', (rule, w: WithNumbers<'seed'>, now, wrong) => {
   const rawId = w.id ?? w.actorId
   const action = typeof w.action === 'string' ? w.action.trim().toLowerCase() : ''
   if (!SOCIAL_ACTIONS.has(action)) return wrong(`social action must be one of: ${[...SOCIAL_ACTIONS].join(', ')}`)
   if (now - (rule.socSince ?? 0) >= 1000) { rule.socSince = now; rule.socs = 0 }
-  if (++rule.socs > SOCIALS_A_SECOND) return wrong(`a rule may run at most ${SOCIALS_A_SECOND} social actions a second`)
+  if (++rule.socs! > SOCIALS_A_SECOND) return wrong(`a rule may run at most ${SOCIALS_A_SECOND} social actions a second`)
   const p = resolveLivingNpc(rawId, rule.id)
   if (!p) return wrong(`social: no actor "${String(rawId ?? '').slice(0, 24)}" is in the world`)
   const rawBy = w.by ?? w.from
@@ -2056,7 +2203,7 @@ does.set('social', (rule, w, now: number | undefined, wrong) => {
   }
 })
 /** Registers or unregisters a rule-owned Smart Object in `livingCity` (#164). */
-does.set('smartObject', (rule, w, now: number | undefined, wrong) => {
+does.set('smartObject', (rule, w, now, wrong) => {
   const rawId = w.id
   if (typeof rawId !== 'string' || !SMART_OBJ_ID.test(rawId)) return wrong('smartObject id must be lower-case letters, digits, dashes or underscores, up to 32')
   const key = `rule:${rule.id}:${rawId}`
@@ -2100,33 +2247,33 @@ does.set('smartObject', (rule, w, now: number | undefined, wrong) => {
 // loaded when the world starts and swapped while it runs. Rules wait for a load that is under way: a rule is told
 // what it may do with every call, and one started again must find what it used.
 // What rules have built (rules/built.ts, the BUILD lane): cells a rule put into the world, and what each replaced, so that they can be taken out again. Its edits are done as an ask's are: echoed, put into the core, and what they left unheld let fall.
-const builds = built({ core: () => core, folk, lives: () => livesNow().map((l) => l.at), footing, stand, tell, busy: () => !!swapping, apply: (echo) => { parentPort.postMessage({ echo }); edit(echo.edit) }, settle: (at) => { told(at ? core.bodies_release(at[0], at[1], at[2], 0) : 0, true, 'kept'); nudged = true } })
-const plug = plugger({ does, dir: workerData.plugins, post: (m) => parentPort.postMessage(m), doors: { builds, core: () => core, folk, living: (id) => { const a = alive.get(id); return (a?.pose ?? a?.born)?.at ?? null }, hasRule: (id: string) => ruled.has(id), during: () => during, duringMeta: () => duringMeta, lookRange: LOOK, text, tell, release, look, stand, tall: TALL, happen: (event: string, e) => ruled.happen(event, e), hear: (rule: string | undefined, event: string, e, meta) => ruled.happen(event, e, rule, undefined, meta) } })
+const builds = built({ core: () => core, folk, lives: () => livesNow().map((l) => l.at), footing, stand, tell, busy: () => !!swapping, apply: (echo: Parameters<BuiltWorld['apply']>[0]) => { parentPort.postMessage({ echo }); edit(echo.edit) }, settle: (at) => { told(at ? core.bodies_release(at[0], at[1], at[2], 0) : 0, true, 'kept'); nudged = true } })
+const plug = plugger({ does, dir: workerData.plugins, post: (m: FromWorld) => parentPort.postMessage(m), doors: { builds, core: () => core, folk, living: (id: string) => { const a = alive.get(id); return (a?.pose ?? a?.born)?.at ?? null }, hasRule: (id: string) => ruled.has(id), during: () => during, duringMeta: () => duringMeta, lookRange: LOOK, text, tell, release, look, stand, tall: TALL, happen: (event: string, e: object) => ruled.happen(event, e), hear: (rule: string | undefined, event: string, e: object, meta?: unknown) => ruled.happen(event, e, rule, undefined, meta) } })
 let plugging = Promise.resolve()
 /** What a rule wants done, a thing at a time. What is not as it should be is left out and said (`error`): the rest is done. */
-function obey(rule: import('./rules/run.ts').Running, wants: unknown[], now: number) {
+function obey(rule: Counted, wants: unknown[], now: number) {
   // What is refused is said to whoever asks how the rule is doing (`error`, and the few before it), and to the rule
   // itself on its next call ('refused'). It used to be said to nobody the rule could hear: a rule that asked for a
   // reading with one choice too many waited for an answer that was never coming, every time (a realm's powers by
   // asking, November 14). `still` is true where what was asked before still stands (an actor still thinking):
   // then nothing is answered as failed, because the answer is on its way.
-  const refused = []
-  let doing = null
-  const wrong = (what: string, still: boolean | undefined) => {
+  const refused: { do: string; id?: string; why: string }[] = []
+  let doing: Want | null = null
+  const wrong: Refuses = (what, still) => {
     rule.error = what
     const id = typeof doing?.id === 'string' ? doing.id.slice(0, 24) : undefined
     if (refused.length < REFUSED_MOST) refused.push({ do: String(doing?.do ?? '').slice(0, 24), ...(id !== undefined ? { id } : {}), why: String(what).slice(0, 200) })
     // An ask whose answer comes later as an event is answered at once, as failed: the rule hears it where it listens.
-    const by = still === true || id === undefined ? undefined : ANSWERED_BY.get(doing.do)
+    const by = still === true || id === undefined ? undefined : ANSWERED_BY.get(doing!.do as string) // (An ask with an id.)
     if (by && mayHear(rule, now)) ruled.happen(by, { id, failed: String(what).slice(0, 200), refused: true }, rule.id)
   }
   if (wants.length > WANTS_MOST) wrong(`a rule may want ${WANTS_MOST} things done in one answer: the rest were left`)
-  for (const w of wants.slice(0, WANTS_MOST)) {
-    const fn = w && typeof w === 'object' ? does.get(w.do) : undefined
+  for (const w of wants.slice(0, WANTS_MOST) as Want[]) { // (Anything may be among them: what is no object has no `do`, and is refused.)
+    const fn = w && typeof w === 'object' ? does.get(w.do as string) : undefined
     doing = w
     if (!fn) { wrong(`"${String(w?.do).slice(0, 24)}" is not something a rule can do here: ${[...does.keys()].join(', ')} are`); continue }
     // Whatever one of these does with what a rule sent, it is not thrown into the world's process.
-    try { fn(rule, w, now, wrong) } catch (e) { wrong(`${w.do} failed: ${String(e?.message ?? e).slice(0, 120)}`) }
+    try { fn(rule, w, now, wrong) } catch (e) { wrong(`${w.do} failed: ${String((e as Error | null)?.message ?? e).slice(0, 120)}`) }
   }
   // One deep: what a rule gets wrong while it answers 'refused' is not told to it again.
   if (refused.length && during !== 'refused' && mayHear(rule, now)) ruled.happen('refused', { what: refused }, rule.id)
@@ -2136,14 +2283,14 @@ const REFUSED_MOST = 8, REFUSALS_A_SECOND = 4
 /** What answers an ask when its answer comes later, by what was asked: a refused one is answered at once, with failed. */
 const ANSWERED_BY = new Map([['think', 'thought'], ['read', 'read']])
 /** Whether a rule may be told of one more refusal now. */
-const mayHear = (rule: import('./rules/run.ts').Running, now: number) => { if (now - (rule.refusals?.since ?? 0) >= 1000) rule.refusals = { since: now, count: 0 }; return ++rule.refusals.count <= REFUSALS_A_SECOND }
+const mayHear = (rule: Counted, now: number) => { if (now - (rule.refusals?.since ?? 0) >= 1000) rule.refusals = { since: now, count: 0 }; return ++rule.refusals!.count <= REFUSALS_A_SECOND }
 /** Under this name, beside the rules' own (no rule's id has a ~ in it): what the world's people remember of talk (mind/think.ts). */
 const TALKED = '~talk'
 // What is to be kept of the rules over a restart: said to the server when it has changed, every two seconds at most.
 let keptLast = ''
-setInterval(() => { const actors = actorsKept(), out = {}; for (const [id, keep] of ruled.keeps()) out[id] = { keep, actors: actors[id] ?? [], marks: getting.kept(id) }; const talk = minds.kept(); if (Object.keys(talk).length) out[TALKED] = talk; const json = JSON.stringify(out); if (json !== keptLast) { keptLast = json; parentPort.postMessage({ kept: json }) } }, 2000)
+setInterval(() => { const actors = actorsKept(), out: Record<string, unknown> = {}; for (const [id, keep] of ruled.keeps()) out[id] = { keep, actors: actors[id] ?? [], marks: getting.kept(id) }; const talk = minds.kept(); if (Object.keys(talk).length) out[TALKED] = talk; const json = JSON.stringify(out); if (json !== keptLast) { keptLast = json; parentPort.postMessage({ kept: json }) } }, 2000)
 /** How many actors a rule has. */
-const actorsOf = (id) => { let n = 0; for (const p of folk.values()) if (p.rule === id) n++; return n }
+const actorsOf = (id: string) => { let n = 0; for (const p of folk.values()) if (p.rule === id) n++; return n }
 // Twice a second, while anyone is there to see: a world with nobody in it asks nothing of its rules.
 let ruleTickLastSim = worldClockMs
 setInterval(() => {
@@ -2156,7 +2303,7 @@ setInterval(() => {
 
 let nudged = false
 /** The first thing down each column of a rectangle of the ground, looked for from a height: how high it is (or null) and what it is. One question in place of a look a column. */
-function tops([x0, z0, x1, z1], from: number) {
+function tops([x0, z0, x1, z1]: number[], from: number) {
   const high: (number | null)[] = [], kinds: number[] = []
   // A living thing's cells are not in the world while it lives: where its body is now stands in for them (#220), so
   // that what is made is not stood inside a car, which would break it as soon as it woke.
@@ -2185,17 +2332,19 @@ function livesNow() {
     return { at, reach: Math.hypot(hx, hz), wide: Math.round(Math.min(hx, hz)) - 1, tall: size[1], top: at[1] + Math.max(...size) / 2, over: (x: number, z: number) => { const dx = x - at[0], dz = z - at[2]; return Math.abs(dx * ax[0] + dz * ax[1]) <= hx && Math.abs(dx * az[0] + dz * az[1]) <= hz } }
   })
 }
-function handle(said) {
-  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, passive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors, mends: ofMends } = said
+function handle(said: Said): Said[] | Controls | void {
+  // Which of them is there is told by its key. An ask is what is left once every other has been done and returned from, so it is
+  // said to be there: TypeScript does not follow that through so many names.
+  const { ask, replay, at, look: line, id, seat: asks, here, rows, revive, drive, passive, nudge, tops: area, rule, rules: how, act, kept, pick, plugins, thought, swap, swapped, voiced: answers, called, talked, settle, city, social, made, anchors, mends: ofMends } = said as Omit<Said, 'ask'> & { ask: WorldAsk }
   if (city) return parentPort.postMessage({ id, city: citySnapshot(Date.now(), true) })
   if (anchors) return parentPort.postMessage({ id, ...anchored(anchors) })
-  if (ofMends) { const stands = mends.said(ofMends); if (stands) parentPort.postMessage({ id, mends: stands }); return }
+  if (ofMends) { const stands = mends!.said(ofMends as Parameters<NonNullable<typeof mends>['said']>[0]); if (stands) parentPort.postMessage({ id, mends: stands }); return }
   if (social) return parentPort.postMessage({ id, ...handleSocial(social) })
   if (made) return syncMadeThingToCity(made, { emit: false, now: Date.now() })
   // A thing a world started again finds still held by nobody: put down where it was taken from.
   if (settle) {
-    const down = grasp.settle(settle.id, settle.rows, settle.at, settle.grain)
-    if (down) { parentPort.postMessage({ echo: down }); edit(down.edit); nudged = true }
+    const down = grasp!.settle(settle.id, settle.rows, settle.at, settle.grain!) // (None is as good as 1 to it.)
+    if (down) { parentPort.postMessage({ echo: down as WorldAsk }); edit(down.edit); nudged = true }
     else parentPort.postMessage({ echo: { by: 'the world', gone: settle.id } })
     return
   }
@@ -2221,17 +2370,17 @@ function handle(said) {
     // Keep the old core, its live bodies and its tile pins until preparation
     // succeeds. The server sends no replay or "swapped" after a refusal.
     void (async () => {
-      let next: WebAssembly.Exports
+      let next: CoreExports | undefined
       try {
         // The server sends the exact bytes it hashed. Standalone workers can
         // also accept a file path. All three instances use the same read.
         const bytes = typeof swap === 'string' ? await readFile(swap) : swap
         const { instance } = await WebAssembly.instantiate(bytes, {})
-        next = instance.exports
+        next = instance.exports as unknown as CoreExports // what core.wasm exports, as above
         next.fine_cells(1)
         syncEnv(next)
         if (GROUND) {
-          await prepare(next, { roadMarks: GROUND.marks })
+          await prepare(next, { roadMarks: GROUND.marks as Uint8Array })
           await preloadGround(next, owners(Date.now(), next))
         }
         if (zones) seen = await witnesses(bytes)
@@ -2239,7 +2388,7 @@ function handle(said) {
         if (GROUND && next) dropped(next)
         const held = swapping.held
         swapping = null
-        parentPort.postMessage({ id, ready: { error: String(e?.message ?? e).slice(0, 200) || 'core preparation failed' } })
+        parentPort.postMessage({ id, ready: { error: String((e as Error | null)?.message ?? e).slice(0, 200) || 'core preparation failed' } })
         for (const m of held) hear(m)
         return
       }
@@ -2291,7 +2440,7 @@ function handle(said) {
   // What a living thing's rider asks of it: never kept, and nothing if it is not there.
   if (drive?.on !== undefined) {
     // A real exit (including the door closing) cancels the place saved over a brief silence.
-    if (!drive.on && away.get(drive.by)?.ridden === drive.id) away.get(drive.by).ridden = null
+    if (!drive.on && away.get(drive.by)?.ridden === drive.id) away.get(drive.by)!.ridden = null
     const err = driven.rides(drive.by, drive.id, drive.on, Date.now(), drive.seat)
     if (!err && drive.on) {
       rode(alive.get(drive.id))
@@ -2305,7 +2454,7 @@ function handle(said) {
   if (said.hits) return void hits.judge(said.hits.by, said.hits.list, Date.now())
   if (drive?.radio) return driven.tunes(drive.by, drive.id, drive.radio)
   // (A passenger does not steer, whatever their page says.)
-  if (drive && (driven.held(drive.id) || away.has(drive.by) || !driven.steers(drive.by, drive.id))) return
+  if (drive && (driven.held(drive.id) || away.has(drive.by!) || !driven.steers(drive.by!, drive.id))) return // (Said by nobody, it is nobody's to steer.)
   if (drive) { const a = alive.get(drive.id); if (a) { a.ridden = Date.now(); a.asked = drive.go; if (drive.go || drive.turn || drive.rise || drive.roll || drive.jump || drive.boost) rode(a) } if (a && core.living_drive(a.body, drive.go, drive.turn, drive.rise, drive.roll ? 1 : 0, drive.jump ? 1 : 0)) { core.living_drive_aux?.(a.body, drive.boost ? 1 : 0, drive.wetness ?? NaN, NaN); nudged = true } return }
   // A world started again: each thing that lived gets up where it last slept.
   if (revive) return live(revive.id, revive.controls, revive.rows, false, text(revive.name ?? '', 40))
@@ -2324,9 +2473,9 @@ function handle(said) {
     // A page built before the numbering says none: it is seen where it stands and carries no emote, and once someone has
     // numbered a telling nothing unnumbered is heard from them.
     const heard = performance.now(), numbered = here.seq !== undefined
-    if (old && old.seq !== undefined && (!numbered || here.seq <= old.seq || here.seq - heard > old.lead)) return
-    const p = old ?? { by: here.by, seat: false, goal: null, down: 0, flinch: 0 }
-    if (numbered) { if (p.seq === undefined) p.lead = here.seq - heard + SEQ_AHEAD; p.seq = here.seq }
+    if (old && old.seq !== undefined && (!numbered || here.seq! <= old.seq || here.seq! - heard > old.lead!)) return
+    const p = old ?? { by: here.by, seat: false, goal: null, down: 0, flinch: 0 } as Body // (Their name and where they are come below, before anybody hears of them.)
+    if (numbered) { if (p.seq === undefined) p.lead = here.seq! - heard + SEQ_AHEAD; p.seq = here.seq }
     // Someone back after their page loaded again: how a rule had them look is theirs still (if that rule is still here), and their page is told what their body can do.
     const back = old ? undefined : away.get(here.by)
     if (back) { away.delete(here.by); if (back.look && body.shapes(here.by)) p.look = back.look; setTimeout(() => body.say(), 0) }
@@ -2338,7 +2487,7 @@ function handle(said) {
     }
     // One who rides is where their thing is (rules/things.ts), not where their page's eye is.
     // A stranger's page is taken at its word no further than anybody can go (rules/honest-place.ts): else they stay where they were.
-    const told = [here.at[0], here.at[1] - EYES - 0.5, here.at[2]]
+    const told: Vec3 = [here.at[0], here.at[1] - EYES - 0.5, here.at[2]]
     if (driven.seatOf(here.by)) { Object.assign(p, { name: here.name, last: Date.now() }); if (here.judged) places.carried(here.by, p.at ?? told, heard, here.travel) }
     else Object.assign(p, { name: here.name, at: here.judged ? [...places.heard(here.by, { from: old?.at, to: told, now: heard, travel: here.travel, rate: body.rate })] : told, yaw: here.yaw % (2 * Math.PI), frame: here.frame, last: Date.now() })
     if (!driven.seatOf(here.by)) markHeard(p, Date.now(), here.seq, performance.now())
@@ -2346,7 +2495,7 @@ function handle(said) {
     // What their figure is doing is said with every telling for as long as it does it: none is nothing.
     // (In a seat, only how they get to it, for a passenger has theirs before the door is open; and that they are down: they are not out of it yet.)
     const f = (here.act?.f ?? 0) & (DOWN | OUT)
-    p.act = !driven.seatOf(here.by) ? here.act : here.act?.c || f ? { ...(here.act.c ? { c: here.act.c } : {}), ...(f ? { f } : {}) } : undefined
+    p.act = !driven.seatOf(here.by) ? here.act : here.act?.c || f ? { ...(here.act!.c ? { c: here.act!.c } : {}), ...(f ? { f } : {}) } : undefined
     hits.says(here.by, ((p.act?.f ?? 0) & OUT) !== 0, Date.now())
     // The body they wear, kept until they say another: a page does not say it with every telling.
     if (here.skin && here.skin !== p.skin) { p.skin = here.skin; p.skinAt = 0 }
@@ -2376,7 +2525,7 @@ function handle(said) {
     const { id: ref, bulletGlass } = ask.thing
     const a = alive.get(ref)
     if (a?.controls.scheme === 'drive') {
-      const next = nextBulletGlass(a.damage?.bulletGlass, bulletGlass)
+      const next = nextBulletGlass(a.damage?.bulletGlass, bulletGlass as BulletGlassEvent) // (serve/protocol.ts lets nothing else in.)
       if (next || a.damage?.bulletGlass) {
         ensureDamage(a).bulletGlass = next
         commitDamage(ref, a)
@@ -2398,16 +2547,16 @@ function handle(said) {
   if (ask.extraction) return reply({ id, error: extractionAsk(ask.by, ask.extraction) })
   if (ask.minigame) {
     try { installGame('page/' + ask.by, ask.minigame.rules) }
-    catch (e) { return reply({ id, error: e.message }) }
+    catch (e) { return reply({ id, error: (e as Error).message }) }
     return reply({ id, done: true })
   }
   if (ask.shots) { shoot(ask.shots, ask.guard, ask.by); shotsUntil = performance.now() + IN_FLIGHT; nudged = true; if (id !== undefined) reply({ id, done: true }); return }
-  if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
-  if (ask.hold !== undefined && grasp.of(ask.by)) {
+  if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to!); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
+  if (ask.hold !== undefined && grasp!.of(ask.by)) {
     const why = lay({ by: ask.by, put: true })
     if (why) return parentPort.postMessage({ refused: { by: ask.by, why: `could not put down what you hold: ${why}`, hold: ask.hold } })
   }
-  if (ask.hold !== undefined || ask.put !== undefined) { const why = ask.hold !== undefined ? grasp.hold(ask, rows) : grasp.put(ask); if (why) return parentPort.postMessage({ refused: { by: ask.by, why, ...(ask.hold !== undefined ? { hold: ask.hold } : {}) } }) }
+  if (ask.hold !== undefined || ask.put !== undefined) { const why = ask.hold !== undefined ? grasp!.hold(ask as HoldAsk, rows) : grasp!.put(ask as PutAsk); if (why) return parentPort.postMessage({ refused: { by: ask.by, why, ...(ask.hold !== undefined ? { hold: ask.hold } : {}) } }) }
   // A living thing taken out, awake or asleep: its body goes, wherever it has gone, and nothing of where it was made is
   // emptied (its cells left the world when it first lived).
   if (ask.gone && !ask.thing && alive.has(ask.gone)) unplace(ask)
@@ -2438,19 +2587,19 @@ function handle(said) {
   }
   if (ask.gone) removeMadeThingFromCity(ask.gone)
   // A rule put in or taken out, or what the realm is called: kept as every ask is, and nothing of the cells' to do.
-  if (ask.rule) { emitEcho(); return void plugging.then(() => ruled.put(ask.rule, ruled.has(ask.rule.id) ? 'changed' : 'put')) }
+  if (ask.rule) { emitEcho(); return void plugging.then(() => ruled.put(ask.rule!, ruled.has(ask.rule!.id) ? 'changed' : 'put')) }
   if (ask.unrule) { emitEcho(); return drop(ask.unrule) }
   if (ask.realm) { emitEcho(); return }
   if (ask.blast) {
-    rouse(ask.blast, ask.radius)
-    const torn = witness([0, ...ask.blast, ask.radius, 0], 'loose')
+    rouse(ask.blast, ask.radius!) // (A blast, a fire and a ball come with how wide they are: serve/protocol.ts.)
+    const torn = witness([0, ...ask.blast, ask.radius!, 0], 'loose')
     harm.did(ask.by, ask.blast, ask.radius)
-    const n = harm.sparingFrom(ask.by, ask.blast, ask.radius, () => core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0))
+    const n = harm.sparingFrom(ask.by, ask.blast, ask.radius!, () => core.bodies_blast(ask.blast![0], ask.blast![1], ask.blast![2], ask.radius!, -1, ask.spark ? 1 : 0))
     emitEcho()
-    shock(ask.blast, ask.radius, ask.by)
+    shock(ask.blast, ask.radius!, ask.by)
     told(n, true, 'loose', torn)
   }
-  else if (ask.ignite) { harm.did(ask.by, ask.ignite, ask.radius); harm.lit(ask.by, ask.ignite, ask.radius); core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
+  else if (ask.ignite) { harm.did(ask.by, ask.ignite, ask.radius); harm.lit(ask.by, ask.ignite, ask.radius!); core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius!); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
   else if (ask.ball) {
     const n = core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind)
     blow.cannon(n, ask.by, Date.now())
@@ -2471,17 +2620,17 @@ function handle(said) {
       live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40), emitEcho)
     }
     if (ask.thing && bringing.has(ask.thing.id)) {
-      const b = bringing.get(ask.thing.id)
+      const b = bringing.get(ask.thing.id)!
       bringing.delete(ask.thing.id)
       const a = alive.get(ask.thing.id)
       if (a && a.body && Number.isFinite(b.yaw)) {
-        const half = (Math.PI / 2 - b.yaw) / 2
+        const half = (Math.PI / 2 - b.yaw!) / 2
         core.living_place(a.body, b.mid[0], b.mid[1], b.mid[2], 0, Math.sin(half), 0, Math.cos(half))
         nudged = true
       }
       b.done?.(!!a)
     }
-    const before = core.bodies_count(), n = core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0)
+    const before = core.bodies_count(), n = core.bodies_release(ask.release![0], ask.release![1], ask.release![2], 0)
     emitEcho()
     if (ask.thing) syncMadeThingToCity(ask.thing, { emit: true, now: Date.now() })
     // Asked to say how it went (an ask with `wait`, make/place.ts `send`): how many bodies the edit left loose, now that it is laid.
@@ -2530,20 +2679,20 @@ const PLAYERS = GROUND?.players ?? 8
 /** Seconds after its last word that a seat still has its own ground: after that it is parked, and holds none of its own. */
 const PARKED_AFTER = 30
 /** Who has one of the PLAYERS places now, by name: kept while they are here, given to whoever comes next once free. */
-const players = new Set()
+const players = new Set<string>()
 /** Joins and walks not yet done: {by, box}. Their ground is the seat's own (if it has a place) from when they are asked. */
-const arriving = new Set()
+const arriving = new Set<Arriving>()
 /** The box of cells round a place, [x0, z0, x1, z1]. */
-const around = (x: number, z: number, r: number) => [Math.round(x) - r, Math.round(z) - r, Math.round(x) + r + 1, Math.round(z) + r + 1]
+const around = (x: number, z: number, r: number): Columns => [Math.round(x) - r, Math.round(z) - r, Math.round(x) + r + 1, Math.round(z) + r + 1]
 /** Whether someone is here as a person now: a page that has said where it is, a seat that has spoken lately, walks or rides. */
-const present = (p, now: number) => !p.rule && (!p.seat || now - p.last < PARKED_AFTER * 1000 || !!p.goal || !!driven.seatOf(p.by))
+const present = (p: Person, now: number) => !p.rule && (!p.seat || now - p.last < PARKED_AFTER * 1000 || !!p.goal || !!driven.seatOf(p.by))
 /** The boxes of everyone's own ground: where one arrives, and round each who has a place. Places are given and taken here. */
 function owners(now = Date.now(), c = core) {
   const waiting = new Set([...arriving].map((j) => j.by))
   for (const by of players) { const p = folk.get(by); if (!waiting.has(by) && !(p && present(p, now))) players.delete(by) }
   for (const p of folk.values()) if (players.size < PLAYERS && present(p, now)) players.add(p.by)
   for (const j of arriving) if (players.size < PLAYERS) players.add(j.by)
-  const a = arrival(), boxes = a ? [around(a[0], a[a.length - 1], BODY_REACH + 64)] : []
+  const a = arrival(), boxes: number[][] = a ? [around(a[0], a[a.length - 1], BODY_REACH + 64)] : []
   for (const by of players) { const p = folk.get(by); if (p) boxes.push(around(p.at[0], p.at[2], BODY_REACH)) }
   for (const j of arriving) if (players.has(j.by)) boxes.push(j.box)
   owning(c, boxes)
@@ -2552,14 +2701,14 @@ function owners(now = Date.now(), c = core) {
 /** Whether the ground round a place is someone's own and is held now: a living thing or an actor there is awake. */
 const nearSomeone = (at: number[]) => { const b = around(at[0], at[2], THING_REACH); return owned(core, ...b) && holds(core, ...b, 1) }
 /** The boxes of the ground, [x0, z0, x1, z1] in cells, that what is said needs held, which are where it acts. */
-function boxesOf(said) {
-  const out = [], round = (v, r: number, k = 2) => { if (Array.isArray(v) && Number.isFinite(v[0]) && Number.isFinite(v[k])) out.push(around(v[0], v[k], r)) }
+function boxesOf(said: Said) {
+  const out: number[][] = [], round = (v: readonly number[] | null | undefined, r: number, k = 2) => { if (Array.isArray(v) && Number.isFinite(v[0]) && Number.isFinite(v[k])) out.push(around(v[0], v[k], r)) }
   const { ask, at, look: line, tops: area, seat: asks, rows } = said
   round(at, 0)
-  if (line) { const long = Math.hypot(...line.to) || 1, end = line.from.map((v: number, a: string | number) => v + (line.to[a] / long) * LOOK); out.push([Math.floor(Math.min(line.from[0], end[0])), Math.floor(Math.min(line.from[2], end[2])), Math.ceil(Math.max(line.from[0], end[0])) + 1, Math.ceil(Math.max(line.from[2], end[2])) + 1]) }
+  if (line) { const long = Math.hypot(...line.to) || 1, end = line.from.map((v, a) => v + (line.to[a] / long) * LOOK); out.push([Math.floor(Math.min(line.from[0], end[0])), Math.floor(Math.min(line.from[2], end[2])), Math.ceil(Math.max(line.from[0], end[0])) + 1, Math.ceil(Math.max(line.from[2], end[2])) + 1]) }
   if (area) out.push(area.box)
   if (asks) { if (asks.op === 'join') round(joinAt(asks), BODY_REACH, 1); else round(folk.get(asks.by)?.at, BODY_REACH) }
-  for (const s of said.valet?.spots ?? []) out.push(around(s.x, s.z, THING_REACH))
+  for (const s of (said.valet as Partial<ValetAsk> | undefined)?.spots ?? []) out.push(around(s.x, s.z, THING_REACH))
   if (ask) {
     for (const v of [ask.blast, ask.ignite, ask.ball?.from, ask.release, ask.at, ask.thing?.at]) round(v, ASK_REACH)
     // Where each shot meets something, as far as its page saw; a hand's own ground is held already.
@@ -2573,15 +2722,15 @@ function boxesOf(said) {
   return out
 }
 /** Whether what is said is a question, answered out of turn on its own ground. */
-const questionOf = (said) => !!(said.at || said.look || said.tops || said.seat?.op === 'around')
+const questionOf = (said: Said) => !!(said.at || said.look || said.tops || said.seat?.op === 'around')
 /** Whether what is said changes the world, and so is done in turn. */
-const orderedOf = (said) => !!(said.ask || said.valet || said.replay !== undefined || said.revive || said.settle || said.rule || said.swap || said.swapped || ['join', 'walk'].includes(said.seat?.op))
+const orderedOf = (said: Said) => !!(said.ask || said.valet || said.replay !== undefined || said.revive || said.settle || said.rule || said.swap || said.swapped || ['join', 'walk'].includes(said.seat?.op as string))
 /** What waits for everything before it, and everything after for it: the world's own history, and a swap of its core. */
-const wholeOf = (said) => !!(said.replay !== undefined || said.swap || said.swapped)
+const wholeOf = (said: Said) => !!(said.replay !== undefined || said.swap || said.swapped)
 /** What is still done while the core is swapped: the history sent back, things stood up again, and the end of it. */
-const swappedOf = (said) => !!(said.replay !== undefined || said.revive || said.swapped)
+const swappedOf = (said: Said) => !!(said.replay !== undefined || said.revive || said.swapped)
 /** Has the ground round what is said held within GROUND_WAIT, from when it was said: null, or why not. What it waited for stays held for it (`pins`). */
-async function groundFor(said, pins) {
+async function groundFor(said: Said, pins: object[]) {
   const whys = await Promise.all(boxesOf(said).map((b) => groundOf(core, b[0], b[1], b[2], b[3], 1, GROUND_WAIT, pins)))
   fresh()
   return whys.find((w) => w) ?? null
@@ -2589,10 +2738,10 @@ async function groundFor(said, pins) {
 /** What could not be done because a change before it at the same place was not. */
 const BEFORE = 'something asked before this at the same place was not done, so neither is this: '
 /** Tells whoever asked that it was not done, and why. */
-function refuse(said, why: string) {
+function refuse(said: Said, why: string) {
   const words = why === 'full' ? FULL : why.startsWith?.(BEFORE) ? why : UNHELD
   if (said.ask?.thing?.id && bringing.has(said.ask.thing.id)) {
-    const b = bringing.get(said.ask.thing.id)
+    const b = bringing.get(said.ask.thing.id)!
     bringing.delete(said.ask.thing.id)
     b.done?.(false, words)
   }
@@ -2601,12 +2750,12 @@ function refuse(said, why: string) {
   return words
 }
 /** An ask that takes out a living thing, without the cells of where it was made. */
-const unplace = (ask) => { delete ask.edit; delete ask.box; delete ask.release }
+const unplace = (ask: WorldAsk) => { delete ask.edit; delete ask.box; delete ask.release }
 /** Set once something could not be done: nothing more is, and the world stops. */
 let stopped = false
-const fail = (e) => { stopped = true; setImmediate(() => { throw e }) }
+const fail = (e: unknown) => { stopped = true; setImmediate(() => { throw e }) }
 /** Does what is said (and what a swap held meanwhile, in the order it came). In the town at once; in a released world by its kind. */
-function hear(said) {
+function hear(said: Said): void {
   if (stopped) return
   if (!GROUND) {
     // A pair (`then`, serve.ts) is its two asks, one after the other.
@@ -2620,23 +2769,23 @@ function hear(said) {
   if (!questionOf(said)) { const more = handle(said); if (Array.isArray(more)) changes(more); return }
   // While the core is swapped a question waits with everything else (`handle` keeps it), and asks its ground after.
   if (swapping) return void handle(said)
-  const pins = []
+  const pins: object[] = []
   void groundFor(said, pins).then((why) => {
     try { if (stopped) return; if (why) return void refuse(said, why); handle(said) } finally { unpin(pins) }
   }).catch(fail)
 }
 /** What changes the world and is not yet done, in the order it came: {said, parts, at (where it acts), whole, pins, why (undefined until its ground is had or not)}. */
-const pending = []
+const pending: Pending[] = []
 /** Whether two boxes of cells meet. */
 const meet = (a: number[], b: number[]) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 /** Whether a change must wait for one before it: either waits for everything, or their places meet. */
-const clash = (before, item) => before.whole || item.whole || before.at.some((a: number[]) => item.at.some((b: number[]) => meet(a, b)))
+const clash = (before: Pending, item: Pending) => before.whole || item.whole || before.at.some((a) => item.at.some((b) => meet(a, b)))
 /** Changes, in the order they came, put in line (at `at`, else last), each asking for its ground as it comes. */
-function changes(said, at = pending.length) {
+function changes(said: Said[], at = pending.length) {
   const items = said.filter((m) => !stopped).map((m) => {
     // Two asks that are one (a thing made in place of another, serve.ts): both stand on their ground, or neither is done.
     const { then, ...one } = m, parts = then ? [one, then] : [m]
-    const item = { said: m, parts, at: parts.flatMap(boxesOf), whole: wholeOf(m), pins: [], why: undefined }
+    const item: Pending = { said: m, parts, at: parts.flatMap(boxesOf), whole: wholeOf(m), pins: [], why: undefined }
     // A seat that joins or walks: its ground is its own from now, if it has a place among the players (`owners`).
     item.seat = m.seat ? { by: m.seat.by, box: item.at[0] } : null
     if (item.seat?.box) { arriving.add(item.seat); owners() }
@@ -2649,8 +2798,8 @@ function changes(said, at = pending.length) {
   pending.splice(at, 0, ...items)
   pump()
 }
-let repliedId = undefined
-const reply = (msg) => { repliedId = msg.id; parentPort.postMessage(msg) }
+let repliedId: number | undefined = undefined
+const reply = (msg: Answered) => { repliedId = msg.id; parentPort.postMessage(msg) }
 let pumping = false, again = false
 /** Does every change that may be done now: its ground is had (or not) and nothing before it at its place is waiting. */
 function pump() {
@@ -2668,7 +2817,7 @@ function pump() {
         pending.splice(i, 1)
         if (item.why) {
           // Not done, and nor is anything after it whose place meets its own, however that came out.
-          const words = item.parts.map((p) => refuse(p, item.why))[0], gone = [item]
+          const words = item.parts.map((p) => refuse(p, item.why!))[0], gone = [item]
           for (let k = i; k < pending.length;) {
             const later = pending[k]
             if (gone.some((g) => clash(g, later)) && !later.whole) { pending.splice(k, 1); gone.push(later); for (const p of later.parts) refuse(p, words.startsWith(BEFORE) ? words : BEFORE + words); done(later) } else k++
@@ -2692,7 +2841,7 @@ function pump() {
   } finally { pumping = false }
 }
 /** A change is done with, whichever way: what it waited on may be let go, and its seat's ground is its own only if it is here. */
-function done(item) { item.over = true; unpin(item.pins.splice(0)); if (item.seat) { arriving.delete(item.seat); owners() } }
+function done(item: Pending) { item.over = true; unpin(item.pins.splice(0)); if (item.seat) { arriving.delete(item.seat); owners() } }
 // Everyone's own ground once a second, and the living things and actors there woken, or put to sleep where none is;
 // then what nobody has been near for a while is let go.
 let forgotten = Date.now()
@@ -2703,7 +2852,7 @@ if (GROUND) setInterval(() => {
   const now = Date.now()
   void Promise.all(owners(now).map((b) => groundOf(core, b[0], b[1], b[2], b[3], 1)))
     .then(fresh)
-    .catch((e) => console.error(`ground refresh failed: ${e?.message ?? e}`))
+    .catch((e) => console.error(`ground refresh failed: ${(e as Error | null)?.message ?? e}`))
   for (const [id, a] of alive) {
     const at = (a.pose ?? a.born)?.at
     if (!at) continue
@@ -2717,7 +2866,7 @@ if (GROUND) setInterval(() => {
   if (now - forgotten > UNHELD_EVERY) { forgotten = now; forget(core, UNHELD_AFTER) }
 }, 1000)
 /** Wakes what sleeps where a blast is about to go off (#2590), so that it is struck as what is awake is: without a body it stood through a rocket untouched. Nobody near, it sleeps again. Only where the ground under it is held, as for any blast. */
-function rouse(at: number[], radius: number) {
+function rouse(at: readonly number[], radius: number) {
   if (!GROUND) return
   for (const [id, a] of alive) {
     const stands = a.body ? null : (a.pose ?? a.born)?.at
@@ -2726,8 +2875,8 @@ function rouse(at: number[], radius: number) {
   }
 }
 /** A living thing nobody is near sleeps (#526): where it is (and any physical damage, #1151) is written into its record, and its body leaves the core until someone comes near (`rise`). */
-function sleep(id: string, a: Living) {
-  const pose = a.pose ?? a.born, at = pose.at.map((v: number) => Math.round(v * 100) / 100), rot = pose.rot.map((v: number) => Math.round(v * 10000) / 10000), was = a.controls.rest
+function sleep(id: string, a: Alive) {
+  const pose = a.pose ?? a.born, at = pose.at.map((v) => Math.round(v * 100) / 100) as Vec3, rot = pose.rot.map((v) => Math.round(v * 10000) / 10000) as Quat, was = a.controls.rest
   const movedRest = !was || Math.hypot(at[0] - was.at[0], at[1] - was.at[1], at[2] - was.at[2]) >= 0.05 || Math.abs(rot[0] * was.rot[0] + rot[1] * was.rot[1] + rot[2] * was.rot[2] + rot[3] * was.rot[3]) <= 0.9999
   const dmgChanged = syncPhysicalIntoDamage(a) || Boolean(a.damagePending)
   const dmgSig = a.damage ? damageSignature(a.damage) : null
@@ -2756,26 +2905,26 @@ const groundHeld = () => (GROUND ? { tiles: tilesHeld(core), ...shares(core), pl
 
 // ── Anchor zones: what is asked of them, and healing (#226) ─────────────
 /** What serve.ts asks of the zones: how they stand, one kept, one taken out. */
-function anchored({ op, zone, remove }) {
+function anchored({ op, zone, remove }: NonNullable<Heard['anchors']>) {
   if (!zones) return { error: 'anchor zones are not on here' }
   if (op === 'add') {
     const before = zones.ephemeralCells
     let added: import('./anchor-zones.ts').AnchorZone
-    try { added = zones.addAnchor({ ...zone, createdAt: Date.now() }) } catch (e) { return { error: e.message } }
+    try { added = zones.addAnchor({ ...zone, createdAt: Date.now() }) } catch (e) { return { error: (e as Error).message } }
     keepZones()
     return { added, promoted: before - zones.ephemeralCells }
   }
   if (op === 'remove') {
-    const removed = zones.removeAnchor(remove)
+    const removed = zones.removeAnchor(remove!)
     if (removed) keepZones()
     return { removed }
   }
   return { stats: { ...zones.stats(), policy: zones.policy } }
 }
 /** Gives the server what the zones remember, to be written beside the world's file. */
-function keepZones() { zonesDirty = false; zonesKept = Date.now(); parentPort.postMessage({ anchorsKept: zones.serialize() }) }
+function keepZones() { zonesDirty = false; zonesKept = Date.now(); parentPort.postMessage({ anchorsKept: zones!.serialize() }) }
 /** Whether a cell may be made solid again now: not where someone stands or a living thing is. */
-function clear(lives, x: number, y: number, z: number) {
+function clear(lives: ReturnType<typeof livesNow>, x: number, y: number, z: number) {
   for (const p of folk.values()) if (Math.abs(p.at[0] - x - 0.5) < 3 && Math.abs(p.at[2] - z - 0.5) < 3 && y >= p.at[1] - 1 && y < p.at[1] + TALL) return false
   return !lives.some((l) => l.over(x + 0.5, z + 0.5) && Math.abs(y - l.at[1]) <= l.top - l.at[1] + 1)
 }
@@ -2786,10 +2935,10 @@ function clear(lives, x: number, y: number, z: number) {
  */
 function heal(now: number) {
   const lives = livesNow()
-  const { runs, healedCount } = zones.stepRegen(now, undefined, (x, y, z, kind) => !kind || clear(lives, x, y, z))
+  const { runs, healedCount } = zones!.stepRegen(now, undefined, (x, y, z, kind) => !kind || clear(lives, x, y, z))
   if (!healedCount) return false
-  const to = { ground: [], built: [] }
-  for (const [x0, x1, y, z, kind] of runs) for (let x = x0; x < x1; x++) to[seen.bare.world_kind(x, y, z) === kind ? 'ground' : 'built'].push({ x, y, z, kind: kind & ~FINE_MARK })
+  const to: Record<'ground' | 'built', Cell[]> = { ground: [], built: [] }
+  for (const [x0, x1, y, z, kind] of runs) for (let x = x0; x < x1; x++) to[seen!.bare.world_kind(x, y, z) === kind ? 'ground' : 'built'].push({ x, y, z, kind: kind & ~FINE_MARK })
   for (const [what, cells] of Object.entries(to)) {
     if (!cells.length) continue
     const rows = cellRows(cells), words = [1, rows.length, ...rows.flat()]
@@ -2818,11 +2967,11 @@ if (zones) {
 // ── Mending (#2447) ──────────────────────────────────────────────────────
 // Holes close by themselves some minutes after they were made: mends.ts says when and where, put-back.ts how.
 const back = !workerData.mends ? null : puttingBack({
-  core: () => core, post: (m) => parentPort.postMessage(m), told: (n: number | undefined, released: boolean) => told(n, released), lives: () => livesNow(), feet: () => mendsPeople().map((p) => p.at),
+  core: () => core, post: (m: FromWorld) => parentPort.postMessage(m), told: (n: number, released: boolean) => told(n, released), lives: () => livesNow(), feet: () => mendsPeople().map((p) => p.at),
   // (The solver is woken: half of a lamp may lie a street away, and goes once the lamp stands again.)
-  edit: (words) => { put(core, words, true); nudged = true },
+  edit: (words: ArrayLike<number>) => { put(core, words, true); nudged = true },
   // Each by a cell in its middle: a box needs those as well whose edge is near it (page/bay/residency.ts `keysOf`).
-  tiles: ([x0, , z0, x1, , z1]) => {
+  tiles: ([x0, , z0, x1, , z1]: Box) => {
     if (!GROUND || holds(core, x0, z0, x1, z1, 1)) return []
     const { size } = levels()[0], reach = 96, on = (v: number) => Math.floor(v / size), out: number[][] = []
     for (let x = on(x0 - reach); x <= on(x1 - 1 + reach); x++) for (let z = on(z0 - reach); z <= on(z1 - 1 + reach); z++) {
@@ -2831,15 +2980,15 @@ const back = !workerData.mends ? null : puttingBack({
     }
     return out.length ? out : [[x0, z0, x1, z1]]
   },
-  hold: async (t, pins: number) => { const why = await groundOf(core, ...t, 1, GROUND_WAIT, pins); fresh(); return why },
+  hold: async (t: Columns, pins: object[]) => { const why = await groundOf(core, ...t, 1, GROUND_WAIT, pins); fresh(); return why },
   free: unpin,
-})
+} as Parameters<typeof puttingBack>[0])
 // Whoever is silent while their page loads again comes back to where they stood.
-const mendsPeople = () => [...folk.values(), ...[...away.values()].filter((a) => mends.clock() - a.t < AWAY_KEPT * 1000)]
+const mendsPeople = () => [...folk.values(), ...[...away.values()].filter((a) => mends!.clock() - a.t < AWAY_KEPT * 1000)]
 mends = back && mending({
-  ...workerData.mends, ...back, post: (m) => parentPort.postMessage(m), busy: () => !!swapping || stopped, fail: (e) => fail(e),
+  ...workerData.mends, ...back, post: (m: FromWorld) => parentPort.postMessage(m), busy: () => !!swapping || stopped, fail: (e: unknown) => fail(e),
   people: mendsPeople,
-})
+} as Parameters<typeof mending>[0])
 
 // Its own clock: sixty times a second while anything moves, burns or flows, or a shot is on its way.
 let last = performance.now()
