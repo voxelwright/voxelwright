@@ -8,7 +8,7 @@
 import { text } from '../text.mjs'
 
 /** What a note may be: yes or no, a few words, one of some choices, or a number from low to high. */
-export type NoteKind = 'yes/no' | 'words' | string[] | [number, number]
+export type NoteKind = 'yes/no' | 'words' | readonly string[] | readonly [number, number]
 /** A note a rule asks for, checked (`wanted`): its question and what it may be. */
 export interface Note { ask: string; is: NoteKind }
 /** The notes a rule asks for, by what each is called. */
@@ -59,7 +59,7 @@ export const BEHAVIOR_NOTES = Object.freeze({
   }),
   trust_delta: Object.freeze({
     ask: 'how much their trust in the speaker changes (-2 to 2)',
-    is: Object.freeze([-2, 2]),
+    is: Object.freeze([-2, 2] as const),
   }),
   rumor: Object.freeze({
     ask: 'is this worth repeating to neighbours as gossip',
@@ -142,7 +142,7 @@ function note(is: NoteKind, raw: unknown) {
   if (is === 'words') { const w = text(String(raw), WORDS_MOST); return w && worldly(w) ? w : null }
   if (typeof is[0] === 'number') { const v = typeof raw === 'number' ? raw : Number.parseFloat(String(raw)); return Number.isFinite(v) ? Math.max(is[0], Math.min(is[1] as number, v)) : null }
   const said = String(raw).trim().toLowerCase().replace(/[.!"']+$/g, '').replace(/^["']/, '')
-  return (is as string[]).find((c) => c.toLowerCase() === said) ?? null
+  return (is as readonly string[]).find((c) => c.toLowerCase() === said) ?? null
 }
 /** The notes a rule asked for, each of the kind it said or null: nothing else of `raw` is passed on. */
 export function noted(want: Want, raw: unknown) {

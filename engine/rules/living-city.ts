@@ -26,72 +26,26 @@ import { cityBulletin, createBarkEngine, generateBark } from './barks.ts'
 import { inferAffordances, validateAffordances } from '../make/affordances.ts'
 import { BEHAVIOR_NOTES, noted, sanitizeContext } from '../mind/form.ts'
 import { text } from '../text.mjs'
-import type { Context, Want } from '../mind/form.ts'
+import type { Context } from '../mind/form.ts'
 import type { Bark, BarkEngine, Bulletin, Mood, PlayerState } from './barks.ts'
 import type { Bystander, CctvNode, Dispatch, DispatchOptions, IncidentResult, InterceptResult, ObservationResult, SecondaryWitness, WitnessChain } from './dispatch.ts'
 import type { Attitude, Descriptor, GossipActor, Impression, Memory, MemoryOptions, Outfit, Place, SharedMoment, Vehicle } from './memory.ts'
 import type { KindAt, Vec3 } from './records.ts'
+import type { Seen, Seer } from './sight.ts'
+import type { RegistryOptions, ScanOptions, SmartObjectRegistry } from './smart-objects.ts'
+import type { CityNpcOptions, StateTree, TreeContext } from './statetree.ts'
+import type { PerceiveOptions, Personality, ReactTo, StimulusBus, StimulusEvent, StimulusKind } from './stimulus.ts'
+import type { AffordanceSlot, Cells } from '../make/affordances.ts'
 
 // ── What the coordinator uses of the modules it is made of ──
 
 /** 1: near, everything runs. 2: seldom. 3: far, and only kept. */
 export type Lod = 1 | 2 | 3
-export type StimulusKind = keyof typeof STIMULUS_SPECS
-export type Personality = ReturnType<typeof personalityFromSeed>
-
-/** A stimulus as the bus keeps it. */
-export interface Stimulus {
-  id: number; kind: StimulusKind; pos: Place; radius: number; loudness: number; decayMs: number
-  modality: 'acoustic' | 'visual' | 'both'; threat: number; actorId: string | null; meta: Record<string, unknown> | null; at: number
-}
-/** A stimulus as one actor perceives it. */
-export interface Percept { event: Pick<Stimulus, 'id' | 'kind' | 'pos' | 'threat' | 'loudness'>; kind: StimulusKind; /** 0 to 1. */ salience: number; distance: number }
 /** The last surface a sound came off, on its way from `source` to `ear`. */
-export type EchoPoint = (ear: Place, source: Place) => Place | null
-interface StimulusBus {
-  emit(input: Omit<StimulusAsk, 'suspectId' | 'descriptor' | 'district' | 'severity' | 'reportable' | 'cctvNodes'>): Stimulus
-  perceive(listener: { id: string; pos: Place; yaw: number }, opts: { kind: KindAt; echoPoint?: EchoPoint | null; now: number; maxResults: number; ignoreSelf: boolean }): (Percept & { visualBlocked: boolean })[]
-  sweep(now: number): number
-}
-
-/** How a value is kept: from `now`, for `ttlMs` or for good. */
-interface KeepOptions { now: number; ttlMs?: number; priority?: number }
-/** What an actor's tree keeps on its blackboard, of what is read or written here. */
-interface NpcBlackboard {
-  get(key: 'mood' | 'intent' | 'reaction' | 'claimedSlotId'): string | undefined
-  set(key: 'mood', value: Mood, opts?: KeepOptions | null): unknown
-  set(key: 'intent' | 'reaction' | 'partnerId', value: string, opts?: KeepOptions | null): unknown
-  /** When what it does now is over, ms. */
-  set(key: 'stateUntil', value: number, opts?: KeepOptions | null): unknown
-}
-/** What an actor's tree is told of the world each time it runs. */
-interface TreeContext {
-  actorId: string; pos: Vec3; now: number; rain: number; weather: Weather; personality: Personality; smartObjects: SmartObjects; lod: number
-  commuteTarget: Vec3 | null; stimulus?: Percept; partnerId?: string
-}
-type TreeEvent = { type: 'stimulus'; stimulus: Percept } | { type: 'converse'; partnerId: string }
-export interface NpcTree {
-  readonly state: string | null; blackboard: NpcBlackboard
-  canTick(now: number): boolean; isIn(state: string): boolean
-  start(ctx: TreeContext, now: number): unknown; tick(ctx: TreeContext, now: number): unknown
-  sendEvent(event: TreeEvent, ctx: TreeContext, now: number): unknown; transitionTo(state: string, ctx: TreeContext, now: number): unknown
-}
-type SmartObjectRegistry = ReturnType<typeof createSmartObjectRegistry>
-export interface SmartObjects extends Omit<SmartObjectRegistry, 'registerMadeObject'> {
-  /** Slots are in the thing's own cells here, and in the world's in what comes back. */
-  registerMadeObject(thing: { id?: string | null; ownerId?: string | null; name?: string; label?: string; pos?: Place; facing?: string; size?: Place; cells?: Cells | null; affordances?: unknown }): ReturnType<SmartObjectRegistry['registerMadeObject']>
-}
-/** How a stretch of the city is looked through for places to sit, shelter and hide: cells between looks, cells between two places of a kind, and the most places. */
-export interface ScanOptions { id?: string; label?: string; stride?: number; minSpacing?: number; maxSlots?: number }
-/** A thing's cells, indexed `(y * d + z) * w + x`. */
-type Cells = Uint16Array | number[]
-/** A place to sit, shelter, browse and so on that a thing offers, in the thing's own cells. */
-export type AffordanceSlot = ReturnType<typeof inferAffordances>['slots'][number]
+export type EchoPoint = NonNullable<PerceiveOptions['echoPoint']>
 
 /** A body as Sight is given it. `rule` null is a player. */
 export interface CityBody { by: string; rule: string | null; seat: string | null; at: Vec3; yaw: number; lod?: Lod }
-/** Whom each body sees, by id. */
-type Seen = Map<string, Set<string>>
 
 // ── The city's own records. Times are ms. ──
 
@@ -107,7 +61,7 @@ export interface CoPlayerGoal { action: CoPlayerAction; voice: string; /** Where
 /** One of the city's people. */
 export interface Npc {
   id: string; name: string; pos: Vec3; yaw: number; archetype: string; personality: Personality; /** 0 to 1. */ courage: number
-  district: string; lod: Lod; hasPhone: boolean; nearOfficer: boolean; commuteTarget: Vec3 | null; mood: Mood; tree: NpcTree
+  district: string; lod: Lod; hasPhone: boolean; nearOfficer: boolean; commuteTarget: Vec3 | null; mood: Mood; tree: StateTree
   /** A co-player's: whose it is, the vehicle it rides in, and what it was told to do. */ owner?: string; vehicle?: string | null; goal?: CoPlayerGoal | null
 }
 export interface NpcPatch { pos?: Place; yaw?: number; district?: string | null; lod?: number; hasPhone?: boolean; nearOfficer?: boolean; commuteTarget?: Place | null }
@@ -141,17 +95,17 @@ export interface MadeThingAsk {
 }
 export interface MadeThing {
   id: string; name: string; pos: Vec3; size: Vec3; facing: string; ownerId: string | null; district: string
-  affordances: AffordanceSlot[]; slots: ReturnType<SmartObjects['registerMadeObject']>['slots']; registeredAt: number
+  affordances: AffordanceSlot[]; slots: ReturnType<SmartObjectRegistry['registerMadeObject']>['slots']; registeredAt: number
 }
 
 /** Something to be heard or seen. What is left out of the first line comes from `STIMULUS_SPECS`. */
 export interface StimulusAsk {
-  kind: StimulusKind; pos: Place; radius?: number; loudness?: number; decayMs?: number; modality?: Stimulus['modality']; threat?: number
+  kind: StimulusKind; pos: Place; radius?: number; loudness?: number; decayMs?: number; modality?: StimulusEvent['modality']; threat?: number
   /** Whose doing it is: `suspectId` where both are given. */ actorId?: string | null; suspectId?: string | null; descriptor?: Descriptor | null
   district?: string; /** 1 to 5. */ severity?: number; /** Whether witnesses report it. A blast, a shot, a crime and a crash are reported. */ reportable?: boolean
   cctvNodes?: CctvNode[]; meta?: Record<string, unknown> | null; now?: number
 }
-export interface StimulusResult { event: Stimulus; perceivedBy: string[]; /** By id. */ reactions: Record<string, string>; incident: IncidentResult | null }
+export interface StimulusResult { event: StimulusEvent; perceivedBy: string[]; /** By id. */ reactions: Record<string, string>; incident: IncidentResult | null }
 
 export interface SocialOptions {
   now?: number; seed?: string | number; district?: string; descriptor?: Descriptor | null; playerState?: PlayerState
@@ -185,10 +139,10 @@ export interface DirectorSummary {
 export interface LivingCityOptions {
   /** What a cell of the world is. */ kind?: KindAt; /** Bodies that Sight should know of as well. */ folk?: Map<string, CityBody>
   /** The clock. Without it time is what each call says. */ now?: (() => number) | null
-  districtOf?: (pos: Place) => string; weatherOf?: (pos: Place, now: number) => WeatherNow; lodOf?: ((actor: CityBody | Pick<Npc, 'yaw' | 'lod'> & { by: string; at: Vec3 }) => Lod) | null
+  districtOf?: (pos: Place) => string; weatherOf?: (pos: Place, now: number) => WeatherNow; lodOf?: ((actor: Seer) => Lod) | null
   sightRange?: number
-  treeOptions?: Parameters<typeof createCityNpcTree>[0]; dispatchOptions?: Omit<DispatchOptions, 'memory'>; memoryOptions?: MemoryOptions
-  smartObjectOptions?: Parameters<typeof createSmartObjectRegistry>[0]; stimulusOptions?: Parameters<typeof createStimulusBus>[0]
+  treeOptions?: CityNpcOptions; dispatchOptions?: Omit<DispatchOptions, 'memory'>; memoryOptions?: MemoryOptions
+  smartObjectOptions?: RegistryOptions; stimulusOptions?: Parameters<typeof createStimulusBus>[0]
   /** How well a line is seen along, 0 to 1, in place of a walk through the cells. */ sightSample?: ((eye: Place, target: Place) => { visibility: number }) | null
   echoPoint?: EchoPoint | null; onBulletin?: ((item: Bulletin) => void) | null
 }
@@ -355,7 +309,7 @@ export function createLivingCity({
     return currentNow
   }
 
-  const smartObjects: SmartObjects = createSmartObjectRegistry(smartObjectOptions)
+  const smartObjects = createSmartObjectRegistry(smartObjectOptions)
   const stimulusBus: StimulusBus = createStimulusBus(stimulusOptions)
   const memory: Memory = createMemory(memoryOptions)
   const dispatch: Dispatch = createDispatch({ ...dispatchOptions, memory })
@@ -367,7 +321,7 @@ export function createLivingCity({
     range: sightRange,
     lod: lodFn ? null : true,
     lodOf: lodFn,
-  } as Parameters<typeof sight>[0]) // its parameters read as null alone until sight.ts has its types
+  })
 
   /** By id. */
   const npcs = new Map<string, Npc>()
@@ -425,7 +379,7 @@ export function createLivingCity({
   }
 
   /** Build the StateTree evaluation context for one NPC at `nowMs`. */
-  const treeCtxFor = (npc: Npc, nowMs: number, extra: Pick<TreeContext, 'stimulus' | 'partnerId'> = {}): TreeContext => {
+  const treeCtxFor = (npc: Npc, nowMs: number, extra: Pick<TreeContext, 'stimulus' | 'partnerId'> = {}): TreeContext & { lod: Lod } => {
     const weather = normalizeWeather(weatherFn(npc.pos, nowMs))
     const computedLod = lodFn ? lodFn(folkMap.get(npc.id) ?? { by: npc.id, at: npc.pos, yaw: npc.yaw, lod: npc.lod }) : npc.lod
     return {
@@ -466,7 +420,7 @@ export function createLivingCity({
     const resolvedPersonality = resolvePersonality(npcId, archetype, personality)
     const resolvedCourage = Number.isFinite(courage) ? clamp(courage!, 0, 1) : clamp(resolvedPersonality.bravery ?? 0.5, 0, 1)
     const resolvedDistrict = districtNameFor(p3, district)
-    const tree: NpcTree = createCityNpcTree(treeOptions)
+    const tree = createCityNpcTree(treeOptions)
 
     const npc: Npc = {
       id: npcId,
@@ -713,12 +667,12 @@ export function createLivingCity({
     const rawAff = thing.affordances ?? thing.behaviour?.affordances ?? thing.record?.behaviour?.affordances ?? null
     let localSlots: AffordanceSlot[]
     if (rawAff != null) {
-      const checked = validateAffordances(rawAff as Parameters<typeof validateAffordances>[0], size) // it takes anything, and checks it
+      const checked = validateAffordances(rawAff, size)
       localSlots = checked.slots.length > 0
         ? checked.slots
-        : inferAffordances({ name, size, cells: thing.cells ?? null } as Parameters<typeof inferAffordances>[0]).slots
+        : inferAffordances({ name, size, cells: thing.cells ?? null }).slots
     } else {
-      localSlots = inferAffordances({ name, size, cells: thing.cells ?? null } as Parameters<typeof inferAffordances>[0]).slots
+      localSlots = inferAffordances({ name, size, cells: thing.cells ?? null }).slots
     }
 
     const registered = smartObjects.registerMadeObject({
@@ -959,7 +913,7 @@ export function createLivingCity({
       for (const sw of secondaryWitnesses) {
         const bystanderNpc = npcs.get(sw.witnessId)
         if (!bystanderNpc) continue
-        const stim: Percept = {
+        const stim: ReactTo = {
           event: { id: 0, kind: 'crime', pos: npc.pos, threat: STIMULUS_SPECS.crime.threat, loudness: 0.85 },
           kind: 'crime',
           salience: 0.9,
@@ -1154,7 +1108,7 @@ export function createLivingCity({
 
     // Strictly coerce untrusted model notes through `engine/mind/form.ts`.
     // `noted` answers each note with a value of the kind asked for, or null. It only reads the frozen lists it is given.
-    const applied = noted(BEHAVIOR_NOTES as unknown as Want, notes) as BehaviorNotes
+    const applied = noted(BEHAVIOR_NOTES, notes) as BehaviorNotes
 
     if (applied.mood) {
       npc.mood = applied.mood
@@ -1417,8 +1371,8 @@ export function createLivingCity({
     registerMadeThing,
     onMadeThing: registerMadeThing,
     unregisterMadeThing,
-    registerCitySlots: (entries: Parameters<SmartObjects['registerCitySlots']>[0]) => smartObjects.registerCitySlots(entries),
-    scanRegion: (bounds: { min: Vec3; max: Vec3 }, opts?: ScanOptions) => smartObjects.scanRegion(kindFn as Parameters<SmartObjects['scanRegion']>[0], bounds, opts), // it reads as taking no place until smart-objects.ts has its types
+    registerCitySlots: (entries: Parameters<SmartObjectRegistry['registerCitySlots']>[0]) => smartObjects.registerCitySlots(entries),
+    scanRegion: (bounds: { min: Vec3; max: Vec3 }, opts?: ScanOptions & { id?: string; label?: string }) => smartObjects.scanRegion(kindFn, bounds, opts),
 
     // Stimuli, social interaction & hybrid LLM bridge
     emitStimulus,
