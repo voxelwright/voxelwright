@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apartFromDefault } from './add-types.ts'
+import { rawUses } from './convert.ts'
 import { fixture } from './fixture.ts'
 import { ReferenceFinder } from './references.ts'
 
@@ -40,6 +41,19 @@ test('lists a name that could be a renamed file or one that stays', () => {
   const { out } = repo.tool('convert.ts', 'engine/mind', '--no-types')
   assert.equal(repo.read('engine/mind/README.md'), 'The `door.mjs` here.\n')
   assert.match(out, /README\.md:1 door\.mjs: could be engine\/mind\/door\.mjs or engine\/door\.mjs/)
+})
+
+test('lists the places that read, copy or load a renamed file as it is', () => {
+  const renames = new Map([['site/nav.mjs', 'site/nav.ts'], ['site/sw.js', 'site/sw.ts']])
+  const lines = [
+    "writeFileSync(out, readFileSync(join(here, 'nav.ts'), 'utf8'))",
+    "writeFileSync(out, stripTypeScriptTypes(readFileSync(join(here, 'nav.ts'), 'utf8')))",
+    "import { mount } from './nav.ts'",
+    '<script type="module" src="./nav.ts"></script>',
+    "navigator.serviceWorker.register('/sw.ts')",
+    "readFileSync('other.ts')",
+  ]
+  assert.deepEqual(rawUses(lines.join('\n'), renames), [{ line: 1, text: 'nav.ts' }, { line: 4, text: 'nav.ts' }, { line: 5, text: 'sw.ts' }])
 })
 
 test('refuses a taken name before it changes anything, and a file that stays JavaScript', () => {
