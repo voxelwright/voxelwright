@@ -42,6 +42,9 @@ test('tools/list advertises six distinct Perf Lab tools with closed object schem
   assert.equal(new Set(tools.map(t => t.name)).size, tools.length)
   const lab = tools.filter(t => t.name.startsWith('game_perf_'))
   assert.deepEqual(lab.map(t => t.name).sort(), ['ab', 'autopsy', 'frame_bench', 'isa', 'mem_ledger', 'tape'].map(n => 'game_perf_' + n))
+  const { iters } = lab.find(t => t.name === 'game_perf_frame_bench').inputSchema.properties
+  assert.equal(iters.minimum, 2)
+  assert.equal(iters.multipleOf, 2)
   for (const { inputSchema: schema } of lab) {
     assert.equal(schema.type, 'object')
     assert.equal(schema.additionalProperties, false)
@@ -63,6 +66,28 @@ test('A/B exposes all presets, a dry plan and an inconclusive judgement without 
   assert.ok(plan.attempts[0].runs[0].command.includes('engine/heavy.mjs'))
   const matched = json('matched.json', { preset, pairs: [] })
   assert.equal((await call('ab', { action: 'judge', matched })).verdict, 'INCONCLUSIVE')
+})
+
+test('A/B provider diagnostics stay off stdout and cannot hide a child signal', async () => {
+  const root = mkdtempSync(join(dir, 'diagnostics-'))
+  mkdirSync(join(root, 'studio'))
+  mkdirSync(join(root, 'perf'))
+  const provider = join(root, 'studio', 'perf.mjs')
+  copyFileSync(new URL('../studio/perf.mjs', import.meta.url), provider)
+  writeFileSync(join(root, 'perf', 'ab.mjs'), `
+    console.log('module loaded')
+    export function main(args) {
+      console.log('preparing result')
+      if (args.includes('judge')) {
+        console.error('routine warning')
+        process.kill(process.pid, 'SIGTERM')
+      }
+      console.log(JSON.stringify({ dryRun: true }))
+    }
+  `)
+  const { callPerf } = await import(pathToFileURL(provider))
+  assert.deepEqual(await callPerf('game_perf_ab', { action: 'plan' }), { dryRun: true })
+  await assert.rejects(callPerf('game_perf_ab', { action: 'judge', matched: 'matched.json' }), /SIGTERM[\s\S]*routine warning/)
 })
 
 test('stdio serves local Perf Lab calls even without a bridge', () => {
@@ -87,6 +112,12 @@ const body = [
 const tiny = Buffer.from([...header, ...body])
 const named = Buffer.from([...header, ...custom('.debug_info', [5, 6]), ...body,
   ...custom('name', [1, ...vec([1, 0, ...str('answer')])]), ...custom('external_debug_info', [7])])
+
+test('symbol splitting rejects short headers, bad magic and unsupported versions even without names', () => {
+  for (const bytes of [tiny.subarray(0, 7), Buffer.alloc(8), Buffer.from([0, 97, 115, 109, 2, 0, 0, 0])]) {
+    assert.throws(() => splitSymbols(bytes, 'invalid.wasm'), /Wasm header/)
+  }
+})
 
 test('automatic symbols preserve all other bytes and verify against the shifted final code offsets', () => {
   const { wasm, table } = splitSymbols(named, 'tiny.wasm')
@@ -159,9 +190,18 @@ test('default Wasm and symbols come from the provider checkout, independent of t
   const { table, wasm } = splitSymbols(named, 'core.wasm')
   writeFileSync(join(root, 'page', 'core.wasm'), wasm)
   writeFileSync(join(root, 'page', 'core.symbols.json'), JSON.stringify(table))
-  const report = await callPerf('game_perf_autopsy', { input: makeTrace().frames })
+  const input = makeTrace().frames
+  const report = await callPerf('game_perf_autopsy', { input })
   assert.equal(report.symbols.profiled, '1 / 1')
   assert.equal(report.symbols.file, join(root, 'page', 'core.symbols.json'))
+  table.functions[0].offset++
+  writeFileSync(report.symbols.file, JSON.stringify(table))
+  await assert.rejects(callPerf('game_perf_autopsy', { input }), /another build.*symbols: false/)
+  assert.equal((await callPerf('game_perf_autopsy', { input, symbols: false })).symbols, null)
+  await assert.rejects(callPerf('game_perf_autopsy', { input, symbols: report.symbols.file }),
+    err => err.message.includes('another build') && !err.message.includes('symbols: false'))
+  await assert.rejects(callPerf('game_perf_autopsy', { input: join(root, 'missing') }),
+    err => err.message.includes('does not exist') && !err.message.includes('symbols: false'))
   const verified = await callPerf('game_perf_tape', { action: 'verify', tape: await makeTape() })
   assert.ok(verified.ok)
 })
@@ -184,7 +224,10 @@ test('invalid arguments return actionable MCP errors and leave the server usable
   await call('isa', { pass: 'marchVis', wgsl: 'a.wgsl' }, /exactly one/)
   await call('isa', { diff: ['one.wgsl'] }, /two WGSL paths/)
   await call('frame_bench', { action: 'bench' }, /--pass/)
+  await call('frame_bench', { action: 'bench', iters: 3 }, /iters.*multiple of 2/)
   await call('frame_bench', { action: 'ablate', pass: 'march-vis', matrix: 'script.mjs' }, /\.json/)
+  await call('ab', { action: 'presets', metric: 'lateGaps' }, /presets.*metric/)
+  await call('mem_ledger', { action: 'analyze', timeline: 'timeline.json', route: 'clay' }, /analyze.*route/)
   await call('ab', { action: 'launch' }, /action.*presets.*judge.*plan/)
   await call('mem_ledger', { action: 'run', seconds: -1 }, /seconds/)
   await call('tape', { action: 'diff', tape: 'example' }, /base and cand/)

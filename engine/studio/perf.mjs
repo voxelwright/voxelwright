@@ -22,7 +22,7 @@ export const perfTools = [
   tool('frame_bench', 'List frozen frame passes, bench a pass against a WGSL file or JSON patch, or ablate with a preset or JSON matrix. Uses the GPU turn queue.', {
     action: choice('list', 'bench', 'ablate'), pass: { ...text, description: 'Required for bench and ablate. Use a pass label or prefix* from list.' },
     view: choice('clay-calm', 'clay-wide', 'tower'), size: { ...text, description: 'Width x height, e.g. 1280x720' },
-    scale: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, iters: { ...count, description: 'Even ABBA pair count, default 32.' },
+    scale: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, iters: { type: 'integer', minimum: 2, multipleOf: 2, description: 'Even ABBA pair count, default 32.' },
     wgsl: text, patch: text, matrix: text, preset: choice('vis-lobes', 'shade-flags'), dist: text,
   }),
   tool('autopsy', 'Explain late frames in a trace directory or capture JSON. Uses this checkout’s core.symbols.json by default. Set symbols to false to keep numeric Wasm frames.', {
@@ -57,6 +57,7 @@ function validate(name, args) {
     } else if (spec.type === 'number' || spec.type === 'integer') {
       if (!Number.isFinite(value) || (spec.type === 'integer' && !Number.isSafeInteger(value)) ||
           value < spec.minimum || value <= spec.exclusiveMinimum || value > spec.maximum) throw Error('Invalid ' + key + ' value: ' + value)
+      if (spec.multipleOf && value % spec.multipleOf) throw Error(key + ' must be a multiple of ' + spec.multipleOf)
     } else if (typeof value !== 'string' || !value.trim()) throw Error(key + ' must be a nonempty string')
   }
 }
@@ -70,12 +71,34 @@ export async function callPerf(name, args) {
       { timeout: 660_000, maxBuffer: 32 * 1024 * 1024 })
     return JSON.parse(stdout)
   } catch (err) {
-    throw Error(err.stderr?.trim() || err.message)
+    const interrupted = err.killed || err.signal || err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+    const stderr = err.stderr?.trim()
+    if (!interrupted) throw Error(stderr || err.message)
+    const reason = err.signal ? `${err.signal} ${err.message}` : err.message
+    throw Error(stderr && !reason.includes(stderr) ? reason + '\n' + stderr : reason)
   }
 }
 
 const pageFile = file => fileURLToPath(new URL('../page/' + file, import.meta.url))
 const flags = options => Object.entries(options).map(([key, value]) => '--' + key + '=' + value)
+
+// The A/B CLI prints its JSON report synchronously. Forward unrelated messages to stderr
+// and restore logging even when argument or capture validation throws.
+function abReport(main, argv) {
+  const log = console.log
+  let report
+  console.log = (...values) => {
+    const [message] = values
+    if (values.length !== 1 || typeof message !== 'string') return log(...values)
+    let parsed
+    try { parsed = JSON.parse(message) } catch { return log(message) }
+    if (parsed?.dryRun || parsed?.verdict) report = parsed
+    else log(message)
+  }
+  try { main(argv) } finally { console.log = log }
+  if (!report) throw Error('A/B command produced no JSON report')
+  return report
+}
 
 async function run(name, args) {
   const { action, ...options } = args
@@ -100,11 +123,19 @@ async function run(name, args) {
       const local = pageFile('core.symbols.json')
       const symbols = args.symbols ?? (existsSync(local) ? local : null)
       if (args.wasm && !symbols) throw Error('Provide symbols to verify against wasm')
-      return runAutopsy({ ...args, symbols })
+      try { return runAutopsy({ ...args, symbols }) } catch (err) {
+        const symbolError = err.message.includes(local) || /--symbols|names were verified/.test(err.message)
+        if (args.symbols === undefined && symbols === local && symbolError) {
+          throw Error(err.message + ' (pass symbols: false to keep numeric Wasm frames)')
+        }
+        throw err
+      }
     }
     case 'game_perf_mem_ledger': {
       const { analyzeTimeline, runLedgerCapture } = await import('../perf/mem-ledger.mjs')
       if (action === 'analyze') {
+        const extra = Object.keys(options).filter(key => key !== 'timeline')
+        if (extra.length) throw Error('analyze does not accept ' + extra.join(', '))
         if (!args.timeline) throw Error('analyze requires a timeline JSON path')
         return analyzeTimeline(JSON.parse(readFileSync(args.timeline, 'utf8')))
       }
@@ -121,6 +152,8 @@ async function run(name, args) {
     }
     case 'game_perf_ab': {
       if (action === 'presets') {
+        const extra = Object.keys(options)
+        if (extra.length) throw Error('presets does not accept ' + extra.join(', '))
         const { PRESETS } = await import('../perf/ab-lib.mjs')
         return { presets: Object.values(PRESETS) }
       }
@@ -131,8 +164,7 @@ async function run(name, args) {
       if (action === 'plan' && matched) throw Error('Use judge with matched')
       if (maxAttempts) rest['max-attempts'] = maxAttempts
       const command = action === 'judge' ? ['judge', resolve(matched)] : ['run', '--dry-run']
-      main([...command, '--json', ...flags(rest)])
-      return
+      return abReport(main, [...command, '--json', ...flags(rest)])
     }
     default: throw Error('Unknown Perf Lab tool ' + name)
   }
@@ -140,9 +172,9 @@ async function run(name, args) {
 
 if (import.meta.main) {
   const [, , name, json] = process.argv
-  if (name !== 'game_perf_ab') console.log = console.error
+  console.log = console.error
   try {
     const result = await run(name, JSON.parse(json))
-    if (result !== undefined) process.stdout.write(JSON.stringify(result))
+    process.stdout.write(JSON.stringify(result))
   } catch (err) { console.error(err.message); process.exitCode = 1 }
 }

@@ -103,7 +103,9 @@ const key = (optVersion) => {
 // Copy complete sections, including their original length encodings. A custom section before code can
 // shift the offsets V8 reports, so verify against the stamped, stripped bytes and record those offsets.
 export function splitSymbols(bytes, file, required = false) {
-  const parts = [bytes.subarray(0, 8)], decoder = new TextDecoder()
+  const header = bytes.subarray(0, 8)
+  if (!Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]).equals(header)) throw Error(`core: invalid Wasm header in ${file} (expected version 1)`)
+  const parts = [header], decoder = new TextDecoder()
   let named = false, stripped = false
   for (let start = 8; start < bytes.length;) {
     const [size, body] = leb128(bytes, start + 1), end = body + size
