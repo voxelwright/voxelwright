@@ -143,7 +143,7 @@ function cutShot(pcm: Float32Array<ArrayBuffer>, recipe: { lead?: number; durati
  * the take finish. `loop` is a whole number of repeats with one spare on each side, so a decoder that shifts the clip by
  * a few milliseconds still loops cleanly.
  */
-export function sustainWorldTone(pcm: Float32Array<ArrayBuffer>, { from, to, seconds, fade: fadeSeconds = 0.004 }: Sustain) {
+export function sustainWorldTone(pcm: Float32Array<ArrayBuffer>, { from, to, seconds, fade: fadeSeconds = 0.004 }: Sustain): { pcm: Float32Array<ArrayBuffer>; loop: [number, number] } {
   const start = Math.round(from * SAMPLE_RATE)
   const window = Math.round(0.02 * SAMPLE_RATE)
   const shortest = Math.round(0.06 * SAMPLE_RATE)
@@ -261,7 +261,7 @@ async function render(row: WorldRow, work: string, downloads: string) {
   const dir = join(work, kind)
   mkdirSync(dir, { recursive: true })
   const clips: WorldClip[] = []
-  let loop: number[] | undefined
+  let loop: [number, number] | undefined
   for (const source of takes) {
     const wav = join(work, 'source.wav')
     const locator = source.pack === 'sonniss' ? { crc: source.crc, bytes: source.bytes } : source.entry

@@ -13,7 +13,7 @@
 //   node engine/sound/packs/extract.ts --verify-only
 //   node engine/sound/packs/extract.ts --dry-run
 
-import { installAudioFiles, replaceAudioManifest, withAudioBankWrite } from '../bank-write.ts'
+import { installAudioFiles, replaceAudioManifest, withAudioBankWrite, type AudioManifest, type BankSfx, type BankTrack } from '../bank-write.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,9 +25,9 @@ import { DEFAULT_DOWNLOADS_DIR } from './inventory.ts'
 /** A file of a zip, by name, or by what stays the same when its name may not be written down. */
 export type ZipLocator = string | { crc: string; bytes: number }
 /** What a bank's manifest holds for one cue, bed or track. */
-export interface BankClips { files?: string[]; file?: string; duration?: number; source?: string; loop?: boolean | number[]; packTakes?: string[]; bpm?: number; sha256?: string }
+export type BankClips = BankTrack | BankSfx
 /** `manifest.json` of a sound bank. A build keeps the keys it does not know. */
-export interface SoundManifest { version: number; generatedAt: string; music: Record<string, BankClips>; radio: Record<string, BankClips>; beds: Record<string, BankClips>; sfx: Record<string, BankClips> }
+export type SoundManifest = AudioManifest
 /** A cue cut out of the recorded packs, as ai-catalog.ts lists it. */
 export interface PackCue {
   cue: string; pack: string; source: string; targetRmsDb?: number; bitrate?: string
