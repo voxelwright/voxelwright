@@ -899,6 +899,9 @@ interface WorldState {
   sees(a: string, b: string): boolean
 }
 
+/** The one-object form of a request: `world.actor({ id: 'guide', at })` is `world.actor('guide', { at })`. */
+type WithId<T> = T & { id: string }
+
 /**
  * Every entry in the world's `does` table (built-ins + mini-game commands + bundled plugins).
  * Kept in 1-to-1 sync by `engine/test/rule-check.mjs`.
@@ -914,24 +917,38 @@ interface WorldRequests {
 
   // Built-in world requests (engine/world.mjs)
   actor(id: string, fields: ActorFields): void
+  actor(fields: WithId<ActorFields>): void
   think(id: string, fields: ThinkFields): void
+  think(fields: WithId<ThinkFields>): void
   read(id: string, fields: ReadFields): void
+  read(fields: WithId<ReadFields>): void
   give(id: string, fields: GiveFields): void
-  take(id: string): void
+  give(fields: WithId<GiveFields>): void
+  take(id: string | { id: string }): void
   person(id: string, fields: PersonFields): void
+  person(fields: WithId<PersonFields>): void
   throw(fields: ThrowFields): void
   push(id: string, fields: PushFields): void
+  push(fields: WithId<PushFields>): void
   down(id: string, fields?: DownFields): void
+  down(fields: WithId<DownFields>): void
   blast(fields: BlastFields): void
   ignite(fields: IgniteFields): void
   clock(fields: ClockFields): void
   drive(id: string, fields: DriveFields): void
+  drive(fields: WithId<DriveFields>): void
   seat(id: string, fields: SeatFields): void
+  seat(fields: WithId<SeatFields>): void
   thing(id: string, fields: ThingFields): void
+  thing(fields: WithId<ThingFields>): void
   line(id: string, fields: LineFields): void
+  line(fields: WithId<LineFields>): void
   offer(id: string, fields: OfferFields): void
+  offer(fields: WithId<OfferFields>): void
   mark(id: string, fields: MarkFields): void
+  mark(fields: WithId<MarkFields>): void
   show(id: string, fields: ShowFields): void
+  show(fields: WithId<ShowFields>): void
   stimulus(kind: string, at: Place, opts?: StimulusOpts): void
   stimulus(kind: string, opts: StimulusOpts): void
   stimulus(fields: StimulusFields): void
@@ -939,18 +956,25 @@ interface WorldRequests {
   social(actorId: string, fields: SocialFields): void
   social(fields: SocialFullFields): void
   smartObject(id: string, fields: SmartObjectFields): void
+  smartObject(fields: WithId<SmartObjectFields>): void
 
   // Bundled plugin requests (engine/plugins/*/world.mjs)
   ask(id: string, fields: AskFields): void
+  ask(fields: WithId<AskFields>): void
   answer(id: string, fields: AnswerFields): void
+  answer(fields: WithId<AnswerFields>): void
   build(id: string, fields: BuildFields): void
-  gone(id: string): void
+  build(fields: WithId<BuildFields>): void
+  gone(id: string | { id: string }): void
   ground(id: string, fields: GroundFields): void
+  ground(fields: WithId<GroundFields>): void
   look(id: string, fields: LookFields): void
+  look(fields: WithId<LookFields>): void
   make(fields: MakeFields): void
   matter(fields: MatterFields): void
   music(fields: MusicFields): void
   paint(id: string, fields: PaintFields): void
+  paint(fields: WithId<PaintFields>): void
   sound(fields: SoundFields): void
   write(fields: WriteFields): void
 }

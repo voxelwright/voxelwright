@@ -6,8 +6,9 @@
 //
 // A wrong refusal wastes minutes of model time on a rule that worked, so only clear mistakes refuse;
 // possible nulls and other type mismatches never refuse on their own (they are added as short hints
-// only when the rule is already refused). If `@typescript/native` is not installed (as in the
-// packaged dedicated server), the check logs one line and skips straight to the trial.
+// only when the rule is already refused). Neither does a name or a `world` member that the rule makes
+// itself (`count = 0`, `world.far = ...`): the sandbox runs both. If the checker is not installed (as in
+// the packaged dedicated server), will not start or fails, it logs one line and the trial alone decides.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -65,39 +66,70 @@ async function defaultLoadNative() {
   return { API, createFileSystemWithLib, createFileSystemLayer }
 }
 
-/** Whether a diagnostic is a clear mistake that should refuse the rule before starting a trial. */
-function isRefusal(diag, syntactic, knownTypes) {
-  if (syntactic) return true
-  const code = diag.code
+const escaped = (name) => name.replace(/[$]/g, '\\$&')
+
+/**
+ * Whether the rule gives `name` a value itself, as a global or on an object: `count = 0`,
+ * `globalThis.count = 0`, `world.far = ...`, `[a, b] = ...`, `for (k of ...)`. A `const` or `let` does not
+ * count: one the checker cannot find is out of its scope. Read from the text, so it can say yes too often
+ * (a comment, a string); that only leaves the rule to the trial.
+ */
+function assigns(source, name) {
+  const n = `(?<![\\w$])${escaped(name)}(?![\\w$])`
+  return new RegExp(`(?<!\\b(?:const|let|var)\\s+)${n}(?:['"]\\])?\\s*(?:=(?![=>])|(?:\\?\\?|\\|\\||&&)=)`).test(source) ||
+    new RegExp(`\\bfor\\s*\\(\\s*${n}\\s+(?:of|in)\\b`).test(source) ||
+    new RegExp(`(?:^|[;{}\\n(])\\s*[[{][^;=\\n]*${n}[^;=\\n]*[\\]}]\\s*=(?![=>])`).test(source)
+}
+
+/** Whether the rule asks if `name` is there before it uses it: `typeof name`, `world.name?.()`, `if (world.name)`. */
+function probes(source, name) {
+  const n = `(?:[\\w$]+\\.)?(?<![\\w$])${escaped(name)}(?![\\w$])`
+  return new RegExp(`\\btypeof\\s+${n}|${n}\\s*(?:\\?|&&|\\|\\|)|\\bif\\s*\\(\\s*!?\\s*${n}\\s*\\)|!\\s*${n}(?!\\s*[(.[])`).test(source)
+}
+
+/** The unknown name, or the unknown member and the type it was looked for on, that a diagnostic is about. */
+function unknownIn(diag) {
   const text = String(diag.text ?? '')
+  if (UNKNOWN_NAME_CODES.has(diag.code)) return { name: /^Cannot find name '([^']+)'/.exec(text)?.[1] }
+  if (diag.code !== 2339 && diag.code !== 2551) return {}
+  const m = /^Property '([^']+)' does not exist on type '([A-Za-z_][A-Za-z0-9_]*)'\./.exec(text)
+  return m ? { name: m[1], on: m[2] } : {}
+}
+
+/** Whether what the checker cannot find is the rule's own doing (it makes it, or asks first if it is there), so it is no problem at all. */
+function ownDoing(diag, source) {
+  const { name, on } = unknownIn(diag)
+  if (!name) return false
+  if (assigns(source, name)) return true
+  // Reading a name that is nowhere stops a rule even inside `if (name)`; only `typeof` asks safely.
+  if (!on) return new RegExp(`\\btypeof\\s+${escaped(name)}(?![\\w$])`).test(source)
+  // A near miss of a real member (2551 "Did you mean ...?") is a misspelling, asked about or not.
+  return diag.code === 2339 && probes(source, name)
+}
+
+/** Whether a diagnostic is a clear mistake that should refuse the rule before starting a trial. */
+function isRefusal(diag, knownTypes) {
+  const code = diag.code
   if (UNKNOWN_NAME_CODES.has(code)) return true
   if (EXCESS_PROPERTY_CODES.has(code)) return true
   if (code === 2555) return true
   if (code === 2554) {
     // Refuse missing required arguments (`got < min`), not extra arguments (which JS ignores).
-    const m = /^Expected (\d+)(?:-\d+)? arguments?, but got (\d+)\./.exec(text)
+    const m = /^Expected (\d+)(?:-\d+)? arguments?, but got (\d+)\./.exec(String(diag.text ?? ''))
     return !!(m && Number(m[2]) < Number(m[1]))
   }
-  if (code === 2339 || code === 2551) {
-    const m = /does not exist on type '([A-Za-z_][A-Za-z0-9_]*)'\./.exec(text)
-    if (!m) return false
-    // Any unknown member on `World` is always a mistake; on other known rule types, refuse only
-    // close-match misspellings (2551 "Did you mean ...?").
-    if (m[1] === 'World') return true
-    if (code === 2551 && knownTypes.has(m[1])) return true
-  }
-  return false
+  // Any unknown member of `World` refuses; on the other known rule types only a near miss does (2551).
+  const { on } = unknownIn(diag)
+  return on === 'World' || (code === 2551 && knownTypes.has(on))
 }
 
 /** Turns a TypeScript diagnostic into one short, model-actionable line with a 1-based line number. */
 function formatDiag(diag) {
   const line = (diag.startPosition?.line ?? 0) + 1
-  let text = String(diag.text ?? '').trim()
+  let text = String(diag.text ?? '').trim().replace(/\bWithId<(\w+)>/g, '$1')
   // Strip compiler-config advice that makes no sense inside the QuickJS rule sandbox.
-  if (diag.code === 2580 || diag.code === 2584 || diag.code === 2591 || diag.code === 2593) {
-    const cut = text.indexOf(' Do you need ')
-    if (cut > 0) text = `${text.slice(0, cut).replace(/\.$/, '')} (not available in rules).`
-  }
+  const cut = text.indexOf(' Do you need ')
+  if (cut > 0) text = UNKNOWN_NAME_CODES.has(diag.code) ? `${text.slice(0, cut).replace(/\.$/, '')} (not available in rules).` : text.slice(0, cut)
   const excess = /^Object literal may only specify known properties, (?:and|but) ('[^']+') does not exist in type ('[^']+')\.(?:\s*Did you mean to write ('[^']+')\?)?/.exec(text)
   if (excess) {
     text = excess[3]
@@ -121,47 +153,39 @@ function isMissingPackageError(err) {
   return code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND'
 }
 
+const SKIPPED = () => ({ ok: true, skipped: true, errors: [], hints: [], why: '' })
+
 /**
  * Opens a reusable static rule checker backed by one `@typescript/native` API instance and base snapshot.
  * Call `close()` (or use `Symbol.dispose`) when done so the native worker process is terminated.
  *
- * If `@typescript/native` is not installed, logs one line and returns a no-op checker (`skipped: true`).
+ * If `@typescript/native` is not installed or will not start, logs one line and returns a no-op checker
+ * (`skipped: true`); one that fails later logs one line and skips every check from then on.
  *
  * @param {{ load?: () => Promise<any>, log?: (msg: string) => void, dts?: string }} [opts]
  * @returns {Promise<{ available: boolean, check(source: string): { ok: boolean, skipped: boolean, errors: string[], hints: string[], why: string }, close(): void, [Symbol.dispose](): void }>}
  */
 export async function openRuleChecker({ load = defaultLoadNative, log, dts } = {}) {
-  let native
-  try {
-    native = await load()
-  } catch (err) {
-    const emit = log ?? (!warnedMissing ? ((msg) => console.warn(msg)) : null)
-    if (!log) warnedMissing = true
-    if (emit) {
-      emit(
-        isMissingPackageError(err)
-          ? 'rule-check: @typescript/native is not installed; skipping rule type check'
-          : `rule-check: @typescript/native could not be loaded (${String(err?.message ?? err).slice(0, 120)}); skipping rule type check`,
-      )
-    }
-    const noop = {
-      available: false,
-      check() { return { ok: true, skipped: true, errors: [], hints: [], why: '' } },
-      close() {},
-      [Symbol.dispose]() {},
-    }
-    return noop
-  }
-
-  const dtsText = dts ?? ruleWorldDts()
-  const knownTypes = knownTypesOf(dtsText)
-  const { API, createFileSystemWithLib, createFileSystemLayer } = native
-  const api = new API()
+  let api = null
   let baseSnapshot = null
   let baseProgram = null
+  let layer = null
+  let knownTypes = null
   let closed = false
+  let broken = false
+
+  function dispose() {
+    for (const end of [() => baseProgram?.dispose(), () => baseSnapshot?.dispose(), () => api?.close()]) {
+      try { end() } catch { /* best-effort disposal */ }
+    }
+  }
 
   try {
+    const { API, createFileSystemWithLib, createFileSystemLayer } = await load()
+    const dtsText = dts ?? ruleWorldDts()
+    knownTypes = knownTypesOf(dtsText)
+    layer = createFileSystemLayer
+    api = new API()
     baseSnapshot = api.createSnapshot({
       fileSystem: createFileSystemWithLib([
         [WORLD_FILE, dtsText],
@@ -171,18 +195,22 @@ export async function openRuleChecker({ load = defaultLoadNative, log, dts } = {
     })
     baseProgram = baseSnapshot.operation.createdPrograms[0]
   } catch (err) {
-    try { baseProgram?.dispose() } catch { /* closing after failed init */ }
-    try { baseSnapshot?.dispose() } catch { /* closing after failed init */ }
-    try { api.close() } catch { /* closing after failed init */ }
-    throw err
+    dispose()
+    const emit = log ?? (!warnedMissing ? ((msg) => console.warn(msg)) : null)
+    if (!log) warnedMissing = true
+    emit?.(
+      isMissingPackageError(err)
+        ? 'rule-check: @typescript/native is not installed; skipping rule type check'
+        : `rule-check: @typescript/native could not be started (${String(err?.message ?? err).slice(0, 120)}); skipping rule type check`,
+    )
+    return { available: false, check: SKIPPED, close() {}, [Symbol.dispose]() {} }
   }
 
   const programId = baseProgram.id
 
-  function check(source) {
-    if (closed) throw new Error('rule checker is closed')
+  function diagnose(text) {
     const snap = baseSnapshot.update({
-      fileSystem: createFileSystemLayer([[RULE_FILE, String(source)]]),
+      fileSystem: layer([[RULE_FILE, text]]),
       ensurePrograms: true,
     })
     let program = null
@@ -200,8 +228,9 @@ export async function openRuleChecker({ load = defaultLoadNative, log, dts } = {
         if (!seenErrors.has(msg)) { seenErrors.add(msg); errors.push(msg) }
       }
       for (const diag of semantic) {
+        if (ownDoing(diag, text)) continue
         const msg = formatDiag(diag)
-        if (isRefusal(diag, false, knownTypes)) {
+        if (isRefusal(diag, knownTypes)) {
           if (!seenErrors.has(msg)) { seenErrors.add(msg); errors.push(msg) }
         } else if (
           !(diag.code === 2339 && /does not exist on type 'never'\./.test(String(diag.text ?? ''))) &&
@@ -225,12 +254,23 @@ export async function openRuleChecker({ load = defaultLoadNative, log, dts } = {
     }
   }
 
+  function check(source) {
+    if (closed) throw new Error('rule checker is closed')
+    if (broken) return SKIPPED()
+    try {
+      return diagnose(String(source))
+    } catch (err) {
+      // The checker failing is not the rule failing: say so once, and leave this rule and the rest to their trials.
+      broken = true
+      ;(log ?? ((msg) => console.warn(msg)))(`rule-check: the type checker failed (${String(err?.message ?? err).slice(0, 120)}); skipping rule type check`)
+      return SKIPPED()
+    }
+  }
+
   function close() {
     if (closed) return
     closed = true
-    try { baseProgram?.dispose() } catch { /* best-effort disposal */ }
-    try { baseSnapshot?.dispose() } catch { /* best-effort disposal */ }
-    try { api.close() } catch { /* best-effort disposal */ }
+    dispose()
   }
 
   return {

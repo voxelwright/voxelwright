@@ -374,7 +374,8 @@ async function writeOne({ wish, world, where, change, unless, by, model, trial, 
         const rule = read(got.text, existing)
         const activeChecker = checker ?? (ownChecker ??= await openRuleChecker())
         const checked = activeChecker.check(rule.source)
-        if (!checked.ok) throw new Error(checked.why)
+        // The last try is put to its trial whatever the check says of it: there is no asking again, and what runs is worth keeping.
+        if (!checked.ok && out.tries < TRIES) throw new Error(checked.why)
         say('trying it in a world of its own', { stage: 'trying', name: rule.name })
         const began = Date.now()
         const t = await tried(trial ?? own.url, rule.source, { wish, at: where.at, seconds, before: existing, asks })

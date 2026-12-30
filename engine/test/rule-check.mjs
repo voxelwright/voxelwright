@@ -6,8 +6,10 @@
 //   - Clear mistakes (syntax, unknown names, unknown `world` members, misspelled known fields,
 //     missing required arguments) are refused together with line numbers; possible nulls and other
 //     type mismatches never refuse on their own.
-//   - Missing `@typescript/native` logs one line and skips cleanly.
-//   - `engine/make/rules.mjs` (`write`) refuses via the existing retry path before starting a trial.
+//   - What the rule sandbox runs is not refused: each such rule is run in the real sandbox here too.
+//   - A checker that is missing, will not start or fails logs one line and skips cleanly.
+//   - `engine/make/rules.mjs` (`write`) refuses via the existing retry path before starting a trial,
+//     and puts the last try to its trial whatever the check says.
 //
 //   node --test engine/test/rule-check.mjs
 import assert from 'node:assert/strict'
@@ -19,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openRuleChecker, ruleWorldDts } from '../make/rule-check.mjs'
 import { write } from '../make/rules.mjs'
 import { found } from '../plugins.mjs'
+import { open } from '../rules/box.mjs'
 import { miniGameCommands } from '../rules/run.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -254,7 +257,7 @@ test('bad rule with misspelled field, made-up world function, and missing argume
     "on('start', (world) => {",
     "  world.teleport('a', [700, 4010])",
     "  world.actor('a', { nmae: 'Pim', at: [700, 4010] })",
-    "  world.actor('a')",
+    '  world.near()',
     '})',
   ].join('\n')
 
@@ -263,7 +266,7 @@ test('bad rule with misspelled field, made-up world function, and missing argume
   assert.equal(res.errors.length, 3, `expected 3 problems, got ${res.errors.length}: ${res.why}`)
   assert.match(res.errors[0], /^line 2:.*teleport.*World/)
   assert.match(res.errors[1], /^line 3:.*nmae.*ActorFields/)
-  assert.match(res.errors[2], /^line 4:.*Expected 2 arguments, but got 1/)
+  assert.match(res.errors[2], /^line 4:.*Expected 2 arguments, but got 0/)
   assert.match(res.why, /3 problems/)
   assert.match(res.why, /line 2:/)
   assert.match(res.why, /line 3:/)
@@ -322,6 +325,77 @@ test('refusal policy: clear mistakes refuse; nulls, type mismatches, and dynamic
   assert.match(both.why, /possibly 'null'/)
 })
 
+// Each of these runs in the sandbox a rule really runs in, so the check must not refuse it.
+const RUNS = {
+  'a global never declared': `count = 0\non('said', (world) => { count++; world.keep.n = count })`,
+  'a global set in the handler': `on('said', (world) => { later = 1; world.keep.n = later })`,
+  'a value on globalThis': `globalThis.score = 0\non('said', (world) => { score += 1; world.keep.n = score })`,
+  'globals taken apart from a list': `[left, right] = [1, 2]\non('said', (world) => { world.keep.n = left + right })`,
+  'a loop over a global': `on('said', (world) => { for (k of ['a', 'b']) world.keep.n = k })`,
+  'a name asked for with typeof': `on('said', (world) => { if (typeof sparkle !== 'undefined') sparkle(); world.keep.n = 1 })`,
+  'a helper put on the world': `on('said', (world) => { world.far = (p) => 1; world.keep.n = world.far(2) })`,
+  'a request asked about first': `on('said', (world) => { if (world.sparkle) world.sparkle('x', {}); world.glitter?.('x'); world.keep.n = world.dusk || 1 })`,
+  'one object with the id in it': `on('said', (world) => { world.actor({ id: 'guide', name: 'Ann', at: [0, 0] }); world.gone({ id: 'guide' }); world.keep.n = 1 })`,
+  'only an id': `on('said', (world) => { world.actor('guide'); world.keep.n = 1 })`,
+  'own functions given less': `const f = (a, b) => a + (b || 0)\nclass G { constructor(a, b) { this.a = a } go(x, y) { return this.a } }\non('said', (world) => { world.keep.n = f(1) + new G(1).go(1) })`,
+  'the handler by its arguments': `on('said', function () { arguments[0].keep.n = 1 })`,
+}
+for (const [what, source] of Object.entries(RUNS)) {
+  test(`runs in the sandbox, so never refused: ${what}`, async () => {
+    const ruled = await open(source)
+    assert.equal(ruled.error, undefined, `the sandbox should take it: ${ruled.error}`)
+    const answer = ruled.call(JSON.stringify({ now: 1, event: 'said', e: { by: 'someone', text: 'hi' }, people: [], keep: {}, does: ['actor', 'gone'] }))
+    assert.equal(answer.error, undefined, `the sandbox should run it: ${answer.error}`)
+    assert.ok(JSON.parse(answer.value).keep.n, 'the rule should have run to its end')
+    const res = checker.check(source)
+    assert.equal(res.ok, true, res.why)
+  })
+}
+
+test('what a rule makes or asks about does not hide a real mistake beside it', () => {
+  const one = (source) => { const r = checker.check(source); assert.equal(r.ok, false, source); assert.equal(r.errors.length, 1, r.why); return r }
+  // A const out of its scope, a member read as if it were there, and a near miss that is asked about first.
+  assert.match(one(`on('said', (world) => { if (world.now) { const near = 1 } world.keep.n = near })`).why, /near/)
+  assert.match(one(`on('said', (world) => { if (world.weather === 'rain') world.keep.n = 1 })`).why, /weather/)
+  assert.match(one(`on('said', (world) => { if (world.peopl) world.keep.n = 1 })`).why, /Did you mean 'people'/)
+  assert.match(one(`on('said', (world) => { world.actor({ id: 'a', nmae: 'Pim' }) })`).why, /unknown field 'nmae' in 'ActorFields'/)
+  // And what is the rule's own is not listed as something to look at either.
+  const own = one(`count = 0\non('said', (world) => { count++; world.teleport('a') })`)
+  assert.doesNotMatch(own.why, /count/)
+})
+
+test('a checker that will not start or fails later says so once and leaves the rule to its trial', async () => {
+  const bad = "on('start', (world) => { world.madeUp() })"
+  const logs = [], log = (msg) => logs.push(msg)
+  const noBinary = await openRuleChecker({
+    load: async () => ({ API: class { constructor() { throw new Error('no binary for this machine') } }, createFileSystemWithLib() {}, createFileSystemLayer() {} }),
+    log,
+  })
+  assert.equal(noBinary.available, false)
+  assert.equal(noBinary.check(bad).skipped, true)
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /no binary for this machine.*skipping/)
+
+  logs.length = 0
+  let closes = 0
+  const dies = await openRuleChecker({
+    load: async () => ({
+      API: class {
+        createSnapshot() { return { operation: { createdPrograms: [{ id: 1, dispose() {} }] }, update() { throw new Error('the worker went away') }, dispose() {} } }
+        close() { closes++ }
+      },
+      createFileSystemWithLib() {},
+      createFileSystemLayer() {},
+    }),
+    log,
+  })
+  for (let n = 0; n < 3; n++) assert.deepEqual(dies.check(bad), { ok: true, skipped: true, errors: [], hints: [], why: '' })
+  assert.equal(logs.length, 1, 'said once, not for every rule')
+  assert.match(logs[0], /the worker went away.*skipping/)
+  dies.close()
+  assert.equal(closes, 1)
+})
+
 test('missing @typescript/native package logs one line and skips check cleanly', async () => {
   const logs = []
   const missing = await openRuleChecker({
@@ -375,7 +449,7 @@ test('missing @typescript/native package logs one line and skips check cleanly',
   missing.close()
 })
 
-test('write() in engine/make/rules.mjs refuses before trial with all problems on the retry path', async () => {
+test('write() in engine/make/rules.mjs asks again before any trial, and puts only the last try to one', async () => {
   const origFetch = globalThis.fetch
   const fetched = []
   globalThis.fetch = async (url) => {
@@ -383,7 +457,7 @@ test('write() in engine/make/rules.mjs refuses before trial with all problems on
     if (String(url).endsWith('/world/')) {
       return { ok: true, text: async () => '\nWHERE THINGS ARE\nPlaces are cells.\n\nRULES\nworld.actor(id, {name, at})\n' }
     }
-    throw new Error(`unexpected fetch during pre-trial refusal test: ${url}`)
+    throw new Error('stop-at-trial')
   }
 
   const badReply = [
@@ -395,7 +469,7 @@ test('write() in engine/make/rules.mjs refuses before trial with all problems on
     "on('start', (world) => {",
     "  world.teleport('a', [700, 4010])",
     "  world.actor('a', { nmae: 'Pim' })",
-    "  world.actor('a')",
+    '  world.near()',
     '})',
     '```',
   ].join('\n')
@@ -412,19 +486,19 @@ test('write() in engine/make/rules.mjs refuses before trial with all problems on
         prompts.push(q.prompt)
         return { text: badReply, model: 'stub', ms: 1, cost: 0 }
       },
-      say: (_words, info) => stages.push(info?.stage),
+      say: (_words, info) => stages.push(info?.stage === 'trying' ? `trying after ${prompts.length}` : info?.stage),
       checker,
     })
 
     assert.equal(res.state, 'refused')
     assert.equal(res.tries, 3)
-    assert.equal(res.trial, undefined, 'trial must never run when static check refuses')
-    assert.deepEqual(fetched, ['http://world.test/world/'], 'only the guide should be fetched; no trial calls')
-    assert.ok(!stages.includes('trying'), 'should not enter trying stage when statically refused')
+    assert.deepEqual(stages.filter((s) => s?.startsWith('trying')), ['trying after 3'], 'only the last try, which cannot be asked again, goes to its trial')
+    assert.ok(fetched.slice(1).every((u) => u.startsWith('http://trial.test/')), 'and nothing is put into the world itself')
     assert.equal(res.refusals.length, 3)
+    assert.match(res.why, /stop-at-trial/, 'what the trial said is what is told')
     assert.match(prompts[1], /teleport/)
     assert.match(prompts[1], /nmae/)
-    assert.match(prompts[1], /Expected 2 arguments, but got 1/)
+    assert.match(prompts[1], /Expected 2 arguments, but got 0/)
   } finally {
     globalThis.fetch = origFetch
   }
