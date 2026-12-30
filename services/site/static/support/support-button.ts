@@ -1,4 +1,3 @@
-// @ts-nocheck
 // <support-button>: a support button that would rather not. There is no support behind it, and no
 // contact route: that is the joke. It mocks the chat launcher every site has.
 //
@@ -23,22 +22,94 @@
 // It costs nothing while nobody is near it: no frame loop, no audio context, no scene elements. The
 // standoff and the sounds are separate modules, fetched after the first press.
 
+import type { Beat, StandoffOptions } from "./standoff.ts";
+import type { Sound, SoundName, SoundResult } from "./sound.ts";
+
+/** A place in the window, in px. */
+export interface Point { x: number; y: number }
+/** The last pointer or finger seen. `at` is when, `inside` is false once it has left the page. */
+export interface Pointer extends Point { type: string; at: number; inside: boolean }
+export type Mood = "idle" | "wary" | "tired" | "annoyed" | "menace" | "rage" | "grief";
+/** What the `supportstate` event carries in `detail`. */
+export type SupportEvent = "idle" | "annoyed" | "standoff" | "gone" | "dismissed";
+type Version = "unbiased" | "skeuomorphic" | "instrument";
+type Spring = [stiffness: number, damping: number];
+interface Pupil extends Point { vx: number; vy: number }
+interface FaceGeometry { eyes: [x: number, y: number][]; travel: number; eye: Spring; lag: number; rigid: boolean }
+/** Where a frame sits in the window and how much it is scaled, as read at `at`. */
+interface FrameRect { left: number; top: number; sx: number; sy: number; at: number }
+
+/** What the button can say: a pool it picks from, or one fixed line. */
+export interface SupportLines {
+  approach: string[];
+  tired: string[];
+  slip: string[];
+  miss: string[];
+  annoyed: string[];
+  dare: string[];
+  threat: string;
+  grief: string;
+  focus: string[];
+  dismissed: string;
+  note: [first: string, last: string];
+  told: { barrage: string; dozer: string; escape: string };
+  back: string[];
+  calm: string[];
+}
+/** `hold` is how long the bubble stays, in ms; `at` is where the button will be, to choose the bubble's side. */
+interface SpeakOptions { hold?: number; loud?: boolean; soft?: boolean; at?: Point }
+
+/** What runs the button while it is not idle: the standoff. */
+export interface Scene {
+  /** One frame. Returns false when nothing moves any more. */
+  update(dt: number, now: number): boolean;
+  skip(): void;
+  pause(hidden: boolean): void;
+  destroy(): void;
+}
+
+/** Adds a listener that goes when the element leaves the page. */
+interface Listen {
+  <K extends keyof WindowEventMap>(target: Window, type: K, fn: (e: WindowEventMap[K]) => void, opts?: AddEventListenerOptions): void;
+  <K extends keyof DocumentEventMap>(target: Document, type: K, fn: (e: DocumentEventMap[K]) => void, opts?: AddEventListenerOptions): void;
+  <K extends keyof HTMLElementEventMap>(target: HTMLElement, type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions): void;
+  (target: MediaQueryList, type: "change", fn: (e: MediaQueryListEvent) => void, opts?: AddEventListenerOptions): void;
+}
+
+declare global {
+  interface HTMLElementTagNameMap { "support-button": SupportButton }
+  interface HTMLElementEventMap {
+    /** <support-button> changed what it is doing. Does not bubble. */
+    supportstate: CustomEvent<SupportEvent>;
+  }
+  interface HTMLIFrameElement {
+    /** <support-button> already listens for this frame's loads. */
+    __supportWatched?: boolean;
+  }
+  interface Window {
+    /** <support-button> already listens for the pointer in this frame's window. */
+    __supportHooked?: boolean;
+    /** The older Safari name of AudioContext. */
+    webkitAudioContext?: typeof AudioContext;
+  }
+}
+
 const HERE = new URL(".", import.meta.url);
-const VERSIONS = ["unbiased", "skeuomorphic", "instrument"];
-const FONTS = {
+const VERSIONS: Version[] = ["unbiased", "skeuomorphic", "instrument"];
+const FONTS: Record<Version, [family: string, file: string, weight: string]> = {
   instrument: ["Support Overpass Mono", "fonts/overpass-mono-latin-wght-normal.woff2", "100 900"],
   unbiased: ["Support Fraunces", "fonts/fraunces-latin-soft-normal.woff2", "100 900"],
   skeuomorphic: ["Support Overpass Mono", "fonts/overpass-mono-latin-wght-normal.woff2", "100 900"],
 };
 // Eye centres from the button's centre, and how far a pupil may travel, at 60px.
-const GEOM = {
+const GEOM: Record<Exclude<Version, "instrument">, FaceGeometry> = {
   unbiased: { eyes: [[-9, -7.6], [9, -7.6]], travel: 3.3, eye: [320, 30], lag: 0.0016, rigid: false },
   skeuomorphic: { eyes: [[-9, -4.3], [9, -4.3]], travel: 3.9, eye: [240, 9], lag: 0.005, rigid: true },
 };
 const SIZE = 60, MARGIN = 10;
 const SEE = 190, FLEE = 92;
 
-export const LINES = {
+export const LINES: SupportLines = {
   approach: [
     "It's not like I want to help you.",
     "We don't even sell anything here.",
@@ -105,11 +176,96 @@ const TEMPLATE = `
 </div>`;
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
-const pick = (list, last) => { let i = Math.floor(Math.random() * list.length); if (list.length > 1 && list[i] === last) i = (i + 1) % list.length; return list[i]; };
+const pick = (list: string[], last?: string) => { let i = Math.floor(Math.random() * list.length); if (list.length > 1 && list[i] === last) i = (i + 1) % list.length; return list[i]; };
 const store = { get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* kept for this visit only */ } } };
 
 export class SupportButton extends HTMLElement {
   static observedAttributes = ["version", "theme", "muted", "label", "calm"];
+
+  /** Attached in the constructor, so never null here. */
+  declare readonly shadowRoot: ShadowRoot;
+  /** The parts of the template. */
+  declare el: Record<"root" | "back" | "front" | "mover" | "tilt" | "body" | "sr" | "live" | "say" | "mute" | "note" | "corner", HTMLElement> & { pupils: HTMLElement[]; eyes: HTMLElement[] };
+
+  declare home: Point;
+  declare pos: Point;
+  declare vel: Point;
+  declare goal: Point;
+  /** Where it last jumped to, if that is not home. */
+  declare _rest?: Point | null;
+  declare spring: Spring;
+  declare eye: [Pupil, Pupil];
+  declare pointer: Pointer | null;
+  declare state: "idle" | "standoff" | "gone";
+  declare hits: number;
+  declare stage: number;
+  declare stamina: number;
+  declare slips: number;
+  declare dodges?: number;
+
+  // Moments on the clock of performance.now(). 0 is none, except that lastSaid starts long ago.
+  declare lastDodge: number;
+  declare alarm: number;
+  declare tiredUntil: number;
+  declare moodUntil: number;
+  declare hold: number;
+  declare hitLock: number;
+  declare farSince: number;
+  declare lastSaid: number;
+  declare regenAt?: number;
+
+  declare lineIndex: number;
+  declare saidLast?: string;
+  declare _lines?: SupportLines;
+  /** A pointer press was handled, and its click is still to come. */
+  declare byPointer: boolean;
+  /** Held by the keyboard: it stays put. */
+  declare given?: boolean;
+  declare atHome?: boolean;
+  declare moving?: boolean;
+  /** A transform that a scene sets in place of the one from the speed. */
+  declare pose?: string | null;
+  /** Where the eyes are told to look, each axis from -1 to 1. Null: at the pointer. */
+  declare gaze?: Point | null;
+  declare grow: number;
+  declare grown: number;
+
+  /** The waiting animation frame, 0 for none. */
+  declare frame: number;
+  declare last: number;
+  /** Every running timer. Undefined too, because the fields below are looked up here before their first use. */
+  declare timers: Set<number | undefined>;
+  declare homing?: number;
+  declare returning?: number;
+  declare touchRelax?: number;
+  declare sayTimer?: number;
+  declare liveTimer?: number;
+  declare muteTimer?: number;
+  declare quiet?: number;
+
+  declare scene: Scene | null;
+  declare sound: Sound | null;
+  declare audio: AudioContext | null;
+  /** Sounds asked for while the synth loads. */
+  declare pending?: [at: number, name: SoundName, delay: number, rest: number[]][] | null;
+  declare muted: boolean;
+  declare motion: MediaQueryList;
+  declare scheme: MediaQueryList;
+
+  // Set when the element joins a page. Nothing below runs before that.
+  declare abort: AbortController;
+  declare dock: HTMLElement | null;
+  declare dockAway?: boolean;
+  /** Set whenever there is a dock. */
+  declare dockBottom?: number;
+  declare view: { w: number; h: number };
+  declare geom: FaceGeometry;
+  declare frames?: MutationObserver;
+  declare frameRects?: Map<HTMLIFrameElement, FrameRect> | null;
+
+  // For screenshots: the beat to stop on, and how many ms after it.
+  declare holdAt?: Beat;
+  declare holdAfter?: number;
 
   constructor() {
     super();
@@ -119,11 +275,11 @@ export class SupportButton extends HTMLElement {
     link.href = new URL("support-button.css", HERE).href;
     shadow.append(link);
     shadow.append(document.createRange().createContextualFragment(TEMPLATE));
-    const $ = (s: string) => shadow.querySelector(s);
+    const $ = (s: string) => shadow.querySelector<HTMLElement>(s)!; // TEMPLATE has each of them
     this.el = {
       root: $(".root"), back: $(".back"), front: $(".front"), mover: $(".mover"), tilt: $(".tilt"), body: $(".body"), sr: $(".body .sr"), live: $(".live"),
       say: $(".say"), mute: $(".mute"), note: $(".note"), corner: $(".corner"),
-      pupils: [...shadow.querySelectorAll(".pupil")], eyes: [...shadow.querySelectorAll(".eye")],
+      pupils: [...shadow.querySelectorAll<HTMLElement>(".pupil")], eyes: [...shadow.querySelectorAll<HTMLElement>(".eye")],
     };
     link.addEventListener("load", () => {
       this.el.root.dataset.ready = "";
@@ -150,12 +306,14 @@ export class SupportButton extends HTMLElement {
   connectedCallback() {
     this.abort = new AbortController();
     this.dock = document.getElementById(this.getAttribute("dock") ?? "");
-    const on = (target: Document | HTMLElement | (Window & typeof globalThis), type: string, fn: EventListenerOrEventListenerObject, opts: { capture?: boolean; passive?: boolean } = {}) => target.addEventListener(type, fn, { signal: this.abort.signal, passive: true, ...opts });
+    // Listen pairs each type with its event, so the listener gets the event it names.
+    const on: Listen = (target: EventTarget, type: string, fn: (e: never) => void, opts: AddEventListenerOptions = {}) => target.addEventListener(type, fn as EventListener, { signal: this.abort.signal, passive: true, ...opts });
     this.syncAttributes();
     this.measure(true);
 
     on(window, "pointermove", (e) => this.sense(e.clientX, e.clientY, e.pointerType));
-    on(window, "pointerdown", (e: { clientX: number; clientY: string | number; pointerType: string | null; composedPath: () => (Node | null | undefined)[] }) => this.touchDown(e.clientX, e.clientY, e.pointerType, e.composedPath()[0]), { capture: true });
+    // A press lands on an element, so its path starts with a node.
+    on(window, "pointerdown", (e) => this.touchDown(e.clientX, e.clientY, e.pointerType, e.composedPath()[0] as Node), { capture: true });
     on(document.documentElement, "pointerleave", () => this.lose());
     on(window, "blur", () => this.lose());
     on(window, "resize", () => this.measure());
@@ -206,10 +364,10 @@ export class SupportButton extends HTMLElement {
 
   attributeChangedCallback() { if (this.isConnected) { this.syncAttributes(); this.measure(true); } }
 
-  get version() { const v = this.getAttribute("version"); return VERSIONS.includes(v) ? v : "unbiased"; }
-  get calm() { return this.hasAttribute("calm") || this.motion.matches; }
-  get lines() { return this._lines ?? LINES; }
-  set lines(v) { this._lines = { ...LINES, ...v }; }
+  get version(): Version { const v = this.getAttribute("version") as Version; /* the list decides */ return VERSIONS.includes(v) ? v : "unbiased"; }
+  get calm(): boolean { return this.hasAttribute("calm") || this.motion.matches; }
+  get lines(): SupportLines { return this._lines ?? LINES; }
+  set lines(v: Partial<SupportLines>) { this._lines = { ...LINES, ...v }; }
 
   syncAttributes() {
     const { root, body, sr } = this.el;
@@ -241,8 +399,9 @@ export class SupportButton extends HTMLElement {
     this.dockBottom = dock?.bottom;
     this.el.root.toggleAttribute("data-dock-away", this.dockAway);
     // On a phone the top right usually holds the page's own nav, so home is one row down.
-    const top = dock?.top ?? (parseFloat(cs.getPropertyValue("--support-top")) || (this.view.w < 520 ? 62 : 16));
-    const right = dock?.right ?? this.view.w - (parseFloat(cs.getPropertyValue("--support-right")) || (this.view.w < 520 ? 12 : 16));
+    // `cs` is null only when there is a dock to ask.
+    const top = dock?.top ?? (parseFloat(cs!.getPropertyValue("--support-top")) || (this.view.w < 520 ? 62 : 16));
+    const right = dock?.right ?? this.view.w - (parseFloat(cs!.getPropertyValue("--support-right")) || (this.view.w < 520 ? 12 : 16));
     this.home = { x: right - SIZE / 2, y: top + SIZE / 2 };
     this.el.root.style.setProperty("--support-top-px", `${Math.max(0, top)}px`);
     this.el.corner.style.transform = `translate(${this.home.x}px, ${this.home.y}px)`;
@@ -256,12 +415,12 @@ export class SupportButton extends HTMLElement {
     else if (!scrolling || this.state === "idle") { this.goal = this.bound(this.goal); this.wake(); }
   }
 
-  bound(p) {
+  bound(p: Point): Point {
     const r = SIZE / 2 + MARGIN;
     const x = clamp(p.x, r, this.view.w - r);
     let top = r, bottom = this.view.h - r - 14;
     if (this.dock && this.state === "idle") {
-      bottom = Math.max(r, Math.min(bottom, this.dockBottom - r));
+      bottom = Math.max(r, Math.min(bottom, this.dockBottom! - r));
       // Move into the skyline before sharing the header's horizontal space.
       if (Math.abs(x - this.home.x) > SIZE / 4) top = Math.min(bottom, Math.max(top, this.home.y + SIZE + 10));
     }
@@ -269,7 +428,7 @@ export class SupportButton extends HTMLElement {
   }
 
   // ── Senses ──────────────────────────────────────────────────────────────
-  sense(x: number, y: string, type = "mouse") {
+  sense(x: number, y: number, type = "mouse") {
     if (this.inert) return;
     if (this.dockAway && this.state !== "standoff") return;
     const now = performance.now();
@@ -281,7 +440,7 @@ export class SupportButton extends HTMLElement {
   lose() { if (this.pointer) { this.pointer.inside = false; this.wake(); } }
 
   /** A finger landing anywhere: eyes go to it, and a tap that lands close makes it flinch. */
-  touchDown(x: number, y: string | number, type: string | null, target: Node | null | undefined) {
+  touchDown(x: number, y: number, type: string, target: Node | null) {
     if (this.inert || (type !== "touch" && type !== "pen")) return;
     this.sense(x, y, "touch");
     if (target && this.shadowRoot.contains(target)) return;
@@ -297,10 +456,10 @@ export class SupportButton extends HTMLElement {
         if (frame.__supportWatched) continue;
         const hook = () => {
           let win: Window | null;
-          try { win = frame.contentWindow; void win.document; } catch { return; }
+          try { win = frame.contentWindow; void win!.document; } catch { return; } // no window throws here too
           if (!win || win.__supportHooked) return;
           win.__supportHooked = true;
-          const at = (e: PointerEvent) => { const r = this.frameRect(frame); return [r.left + e.clientX * r.sx, r.top + e.clientY * r.sy]; };
+          const at = (e: PointerEvent): [x: number, y: number] => { const r = this.frameRect(frame); return [r.left + e.clientX * r.sx, r.top + e.clientY * r.sy]; };
           win.addEventListener("pointermove", (e) => this.sense(...at(e), e.pointerType), { passive: true, signal: this.abort.signal });
           win.addEventListener("pointerdown", (e) => this.touchDown(...at(e), e.pointerType, null), { passive: true, capture: true, signal: this.abort.signal });
         };
@@ -317,7 +476,7 @@ export class SupportButton extends HTMLElement {
     this.frames.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
     attach();
   }
-  frameRect(frame: HTMLIFrameElement) {
+  frameRect(frame: HTMLIFrameElement): FrameRect {
     this.frameRects ??= new Map();
     let r = this.frameRects.get(frame);
     if (!r || performance.now() - r.at > 1000) {
@@ -330,7 +489,7 @@ export class SupportButton extends HTMLElement {
 
   // ── The loop: runs only while something is moving or about to ────────────
   wake() { if (!this.frame && !document.hidden && this.isConnected) { this.last = 0; this.frame = requestAnimationFrame(this.tick); } }
-  later(ms: number, fn) { const t = setTimeout(() => { this.timers.delete(t); fn ? fn() : this.wake(); }, ms); this.timers.add(t); return t; }
+  later(ms: number, fn?: () => void): number { const t = setTimeout(() => { this.timers.delete(t); fn ? fn() : this.wake(); }, ms); this.timers.add(t); return t; }
 
   tick(now: number) {
     this.frame = 0;
@@ -413,7 +572,7 @@ export class SupportButton extends HTMLElement {
 
     if (this.calm) {
       // The still version: it does not run. It looks away and says so.
-      this.gaze = d < FLEE + 30 ? { x: p.x > this.pos.x ? -0.9 : 0.9, y: -0.35 } : null;
+      this.gaze = d < FLEE + 30 ? { x: p!.x > /* near, so there is a pointer */ this.pos.x ? -0.9 : 0.9, y: -0.35 } : null;
       if (d < FLEE + 30 && now - this.lastSaid > 4200) this.speak("calm", { hold: 2800 });
       return busy;
     }
@@ -455,10 +614,10 @@ export class SupportButton extends HTMLElement {
   get rest() { return this._rest ?? this.home; }
 
   /** Jumps away from a point: the best of a fan of directions, kept on screen, never a hop into a corner. */
-  dodge(from, { hop = 150 + Math.random() * 60, free = false }: { hop?: number; free?: boolean } = {}) {
+  dodge(from: Point, { hop = 150 + Math.random() * 60, free = false }: { hop?: number; free?: boolean } = {}) {
     const now = performance.now(), base = Math.atan2(this.pos.y - from.y, this.pos.x - from.x);
     const near = Math.hypot(this.pos.x - from.x, this.pos.y - from.y);
-    let best: { x: number; y: number } | null = null, bestScore = -Infinity;
+    let best: Point | null = null, bestScore = -Infinity;
     for (const turn of [0, 0.45, -0.45, 0.95, -0.95, 1.6, -1.6, 2.4, -2.4, Math.PI]) {
       const a = base + turn + (Math.random() - 0.5) * 0.3;
       const reach = Math.abs(turn) > 2 ? hop + Math.min(110, near * 2) : hop; // past the pointer, when cornered
@@ -467,7 +626,7 @@ export class SupportButton extends HTMLElement {
       const score = gain - Math.abs(turn) * 18 - Math.hypot(t.x - this.home.x, t.y - this.home.y) * 0.12 - (moved < 70 ? 200 : 0);
       if (score > bestScore) { bestScore = score; best = t; }
     }
-    this.goal = best; this._rest = best; this.atHome = false; this.spring = [300, 25];
+    this.goal = best!; /* the first turn already beats -Infinity */ this._rest = best; this.atHome = false; this.spring = [300, 25];
     this.lastDodge = now; this.alarm = 0; this.farSince = 0;
     if (!free) this.stamina -= 1;
     clearTimeout(this.homing); this.homing = 0;
@@ -493,7 +652,7 @@ export class SupportButton extends HTMLElement {
   }
 
   /** A press: from a pointer (the event), or from the keyboard or a screen reader (null). */
-  press(e: Event | null) {
+  press(e: PointerEvent | null) {
     if (e && e.button > 0) return;
     const now = performance.now();
     if (e) this.byPointer = true;
@@ -536,11 +695,11 @@ export class SupportButton extends HTMLElement {
         this.later(530, () => { if (this.state === "idle" && this.pointer) this.dodge(this.pointer, { hop: 210, free: true }); });
       }
       this.wake();
-      this.dispatchEvent(new CustomEvent("supportstate", { detail: "annoyed" }));
+      this.dispatchEvent(new CustomEvent<SupportEvent>("supportstate", { detail: "annoyed" }));
     } else this.standoff({ byKey });
   }
 
-  async standoff(options: { byKey?: boolean } = {}) {
+  async standoff(options: StandoffOptions = {}) {
     if (this.state !== "idle") return;
     this.state = "standoff";
     this.sfx("press");
@@ -548,7 +707,7 @@ export class SupportButton extends HTMLElement {
     this.mood("menace");
     this.goal = { ...this.pos }; this.vel = { x: 0, y: 0 }; this.hold = 0; this.moodUntil = 0; this.tiredUntil = 0;
     this.el.root.dataset.scene = "";
-    this.dispatchEvent(new CustomEvent("supportstate", { detail: "standoff" }));
+    this.dispatchEvent(new CustomEvent<SupportEvent>("supportstate", { detail: "standoff" }));
     try {
       const { Standoff } = await import("./standoff.ts");
       if (this.state !== "standoff") return;
@@ -574,7 +733,7 @@ export class SupportButton extends HTMLElement {
     if (sign) { this.showNote(); this.announce(`${this.lines.told.escape} ${this.lines.note.join(" ")}`); }
     // Whoever was on the button by keyboard is put on the sign's close button, not dropped at the top of the page.
     if (focused && sign) this.el.note.querySelector("button")?.focus();
-    this.dispatchEvent(new CustomEvent("supportstate", { detail: "gone" }));
+    this.dispatchEvent(new CustomEvent<SupportEvent>("supportstate", { detail: "gone" }));
     this.stay();
     const after = this.getAttribute("returns");
     if (sign && after !== "never") this.returning = this.later((Number(after) || 25) * 1000, () => this.comeBack());
@@ -587,7 +746,7 @@ export class SupportButton extends HTMLElement {
     delete this.el.note.dataset.on;
     this.leave({ sign: false });
     this.restorePageFocus();
-    this.dispatchEvent(new CustomEvent("supportstate", { detail: "dismissed" }));
+    this.dispatchEvent(new CustomEvent<SupportEvent>("supportstate", { detail: "dismissed" }));
   }
 
   /** Cancels a planned return. */
@@ -604,7 +763,7 @@ export class SupportButton extends HTMLElement {
     this._rest = null; this.goal = { ...this.home }; this.atHome = true; this.spring = [90, 19];
     this.speak("back", { hold: 2400 });
     this.wake();
-    this.dispatchEvent(new CustomEvent("supportstate", { detail: "idle" }));
+    this.dispatchEvent(new CustomEvent<SupportEvent>("supportstate", { detail: "idle" }));
   }
 
   /** The sign it leaves. No link on it: there is nobody to write to. */
@@ -645,14 +804,14 @@ export class SupportButton extends HTMLElement {
   uncornered() { if (!this.given) return; this.given = false; this.gaze = null; if (this.state === "idle") { this.hush(); this.wake(); } }
 
   // ── Face and voice ──────────────────────────────────────────────────────
-  mood(name: string) { const b = this.el.body; if (b.dataset.mood !== name) b.dataset.mood = name; }
+  mood(name: Mood) { const b = this.el.body; if (b.dataset.mood !== name) b.dataset.mood = name; }
 
   strip(text: string) { return Object.assign(document.createElement("span"), { className: "strip", textContent: text }); }
 
   /** Says a line from a pool (or a literal one). The bubble sits on whichever side has room. */
-  speak(what: string, { hold = 2300, loud = false, soft = false, at = this.goal } = {}) {
+  speak(what: keyof SupportLines, { hold = 2300, loud = false, soft = false, at = this.goal }: SpeakOptions = {}) {
     const pool = this.lines[what], { say } = this.el;
-    let text = what;
+    let text: string = what;
     if (Array.isArray(pool)) {
       if (what === "approach") text = pool[this.lineIndex++ % pool.length];
       else text = this.saidLast = pick(pool, this.saidLast);
@@ -724,10 +883,10 @@ export class SupportButton extends HTMLElement {
       }).catch(() => {});
     } catch { this.audio = null; }
   }
-  sfx(name: string, delay = 0, ...rest: (number | undefined)[]) {
+  sfx<N extends SoundName>(name: N, delay = 0, ...rest: number[]): SoundResult<N> | null {
     if (this.muted || document.hidden) return null;
     if (!this.sound) { if (this.audio) (this.pending ??= []).push([performance.now(), name, delay, rest]); return null; }
-    if (this.audio.state === "suspended") this.audio.resume();
+    if (this.audio!.state === "suspended") this.audio!.resume(); // the synth is made on it
     this.showMute();
     clearTimeout(this.quiet);
     this.quiet = setTimeout(() => { if (this.audio?.state === "running" && !this.scene) this.audio.suspend(); }, 9000);
@@ -758,7 +917,7 @@ export class SupportButton extends HTMLElement {
 
   // ── For the demo page and the tests ─────────────────────────────────────
   /** Jumps straight to a state: "idle", "annoyed", "standoff" (with { holdAt } to stop on a beat), "gone". */
-  async jump(state: string, options = {}) {
+  async jump(state: "idle" | "annoyed" | "standoff" | "gone", options: StandoffOptions = {}) {
     this.scene?.destroy?.(); this.scene = null;
     this.stay();
     delete this.el.root.dataset.scene; delete this.el.mover.dataset.gone; delete this.el.mover.dataset.fade; delete this.el.note.dataset.on;
