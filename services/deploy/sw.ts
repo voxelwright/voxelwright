@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Voxelwright PWA Service Worker (voxels.world):
 // - Precaches the engine shell (HTML, core.wasm, fonts, loader images, icons) keyed by assembly build hash.
 // - Caches release metadata until /current.json advances. The engine owns tile and pack storage across pins.
@@ -6,6 +5,30 @@
 // - Skips large egg media (.mp4/.m4a), range requests, non-GET requests and cross-origin requests.
 //
 // deploy/assemble.ts replaces the placeholders below with the assembled build's hash and shell list.
+
+interface ExtendableEvent extends Event { waitUntil(work: Promise<unknown>): void }
+interface FetchEvent extends ExtendableEvent { request: Request; preloadResponse?: Promise<Response | undefined>; respondWith(response: Response | Promise<Response>): void }
+/** What the page posts. Each field is checked before it is used. */
+interface PageMessage { readonly type?: unknown; readonly url?: unknown; readonly sha256?: unknown }
+interface MessageFromPage extends ExtendableEvent { data: PageMessage | null | undefined }
+interface PlaceFetch { id: string; matchAll(): Promise<{ request: Request; responseReady: Promise<Response | undefined> }[]> }
+interface PlaceFetchEvent extends ExtendableEvent { registration: PlaceFetch }
+/** The part of a service worker's global that this file uses. Exported so that this file has a scope of its own for `self`. */
+export interface WorkerSelf {
+  location: { origin: string }
+  navigator?: { storage?: Pick<StorageManager, 'estimate'> }
+  registration?: { navigationPreload?: { enable(): Promise<void> } }
+  clients: { claim(): Promise<void> }
+  skipWaiting(): Promise<void>
+  addEventListener(type: 'install' | 'activate', listener: (event: ExtendableEvent) => void): void
+  addEventListener(type: 'message', listener: (event: MessageFromPage) => void): void
+  addEventListener(type: 'fetch', listener: (event: FetchEvent) => void): void
+  addEventListener(type: 'backgroundfetchsuccess' | 'backgroundfetchfail', listener: (event: PlaceFetchEvent) => void): void
+}
+// tsconfig.browser.json gives `self` a window's type, and the WebWorker library cannot be loaded beside the DOM one:
+// here `self` is the service worker's global.
+declare const self: WorkerSelf
+
 const SHELL_VERSION = /*SHELL_VERSION*/'dev'
 const PRECACHE = /*PRECACHE*/['/', '/manifest.webmanifest', '/icons/favicon.png']
 
@@ -20,7 +43,7 @@ const MAX_TILE_BYTES = 180 * 1024 * 1024
 const MAX_TILE_ENTRIES = 600
 const RELEASE_FETCH_TIMEOUT_MS = 12_000
 
-async function fetchWithTimeout(request: string | URL | Request, timeoutMs = RELEASE_FETCH_TIMEOUT_MS) {
+async function fetchWithTimeout(request: Request, timeoutMs = RELEASE_FETCH_TIMEOUT_MS) {
   if (typeof AbortController !== 'function' || typeof setTimeout !== 'function' || !(timeoutMs > 0)) {
     return fetch(request)
   }
@@ -31,7 +54,7 @@ async function fetchWithTimeout(request: string | URL | Request, timeoutMs = REL
     const req = fetch(request, { signal: ac.signal })
     return await Promise.race([
       req,
-      new Promise((_, rej) => {
+      new Promise<never>((_, rej) => {
         onAbort = () => rej(new Error('sw fetch timeout'))
         ac.signal.addEventListener('abort', onAbort, { once: true })
       }),
@@ -43,11 +66,11 @@ async function fetchWithTimeout(request: string | URL | Request, timeoutMs = REL
 }
 
 // In-memory LRU accounting for the active SW lifecycle; falls back cleanly to Cache.keys() insertion order after restarts.
-const tileSizes = new Map()
-const tileTouched = new Map()
+const tileSizes = new Map<string, number>()
+const tileTouched = new Map<string, number>()
 const VERIFIED_INDEX_PATH = '/__vw_verified__'
-const verifiedByCache = new Map()
-const persistChain = new Map()
+const verifiedByCache = new Map<string, Promise<Map<string, string>>>()
+const persistChain = new Map<string, Promise<void>>()
 
 async function getVerifiedMap(cache: Cache, cacheName: string) {
   let p = verifiedByCache.get(cacheName)
@@ -70,7 +93,7 @@ async function getVerifiedMap(cache: Cache, cacheName: string) {
   return p
 }
 
-function persistVerifiedMap(cache: Cache, cacheName: string, map) {
+function persistVerifiedMap(cache: Cache, cacheName: string, map: Map<string, string>) {
   const prev = persistChain.get(cacheName) ?? Promise.resolve()
   const next = prev.then(async () => {
     try {
@@ -95,7 +118,7 @@ function releasePinFromPath(pathname: string) {
   return m ? m[1].slice(0, 12) : null
 }
 
-async function pruneOldReleases(activePin) {
+async function pruneOldReleases(activePin: string) {
   const keep = `${RELEASE_PREFIX}${activePin.slice(0, 12)}`
   const names = await caches.keys()
   await Promise.all(names.filter((n) => n.startsWith(RELEASE_PREFIX) && n !== keep).map((n) => {
@@ -105,7 +128,7 @@ async function pruneOldReleases(activePin) {
   }))
 }
 
-async function responseSize(res) {
+async function responseSize(res: Response) {
   const header = Number(res.headers.get('content-length'))
   if (Number.isFinite(header) && header > 0) return header
   try { return (await res.clone().arrayBuffer()).byteLength } catch { return 128 * 1024 }
@@ -130,7 +153,7 @@ async function enforceTileBudget(cacheName: string) {
   const budget = await tileByteBudget()
 
   let totalBytes = 0
-  const evictable = []
+  const evictable: { req: Request; url: string; size: number; touched: number }[] = []
   for (let i = 0; i < keys.length; i++) {
     const req = keys[i]
     const url = req.url
@@ -206,7 +229,8 @@ self.addEventListener('message', (event) => {
   if (msg.type === 'MARK_VERIFIED' && typeof msg.url === 'string' && typeof msg.sha256 === 'string' && /^[0-9a-f]{64}$/.test(msg.sha256)) {
     event.waitUntil((async () => {
       try {
-        const u = new URL(msg.url)
+        // Checked above: the compiler does not carry that check into this function.
+        const u = new URL(msg.url as string)
         if (u.origin !== self.location.origin) return
         if (isStreamPayload(u.pathname)) return
         const pin = releasePinFromPath(u.pathname)
@@ -215,7 +239,7 @@ self.addEventListener('message', (event) => {
         const cache = await caches.open(cacheName)
         const map = await getVerifiedMap(cache, cacheName)
         if (map.get(u.href) === msg.sha256) return
-        map.set(u.href, msg.sha256)
+        map.set(u.href, msg.sha256 as string) // checked above, too
         await persistVerifiedMap(cache, cacheName, map)
       } catch { /* ignore invalid url */ }
     })())
@@ -223,7 +247,7 @@ self.addEventListener('message', (event) => {
   if (msg.type === 'EVICT_RELEASE_ASSET' && typeof msg.url === 'string') {
     event.waitUntil((async () => {
       try {
-        const u = new URL(msg.url)
+        const u = new URL(msg.url as string) // checked above
         if (u.origin !== self.location.origin) return
         const pin = releasePinFromPath(u.pathname)
         if (!pin) return
@@ -239,7 +263,7 @@ self.addEventListener('message', (event) => {
   }
 })
 
-async function handleNavigate(request: string | URL | Request, event: Event) {
+async function handleNavigate(request: Request, event: FetchEvent) {
   const cache = await caches.open(SHELL_CACHE)
   try {
     const preloaded = event?.preloadResponse ? await event.preloadResponse : null
@@ -256,7 +280,7 @@ async function handleNavigate(request: string | URL | Request, event: Event) {
   }
 }
 
-async function handleCurrentJson(request: string | URL | Request, event: Event) {
+async function handleCurrentJson(request: Request, event: FetchEvent) {
   const cache = await caches.open(SHELL_CACHE)
   try {
     const res = await fetch(request)
@@ -280,7 +304,7 @@ async function handleCurrentJson(request: string | URL | Request, event: Event) 
   }
 }
 
-async function handleReleaseAsset(request: URL | RequestInfo, pathname: string, event: Event) {
+async function handleReleaseAsset(request: Request, pathname: string, event: FetchEvent) {
   const pin = releasePinFromPath(pathname)
   const cacheName = `${RELEASE_PREFIX}${pin ?? 'default'}`
   const cache = await caches.open(cacheName)
@@ -321,7 +345,7 @@ async function handleReleaseAsset(request: URL | RequestInfo, pathname: string, 
   return res
 }
 
-async function handleStaleWhileRevalidate(request: URL | RequestInfo, cacheName: string, event: Event) {
+async function handleStaleWhileRevalidate(request: Request, cacheName: string, event: FetchEvent) {
   const cache = await caches.open(cacheName)
   const hit = await cache.match(request)
   const refresh = fetch(request).then((res) => {
@@ -335,7 +359,7 @@ async function handleStaleWhileRevalidate(request: URL | RequestInfo, cacheName:
   return refresh
 }
 
-async function handleWeather(request: string | URL | Request, event: Event) {
+async function handleWeather(request: Request, event: FetchEvent) {
   const cache = await caches.open(WEATHER_CACHE)
   try {
     const res = await fetch(request)
@@ -356,9 +380,9 @@ async function handleWeather(request: string | URL | Request, event: Event) {
 // ES module chunks right after a deploy) would poison the page's module map if returned directly.
 const ASSET_RETRY_DELAYS_MS = [200, 600]
 
-async function fetchAssetWithRetry(request: string | URL | Request) {
+async function fetchAssetWithRetry(request: Request) {
   let lastRes: Response | null = null
-  let lastErr = null
+  let lastErr: unknown = null
   for (let attempt = 0; attempt <= ASSET_RETRY_DELAYS_MS.length; attempt++) {
     if (attempt > 0) {
       await new Promise((r) => setTimeout(r, ASSET_RETRY_DELAYS_MS[attempt - 1]))
@@ -439,7 +463,7 @@ self.addEventListener('fetch', (event) => {
 
 // A Background Fetch record can only be read during its completion event. Stage the wire copies in
 // bounded batches for the page's existing Brotli, SHA-256 and OPFS path, including partial failures.
-async function stagePlace(registration) {
+async function stagePlace(registration: PlaceFetch) {
   // The page creates this cache before registering. A late event after Cancel must not recreate it.
   if (!(await caches.has(registration.id))) return
   const cache = await caches.open(registration.id)
@@ -453,7 +477,7 @@ async function stagePlace(registration) {
   await cache.put('/.vw-place-result', new Response('ready'))
 }
 // An abort has no handoff. The live registration reports cancellation and a later resume starts fresh.
-for (const type of ['backgroundfetchsuccess', 'backgroundfetchfail']) {
+for (const type of ['backgroundfetchsuccess', 'backgroundfetchfail'] as const) {
   self.addEventListener(type, event => {
     if (!/^vw-place-v1-[^:]+:[a-f0-9]{64}-(phone|desktop)$/.test(event.registration.id)) return
     event.waitUntil(stagePlace(event.registration))

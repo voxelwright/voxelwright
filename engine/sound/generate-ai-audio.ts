@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Offline Google AI (Lyria 3 via Gemini Interactions API) audio generator & Flow Music export importer.
 //
 // Usage:
@@ -33,7 +32,39 @@ import {
   SFX_SOURCES,
   estimateCostUsd,
 } from './ai-catalog.ts'
-import type { WithImplicitCoercion } from 'node:buffer'
+import type { SoundManifest } from './packs/extract.ts'
+
+/** A cue sliced out of one generated clip. */
+export interface CatalogSlice { cue: string; dur: number; variations?: number }
+interface ItemSettings {
+  id: string; prompt: string; model: string; provider?: string; lufs?: number; bitrate?: string; trimSec?: number
+  crossfadeSec?: number; bpm?: number; loop?: boolean; durationSec?: number; variations?: number; promptInfluence?: number
+}
+/** An item of ai-catalog.ts: a cue of its own kind, or a clip that several SFX cues are sliced from. */
+export type CatalogItem = ItemSettings & ({ kind: string; cue: string; slices?: undefined } | { kind?: undefined; cue?: undefined; slices: CatalogSlice[] })
+type LoopItem = CatalogItem & { kind: 'music' | 'radio' | 'bed'; cue: string; lufs: number; bitrate: string }
+export type ImportMatch =
+  | { type: LoopItem['kind']; item: LoopItem }
+  | { type: 'sfx'; cue: string; slice: CatalogSlice; variationIndex: number }
+
+/** An audio part of an answer of the Interactions API, in either spelling. */
+interface AudioBlock { type?: string; mime_type?: string; mimeType?: string; data?: string; content?: AudioBlock[] }
+interface InlineData { data?: string; mimeType?: string; mime_type?: string }
+/** The parts of an answer that are read here. Each use checks that the part is there. */
+export interface Interaction {
+  output_audio?: AudioBlock
+  outputs?: (AudioBlock | null)[]
+  steps?: ({ content?: AudioBlock[] } | null)[]
+  candidates?: ({ content?: { parts?: ({ inlineData?: InlineData; inline_data?: InlineData } | null)[] } } | null)[]
+}
+
+export interface FalSfxRequest { falKey: string | null; model?: string; prompt: string; durationSec?: number; loop?: boolean; promptInfluence?: number; fetchImpl?: typeof fetch; maxAttempts?: number }
+export interface LyriaRequest { apiKey: string | null; model: string; prompt: string; fetchImpl?: typeof fetch; maxAttempts?: number }
+export interface GenerateOptions {
+  items?: CatalogItem[]; outDir?: string; rawDir?: string; apiKey?: string | null; falKey?: string | null
+  modelOverride?: string | null; force?: boolean; dryRun?: boolean; concurrency?: number; fetchImpl?: typeof fetch
+}
+export interface KeySource { keyFile?: string | null; env?: NodeJS.ProcessEnv }
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = dirname(here)
@@ -50,7 +81,7 @@ const sha256 = (buf: NonSharedBuffer | string) => createHash('sha256').update(bu
  * Secret Service / GNOME Keyring (`secret-tool lookup service <name>`). Returns null if absent.
  */
 export function readKeyringSecret(service: string) {
-  const cmd = process.platform === 'darwin'
+  const cmd: [string, string[]] | null = process.platform === 'darwin'
     ? ['security', ['find-generic-password', '-s', service, '-w']]
     : process.platform === 'linux'
       ? ['secret-tool', ['lookup', 'service', service]]
@@ -66,7 +97,7 @@ export function readKeyringSecret(service: string) {
 }
 
 /** Reads the Gemini API key without ever printing or persisting it. */
-export function resolveApiKey({ keyFile = null, env = process.env } = {}) {
+export function resolveApiKey({ keyFile = null, env = process.env }: KeySource = {}) {
   if (keyFile) {
     const raw = readFileSync(keyFile, 'utf8').trim()
     if (raw) return raw
@@ -77,7 +108,7 @@ export function resolveApiKey({ keyFile = null, env = process.env } = {}) {
 }
 
 /** Reads the fal.ai API key (`FAL_KEY` or OS keyring `village-fal`: macOS Keychain or Linux `secret-tool`), never printing or persisting it. */
-export function resolveFalKey({ keyFile = null, env = process.env } = {}) {
+export function resolveFalKey({ keyFile = null, env = process.env }: KeySource = {}) {
   if (keyFile) {
     const raw = readFileSync(keyFile, 'utf8').trim()
     if (raw) return raw
@@ -99,7 +130,7 @@ export async function generateFalSfx({
   promptInfluence = 0.6,
   fetchImpl = fetch,
   maxAttempts = 4,
-}) {
+}: FalSfxRequest) {
   if (!falKey) throw new Error('missing fal.ai API key (set FAL_KEY or add Keychain item village-fal)')
   const url = `${FAL_RUN_BASE}/${model}`
   let lastError: Error | null = null
@@ -123,7 +154,8 @@ export async function generateFalSfx({
     })
 
     if (res.ok) {
-      const json = await res.json()
+      // fal.ai's answer: the address is looked for below.
+      const json = await res.json() as { audio?: { url?: string }; audio_file?: { url?: string } } | null
       const audioUrl = json?.audio?.url || json?.audio_file?.url
       if (!audioUrl) {
         throw new Error(`fal.ai SFX response missing audio.url (keys: ${Object.keys(json || {}).join(', ')})`)
@@ -203,10 +235,10 @@ export function processFalSfx(inputPath: string, outputPath: string, { maxDurSec
  * Defensively extracts base64-encoded audio bytes from any Gemini Interactions API response shape
  * (`output_audio`, `outputs[]`, `steps[].content[]`, or fallback `candidates[].content.parts[]`).
  */
-export function extractAudioFromInteraction(payload) {
+export function extractAudioFromInteraction(payload: Interaction | null | undefined) {
   if (!payload || typeof payload !== 'object') return null
 
-  const asResult = (data, mime) => {
+  const asResult = (data: unknown, mime: unknown) => {
     if (typeof data !== 'string' || !data.length) return null
     return {
       bytes: Buffer.from(data, 'base64'),
@@ -264,13 +296,13 @@ export function extractAudioFromInteraction(payload) {
 }
 
 /** Calls the official Gemini Interactions API (`lyria-3-clip-preview` / `lyria-3-pro-preview` / `lyria-3.5`). */
-export async function generateLyriaClip({ apiKey, model, prompt, fetchImpl = fetch, maxAttempts = 4 }) {
+export async function generateLyriaClip({ apiKey, model, prompt, fetchImpl = fetch, maxAttempts = 4 }: LyriaRequest) {
   if (!apiKey) throw new Error('missing Gemini API key (pass --key-file, set GEMINI_API_KEY, or add Keychain item village-gemini)')
   let useRevisionHeader = true
   let lastError: Error | null = null
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const headers = {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-goog-api-key': apiKey,
     }
@@ -283,7 +315,8 @@ export async function generateLyriaClip({ apiKey, model, prompt, fetchImpl = fet
     })
 
     if (res.ok) {
-      const json = await res.json()
+      // The service's answer, taken to be an interaction: the audio is looked for in it.
+      const json = await res.json() as Interaction | null
       const extracted = extractAudioFromInteraction(json)
       if (!extracted || extracted.bytes.length < 256) {
         throw new Error(`Lyria response contained no audio payload (keys: ${Object.keys(json || {}).join(', ')})`)
@@ -320,7 +353,7 @@ export async function generateLyriaClip({ apiKey, model, prompt, fetchImpl = fet
 }
 
 /** Probes media duration (seconds) via ffprobe. */
-export function probeDuration(filePath: string | null) {
+export function probeDuration(filePath: string) {
   const out = execFileSync(
     'ffprobe',
     ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
@@ -489,14 +522,15 @@ export function sliceSfxWindow(inputPath: string, outputPath: string, startSec: 
 }
 
 /** Matches an exported Flow Music (or custom) audio file path to a catalog entry. */
-export function matchImportFile(relPath: string) {
+export function matchImportFile(relPath: string): ImportMatch | null {
   const norm = relPath.split(sep).join('/').toLowerCase()
   const ext = extname(norm)
   if (!AUDIO_EXTS.has(ext)) return null
   const noExt = norm.slice(0, -ext.length)
   const base = basename(noExt)
 
-  for (const item of [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS]) {
+  // The three lists of looping tracks in the catalogue.
+  for (const item of [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS] as LoopItem[]) {
     if (noExt === item.id || base === item.cue || base === `${item.kind}_${item.cue}` || base === `${item.kind}-${item.cue}`) {
       return { type: item.kind, item }
     }
@@ -513,7 +547,7 @@ export function matchImportFile(relPath: string) {
 }
 
 /** Loads existing manifest or returns an empty v1 manifest structure. */
-export function loadManifest(outDir: string) {
+export function loadManifest(outDir: string): SoundManifest {
   const parsed = readAudioManifest(outDir)
   return {
     ...parsed,
@@ -526,8 +560,8 @@ export function loadManifest(outDir: string) {
   }
 }
 
-function walkFiles(dir: string) {
-  const out = []
+function walkFiles(dir: string): string[] {
+  const out: string[] = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith('.')) continue
     const full = join(dir, entry.name)
@@ -539,7 +573,7 @@ function walkFiles(dir: string) {
 
 /** Imports local Flow Music exports (or any user-supplied audio folder) into the Voxelwright AI audio pack. */
 export function importLocalAudio(importDir: string, outDir = DEFAULT_OUT, { sourceLabel = 'flow-music' } = {}) {
-  const changes = { music: {}, radio: {}, beds: {}, sfx: {} }
+  const changes: Pick<SoundManifest, 'music' | 'radio' | 'beds' | 'sfx'> = { music: {}, radio: {}, beds: {}, sfx: {} }
   const files = walkFiles(importDir)
   let imported = 0
   const skipped: string[] = []
@@ -613,8 +647,8 @@ export async function generateCatalog({
   dryRun = false,
   concurrency = 3,
   fetchImpl = fetch,
-} = {}) {
-  const isFalItem = (item, model: string) => item.provider === 'fal' || model === MODELS.falSfx || String(model).startsWith('fal-ai/')
+}: GenerateOptions = {}) {
+  const isFalItem = (item: CatalogItem, model: string) => item.provider === 'fal' || model === MODELS.falSfx || String(model).startsWith('fal-ai/')
 
   const baseline = loadManifest(outDir)
   let manifest = baseline
@@ -622,7 +656,7 @@ export async function generateCatalog({
   const pending = items.flatMap((item) => {
     if (item.kind === 'bed' && baseline.beds[item.cue]?.packTakes?.length) return []
     if (item.kind === 'sfx-fal' && baseline.sfx[item.cue]?.packTakes?.length) return []
-    if (item.slices?.every((slice: { cue: string | number }) => baseline.sfx[slice.cue]?.packTakes?.length)) return []
+    if (item.slices?.every((slice) => baseline.sfx[slice.cue]?.packTakes?.length)) return []
     return [item]
   })
   const plan = pending.map((item) => {
@@ -652,7 +686,8 @@ export async function generateCatalog({
   const toFetchSlots = plan.flatMap((p) => p.slots.filter((s) => !s.cached).map((s) => ({ ...p, slot: s })))
   const needsGemini = toFetchSlots.some((x) => !x.useFal)
   const needsFal = toFetchSlots.some((x) => x.useFal)
-  const estUsd = estimateCostUsd(
+  // ai-catalog.ts is not typed yet (#2877): its own types take no model to override.
+  const estUsd = (estimateCostUsd as (items: CatalogItem[], model: string | null) => number)(
     plan.filter((p) => !p.cached).map((p) => ({
       ...p.item,
       variations: p.slots.filter((s) => !s.cached).length,
@@ -684,9 +719,9 @@ export async function generateCatalog({
   let nextIdx = 0
   const errors: string[] = []
 
-  const runOne = async (entry) => {
+  const runOne = async (entry: (typeof plan)[number]) => {
     const { item, model, useFal, promptHash, slots } = entry
-    const pruneSfx = []
+    const pruneSfx: string[] = []
 
     for (const slot of slots) {
       if (!slot.cached) {
@@ -711,7 +746,7 @@ export async function generateCatalog({
     // Reconcile after provider waits and keep the bank locked through the local writes.
     withAudioBankWrite(outDir, () => {
       manifest = loadManifest(outDir)
-      const canPublish = (kind: string, cue: string | number) => {
+      const canPublish = (kind: 'music' | 'radio' | 'beds' | 'sfx', cue: string) => {
         const current = manifest[kind][cue]
         if (!current?.packTakes?.length && isDeepStrictEqual(current, baseline[kind][cue])) return true
         console.log(`  kept current ${kind}/${cue}`)
@@ -767,7 +802,8 @@ export async function generateCatalog({
         }
         console.log(`  sliced ${item.id} -> ${item.slices.length} SFX cues (${totalNeeded} variations)`)
       } else {
-        const bucket = item.kind === 'bed' ? 'beds' : item.kind
+        // The other kinds were handled above: what is left is a looping track.
+        const bucket = item.kind === 'bed' ? 'beds' : item.kind as 'music' | 'radio'
         if (!canPublish(bucket, item.cue)) return
         const rawPath = slots[0].rawPath
         const relOut = `${item.id}.mp3`
@@ -801,8 +837,8 @@ export async function generateCatalog({
         try {
           await runOne(entry)
         } catch (err) {
-          console.error(`  FAILED ${entry.item.id}: ${err.message}`)
-          errors.push(`${entry.item.id}: ${err.message}`)
+          console.error(`  FAILED ${entry.item.id}: ${(err as Error).message}`)
+          errors.push(`${entry.item.id}: ${(err as Error).message}`)
         }
       }
     }),
@@ -816,7 +852,7 @@ export async function generateCatalog({
 }
 
 function parseArgs(argv: string[]) {
-  const arg = (name: string, fallback = null) => {
+  const arg = <Fallback extends string | null>(name: string, fallback: Fallback = null as Fallback) => {
     const i = argv.indexOf(`--${name}`)
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
   }
@@ -859,7 +895,7 @@ async function main() {
   }
 
   const useFalSfx = opts.provider === 'fal' || opts.provider === 'auto'
-  let items = opts.provider === 'fal'
+  let items: CatalogItem[] = opts.provider === 'fal'
     ? ALL_FAL_ITEMS
     : opts.provider === 'gemini'
       ? ALL_CATALOG_ITEMS

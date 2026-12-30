@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Inventory builder for local recorded sound packs (#648, #860).
 //
 // Reads zip file central directories from `~/Downloads/` (no raw WAV extraction into git)
@@ -19,7 +18,14 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_DOWNLOADS_DIR = join(homedir(), 'Downloads')
 export const DEFAULT_CATALOG_PATH = join(here, 'catalog.json')
 
-export const PACK_ARCHIVES = [
+export type PackName = 'nox' | 'sonniss'
+export interface PackArchive { archive: string; pack: PackName; license: string; attribution: string }
+/** A WAV file in an archive, as the archive's own directory lists it. */
+interface ZipEntry { archive: string; entry: string; bytes: number; crc: string }
+/** A take as `catalog.json` lists it. */
+export interface PackEntry extends ZipEntry { pack: PackName; license: string; library: string }
+
+export const PACK_ARCHIVES: PackArchive[] = [
   {
     archive: 'Essentials_Series_NOX_SOUND.zip',
     pack: 'nox',
@@ -28,7 +34,7 @@ export const PACK_ARCHIVES = [
   },
   ...Array.from({ length: 5 }, (_, i) => ({
     archive: `Sonniss.com-GDC2026-GameAudioBundle${i + 1}of5.zip`,
-    pack: 'sonniss',
+    pack: 'sonniss' as const,
     license: 'Sonniss GDC 2026 EULA',
     attribution: 'Sonniss #GameAudioGDC Bundle 2026 (Part 9)',
   })),
@@ -67,12 +73,13 @@ export function buildPackInventory(downloadsDir = DEFAULT_DOWNLOADS_DIR) {
     maxBuffer: 32 * 1024 * 1024,
   })
   const byArchive = new Map(existing.map((s) => [s.archive, s]))
-  const rawEntries = JSON.parse(rawJson)
+  // LIST_PY above prints it, so each row is taken to be what that script builds.
+  const rawEntries: ZipEntry[] = JSON.parse(rawJson)
 
-  const entries = []
+  const entries: PackEntry[] = []
   const counts = { nox: 0, sonniss: 0 }
   const bytesTotal = { nox: 0, sonniss: 0 }
-  const libraries = { nox: new Set(), sonniss: new Set() }
+  const libraries = { nox: new Set<string>(), sonniss: new Set<string>() }
 
   for (const row of rawEntries) {
     if (!row.entry.toLowerCase().endsWith('.wav')) continue
@@ -85,7 +92,7 @@ export function buildPackInventory(downloadsDir = DEFAULT_DOWNLOADS_DIR) {
     const vehicle = spec.pack === 'sonniss' && /^SoundBits - (Cars|Motorcycles) - /.exec(library)
     if (vehicle) {
       library = vehicle[1] === 'Cars' ? 'SoundBits - Sports Coupe' : 'SoundBits - Road Motorbikes'
-      const category = parts.at(-1).split('_')[0]
+      const category = parts.at(-1)!.split('_')[0]
       entry = `${library}/${category}-${row.crc}.wav`
     }
     counts[spec.pack]++

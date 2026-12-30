@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Repeatable combat, impact & vocal foley extractor from local Sonniss/Nox sound packs (#648, #860).
 //
 // Reads raw WAV entries directly from zip archives in `~/Downloads/` via a short-lived
@@ -22,6 +21,20 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PACK_SFX_CUES } from '../ai-catalog.ts'
 import { DEFAULT_DOWNLOADS_DIR } from './inventory.ts'
+
+/** A file of a zip, by name, or by what stays the same when its name may not be written down. */
+export type ZipLocator = string | { crc: string; bytes: number }
+/** What a bank's manifest holds for one cue, bed or track. */
+export interface BankClips { files?: string[]; file?: string; duration?: number; source?: string; loop?: boolean | number[]; packTakes?: string[]; bpm?: number; sha256?: string }
+/** `manifest.json` of a sound bank. A build keeps the keys it does not know. */
+export interface SoundManifest { version: number; generatedAt: string; music: Record<string, BankClips>; radio: Record<string, BankClips>; beds: Record<string, BankClips>; sfx: Record<string, BankClips> }
+/** A cue cut out of the recorded packs, as ai-catalog.ts lists it. */
+export interface PackCue {
+  cue: string; pack: string; source: string; targetRmsDb?: number; bitrate?: string
+  slices: { archive: string; entry: string; startSec?: number; minDurSec?: number; maxDurSec?: number; filter?: string }[]
+}
+export interface ExtractOptions { cues?: PackCue[]; downloadsDir?: string; outDir?: string; onlyCue?: string | null; dryRun?: boolean; verifyOnly?: boolean }
+export type AudioMetrics = ReturnType<typeof inspectDecodedAudio>
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = dirname(dirname(here))
@@ -52,7 +65,7 @@ with zipfile.ZipFile(archive_path) as zf:
 `
 
 /** Extracts a single zip entry to a temporary path using Python zipfile (supports Zip64). */
-export function extractZipEntry(archivePath: string, locator: string, destPath: string) {
+export function extractZipEntry(archivePath: string, locator: ZipLocator, destPath: string) {
   execFileSync('python3', ['-c', EXTRACT_PY, archivePath, JSON.stringify(locator), destPath], { stdio: 'pipe' })
 }
 
@@ -253,12 +266,13 @@ export function encodeAndVerifyMp3(pcm: Float32Array<ArrayBuffer>, outPath: stri
 }
 
 /** Reads `manifest.json` preserving every existing top-level key (music, radio, stations, beds, engines, sfx). */
-export function readFullManifest(outDir: string) {
+export function readFullManifest(outDir: string): SoundManifest {
   const path = join(outDir, 'manifest.json')
   if (!existsSync(path)) {
     return { version: 1, generatedAt: new Date().toISOString(), music: {}, radio: {}, beds: {}, sfx: {} }
   }
-  const parsed = JSON.parse(readFileSync(path, 'utf8'))
+  // The builders here write this file: it is taken to be a manifest, and each group may be missing.
+  const parsed: Partial<SoundManifest> & { generatedAt: string } = JSON.parse(readFileSync(path, 'utf8'))
   return {
     ...parsed,
     version: 1,
@@ -276,11 +290,11 @@ export function extractPackCues({
   onlyCue = null,
   dryRun = false,
   verifyOnly = false,
-} = {}) {
+}: ExtractOptions = {}) {
   const selected = onlyCue ? cues.filter((c) => c.cue === onlyCue) : cues
   if (selected.length === 0) throw new Error(`No pack cues matched${onlyCue ? ` "${onlyCue}"` : ''}`)
 
-  const results = []
+  const results: ({ cue: string; file: string } & AudioMetrics)[] = []
 
   if (verifyOnly) {
     const manifest = readFullManifest(outDir)
@@ -311,10 +325,10 @@ export function extractPackCues({
 
   mkdirSync(outDir, { recursive: true })
   const stage = mkdtempSync(join(outDir, '.combat-extract-'))
-  let work: string
+  let work: string | undefined
   try {
     work = mkdtempSync(join(tmpdir(), 'vw-pack-extract-'))
-    const extractedCache = new Map()
+    const extractedCache = new Map<string, string>()
     const extracted: Record<string, { files: string[]; duration: number; source: string }> = {}
     for (const c of selected) {
       const files: string[] = []
