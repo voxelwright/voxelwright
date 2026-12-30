@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Lumps left on streets: lidar returns baked into a road's or a sidewalk's ground (#1115).
 //
 //   node sf/check-street-mounds.ts [--dist dist-sf] [--every 24] [--box x0,z0,x1,z1] [--json report.json] [--list 20] [--baseline before.json] [--no-regressions] [--strict]
@@ -24,12 +23,16 @@
 //      run so a repair must produce 0 fresh mounds and 0 new potholes (`--no-regressions` or `--strict` exits 1).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import type { CoreFullExports } from '../page/core-abi.d.ts'
+import type { ReleasePointer } from './place-rules.ts'
+import type { Point } from './road-surface.ts'
+import type { CityManifest, CoreFile, LoadedTile, SurveyedGraph, SurveyedWalk, Vec3 } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
 /** An option's value; an option given with no value after it (the end, or another `--option`) is an error. */
-const arg = (name: string, fallback?: string | null) => {
+const arg = <T extends string | null | undefined>(name: string, fallback?: T): string | T => {
   const at = process.argv.indexOf(`--${name}`)
-  if (at < 0) return fallback
+  if (at < 0) return fallback as T // left out, T may be undefined
   const v = process.argv[at + 1]
   if (v == null || v.startsWith('--')) throw Error(`--${name} takes a value`)
   return v
@@ -61,10 +64,10 @@ const KERB_SIDEWALK_MAX = 30 // cells (3.0 m) behind a surveyed kerb
 const BRIDGE_ABUTMENT_REACH = 120 // cells (12 m) around surveyed OSM bridge segments
 const REGRESS_MATCH_M = 5.0 // metres tolerance when matching against --baseline
 
-const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const release = join(dist, 'sf', 'releases', pointer.release)
-const manifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
-const level0 = manifest.levels.find((l: { level: number }) => l.level === 0)
+const manifest: CityManifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
+const level0 = manifest.levels.find((l) => l.level === 0)!
 const size = level0.size
 const all = Object.keys(level0.tiles).sort()
 const keys = box
@@ -73,27 +76,30 @@ const keys = box
 if (!keys.length) throw Error('no level-0 tiles in this sample: nothing would be read')
 const sampled = new Set(keys)
 
-const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports as unknown as CoreFullExports /* what core.wasm exports when it is built with every feature, as `npm run core` does; the next line refuses one without its probes */
 if (!api.bay_street_probe) throw Error('page/core.wasm has no bay_street_probe: npm run core')
-const give = (bytes: NonSharedBuffer, call: string | (() => number), what: string | (() => number)) => {
+const give = (bytes: Uint8Array, call: () => number, what: string) => {
   const at = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
   if (call() < 0) throw Error(`${what} this core does not read`)
 }
 api.bay_begin()
-for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]])
+for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]] satisfies CoreFile[])
   if (existsSync(join(dist, 'bay', file))) give(readFileSync(join(dist, 'bay', file)), call, file)
 
 // ── Surveyed kerbs (bay/kerbs.bin): oriented so LEFT of a->b in (x east, z south) is PAVEMENT (sdf >= 0), RIGHT is ROAD (< 0).
 const KERB_BUCKET = 512
-function loadKerbs(binPath: string) {
+/** The `si`th piece of kerb `pi`, from a to b, with the unit normal to its pavement side. */
+interface KerbSeg { pi: number; si: number; ax: number; az: number; bx: number; bz: number; dx: number; dz: number; len2: number; nx: number; nz: number }
+interface KerbPoly { pts: Point[]; closed: boolean; segs: KerbSeg[] }
+function loadKerbs(binPath: string): { polys: KerbPoly[]; buckets: Map<number, KerbSeg[]> } {
   if (!existsSync(binPath)) return { polys: [], buckets: new Map() }
   const b = readFileSync(binPath)
   const magic = b.readInt32LE(0), ver = b.readInt32LE(4)
   if (magic !== 0x4252454b || ver !== 1) return { polys: [], buckets: new Map() }
   const nPolys = b.readInt32LE(8)
-  const polys = []
-  const buckets = new Map()
+  const polys: KerbPoly[] = []
+  const buckets = new Map<number, KerbSeg[]>()
   const bkey = (bx: number, bz: number) => bx * 100003 + bz
   let off = 16
   for (let pi = 0; pi < nPolys; pi++) {
@@ -102,12 +108,12 @@ function loadKerbs(binPath: string) {
     const m = header & 0x7fffffff
     let qx = b.readInt32LE(off + 4), qz = b.readInt32LE(off + 8)
     off += 12
-    const pts = [[qx * 0.25, qz * 0.25]]
+    const pts: Point[] = [[qx * 0.25, qz * 0.25]]
     for (let i = 1; i < m; i++) {
       qx += b.readInt16LE(off); qz += b.readInt16LE(off + 2); off += 4
       pts.push([qx * 0.25, qz * 0.25])
     }
-    const segs: { pi: number; si: number; ax: number; az: number; bx: number; bz: number; dx: number; dz: number; len2: number; nx: number; nz: number }[] = []
+    const segs: KerbSeg[] = []
     const nSegs = closed ? m : m - 1
     for (let si = 0; si < nSegs; si++) {
       const a = pts[si], c = pts[si + 1 < m ? si + 1 : 0]
@@ -135,7 +141,7 @@ function kerbQuery(px: number, pz: number, reach: number) {
   const reach2 = reach * reach
   const x0 = Math.floor((px - reach) / KERB_BUCKET), x1 = Math.floor((px + reach) / KERB_BUCKET)
   const z0 = Math.floor((pz - reach) / KERB_BUCKET), z1 = Math.floor((pz + reach) / KERB_BUCKET)
-  let bestD2 = reach2, best = null
+  let bestD2 = reach2, best: { dist: number; signed: number; cx: number; cz: number; nx: number; nz: number; pi: number } | null = null
   for (let bz = z0; bz <= z1; bz++) for (let bx = x0; bx <= x1; bx++) {
     const list = kerbs.buckets.get(bx * 100003 + bz)
     if (!list) continue
@@ -180,11 +186,16 @@ function kerbCrosses(ax: number, az: number, bx: number, bz: number) {
 
 // ── Surveyed OSM road network & pavements from manifest.graph.
 const halfWidthCells = (lanes: number) => Math.max(50, 17.5 * lanes + 35)
-const roadSegMap = new Map()
-const bridgeSegs = []
-const stepSegs = []
-const sidewalkSegs = []
-const seenPave = new Set()
+type Piece = { a: Point; b: Point }
+/** A road between two OSM nodes, `nodes` in the order of `a` and `b`, with the lanes of both ways. */
+interface RoadSeg extends Piece { way: string; nodes: [number, number]; lanes: number; seen: Set<string>; name: string; highway: string; ground: boolean; isBridge: boolean }
+/** With half its width, in cells. */
+interface GroundRoad extends RoadSeg { half: number }
+const roadSegMap = new Map<string, RoadSeg>()
+const bridgeSegs: Piece[] = []
+const stepSegs: SurveyedWalk[] = []
+const sidewalkSegs: SurveyedWalk[] = []
+const seenPave = new Set<string>()
 const surveyedBoxes: number[][] = []
 for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
   const parts = sqKey.split('_').map(Number)
@@ -193,7 +204,7 @@ for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
     const sz0 = Math.round((4250 - parts[1] - 1) * 10000)
     surveyedBoxes.push([sx0, sz0, sx0 + 10000, sz0 + 10000])
   }
-  const graph = JSON.parse(readFileSync(join(release, ginfo.path), 'utf8'))
+  const graph: SurveyedGraph = JSON.parse(readFileSync(join(release, ginfo.path), 'utf8'))
   for (const r of [...(graph.roads || []), ...(graph.closed || [])]) {
     const way = r.id.split('/')[0]
     const ends = r.nodes[0] < r.nodes[1] ? [0, 1] : [1, 0]
@@ -205,7 +216,7 @@ for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
     }
     const isBridge = r.bridge != null && r.bridge !== 'no'
     const isTunnel = r.tunnel != null && r.tunnel !== 'no'
-    const seg = {
+    const seg: RoadSeg = {
       way, nodes: [r.nodes[ends[0]], r.nodes[ends[1]]],
       a: r.line[ends[0]], b: r.line[ends[1]],
       lanes: r.lanes, seen: new Set([r.id]),
@@ -234,7 +245,7 @@ for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
 const citySquareBoxes: number[][] = []
 const sfSquaresPath = resolve(here, 'bay', 'sf-squares.json')
 if (existsSync(sfSquaresPath)) {
-  const sfSquares = JSON.parse(readFileSync(sfSquaresPath, 'utf8'))
+  const sfSquares: { lidar?: string[] } = JSON.parse(readFileSync(sfSquaresPath, 'utf8'))
   for (const sqKey of sfSquares.lidar || []) {
     const parts = sqKey.split('_').map(Number)
     if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
@@ -245,12 +256,15 @@ if (existsSync(sfSquaresPath)) {
   }
 }
 
-const groundRoads = [...roadSegMap.values()].filter((r) => r.ground)
+const groundRoads = [...roadSegMap.values()].filter((r) => r.ground) as GroundRoad[] // the next line gives each its half
 for (const r of groundRoads) r.half = halfWidthCells(r.lanes)
 
 // Chain contiguous ground road segments into 1D longitudinal street corridors (splitting at sharp >45° turns).
-function chainRoadSegments(segs) {
-  const byNode = new Map()
+interface Box { minX: number; minZ: number; maxX: number; maxZ: number }
+/** Road segments as one line. `run` is how far along each point is, `junctions` how far along the crossings of three or more are, in cells. */
+interface Chain extends Box { id: number; pts: Point[]; run: Float64Array; junctions: number[]; total: number; half: number; name: string }
+function chainRoadSegments(segs: readonly GroundRoad[]) {
+  const byNode = new Map<number, number[]>()
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i]
     for (const n of s.nodes) {
@@ -260,13 +274,13 @@ function chainRoadSegments(segs) {
     }
   }
   const used = new Uint8Array(segs.length)
-  const chains = []
-  const segVec = (s, fromNode) => {
+  const chains: Chain[] = []
+  const segVec = (s: RoadSeg, fromNode: number) => {
     const [p0, p1] = s.nodes[0] === fromNode ? [s.a, s.b] : [s.b, s.a]
     const dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz) || 1
     return [dx / l, dz / l]
   }
-  const extend = (pts, endNode, dirX, dirZ, way, halfSum, count: number, prepend) => {
+  const extend = (pts: Point[], endNode: number, dirX: number, dirZ: number, way: string, halfSum: number, count: number, prepend: boolean) => {
     let cur = endNode, vx = dirX, vz = dirZ
     while (true) {
       const cands = byNode.get(cur) || []
@@ -302,7 +316,7 @@ function chainRoadSegments(segs) {
     const [fx, fz] = segVec(s, s.nodes[0])
     let halfSum = s.half, count = 1
     // Extend both ends while tracking nodeIds so intersections (degree >= 3) can relax curvature penalty.
-    const extendTracked = (endNode, dirX: number, dirZ: number, prepend: boolean) => {
+    const extendTracked = (endNode: number, dirX: number, dirZ: number, prepend: boolean) => {
       let cur = endNode, vx = dirX, vz = dirZ
       while (true) {
         const cands = byNode.get(cur) || []
@@ -348,8 +362,10 @@ function chainRoadSegments(segs) {
 const roadChains = chainRoadSegments(groundRoads)
 const R_BUCKET = 512
 const rKey = (bx: number, bz: number) => bx * 100003 + bz
-function indexBoxes(items, padFn: ((c: { half: number; }) => number) | (() => number)) {
-  const map = new Map()
+/** Which of the items reach into each square, by `rKey`. */
+type Buckets = Map<number, number[]>
+function indexBoxes<T extends Box>(items: readonly T[], padFn: (item: T) => number): Buckets {
+  const map: Buckets = new Map()
   for (let i = 0; i < items.length; i++) {
     const it = items[i], pad = padFn(it)
     const x0 = Math.floor((it.minX - pad) / R_BUCKET), x1 = Math.floor((it.maxX + pad) / R_BUCKET)
@@ -363,21 +379,22 @@ function indexBoxes(items, padFn: ((c: { half: number; }) => number) | (() => nu
   }
   return map
 }
-const chainBuckets = indexBoxes(roadChains, (c: { half: number }) => c.half + 20)
+const chainBuckets = indexBoxes(roadChains, (c) => c.half + 20)
 
-function polyBounds(pts) {
+function polyBounds(pts: readonly Point[]): Box {
   let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity
   for (const p of pts) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]) }
   return { minX, minZ, maxX, maxZ }
 }
-const bridgeItems = bridgeSegs.map((s) => ({ pts: [s.a, s.b], ...polyBounds([s.a, s.b]) }))
+interface Polyline extends Box { pts: Point[] }
+const bridgeItems = bridgeSegs.map((s): Polyline => ({ pts: [s.a, s.b], ...polyBounds([s.a, s.b]) }))
 const bridgeBuckets = indexBoxes(bridgeItems, () => BRIDGE_ABUTMENT_REACH)
-const stepItems = stepSegs.map((p) => ({ pts: p.line, ...polyBounds(p.line) }))
+const stepItems = stepSegs.map((p): Polyline => ({ pts: p.line, ...polyBounds(p.line) }))
 const stepBuckets = indexBoxes(stepItems, () => 25)
-const swItems = sidewalkSegs.map((p) => ({ pts: p.line, ...polyBounds(p.line) }))
+const swItems = sidewalkSegs.map((p): Polyline => ({ pts: p.line, ...polyBounds(p.line) }))
 const swBuckets = indexBoxes(swItems, () => 25)
 
-function nearPolyline(px: number, pz: number, reach: number, items, buckets) {
+function nearPolyline(px: number, pz: number, reach: number, items: readonly Polyline[], buckets: Buckets) {
   const reach2 = reach * reach
   const x0 = Math.floor((px - reach) / R_BUCKET), x1 = Math.floor((px + reach) / R_BUCKET)
   const z0 = Math.floor((pz - reach) / R_BUCKET), z1 = Math.floor((pz + reach) / R_BUCKET)
@@ -402,7 +419,7 @@ function nearPolyline(px: number, pz: number, reach: number, items, buckets) {
 // ── 1D asymmetric smoothing spline (pentadiagonal IRLS solver in O(n)).
 // Fits a smooth longitudinal profile y[0..n-1] that follows convex hill crests accurately while passing under
 // localised upward mounds and resisting downward potholes.
-function solvePentadiagonal(d0: Float64Array<ArrayBuffer>, d1: Float64Array<ArrayBuffer>, d2: Float64Array<ArrayBuffer>, rhs: Float64Array<ArrayBuffer>) {
+function solvePentadiagonal(d0: Float64Array, d1: Float64Array, d2: Float64Array, rhs: Float64Array) {
   const n = d0.length
   const a0 = Float64Array.from(d0), a1 = Float64Array.from(d1), a2 = Float64Array.from(d2), x = Float64Array.from(rhs)
   // Symmetric LDL^T factorization for pentadiagonal SPD matrix:
@@ -435,7 +452,7 @@ function solvePentadiagonal(d0: Float64Array<ArrayBuffer>, d1: Float64Array<Arra
   return x
 }
 
-function fitAsymmetricProfile(rawY: Float64Array<ArrayBuffer>, validMask: Uint8Array<ArrayBuffer>, lambda = 8.0, breakMask = null) {
+function fitAsymmetricProfile(rawY: Float64Array, validMask: Uint8Array, lambda = 8.0, breakMask: Uint8Array | null = null) {
   const n = rawY.length
   if (n < 3) return Float64Array.from(rawY)
   const w = new Float64Array(n)
@@ -490,12 +507,12 @@ function quantile(arr: number[], q: number) {
 }
 
 // ── Tile holder (3x3 neighbourhood kept loaded in core.wasm).
-const held = new Map()
+const held = new Map<string, LoadedTile>()
 const hold = (key: string) => {
   if (!level0.tiles[key]) return
   const had = held.get(key)
   if (had) { held.delete(key); held.set(key, had); return }
-  if (held.size >= 30) { const [oldest, o] = held.entries().next().value; api.bay_drop(...o); held.delete(oldest) }
+  if (held.size >= 30) { const [oldest, o] = held.entries().next().value!; api.bay_drop(...o); held.delete(oldest) }
   const bytes = readFileSync(join(release, level0.tiles[key].path))
   const h = new Int32Array(bytes.buffer, bytes.byteOffset, 16)
   give(bytes, api.bay_load, key)
@@ -538,7 +555,7 @@ function kerbWallCrosses(ax: number, az: number, bx: number, bz: number, x0: num
 }
 
 // Sample polyline point + unit normal at arc-length s (cells)
-function samplePoly(pts, run, s: number) {
+function samplePoly(pts: readonly Point[], run: Float64Array, s: number): [x: number, z: number, nx: number, nz: number] {
   let lo = 0, hi = run.length - 2
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1
@@ -552,7 +569,11 @@ function samplePoly(pts, run, s: number) {
 }
 
 const t0 = Date.now()
-const mounds: { tile: string; at: number[]; high: number; area: number; steep: number; on: string; tree: boolean; wide: boolean }[] = [], banks: { reason: string; tile: string; at: number[]; high: number; area: number; steep?: number; on: string; tree?: boolean; wide?: boolean }[] = [], kept: { kept: string; tile: string; at: number[]; high: number; area: number; steep: number; on: string; tree: boolean; wide: boolean }[] = [], potholes: { tile: string; at: number[]; high: number; area: number; steep: number; on: string; tree: boolean; wide: boolean }[] = [], unsurveyedRoadTiles: string[] = []
+/** A lump or a hole, in metres: where it is highest or deepest, how far, how much ground it covers and how steep its side is. */
+interface Defect { tile: string; at: Vec3; high: number; area: number; steep: number; on: string; tree: boolean; wide: boolean }
+/** A rise that belongs to a hillside. Off the corridors nothing says how steep it is or what stands on it. */
+type BankRise = Omit<Defect, 'steep' | 'tree' | 'wide'> & Partial<Defect> & { reason: string }
+const mounds: Defect[] = [], banks: BankRise[] = [], kept: (Defect & { kept: string })[] = [], potholes: Defect[] = [], unsurveyedRoadTiles: string[] = []
 let corridorM2 = 0, bankM2 = 0
 const inSurveyedGraph = (wx: number, wz: number) => surveyedBoxes.some(([ax, az, bx, bz]) => wx >= ax && wx <= bx && wz >= az && wz <= bz)
 const inCitySquares = (wx: number, wz: number) => citySquareBoxes.some(([ax, az, bx, bz]) => wx >= ax && wx <= bx && wz >= az && wz <= bz)
@@ -590,7 +611,7 @@ for (const key of keys) {
 
   const bx0 = Math.floor(x0 / R_BUCKET), bx1 = Math.floor(x1 / R_BUCKET)
   const bz0 = Math.floor(z0 / R_BUCKET), bz1 = Math.floor(z1 / R_BUCKET)
-  const localKerbs = new Set()
+  const localKerbs = new Set<number>()
   for (let bz = bz0; bz <= bz1; bz++) for (let bx = bx0; bx <= bx1; bx++) {
     const arr = kerbs.buckets.get(bx * 100003 + bz)
     if (!arr) continue
@@ -615,7 +636,7 @@ for (const key of keys) {
   }
 
   // ── 1. Gather road chains intersecting this tile window and fit 1D longitudinal + cross-slope profiles.
-  const localChains = new Set()
+  const localChains = new Set<number>()
   for (let bz = bz0; bz <= bz1; bz++) for (let bx = bx0; bx <= bx1; bx++) {
     const arr = chainBuckets.get(rKey(bx, bz))
     if (!arr) continue
@@ -830,7 +851,7 @@ for (const key of keys) {
   }
 
   // ── 2b. Unkerbed surveyed OSM sidewalks (where no kerb fit covered the sidewalk corridor).
-  const localSw = new Set()
+  const localSw = new Set<number>()
   for (let bz = bz0; bz <= bz1; bz++) for (let bx = bx0; bx <= bx1; bx++) {
     const arr = swBuckets.get(rKey(bx, bz))
     if (arr) for (const si of arr) localSw.add(si)
@@ -930,8 +951,8 @@ for (const key of keys) {
   }
 
   // Helper: tile key of grid cell c
-  const tileOf = (c: number | undefined) => `${ti + Math.floor(((c % W) - MARGIN) / T)}_${tj + Math.floor((Math.floor(c / W) - MARGIN) / T)}`
-  const ownsComponent = (comp: (number | undefined)[], at: number | undefined) => {
+  const tileOf = (c: number) => `${ti + Math.floor(((c % W) - MARGIN) / T)}_${tj + Math.floor((Math.floor(c / W) - MARGIN) / T)}`
+  const ownsComponent = (comp: number[], at: number) => {
     const peakTile = tileOf(at)
     if (sampled.has(peakTile)) return peakTile === key
     return [...new Set(comp.map(tileOf))].filter((t) => sampled.has(t)).sort()[0] === key
@@ -948,10 +969,10 @@ for (const key of keys) {
     seen.fill(0)
     for (let k0 = 0; k0 < N; k0++) {
       if (seen[k0] || !isHit(k0)) continue
-      const comp: (number | undefined)[] = [], stack = [k0]
+      const comp: number[] = [], stack = [k0]
       seen[k0] = 1
       while (stack.length) {
-        const c = stack.pop()
+        const c = stack.pop()!
         comp.push(c)
         const a = c % W, b = (c - a) / W
         for (const [da, db] of NB) {
@@ -1008,7 +1029,7 @@ for (const key of keys) {
       // A rise whose back edge climbs continuously into higher open hillside or an upper split-level street (>30% of
       // perimeter) is a retaining edge / hillside bank overlap rather than a standalone lump sitting on the street.
       const isBankEdge = mode === 'mound' && perimTotal > 0 && (perimBankHigh / perimTotal) > 0.30
-      const entry = {
+      const entry: Defect = {
         tile: key,
         at: [+(x / 10).toFixed(1), +(g[at] / 10).toFixed(1), +(z / 10).toFixed(1)],
         high: +(top / 10).toFixed(2),
@@ -1048,10 +1069,10 @@ for (const key of keys) {
   seen.fill(0)
   for (let k0 = 0; k0 < N; k0++) {
     if (seen[k0] || !bankHit[k0]) continue
-    const comp: (number | undefined)[] = [], stack = [k0]
+    const comp: number[] = [], stack = [k0]
     seen[k0] = 1
     while (stack.length) {
-      const c = stack.pop(); comp.push(c)
+      const c = stack.pop()!; comp.push(c)
       const a = c % W, b = (c - a) / W
       for (const [da, db] of NB) {
         const aa = a + da, bb = b + db
@@ -1078,20 +1099,29 @@ for (const key of keys) {
 }
 
 // ── Baseline regression comparison (--baseline <before.json>).
-let regression = null
+/** This run against an earlier one. */
+interface Regression {
+  baseline: string
+  beforeMounds: number; afterMounds: number; removedMounds: number; freshMoundsCount: number
+  beforePotholes: number; afterPotholes: number; freshPotholesCount: number
+  freshMounds: Defect[]
+  freshPotholes: Defect[]
+}
+let regression: Regression | null = null
 if (baselinePath) {
-  const base = JSON.parse(readFileSync(resolve(baselinePath), 'utf8'))
+  // What `--json` wrote in an earlier run. An old one may lack the list of tiles, and nothing else of it is checked.
+  const base: { sampleTiles?: string[]; mounds?: Defect[]; potholes?: Defect[] } = JSON.parse(readFileSync(resolve(baselinePath), 'utf8'))
   if (!Array.isArray(base.sampleTiles)) {
     throw Error(`baseline ${baselinePath} has no sampleTiles list; regenerate it with the updated check-street-mounds.ts before running regression checks`)
   }
-  const sameTiles = base.sampleTiles.length === keys.length && base.sampleTiles.every((t: string, i: string | number) => t === keys[i])
+  const sameTiles = base.sampleTiles.length === keys.length && base.sampleTiles.every((t, i) => t === keys[i])
   if (!sameTiles) {
     throw Error(`baseline ${baselinePath} sampled ${base.sampleTiles.length} tile(s) which do not match this run's ${keys.length} tile(s)`)
   }
   // Maximum-cardinality one-to-one matching within REGRESS_MATCH_M (Kuhn augmenting paths with edges sorted by
   // ascending distance so maximum cardinality is guaranteed before preferring shorter distances, and no single
   // baseline defect can mask two nearby candidate defects).
-  const diffOneToOne = (afterList: { tile: string; at: number[]; high: number; area: number; steep: number; on: string; tree: boolean; wide: boolean; }[], beforeList) => {
+  const diffOneToOne = (afterList: Defect[], beforeList: Defect[]) => {
     const adj = afterList.map((a) => {
       const edges: number[][] = []
       for (let bi = 0; bi < beforeList.length; bi++) {
@@ -1105,7 +1135,7 @@ if (baselinePath) {
     const matchBefore = new Int32Array(beforeList.length).fill(-1)
     const matchAfter = new Int32Array(afterList.length).fill(-1)
     const vis = new Uint8Array(beforeList.length)
-    const augment = (ai: number) => {
+    const augment = (ai: number): boolean => {
       for (const bi of adj[ai]) {
         if (vis[bi]) continue
         vis[bi] = 1
@@ -1123,7 +1153,7 @@ if (baselinePath) {
       augment(ai)
     }
     const fresh = afterList.filter((_, i) => matchAfter[i] === -1)
-    const removed = beforeList.filter((_, i: string | number) => matchBefore[i] === -1)
+    const removed = beforeList.filter((_, i) => matchBefore[i] === -1)
     return { fresh, removed }
   }
   const baseMounds = base.mounds || []
@@ -1150,8 +1180,8 @@ const bankKm2 = bankM2 / 1e6
 const failBound = count > BOUND.mounds
 const failCoverage = unsurveyedRoadTiles.length > 0
 const failRegress = regression != null && (regression.freshMoundsCount > BOUND.freshMounds || regression.freshPotholesCount > BOUND.freshPotholes)
-const by = (f) => mounds.filter(f).length
-console.log(`mounds: ${count} on ${km2.toFixed(2)} km² of street corridor in ${keys.length} tiles (${by((m: { on: string }) => m.on === 'road')} on roads, ${by((m: { on: string }) => m.on === 'pavement')} on pavements, ${by((m: { on: string }) => m.on === 'sidewalk-grass')} leafy on sidewalks; ${by((m: { high: number }) => m.high >= 1)} a metre or more high; ${by((m) => m.tree)} by a surveyed tree; ${by((m) => m.wide)} wider than ${WIDE} m²), bound ${BOUND.mounds} ${failBound ? (strict ? 'FAIL' : 'over (listed; --strict fails it)') : 'pass'}`)
+const by = (f: (m: Defect) => boolean) => mounds.filter(f).length
+console.log(`mounds: ${count} on ${km2.toFixed(2)} km² of street corridor in ${keys.length} tiles (${by((m) => m.on === 'road')} on roads, ${by((m) => m.on === 'pavement')} on pavements, ${by((m) => m.on === 'sidewalk-grass')} leafy on sidewalks; ${by((m) => m.high >= 1)} a metre or more high; ${by((m) => m.tree)} by a surveyed tree; ${by((m) => m.wide)} wider than ${WIDE} m²), bound ${BOUND.mounds} ${failBound ? (strict ? 'FAIL' : 'over (listed; --strict fails it)') : 'pass'}`)
 console.log(`potholes: ${potholes.length} on street corridors; banks: ${banks.length} off-corridor/edge overlaps (${bankKm2.toFixed(2)} km²); kept: ${kept.length} over surveyed steps or bridge abutments`)
 if (failCoverage) {
   console.log(`coverage: ${unsurveyedRoadTiles.length} tile(s) have drawn roads outside manifest.graph (${unsurveyedRoadTiles.slice(0, 10).join(', ')}) ${(strict || noRegressions) ? 'FAIL' : 'warn'}`)

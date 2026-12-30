@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // The six race corridors of San Francisco, photographed before and after a change, on one sheet: `before | after`
 // for each view, with what the render buffers say changed beside it, so that a pull request is signed off in ten
 // seconds by looking at one picture. The cameras are sf/corridor-views.json.
@@ -23,14 +22,15 @@
 //
 // The usual loop: capture on main into one folder, capture the branch into another, compare, open the sheet.
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type PathOrFileDescriptor } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
-import { diffBufferCaptures } from '../studio/buffer-qa.ts'
+import { diffBufferCaptures, type BufferCapture, type Signal } from '../studio/buffer-qa.ts'
+import type { BufferMetric } from '../page/buffer-qa.ts'
 import { latLonToWorldM } from './places.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -41,24 +41,41 @@ const WEATHERS = ['clear', 'overcast', 'fog', 'rain']
 
 // ── The cameras ──
 
-export function loadViews(path = VIEWS_PATH) {
+type Range = [min: number, max: number]
+interface Weather { hour: number; weather: string; /** 0 to 1. */ fog: number; rain: number }
+/** One camera of corridor-views.json, whose `about` says what its numbers are. */
+export interface CorridorView {
+  id: string
+  title: string
+  camera: [x: number, y: number, z: number, yaw: number, pitch: number, fov: number]
+  groundM: number
+  eyeM: number
+  scene: Weather
+  anchor: { name: string; lat: number; lon: number; radiusM: number }
+}
+/** corridor-views.json, or the file that `--views` names. `validateViews` checks it before anything is done with it. */
+export interface CorridorViews { schema: string; bounds: { lat: Range; lon: Range; y: Range }; size: [width: number, height: number]; views: CorridorView[] }
+/** A camera that is well formed, and how far it is from where a map has it. */
+export interface ViewRow { id: string; camera: CorridorView['camera']; awayM: number | null; radiusM: number | null }
+
+export function loadViews(path = VIEWS_PATH): CorridorViews {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
-const finite = (n) => typeof n === 'number' && Number.isFinite(n)
-const metres = (a, b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1])
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
+const metres = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 /** World-metre box (x, z) of the document's lat/lon bounds, in the frame the cameras are in. */
-export function worldBounds(bounds) {
+export function worldBounds(bounds: Pick<CorridorViews['bounds'], 'lat' | 'lon'>): { x: Range; z: Range } {
   const corners = [bounds.lat[0], bounds.lat[1]].flatMap((lat) => [bounds.lon[0], bounds.lon[1]].map((lon) => latLonToWorldM(lat, lon)))
   return { x: [Math.min(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[0]))], z: [Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[1]))] }
 }
 
 /** Every problem with the views document, and a row per view for printing. Nothing is thrown: a bad file is a list. */
-export function validateViews(doc) {
+export function validateViews(doc: CorridorViews | null | undefined): { problems: string[]; rows: ViewRow[] } {
   const problems: string[] = []
-  const rows = []
-  const bad = (id, what: string) => problems.push(`${id}: ${what}`)
+  const rows: ViewRow[] = []
+  const bad = (id: string, what: string) => problems.push(`${id}: ${what}`)
   if (!doc || doc.schema !== VIEW_SCHEMA) return { problems: [`schema must be "${VIEW_SCHEMA}"`], rows }
   const b = doc.bounds
   const boundsOk = b && [b.lat, b.lon, b.y].every((r) => Array.isArray(r) && r.length === 2 && r.every(finite) && r[0] < r[1])
@@ -67,7 +84,7 @@ export function validateViews(doc) {
   if (!Array.isArray(doc.size) || doc.size.length !== 2 || !doc.size.every((n) => Number.isInteger(n) && n > 0)) problems.push('size must be [width, height] in whole pixels')
   const views = Array.isArray(doc.views) ? doc.views : []
   if (views.length !== VIEW_COUNT) problems.push(`needs exactly ${VIEW_COUNT} views, has ${views.length}`)
-  const seen = new Set()
+  const seen = new Set<string>()
   for (const v of views) {
     const id = typeof v?.id === 'string' ? v.id : '(no id)'
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) bad(id, 'id must be lower-case words joined by hyphens')
@@ -102,11 +119,14 @@ export function validateViews(doc) {
 
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 
+/** Three bytes a pixel, rows from the top. */
+export interface RgbPicture { width: number; height: number; rgb: Buffer<ArrayBuffer> }
+
 /** An 8-bit, non-interlaced RGB or RGBA PNG (what the canvas capture writes) as { width, height, rgb }. */
-export function decodePng(buf: NonSharedBuffer | Buffer<ArrayBuffer>) {
+export function decodePng(buf: Buffer): RgbPicture {
   if (buf.length < 33 || !buf.subarray(0, 8).equals(SIGNATURE)) throw new Error('not a PNG')
   let at = 8, width = 0, height = 0, depth = 0, type = -1, interlace = 0
-  const idat: Buffer<ArrayBuffer>[] = []
+  const idat: Buffer[] = []
   while (at + 8 <= buf.length) {
     const len = buf.readUInt32BE(at), tag = buf.toString('latin1', at + 4, at + 8), data = buf.subarray(at + 8, at + 8 + len)
     if (tag === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); depth = data[8]; type = data[9]; interlace = data[12] }
@@ -137,8 +157,8 @@ export function decodePng(buf: NonSharedBuffer | Buffer<ArrayBuffer>) {
   return { width, height, rgb }
 }
 
-export function encodePng({ width, height, rgb }: { width: number; height: number; rgb: Buffer<ArrayBuffer> }) {
-  const chunk = (tag: string, data: Buffer<ArrayBuffer> | NonSharedBuffer) => {
+export function encodePng({ width, height, rgb }: RgbPicture) {
+  const chunk = (tag: string, data: Uint8Array) => {
     const head = Buffer.alloc(8), tail = Buffer.alloc(4)
     head.writeUInt32BE(data.length, 0); head.write(tag, 4, 'latin1')
     tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])) >>> 0, 0)
@@ -152,7 +172,7 @@ export function encodePng({ width, height, rgb }: { width: number; height: numbe
 }
 
 /** Root mean square of the 8-bit channel differences, as a fraction of full scale, or null where the sizes differ. */
-export function pixelRmse(a, b) {
+export function pixelRmse(a: RgbPicture, b: RgbPicture) {
   if (a.width !== b.width || a.height !== b.height) return null
   let sum = 0
   for (let i = 0; i < a.rgb.length; i++) { const d = a.rgb[i] - b.rgb[i]; sum += d * d }
@@ -176,18 +196,18 @@ const FONT = Object.fromEntries(Object.entries({
 const hex = (s: string) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16))
 export const COLOURS = { back: hex('#0d1017'), text: hex('#e8ecff'), dim: hex('#8b93ad'), clean: hex('#5fd38d'), changed: hex('#ff7a59'), missing: hex('#4a5068'), plate: hex('#05070c') }
 
-export const canvas = (width: number, height: number, fill: number[]) => {
+export const canvas = (width: number, height: number, fill: number[]): RgbPicture => {
   const rgb = Buffer.alloc(width * height * 3)
   for (let i = 0; i < rgb.length; i += 3) { rgb[i] = fill[0]; rgb[i + 1] = fill[1]; rgb[i + 2] = fill[2] }
   return { width, height, rgb }
 }
-export const rect = (img: { width: number; height: number; rgb: Buffer<ArrayBuffer> }, x0: number, y0: number, w: number, h: number, c: number[]) => {
+export const rect = (img: RgbPicture, x0: number, y0: number, w: number, h: number, c: number[]) => {
   // (whole pixels only: a fractional index would write into a neighbouring row)
   x0 = Math.round(x0); y0 = Math.round(y0); w = Math.round(w); h = Math.round(h)
   for (let y = Math.max(0, y0); y < Math.min(img.height, y0 + h); y++) for (let x = Math.max(0, x0); x < Math.min(img.width, x0 + w); x++) { const o = (y * img.width + x) * 3; img.rgb[o] = c[0]; img.rgb[o + 1] = c[1]; img.rgb[o + 2] = c[2] }
 }
-export const textWidth = (s, scale: number) => s.length * 6 * scale - scale
-export function text(img: { width: number; height: number; rgb: Buffer<ArrayBuffer> }, x: number, y: number, s: string, c: number[], scale = 1) {
+export const textWidth = (s: string, scale: number) => s.length * 6 * scale - scale
+export function text(img: RgbPicture, x: number, y: number, s: string, c: number[], scale = 1) {
   let cx = x
   for (const ch of s.toUpperCase()) {
     const rows = FONT[ch] ?? FONT['?']
@@ -196,7 +216,7 @@ export function text(img: { width: number; height: number; rgb: Buffer<ArrayBuff
   }
 }
 /** `src` shrunk to w x h by averaging the source pixels under each new pixel. */
-export function shrink(src: { width: number; height: number; rgb: number[] }, w: number, h: number) {
+export function shrink(src: { width: number; height: number; rgb: ArrayLike<number> }, w: number, h: number) {
   const out = canvas(w, h, COLOURS.back), sx = src.width / w, sy = src.height / h
   for (let y = 0; y < h; y++) {
     const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * sy))
@@ -210,7 +230,7 @@ export function shrink(src: { width: number; height: number; rgb: number[] }, w:
   }
   return out
 }
-export function blit(dst: { width: number; height: number; rgb: Buffer<ArrayBuffer> }, src: { width: number; height: number; rgb: Buffer<ArrayBuffer> }, x0: number, y0: number) {
+export function blit(dst: RgbPicture, src: RgbPicture, x0: number, y0: number) {
   for (let y = 0; y < src.height; y++) src.rgb.copy(dst.rgb, ((y0 + y) * dst.width + x0) * 3, y * src.width * 3, (y + 1) * src.width * 3)
 }
 
@@ -218,8 +238,16 @@ export const THUMB = [400, 225]
 const SHEET = { margin: 12, gap: 6, head: 40, title: 30, columns: 2 }
 
 const f3 = (n: number | null | undefined) => (n === null || n === undefined ? '-' : n.toFixed(n >= 0.1 ? 2 : 3))
+/** How far one signal moved between two captures. A signal that could not be measured has no numbers. */
+export type SignalDelta = Partial<BufferMetric> & { status?: string }
+export interface BufferVerdict { classification: string; changes: Signal[]; geometry: SignalDelta; lighting: SignalDelta; flicker: SignalDelta | null }
+/** One view before and after. `pixelRmse` is null where a picture is missing or the sizes differ, `buffers` where a side has no capture. */
+export interface ViewVerdict { id: string; title: string; status: 'missing' | 'clean' | 'changed'; pixelRmse: number | null; buffers: BufferVerdict | null; notes: string[] }
+/** What the sheet shows of a view. */
+export interface SheetEntry extends Pick<ViewVerdict, 'title' | 'status' | 'pixelRmse' | 'buffers'> { before: RgbPicture | null; after: RgbPicture | null }
+
 /** The metrics line under a view's title: the buffers' deltas where there are some, else the pixels'. */
-export function metricsLine(entry) {
+export function metricsLine(entry: Pick<ViewVerdict, 'pixelRmse' | 'buffers'>) {
   const parts: string[] = []
   if (entry.buffers) {
     const { geometry, lighting } = entry.buffers
@@ -240,18 +268,18 @@ export function cellOrigin(i: number) {
   return { x: margin + (i % columns) * (tw * 2 + gap + margin), y: title + margin + Math.floor(i / columns) * (head + th + margin) }
 }
 
-export function renderSheet(entries, heading: string) {
+export function renderSheet(entries: readonly SheetEntry[], heading: string) {
   const [tw, th] = THUMB, { margin, gap, head, title, columns } = SHEET
   const pairW = tw * 2 + gap, rows = Math.ceil(entries.length / columns), cellH = head + th + margin
   const sheet = canvas(margin + columns * (pairW + margin), title + margin + rows * cellH, COLOURS.back)
   text(sheet, margin, 10, heading, COLOURS.text, 2)
-  entries.forEach((e, i: number) => {
+  entries.forEach((e, i) => {
     const { x, y } = cellOrigin(i)
     const colour = COLOURS[e.status] ?? COLOURS.dim
     rect(sheet, x, y, 4, head - 6, colour)
     text(sheet, x + 10, y, `${i + 1} ${e.title}`, COLOURS.text, 2)
     text(sheet, x + 10, y + 20, `${e.status.toUpperCase()}  ${metricsLine(e)}`, colour, 1)
-    ;[['BEFORE', e.before], ['AFTER', e.after]].forEach(([label, img], k) => {
+    ;([['BEFORE', e.before], ['AFTER', e.after]] satisfies [label: string, picture: RgbPicture | null][]).forEach(([label, img], k) => {
       const ix = x + k * (tw + gap), iy = y + head
       if (img) blit(sheet, shrink(img, tw, th), ix, iy)
       else { rect(sheet, ix, iy, tw, th, COLOURS.missing); text(sheet, ix + 12, iy + th / 2 - 7, `NO ${label} PICTURE`, COLOURS.text, 2) }
@@ -264,25 +292,31 @@ export function renderSheet(entries, heading: string) {
 
 // ── Comparing two captures ──
 
-const readJson = (path: PathOrFileDescriptor) => JSON.parse(readFileSync(path, 'utf8'))
-const readCapture = (path: PathOrFileDescriptor) => { const j = readJson(path); return j.capture && typeof j.capture === 'object' ? j.capture : j }
+/** What `captureViews` writes beside a view's picture. */
+interface ShotMeta { id: string; title: string; camera: CorridorView['camera']; scene: Weather; pose: Pose | null; settled: boolean; /** The file with the render buffers. */ bufferCapture: string | null; notes: string[] }
+/** A view as it lies in a folder of captures. The self-test writes less of `meta`. */
+export interface Shot { meta: Partial<ShotMeta> | null; image: RgbPicture | null }
 
-function loadShot(dir: string, id) {
+const readJson = (path: string): unknown => JSON.parse(readFileSync(path, 'utf8'))
+/** The game writes these (game_debug bufferCapture), with the capture at the top or under `capture`. diffBufferCaptures refuses what it cannot compare. */
+const readCapture = (path: string): BufferCapture => { const j = readJson(path) as BufferCapture & { capture?: BufferCapture }; return j.capture && typeof j.capture === 'object' ? j.capture : j }
+
+function loadShot(dir: string, id: string): Shot {
   const meta = join(dir, `${id}.json`), png = join(dir, `${id}.png`)
   return {
-    meta: existsSync(meta) ? readJson(meta) : null,
+    meta: existsSync(meta) ? readJson(meta) as ShotMeta : null,
     image: existsSync(png) ? decodePng(readFileSync(png)) : null,
   }
 }
 
 /** One view's verdict from its two shots: the buffers' deltas (game_debug bufferDiff's own) and the pictures' RMSE. */
-export function compareShot(view, before, after) {
-  const entry = { id: view.id, title: view.title, status: 'missing', pixelRmse: null as number | null, buffers: null, notes: [] as string[] }
+export function compareShot(view: Pick<CorridorView, 'id' | 'title'>, before: Shot, after: Shot): ViewVerdict {
+  const entry: ViewVerdict = { id: view.id, title: view.title, status: 'missing', pixelRmse: null, buffers: null, notes: [] }
   if (!before.image || !after.image) { entry.notes.push(`no ${!before.image ? 'before' : 'after'} picture`); return entry }
   entry.pixelRmse = pixelRmse(before.image, after.image)
   if (entry.pixelRmse === null) entry.notes.push(`pictures differ in size (${before.image.width} x ${before.image.height} against ${after.image.width} x ${after.image.height})`)
   const paths = [before.meta?.bufferCapture, after.meta?.bufferCapture]
-  if (paths.every((p) => typeof p === 'string' && existsSync(p))) {
+  if (paths.every((p): p is string => typeof p === 'string' && existsSync(p))) {
     try {
       const d = diffBufferCaptures(readCapture(paths[0]), readCapture(paths[1]))
       const sig = (name: string) => d.assessments.find((a) => a.signal === name)
@@ -299,15 +333,18 @@ export function compareShot(view, before, after) {
   return entry
 }
 
-export function compareDirs({ views, before, after, sheet, heading = 'SF RACE CORRIDORS' }) {
+export interface CompareOptions { views: readonly CorridorView[]; /** Two folders of captures. */ before: string; after: string; /** The picture to write, with report.json beside it. */ sheet: string; heading?: string }
+export interface CorridorReport { schema: string; before: string; after: string; sheet: string; /** Ids. */ changed: string[]; missing: string[]; views: ViewVerdict[] }
+
+export function compareDirs({ views, before, after, sheet, heading = 'SF RACE CORRIDORS' }: CompareOptions): CorridorReport {
   const shots = views.map((v) => ({ view: v, before: loadShot(before, v.id), after: loadShot(after, v.id) }))
   const entries = shots.map((s) => compareShot(s.view, s.before, s.after))
-  const png = renderSheet(entries.map((e, i: string | number) => ({ ...e, before: shots[i].before.image, after: shots[i].after.image })), heading)
+  const png = renderSheet(entries.map((e, i) => ({ ...e, before: shots[i].before.image, after: shots[i].after.image })), heading)
   mkdirSync(dirname(sheet), { recursive: true })
   writeFileSync(sheet, encodePng(png))
   const report = {
     schema: 'voxelwright.corridor-report/1', before: resolve(before), after: resolve(after), sheet: resolve(sheet),
-    changed: entries.filter((e: { status: string }) => e.status === 'changed').map((e) => e.id), missing: entries.filter((e: { status: string }) => e.status === 'missing').map((e) => e.id), views: entries,
+    changed: entries.filter((e) => e.status === 'changed').map((e) => e.id), missing: entries.filter((e) => e.status === 'missing').map((e) => e.id), views: entries,
   }
   writeFileSync(join(dirname(sheet), 'report.json'), JSON.stringify(report, null, 2) + '\n')
   return report
@@ -317,18 +354,46 @@ export function compareDirs({ views, before, after, sheet, heading = 'SF RACE CO
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+interface Pose { x: number; y: number; z: number }
+/** What the server sends back for a request, by its id. Nothing here checks it against the protocol. */
+interface RpcAnswer {
+  id?: number
+  error?: { message: string }
+  result?: { content?: { type: string; text?: string }[]; structuredContent?: ToolAnswer; isError?: boolean; tools?: { name: string }[] }
+}
+/** What this file reads of the tools' answers. Each tool gives its own few of these, and more. */
+export interface ToolAnswer {
+  /** game_session_spawn has one or the other. */
+  sessionId?: string
+  id?: string
+  /** game_snapshot, with `save`. */
+  screenshotPath?: string
+  /** game_status. */
+  pose?: Pose | null
+  camera?: { pose?: Pose | null }
+  /** game_debug bufferCapture. */
+  available?: boolean
+  capturePath?: string
+  /** The Race Tuner's set_preset. */
+  preset?: { name?: string }
+  warnings?: string[]
+  wiring?: unknown
+  [more: string]: unknown
+}
+export type McpClient = ReturnType<typeof mcpClient>
+
 /** A client of `node engine/studio/mcp.mjs` over stdio: JSON-RPC lines out, lines back. */
 export function mcpClient() {
   const child = spawn(process.execPath, [join(here, '..', 'studio', 'mcp.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], cwd: join(here, '..', '..') })
-  const waiting = new Map()
+  const waiting = new Map<number | undefined, (answer: RpcAnswer) => void>()
   let next = 1
   createInterface({ input: child.stdout }).on('line', (line) => {
-    let m
+    let m: RpcAnswer
     try { m = JSON.parse(line) } catch { return }
     waiting.get(m.id)?.(m)
   })
   const exited = new Promise((r) => child.once('exit', r))
-  const rpc = (method: string, params: { protocolVersion?: string; capabilities?: {}; clientInfo?: { name: string; version: string }; name?: string; arguments?: {} }, timeoutMs = 120_000) => new Promise((resolveRpc, reject) => {
+  const rpc = (method: string, params: Record<string, unknown>, timeoutMs = 120_000) => new Promise<RpcAnswer>((resolveRpc, reject) => {
     const id = next++
     const timer = setTimeout(() => { waiting.delete(id); reject(new Error(`${method} timed out after ${timeoutMs} ms`)) }, timeoutMs)
     waiting.set(id, (m) => { clearTimeout(timer); waiting.delete(id); resolveRpc(m) })
@@ -340,10 +405,10 @@ export function mcpClient() {
       if (r.error) throw new Error(`MCP initialize: ${r.error.message}`)
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
     },
-    async call(name: string, args = {}, timeoutMs?: number) {
+    async call(name: string, args: Record<string, unknown> = {}, timeoutMs?: number): Promise<ToolAnswer> {
       const r = await rpc('tools/call', { name, arguments: args }, timeoutMs)
       if (r.error) throw new Error(`${name}: ${r.error.message}`)
-      const text = r.result?.content?.find((c: { type: string }) => c.type === 'text')?.text ?? ''
+      const text = r.result?.content?.find((c) => c.type === 'text')?.text ?? ''
       if (r.result?.isError) throw new Error(`${name}: ${text}`)
       return r.result?.structuredContent ?? (text ? JSON.parse(text) : {})
     },
@@ -356,11 +421,32 @@ export function mcpClient() {
   }
 }
 
-export async function captureViews({ views, size, out, dist, preset, settleMs = 2500, client = mcpClient() }) {
+export interface CaptureOptions {
+  views: readonly CorridorView[]
+  size: CorridorViews['size']
+  /** The folder to write. */
+  out: string
+  /** A built city, or the one the server has. */
+  dist?: string
+  /** A Race Tuner preset's file. */
+  preset?: string
+  settleMs?: number
+  client?: McpClient
+}
+/** What `captureViews` writes as manifest.json. */
+export interface CaptureManifest {
+  schema: string
+  createdAt: string
+  size: CorridorViews['size']
+  views: { id: string; notes: string[] }[]
+  preset?: { file: string; name?: string; warnings: string[]; wiring: unknown }
+}
+
+export async function captureViews({ views, size, out, dist, preset, settleMs = 2500, client = mcpClient() }: CaptureOptions): Promise<CaptureManifest> {
   mkdirSync(out, { recursive: true })
   await client.init()
-  let sessionId
-  const manifest = { schema: 'voxelwright.corridor-manifest/1', createdAt: new Date().toISOString(), size, views: [] }
+  let sessionId: string | undefined
+  const manifest: CaptureManifest = { schema: 'voxelwright.corridor-manifest/1', createdAt: new Date().toISOString(), size, views: [] }
   try {
     const first = views[0], [x, y, z, yaw, pitch] = first.camera
     const spawned = await client.call('game_session_spawn', {
@@ -395,7 +481,7 @@ export async function captureViews({ views, size, out, dist, preset, settleMs = 
       const pose = status.pose ?? status.camera?.pose ?? null
       if (pose && [pose.x, pose.y, pose.z].every(finite) && Math.hypot(pose.x - cx, pose.y - cy, pose.z - cz) > 2) notes.push(`the camera is ${Math.hypot(pose.x - cx, pose.y - cy, pose.z - cz).toFixed(1)} m from where it was sent (inside something solid?)`)
       copyFileSync(snap.screenshotPath, join(out, `${v.id}.png`))
-      const meta = { id: v.id, title: v.title, camera: v.camera, scene: s, pose, settled, bufferCapture: buffers.available ? buffers.capturePath : null, notes }
+      const meta: ShotMeta = { id: v.id, title: v.title, camera: v.camera, scene: s, pose, settled, bufferCapture: buffers.available ? buffers.capturePath! : null, notes }
       writeFileSync(join(out, `${v.id}.json`), JSON.stringify(meta, null, 2) + '\n')
       manifest.views.push({ id: v.id, notes })
       console.log(`${v.id}: ${v.id}.png${notes.length ? `  (${notes.join('; ')})` : ''}`)
@@ -410,7 +496,7 @@ export async function captureViews({ views, size, out, dist, preset, settleMs = 
 
 // ── The self-test: codec, sheet and diff on synthetic frames ──
 
-function synthetic(width: number, height: number, seed: number, tweak = 0) {
+function synthetic(width: number, height: number, seed: number, tweak = 0): RgbPicture {
   const rgb = Buffer.alloc(width * height * 3)
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const o = (y * width + x) * 3
@@ -428,15 +514,15 @@ export function selfTest() {
     const img = synthetic(97, 41, 3)
     const back = decodePng(encodePng(img))
     check(back.width === 97 && back.height === 41 && back.rgb.equals(img.rgb), 'a PNG survives encode then decode exactly')
-    check(pixelRmse(img, back) === 0 && pixelRmse(img, synthetic(97, 41, 3, 40)) > 0 && pixelRmse(img, synthetic(10, 10, 3)) === null, 'pixel RMSE is 0, positive, and null across sizes')
+    check(pixelRmse(img, back) === 0 && pixelRmse(img, synthetic(97, 41, 3, 40))! > 0 && pixelRmse(img, synthetic(10, 10, 3)) === null, 'pixel RMSE is 0, positive, and null across sizes')
 
     const { views, size } = loadViews()
     const [before, after] = ['before', 'after'].map((n) => { const d = join(dir, n); mkdirSync(d); return d })
-    views.forEach((v, i: number) => {
+    views.forEach((v, i) => {
       const changed = i % 2 === 1 // views 2, 4 and 6 change
       writeFileSync(join(before, `${v.id}.png`), encodePng(synthetic(size[0], size[1], i)))
       writeFileSync(join(after, `${v.id}.png`), encodePng(synthetic(size[0], size[1], i, changed ? 60 : 0)))
-      for (const [d, f] of [[before, frame(0.25)], [after, changed ? frame(0.5, 0.75) : frame(0.25)]]) {
+      for (const [d, f] of [[before, frame(0.25)], [after, changed ? frame(0.5, 0.75) : frame(0.25)]] satisfies [dir: string, buffers: ReturnType<typeof frame>][]) {
         writeFileSync(join(d, `${v.id}.buffers.json`), JSON.stringify(f))
         writeFileSync(join(d, `${v.id}.json`), JSON.stringify({ id: v.id, bufferCapture: join(d, `${v.id}.buffers.json`) }))
       }
@@ -448,13 +534,13 @@ export function selfTest() {
     const [tw, th] = THUMB
     check(sheetPng.width >= SHEET.columns * tw * 2 && sheetPng.height >= Math.ceil(views.length / SHEET.columns) * th, `the sheet holds ${views.length} before|after pairs at ${sheetPng.width} x ${sheetPng.height}`)
     check(report.views.length === VIEW_COUNT, 'a verdict per view')
-    check(report.views[0].status === 'clean' && report.views[0].buffers.geometry.rmse === 0 && report.views[0].pixelRmse === 0, 'an unchanged view is clean with zero deltas')
-    check(report.views[1].status === 'changed' && report.views[1].buffers.geometry.rmse > 0 && report.views[1].pixelRmse > 0, 'a changed view is changed, with buffer and pixel deltas')
+    check(report.views[0].status === 'clean' && report.views[0].buffers!.geometry.rmse === 0 && report.views[0].pixelRmse === 0, 'an unchanged view is clean with zero deltas')
+    check(report.views[1].status === 'changed' && report.views[1].buffers!.geometry.rmse! > 0 && report.views[1].pixelRmse! > 0, 'a changed view is changed, with buffer and pixel deltas')
     check(report.views[5].status === 'missing' && report.missing.length === 1, 'a view with no picture is missing')
     check(JSON.stringify(report.changed) === JSON.stringify([views[1].id, views[3].id]), `exactly the changed views are listed (${report.changed})`)
     check(existsSync(join(dirname(sheet), 'report.json')), 'report.json is written beside the sheet')
     // A view's cell is its own: a placeholder for a missing picture must not mark any other cell.
-    const full = (missing: boolean) => renderSheet(views.map((v, i: number) => ({ title: v.title, before: synthetic(64, 36, i), after: missing && i === 5 ? null : synthetic(64, 36, i, 9), status: 'clean', pixelRmse: 0, buffers: null })), 'X')
+    const full = (missing: boolean) => renderSheet(views.map((v, i) => ({ title: v.title, before: synthetic(64, 36, i), after: missing && i === 5 ? null : synthetic(64, 36, i, 9), status: 'clean', pixelRmse: 0, buffers: null })), 'X')
     const [whole, gap] = [full(false), full(true)], last = cellOrigin(5)
     let strayed = 0
     for (let y = 0; y < whole.height; y++) for (let x = 0; x < whole.width; x++) {
@@ -471,7 +557,7 @@ export function selfTest() {
 
 // ── Command line ──
 
-function printTable(report) {
+function printTable(report: CorridorReport) {
   for (const e of report.views) console.log(`${e.status.padEnd(8)} ${e.id.padEnd(28)} ${metricsLine(e)}${e.notes.length ? `  [${e.notes.join('; ')}]` : ''}`)
   console.log(`sheet: ${report.sheet}\nreport: ${join(dirname(report.sheet), 'report.json')}`)
 }
@@ -485,7 +571,7 @@ async function main() {
     },
     strict: true,
   })
-  const modes = ['validate', 'capture', 'compare', 'selftest'].filter((m) => values[m])
+  const modes = (['validate', 'capture', 'compare', 'selftest'] as const).filter((m) => values[m])
   if (!modes.length) throw new Error('Say what to do: --validate, --capture, --compare or --selftest (see the top of this file)')
   if (values.selftest) {
     const failures = selfTest()
@@ -506,8 +592,8 @@ async function main() {
   if (problems.length) throw new Error(`The views file is not valid (run --validate):\n  ${problems.join('\n  ')}`)
   let views = doc.views
   if (values.view?.length) {
-    for (const id of values.view) if (!views.some((v: { id: string }) => v.id === id)) throw new Error(`No view "${id}"; the views are ${views.map((v) => v.id).join(', ')}`)
-    views = views.filter((v: { id: string }) => values.view.includes(v.id))
+    for (const id of values.view) if (!views.some((v) => v.id === id)) throw new Error(`No view "${id}"; the views are ${views.map((v) => v.id).join(', ')}`)
+    views = views.filter((v) => values.view!.includes(v.id))
   }
   let after = values.after
   if (values.capture) {

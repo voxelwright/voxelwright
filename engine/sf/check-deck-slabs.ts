@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Bridge decks standing as low slabs over ground motorway lanes (#2265).
 //
 //   node engine/sf/check-deck-slabs.ts --dist <dist> [--core engine/page/core.wasm] [--tiles 208_291,208_292] [--json out.json]
@@ -20,27 +19,43 @@ import { parseArgs } from 'node:util'
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { CoreExports } from '../page/core-abi.d.ts'
+import type { ReleasePointer } from './place-rules.ts'
+import type { Point } from './road-surface.ts'
+import type { LoadedTile, SurveyedRoad } from './shapes.ts'
+
+/** What is read of a road in a street graph. The lanes and the line are read as if a graph could leave them out. */
+export type GradedRoad = Pick<SurveyedRoad, 'id' | 'highway' | 'bridge' | 'tunnel'> & { layer?: string | number; lanes?: number; name?: string; line?: Point[] }
+/** A piece of a ground motorway between the OSM nodes `a` and `b`. */
+export interface GroundSegment { way: string; a: string; b: string; name: string; lanes: number; hw: string; line: Point[] }
+/** Where a bridge comes down on each ground way, by the way's id. */
+export type Landings = Map<string, Point[]>
+/** A deck `over` cells above the ground, `off` cells across from the middle of the way. */
+export interface Slab { over: number; x: number; z: number; off: number; way: string; name: string }
+export interface TileSlabs { tile: string; samples: number; slabs: number; worst: Slab | null }
+/** The ground's height and that of each deck's driving surface over it, in cells. */
+export interface LaneProbe { ground: number; decks: number[] }
 
 export const TILE = 2500
 export const LANE = 35
 export const SLAB_LO = 2, SLAB_HI = 25, SLAB_MIN = 20, LANDING = 60
 
 /** Signed offsets (cells) of each lane's centre across a carriageway of `lanes` lanes. */
-export const laneOffsets = (lanes) => {
+export const laneOffsets = (lanes?: number | string) => {
   const n = Math.max(1, Math.round(Number(lanes) || 1))
   return Array.from({ length: n }, (_, k) => (k - (n - 1) / 2) * LANE)
 }
 
 /** One key for a way's segment whichever way round its graph lists the two nodes (ids compared as numbers). */
-export const segmentKey = (id) => {
+export const segmentKey = (id: string) => {
   const [way, a, b] = String(id).split('/')
   const [lo, hi] = BigInt(a) <= BigInt(b) ? [a, b] : [b, a]
   return `${way}/${lo}/${hi}`
 }
 
 /** Ground motorway segments and their connected bridge landings, grouped by ground way. */
-export function groundSegments(graphs) {
-  const segs = new Map()
+export function groundSegments(graphs: readonly { roads?: GradedRoad[] }[]): { segs: Map<string, GroundSegment>; landings: Landings } {
+  const segs = new Map<string, GroundSegment>()
   const bridges = new Set<string>()
   const bridgeNodes = new Map<string, string | null>()
   for (const g of graphs) {
@@ -68,12 +83,12 @@ export function groundSegments(graphs) {
   }
   // A short approach segment may end inside the landing. Carry the exemption along its way only.
   const ends = new Set(bridgeNodes.values())
-  const landings = new Map()
+  const landings: Landings = new Map()
   for (const { way, a, b, line } of segs.values()) {
-    for (const [node, point] of [[a, line[0]], [b, line.at(-1)]]) {
+    for (const [node, point] of [[a, line[0]], [b, line.at(-1)!]] satisfies [node: string, point: Point][]) {
       if (!ends.has(node)) continue
       if (!landings.has(way)) landings.set(way, [])
-      landings.get(way).push(point)
+      landings.get(way)!.push(point)
     }
   }
   return { segs, landings }
@@ -83,8 +98,8 @@ export function groundSegments(graphs) {
  * Slab samples per tile. `probe(x, z, tile)` returns null where nothing is loaded, else `{ ground, decks }`: the
  * ground height and the driving-surface height of each layer-1..4 deck there, in cells.
  */
-export function countSlabs(segs, landings, probe: (x: number, z: number, key: string) => { ground: number; decks: number[]; } | null, only = null) {
-  const perTile = new Map()
+export function countSlabs(segs: ReadonlyMap<string, GroundSegment>, landings: Landings, probe: (x: number, z: number, key: string) => LaneProbe | null, only: ReadonlySet<string> | null = null): { samples: number; tiles: TileSlabs[] } {
+  const perTile = new Map<string, TileSlabs>()
   let samples = 0
   for (const s of segs.values()) {
     const offsets = laneOffsets(s.lanes)
@@ -107,7 +122,7 @@ export function countSlabs(segs, landings, probe: (x: number, z: number, key: st
           samples++
           const t = perTile.get(key) ?? { tile: key, samples: 0, slabs: 0, worst: null }
           t.samples++
-          let slab = null
+          let slab: Slab | null = null
           for (const y of at.decks) {
             const over = y - at.ground
             if (over >= SLAB_LO && over <= SLAB_HI && (!slab || over > slab.over)) slab = { over, x, z, off, way: s.way, name: s.name }
@@ -134,7 +149,7 @@ async function main() {
   for (const key of only ?? []) {
     if (!/^-?\d+_-?\d+$/.test(key)) throw Error(`Invalid --tiles entry ${JSON.stringify(key)}. Use x_z keys such as 208_291,208_292.`)
   }
-  const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+  const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
   const release = join(dist, 'sf', 'releases', pointer.release)
   const l0 = join(release, 'tiles', '0')
   for (const key of only ?? []) {
@@ -142,9 +157,9 @@ async function main() {
   }
 
   const { instance } = await WebAssembly.instantiate(readFileSync(resolve(options.core ?? join(here, 'page/core.wasm'))), {})
-  const api = instance.exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+  const api = instance.exports as unknown as CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
   if (!api.surface4_at || !api.bay_bridge_y) throw Error('core.wasm lacks surface4_at or bay_bridge_y (npm --prefix engine run core)')
-  const give = (bytes: NonSharedBuffer, fn: () => number, what: string) => {
+  const give = (bytes: Uint8Array, fn: () => number, what: string) => {
     const at = api.bay_room(bytes.length)
     new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
     if (!(fn() > 0)) throw Error(`${what}: rejected by the core`)
@@ -153,18 +168,18 @@ async function main() {
   give(readFileSync(join(dist, 'bay', 'kerbs.bin')), api.bay_kerbs, 'kerbs.bin')
   give(readFileSync(join(dist, 'bay', 'bridges.bin')), api.bay_bridges, 'bridges.bin')
 
-  const graphs = readdirSync(join(release, 'graph')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(release, 'graph', f), 'utf8')))
+  const graphs: { roads?: GradedRoad[] }[] = readdirSync(join(release, 'graph')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(release, 'graph', f), 'utf8')))
   const { segs, landings } = groundSegments(graphs)
 
   // Tiles are loaded lazily, at most HELD at a time, oldest dropped first.
   const HELD = 24
-  const held = new Map<string, number[]>()
+  const held = new Map<string, LoadedTile>()
   const load = (key: string) => {
     if (held.has(key)) return true
     const path = join(l0, key + '.bay')
     if (!existsSync(path)) return false
     if (held.size >= HELD) {
-      const [k, a] = held.entries().next().value
+      const [k, a] = held.entries().next().value!
       api.bay_drop(...a)
       held.delete(k)
     }
@@ -198,7 +213,7 @@ async function main() {
   const failing = tiles.filter((t) => t.slabs >= SLAB_MIN)
   console.log(`check-deck-slabs (release ${pointer.release.slice(0, 12)}): ${segs.size} ground motorway segments, ${tiles.length} tiles, ${samples} lane samples`)
   for (const t of tiles.filter((t) => t.slabs > 0).slice(0, 40)) {
-    const w = t.worst
+    const w = t.worst! // it has slabs
     console.log(`  ${t.slabs >= SLAB_MIN ? 'FAIL' : 'ok  '} 0/${t.tile}: ${t.slabs}/${t.samples} lane samples under a deck ${SLAB_LO * 10}-${SLAB_HI * 10} cm up; worst ${(w.over * 10).toFixed(0)} cm on way ${w.way} (${w.name})`)
   }
   if (options.json) writeFileSync(options.json, JSON.stringify({ release: pointer.release, samples, tiles }, null, 2))

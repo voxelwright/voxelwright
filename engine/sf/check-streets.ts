@@ -1,4 +1,3 @@
-// @ts-nocheck
 // City streets as a driver sees them up close: clean kerbs, even asphalt, smooth slopes and true widths (#1114).
 //
 //   node sf/check-streets.ts [--dist dist-sf] [--every 24] [--box x0,z0,x1,z1] [--json report.json] [--only a,b,c,d,e]
@@ -40,9 +39,13 @@
 // Exit 1 when (a), (b), (d) or (e) is over its bound, or (c) with `--strict-slopes`. `--only` limits it to some of the measures.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import type { CoreFullExports } from '../page/core-abi.d.ts'
+import type { ReleasePointer } from './place-rules.ts'
+import type { Line, Point } from './road-surface.ts'
+import type { CityManifest, CoreFile, LoadedTile, SurveyedGraph } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
-const arg = (name: string, fallback: string | null) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = <T extends string | null>(name: string, fallback: T): string | T => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const box = arg('box', null)?.split(',').map(Number) ?? null
 const every = Number(arg('every', '24'))
@@ -51,17 +54,19 @@ const ASPHALT = 6
 const THROUGH = /^(motorway|trunk|primary|secondary|tertiary)(_link)?$|^(residential|unclassified)$/
 const BOUND = { kerbOff: 0.03, coarseKerbOff: 0.05, blotch: 0.02, risersPerKm: 1, widthOff: 0.10, markOff: 0.05, sidewalkMedianLo: 2.4, sidewalkMedianHi: 5.5, sidewalkNarrow: 0.10, medianLo: 1.2, medianHi: 4.0 }
 
-const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const release = join(dist, 'sf', 'releases', pointer.release)
-const manifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
-const level0 = manifest.levels.find((l: { level: number }) => l.level === 0)
+const manifest: CityManifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
+const level0 = manifest.levels.find((l) => l.level === 0)!
 const size = level0.size
 const tileKey = (x: number, z: number) => `${Math.floor(x / size)}_${Math.floor(z / size)}`
 
 // ── The through streets on the ground: each centreline segment once, with the lanes of both ways.
-const segments = new Map()
+/** A through street between two OSM nodes, with the lanes of both ways. */
+interface Street { a: Point; b: Point; lanes: number; seen: Set<string>; name: string; highway: string }
+const segments = new Map<string, Street>()
 for (const name of Object.keys(manifest.graph)) {
-  const graph = JSON.parse(readFileSync(join(release, manifest.graph[name].path), 'utf8'))
+  const graph: SurveyedGraph = JSON.parse(readFileSync(join(release, manifest.graph[name].path), 'utf8'))
   for (const r of graph.roads) {
     if (!THROUGH.test(r.highway) || ![r.tunnel, r.bridge].every((v) => v == null || v === 'no')) continue
     const way = r.id.split('/')[0], ends = r.nodes[0] < r.nodes[1] ? [0, 1] : [1, 0]
@@ -84,7 +89,9 @@ if (box) {
 const inSample = (x: number, z: number) => keys.has(tileKey(x, z)) && (!box || (x >= box[0] && z >= box[1] && x < box[2] && z < box[3]))
 
 // ── The surveyed kerbs (sf/kerbs.ts): polylines in quarter cells, pavement left of travel in (x east, z south).
-const kerbSegs: number[][][] = []
+const kerbSegs: Line[] = []
+/** One of them, and how long it is. */
+type LongKerb = [...ends: Line, length: number]
 {
   const b = readFileSync(join(dist, 'bay', 'kerbs.bin'))
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength)
@@ -94,37 +101,37 @@ const kerbSegs: number[][][] = []
     const fl = dv.getUint32(o, true), m = fl & 0x7fffffff, closed = fl >>> 31
     let x = dv.getInt32(o + 4, true), z = dv.getInt32(o + 8, true)
     o += 12
-    const pts = [[x / 4, z / 4]]
+    const pts: Point[] = [[x / 4, z / 4]]
     for (let i = 1; i < m; i++) { x += dv.getInt16(o, true); z += dv.getInt16(o + 2, true); o += 4; pts.push([x / 4, z / 4]) }
     if (closed) pts.push(pts[0])
     for (let i = 0; i + 1 < pts.length; i++) kerbSegs.push([pts[i], pts[i + 1]])
   }
 }
 const KB = 200
-const kerbBuckets = new Map()
+const kerbBuckets = new Map<number, number[]>()
 for (const [n, [a, b]] of kerbSegs.entries())
   for (let i = Math.floor(Math.min(a[0], b[0]) / KB); i <= Math.floor(Math.max(a[0], b[0]) / KB); i++)
     for (let j = Math.floor(Math.min(a[1], b[1]) / KB); j <= Math.floor(Math.max(a[1], b[1]) / KB); j++)
-      (kerbBuckets.get(i * 100003 + j) ?? kerbBuckets.set(i * 100003 + j, []).get(i * 100003 + j)).push(n)
+      (kerbBuckets.get(i * 100003 + j) ?? kerbBuckets.set(i * 100003 + j, []).get(i * 100003 + j)!).push(n)
 
 // ── The core, holding what every core of the page holds, and the tiles as asked for (as check-carriageway.ts).
-const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(resolve(here, arg('core', 'page/core.wasm')))))).exports
+const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(resolve(here, arg('core', 'page/core.wasm')))))).exports as unknown as CoreFullExports /* what core.wasm exports when it is built with every feature, as `npm run core` does; a check below refuses one without its probes */
 if (!api.surface4_at) throw Error('page/core.wasm has no surface4_at: npm run core')
-const give = (bytes: NonSharedBuffer, call: string | Function | WebAssembly.Memory | WebAssembly.Global<keyof WebAssembly.ValueTypeMap> | WebAssembly.Table | WebAssembly.ExportValue, what: string | Function | WebAssembly.Memory | WebAssembly.Global<keyof WebAssembly.ValueTypeMap> | WebAssembly.Table) => {
+const give = (bytes: Uint8Array, call: () => number, what: string) => {
   const at = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
   if (call() < 0) throw Error(`${what} this core does not read`)
 }
 api.bay_begin()
-for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]])
+for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]] satisfies CoreFile[])
   if (existsSync(join(dist, 'bay', file))) give(readFileSync(join(dist, 'bay', file)), call, file)
-const held = new Map()
+const held = new Map<string, LoadedTile>()
 const loaded = (x: number, z: number) => {
   const key = tileKey(x, z)
   let t = held.get(key)
   if (t) { held.delete(key); held.set(key, t); return true }
   if (!level0.tiles[key]) return false
-  if (held.size >= 40) { const [oldest, o] = held.entries().next().value; api.bay_drop(...o); held.delete(oldest) }
+  if (held.size >= 40) { const [oldest, o] = held.entries().next().value!; api.bay_drop(...o); held.delete(oldest) }
   const bytes = readFileSync(join(release, level0.tiles[key].path))
   const h = new Int32Array(bytes.buffer, bytes.byteOffset, 16)
   give(bytes, api.bay_load, key)
@@ -151,13 +158,34 @@ const asphaltEnd = (ox: number, oz: number, ux: number, uz: number, to: number) 
   return null
 }
 const t0 = Date.now()
-const report = { release: pointer.release, tiles: keys.size, bound: BOUND }
+/** How the diagonal kerbs of a level lie. */
+interface CoarseKerbs { stations: number; off: number; share: number; maxOffCm: number; refused: number }
+/** What a level of detail draws of the graded lanes. */
+interface LevelLanes { km: number; risers: number; demJumps: number; perKm: number; edge: number; sectors: number; words: number; refused: number }
+/** What `--json` writes: a part for each measure that ran. */
+interface StreetsReport {
+  release: string
+  tiles: number
+  bound: typeof BOUND
+  kerbs?: { stations: number; found: number; off: number; flush: number; share: number }
+  asphalt?: { samples: number; blotches: number; own: number; share: number }
+  slopes?: { km: number; risers: number; perKm: number }
+  /** By level. The kerbs of level 2 may be there without its lanes. */
+  levels?: Record<number, Partial<LevelLanes> & { kerbs?: CoarseKerbs }>
+  widths?: {
+    kerbed: number; measured: number; off: number; share: number; plausible: number
+    sidewalks: { n: number; medianM: number; narrowShare: number }
+    medians: { n: number; medianM: number }
+    marks: { n: number; off: number; offShare: number }
+  }
+}
+const report: StreetsReport = { release: pointer.release, tiles: keys.size, bound: BOUND }
 let failed = false
 
 // ── (a) Kerbs.
 if (only.has('a')) {
   let stations = 0, found = 0, off = 0, flush = 0
-  const worst = new Map()
+  const worst = new Map<string, number>()
   for (const [a, b] of kerbSegs) {
     const len = Math.hypot(b[0] - a[0], b[1] - a[1])
     if (len < 40 || !inSample((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue
@@ -190,7 +218,7 @@ if (only.has('a')) {
 const streets = [...segments.values()].filter((s) => inSample((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2))
 if (only.has('b') || only.has('c')) {
   let samples = 0, blotches = 0, own = 0, gradedCells = 0, risers = 0
-  const worstB = [], worstC = []
+  const worstB: { n: number; of: number; name: string; at: Point }[] = [], worstC: { n: number; name: string; at: Point; grade: number }[] = []
   for (const s of streets) {
     const len = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1])
     const half = s.lanes * 17.5
@@ -224,7 +252,7 @@ if (only.has('b') || only.has('c')) {
       if (rise < 0.03 || !Number.isFinite(rise)) continue
       let n = 0
       for (const off of lanes) {
-        let prev = null
+        let prev: number | null = null
         for (let d = skip; d <= len - skip; d += 1) {
           const [x, z] = [s.a[0] + tx * d + nx * off, s.a[1] + tz * d + nz * off]
           const here = isAsphalt(top(x, z)) ? surf(x, z) : null
@@ -264,7 +292,8 @@ const LEVELS = (arg('levels', '0,1')).split(',').map(Number)
 if (only.has('e')) {
   if (!api.sector_top8) throw Error('page/core.wasm has no sector_top8: npm run core')
   api.fine_cells(1)
-  const lanesOf = []
+  /** A graded lane, with a point every 10 cm along it. */
+  const lanesOf: { s: Street; rise: number; pts: Point[] }[] = []
   for (const s of streets) {
     const len = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1])
     const skip = s.lanes * 17.5 + 50
@@ -274,7 +303,7 @@ if (only.has('e')) {
     const [tx, tz] = [(s.b[0] - s.a[0]) / len, (s.b[1] - s.a[1]) / len]
     for (let k = 0; k < s.lanes; k++) {
       const off = (-s.lanes / 2 + k + 0.5) * 35
-      const pts = []
+      const pts: Point[] = []
       for (let d = skip; d <= len - skip; d += 1) pts.push([s.a[0] + tx * d - tz * off, s.a[1] + tz * d + tx * off])
       lanesOf.push({ s, rise, pts })
     }
@@ -283,14 +312,15 @@ if (only.has('e')) {
   for (const lod of LEVELS) {
     const size = 1 << lod, span = 64 << lod
     // Every sample's sector, by its finest top; samples grouped by sector so each is made once.
-    const bySector = new Map()
+    type Sample = [lane: number, point: number]
+    const bySector = new Map<string, Sample[]>()
     const heights = lanesOf.map((l) => new Float64Array(l.pts.length).fill(NaN))
     lanesOf.forEach((l, li) => l.pts.forEach(([x, z], pi) => {
       const t = top(x, z)
       if (!isAsphalt(t)) return
       const y = surf(x, z) / 4 / size
       const key = `${Math.floor(x / span)},${Math.floor(y / 64)},${Math.floor(z / span)}`
-      ;(bySector.get(key) ?? bySector.set(key, []).get(key)).push([li, pi])
+      ;(bySector.get(key) ?? bySector.set(key, []).get(key)!).push([li, pi])
     }))
     let made = 0, words = 0, refused = 0
     // Read up to two cells over the finest surface, so a crown or a wire over the lane is not its top.
@@ -310,7 +340,7 @@ if (only.has('e')) {
         words += api.make_sector(sx, sy, sz, lod)
         if (api.fine_refused) refused += api.fine_refused()
         made++
-        const down = [], up = []
+        const down: Sample[] = [], up: [...sample: Sample, asphalt: boolean][] = []
         for (const [li, pi] of pending) {
           const [x, z] = lanesOf[li].pts[pi]
           const r = read(sx, sy, sz, x, z)
@@ -336,7 +366,7 @@ if (only.has('e')) {
     // The true top is known to a quarter cell (`surface4_at`), so from level 1 a step must pass the pixel by that too.
     const edge = lod === 0 ? 1 : (51.2 * 2 ** (lod - 1) * (Math.PI / 3 / 1080)) * 10 + 0.25
     let cells = 0, risers = 0, demJumps = 0
-    const worst = new Map()
+    const worst = new Map<string, number>()
     lanesOf.forEach((l, li) => {
       const h = heights[li]
       const t = l.pts.map(([x, z]) => surf(x, z) / 4)
@@ -365,7 +395,7 @@ if (only.has('e')) {
     const kerbLods = lod === 1 && !LEVELS.includes(2) ? [1, 2] : (lod === 1 || lod === 2 ? [lod] : [])
     for (const klod of kerbLods) {
       const ksize = 1 << klod, kspan = 64 << klod
-      const diag: ((number | number[])[])[] = []
+      const diag: LongKerb[] = []
       for (const [a, b] of kerbSegs) {
         const len = Math.hypot(b[0] - a[0], b[1] - a[1])
         if (len < 100 || !inSample((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue
@@ -434,7 +464,7 @@ if (only.has('d')) {
   const kerbAlong = (ox: number, oz: number, ux: number, uz: number, reach: number) => {
     let best: number | null = null
     const [ex, ez] = [ox + ux * reach, oz + uz * reach]
-    const seen = new Set()
+    const seen = new Set<number>()
     for (let i = Math.floor(Math.min(ox, ex) / KB); i <= Math.floor(Math.max(ox, ex) / KB); i++)
       for (let j = Math.floor(Math.min(oz, ez) / KB); j <= Math.floor(Math.max(oz, ez) / KB); j++)
         for (const n of kerbBuckets.get(i * 100003 + j) ?? []) {
@@ -451,7 +481,7 @@ if (only.has('d')) {
     return best
   }
   let measured = 0, off = 0, plausible = 0, kerbed = 0
-  const worst = []
+  const worst: { name: string; at: Point; drawn: number; surveyed: number; lanes: number }[] = []
   for (const s of streets) {
     const len = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1])
     if (len < 200) continue
@@ -484,12 +514,12 @@ if (only.has('d')) {
       const p = api.bay_street_probe(Math.floor(x), Math.floor(z))
       return p ? new Int32Array(api.memory.buffer, p, 8) : null
     }
-    const byTile = new Map()
+    const byTile = new Map<string, LongKerb[]>()
     for (const [a, b] of kerbSegs) {
       const len = Math.hypot(b[0] - a[0], b[1] - a[1])
       if (len < 60 || !inSample((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue
       const tk = tileKey((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
-      ;(byTile.get(tk) ?? byTile.set(tk, []).get(tk)).push([a, b, len])
+      ;(byTile.get(tk) ?? byTile.set(tk, []).get(tk)!).push([a, b, len])
     }
     for (const segs of byTile.values()) {
       for (const [a, b, len] of segs) {
@@ -525,7 +555,7 @@ if (only.has('d')) {
     const mdv = new DataView(mb.buffer, mb.byteOffset, mb.byteLength)
     const sq = mdv.getInt32(4, true), segN = mdv.getInt32(8, true)
     let mo = 12 + sq * 16
-    const byT = new Map()
+    const byT = new Map<string, Point[]>()
     for (let i = 0; i < segN; i++) {
       const x0 = mdv.getInt32(mo, true), z0 = mdv.getInt32(mo + 4, true), x1 = mdv.getInt32(mo + 8, true), z1 = mdv.getInt32(mo + 12, true), st = mdv.getInt32(mo + 16, true)
       mo += 20
@@ -534,7 +564,7 @@ if (only.has('d')) {
       const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2
       if (!inSample(mx, mz)) continue
       const tk = tileKey(mx, mz)
-      ;(byT.get(tk) ?? byT.set(tk, []).get(tk)).push([mx, mz])
+      ;(byT.get(tk) ?? byT.set(tk, []).get(tk)!).push([mx, mz])
     }
     for (const list of byT.values()) for (const [mx, mz] of list) {
       if (!loaded(mx, mz)) continue
