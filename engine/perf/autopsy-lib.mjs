@@ -260,7 +260,7 @@ const BLIND_FRAME = { kind: 'unknown', name: NO_SAMPLE, fileLine: '' }
 /** Every sample in the order of its time (V8 now and then writes one early), in ms on the profiler's clock. */
 function orderSamples(profile) {
   const rawAt = new Float64Array(profile.samples.length)
-  let t = profile.startTime
+  let t = profile.startTime ?? 0
   for (let i = 0; i < rawAt.length; i++) { t += profile.timeDeltas[i]; rawAt[i] = t / 1000 }
   const order = Uint32Array.from(rawAt, (_, i) => i).sort((a, b) => rawAt[a] - rawAt[b] || a - b)
   const at = Float64Array.from(order, (i) => rawAt[i]), ids = Array.from(order, (i) => profile.samples[i])
@@ -297,10 +297,9 @@ const exactKey = (f) => `${keyOf(f)}\u0000${f.kind}\u0000${f.columnNumber ?? ''}
  */
 function weighStacks(profile, symbols) {
   assertProfile(profile)
-  const { at, ids, byId } = orderSamples(profile), byStack = new Map()
+  const { at, ids } = orderSamples(profile), byStack = new Map()
   let idleMs = 0, activeMs = 0
   for (let i = 0; i < ids.length; i++) {
-    if (byId.get(ids[i]).callFrame.functionName === MARK_NAME) continue
     // (The last sample lasts until the profiler stopped, when the profile says when that was.)
     const ms = i + 1 < at.length ? at[i + 1] - at[i] : Math.max(0, (profile.endTime ?? 0) / 1000 - at[i])
     byStack.set(ids[i], (byStack.get(ids[i]) ?? 0) + ms)
@@ -308,6 +307,8 @@ function weighStacks(profile, symbols) {
   const decoded = sampledStacks(profile, byStack.keys(), decodeNodes(profile, symbols)), stacks = [], rows = new Map()
   for (const [id, ms] of byStack) {
     const frames = decoded.get(id)
+    // (A mark reads the clock as it waits, so much of its time is in what it calls.)
+    if (frames.some((f) => f.name === MARK_NAME)) continue
     if (frames.at(-1).kind === 'idle') { idleMs += ms; continue }
     activeMs += ms
     const keys = frames.map(exactKey)
@@ -364,7 +365,8 @@ function drillPattern(pattern) {
  *
  * One sample counts once for each different caller and callee of the target in its stack, so none of them exceeds the
  * target. In a mutual recursion (target, X, target, Y) both X and Y are callees, and callees can add up to more than it.
- * The target's calls to itself are neither.
+ * The target's calls to itself are neither. A child's `selfMs` is its own time while the target called it, not its self
+ * time in the whole run.
  */
 export function drillProfile(profile, pattern, { symbols = null, dist = null, top = DRILL.targets } = {}) {
   const wanted = drillPattern(pattern)
@@ -750,6 +752,7 @@ export function assertReport(r) {
     if (!Array.isArray(rows)) bad(path, 'a list', rows)
     rows.forEach((row, i) => {
       shape(row, { name: 'string', kind: 'string', file: 'string', fileLine: 'string', inclusiveMs: 'number', ...fields }, `${path}[${i}]`)
+      if (row.col !== null && !Number.isFinite(row.col)) bad(`${path}[${i}].col`, 'a number or null', row.col)
       if (row.snippet !== undefined && typeof row.snippet !== 'string') bad(`${path}[${i}].snippet`, 'a string', row.snippet)
     })
   }

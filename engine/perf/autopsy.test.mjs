@@ -529,6 +529,26 @@ test('a function that calls itself is counted once a sample, and so are its call
   assert.deepEqual(times(drilled(stackProfile([[['T', 'K', 'K'], 5]]), 'T')[0].children), { K: [5, 5] })
 })
 
+test('what a clock mark calls is the recorder\'s too', () => {
+  const p = stackProfile([[['main', 'A'], 5], [['(anonymous)', MARK_NAME, 'now'], 7], [['(anonymous)', MARK_NAME], 4], [['(idle)'], 2]])
+  const s = summarizeProfile(p)
+  assert.deepEqual([s.totalMs, s.activeMs, s.idleMs], [7, 5, 2])
+  assert.deepEqual(times(s.topInclusive), { main: [5, 0], A: [5, 5] }); assert.deepEqual(times(s.topSelf), { A: [5, 5] })
+  for (const name of [MARK_NAME, '^now$']) assert.equal(drillProfile(p, name).matched, 0, name)
+})
+
+test('a run with no active time has no shares, and a profile without a start time is read', () => {
+  const idle = summarizeProfile(stackProfile([[['(idle)'], 5]]))
+  assert.deepEqual(idle, { totalMs: 5, activeMs: 0, idleMs: 5, topInclusive: [], topSelf: [] })
+  // One sample that lasted no time still makes a row.
+  const instant = { ...stackProfile([[['A', 'B'], 1]]), endTime: 0 }, s = summarizeProfile(instant), { targets } = drillProfile(instant, 'A')
+  assert.equal(s.activeMs, 0); assert.equal(s.topInclusive.length, 2)
+  for (const r of s.topInclusive) assert.deepEqual([r.pctActive, r.pctSelf], [0, 0])
+  assert.equal(targets[0].pctActive, 0)
+  const { startTime, ...bare } = stackProfile([[['A'], 3]])
+  assert.equal(summarizeProfile({ ...bare, endTime: bare.endTime - startTime }).totalMs, 3)
+})
+
 test('the same function in two branches is one row, and the lists are cut to the largest', () => {
   const at = (columnNumber) => ({ url: 'http://127.0.0.1/engine/page/loop.ts', lineNumber: 4, columnNumber })
   const p = stackProfile([[['main', 'L', 'D'], 6], [['main', 'R', 'D'], 2]])
@@ -566,6 +586,8 @@ test('--inclusive and --drill add to the report and change nothing else in it', 
   // A name and a file together.
   assert.equal(drillProfile(made.profile, '^walkers .*people').matched, 1)
   assert.throws(() => assertReport({ ...r, drill: { ...drill, targets: [{ ...drill.targets[0], inclusiveMs: null }] } }), /drill\.targets\[0\]\.inclusiveMs should be a number/)
+
+  for (const col of ['3', undefined, NaN]) assert.throws(() => assertReport({ ...r, profileSummary: { ...profileSummary, topSelf: [{ ...profileSummary.topSelf[0], col }] } }), /topSelf\[0\]\.col should be a number or null/)
 
   const none = autopsy({ ...made, options: { drill: 'nosuch' } })
   assert.deepEqual([none.drill.matched, none.drill.targets], [0, []])
