@@ -1,20 +1,22 @@
-// @ts-nocheck
 // One rule asks another (#264, the workshop's experiment: can something new for rules be made of a rule, so that it
 // loads from anyone as a rule does?). `world.ask(id, {of, ...})` is heard by the rule `of` as `asked`; that rule
 // does what it does with its own doors and may `world.answer(id, {to, ...})`, heard by the asker as `answered`.
 // Both are rules in their boxes: nothing here runs anyone's text, and what passes between them is data, checked
 // for size. So a rule can be a library for other rules (a referee, a way round a house worked out with looks, a
 // scoreboard): with a rule's budget and a rule's doors, and no more.
+import type { RuleRef, Want, Wrong } from '../../rules/records.ts'
+import type { Does, World, WorldPlugin } from '../doors.ts'
+
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 /** The most one rule may ask and answer a second, how big what it sends may be (JSON characters), the deepest nested ask chain, and open-ask tracking bounds. */
 const A_SECOND = 32, MOST = 4000, DEPTH_MOST = 4, OPEN_TTL = 60_000, OPEN_MOST = 512, OPEN_PER_ASKER = 4
 
-export default ({ hear, hasRule, during, duringMeta }) => {
+export default ({ hear, hasRule, during, duringMeta }: World): WorldPlugin => {
   const sent = new Map<string, { since: number; n: number }>()
   /** Pending asks by `${from}\0${to}\0${id}` -> [{ callerDepth, at }] so each answer must match an open ask and unwinds to the caller's depth. */
-  const open = new Map()
+  const open = new Map<string, { callerDepth: number; at: number }[]>()
   /** Open-ask count per asking rule, so one noisy rule cannot crowd out others. */
-  const openBy = new Map()
+  const openBy = new Map<string, number>()
   let openTotal = 0
   const decOpen = (from: string, n = 1) => {
     openTotal -= n
@@ -29,21 +31,21 @@ export default ({ hear, hasRule, during, duringMeta }) => {
       if (!q.length) open.delete(k)
     }
     while (openTotal > OPEN_MOST && open.size) {
-      const firstKey = open.keys().next().value
+      const firstKey = open.keys().next().value!
       const from = firstKey.slice(0, firstKey.indexOf('\0'))
-      const q = open.get(firstKey)
+      const q = open.get(firstKey)!
       q.shift(); decOpen(from)
       if (!q.length) open.delete(firstKey)
     }
   }
-  const pass = (event: string, key: string) => (rule: { id: string }, w, now: number, wrong) => {
+  const pass = (event: string, key: string): Does[string] => (rule: RuleRef, w: Want, now: number, wrong: Wrong) => {
     const { do: _, id, [key]: other, ...rest } = w
     if (typeof id !== 'string' || !ID.test(id)) return wrong(`an ${event === 'asked' ? 'ask' : 'answer'} has an id of the rule's own: lower-case letters, digits and dashes, up to 24`)
     if (typeof other !== 'string' || !ID.test(other) || other === rule.id) return wrong(`${key} is the id of another rule of this world`)
     if (hasRule && !hasRule(other)) return wrong(`no rule called "${other}" is in this world`)
     const curEvent = during?.()
     const curDepth = curEvent === 'asked' || curEvent === 'answered' ? (duringMeta?.()?.askDepth ?? 0) : 0
-    let meta
+    let meta: { askDepth: number }
     if (event === 'asked') {
       if (curDepth >= DEPTH_MOST) return wrong(`ask chain is deeper than ${DEPTH_MOST}`)
       meta = { askDepth: curDepth + 1 }

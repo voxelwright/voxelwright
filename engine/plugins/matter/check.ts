@@ -1,19 +1,24 @@
-// @ts-nocheck
 // The matter plugin's check: a rule sets what a material weighs, the core of the world's process is told, what is
 // wrong is refused in words. (What a weight does to a fall is the core's own test: kinds.rs, bodies.rs.)
 //
 //   node plugins/matter/check.ts
-import { guideFor } from '../../make/rules.ts'
+import { guideFor, type RuleState } from '../../make/rules.ts'
 import { until, world } from '../../test/plugkit.mjs'
 import matterPlugin from './world.ts'
+import type { Doors } from './world.ts'
 
+/** A rule as `GET /world/rules` tells it. */
+type How = Required<RuleState>
+/** `GET /world/around`, as far as it is read here. */
+interface Around { people: { name: string; at: number[] }[]; heard: { text: string }[] }
 const w = await world(), { check } = w
 try {
   // Unit check (#410 item 15): dropping the rule that set a material weight resets it in the core.
   {
-    const calls = []
-    const fakeCore = { material_weighs: (m, v) => { calls.push([m, v]); return v } }
-    const m = matterPlugin({ core: () => fakeCore })
+    const calls: [material: number, value: number][] = []
+    const fakeCore = { material_weighs: (m: number, v: number) => { calls.push([m, v]); return v } }
+    // A stand-in with the one door and the one export this asks of it.
+    const m = matterPlugin({ core: () => fakeCore } as Doors)
     m.does.matter({ id: 'heavy' }, { of: 'steel', weighs: 5 }, 0, () => {})
     m.dropped('other')
     const afterOther = calls.filter(([mat, v]) => mat === 12 && v === 0).length
@@ -35,12 +40,12 @@ on('said', (world, e) => {
 })`)
   await until('the rule runs', async () => (await w.how('moon'))?.actors === 1)
   check((await w.how('moon')).error === '', 'a rule sets what steel weighs as it starts, with nothing wrong')
-  for (const [say, why] of [['feathers', /what matter is of is one of/], ['heavy', /0\.05 to 50/]]) {
+  for (const [say, why] of [['feathers', /what matter is of is one of/], ['heavy', /0\.05 to 50/]] satisfies [string, RegExp][]) {
     await w.post('say', { by: 'wren', text: say })
-    const how = await until(`refused: ${say}`, async () => { const r = await w.how('moon'); return why.test(r.error) && r })
+    const how: How = await until(`refused: ${say}`, async () => { const r: How = await w.how('moon'); return why.test(r.error) && r })
     check(how.running, `"${say}" is refused in words and the rule goes on: ${how.error.slice(0, 60)}`)
   }
   await w.post('say', { by: 'wren', text: 'put it back' })
-  await until('it is put back', async () => (await w.get('around?by=wren')).heard.some((h: { text: string }) => h.text === 'done put it back'))
-} catch (e) { w.failures.push(String(e?.stack ?? e)) }
+  await until('it is put back', async () => ((await w.get('around?by=wren')) as Around).heard.some((h: { text: string }) => h.text === 'done put it back'))
+} catch (e) { w.failures.push(String((e as Error | undefined)?.stack ?? e)) }
 w.finish('plugin matter')
