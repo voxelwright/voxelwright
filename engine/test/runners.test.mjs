@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.mjs'
 import { createMcpHandler } from '../studio/mcp.mjs'
 // Its tests run with these: what the runners, the builds and the measuring tools refuse (#2872).
@@ -23,6 +24,20 @@ const runNode = (script, args, extraEnv = {}) =>
     encoding: 'utf8',
     timeout: 30_000,
   })
+
+test('the paged sector browser route serves importable JavaScript', async () => {
+  let handler
+  await servePagedSectors({ route(pattern, handle) {
+    assert.equal(pattern, '**/paged-sectors.js')
+    handler = handle
+  } })
+  const response = await handler({ fulfill: (options) => options })
+  assert.equal(response.contentType, 'text/javascript')
+  assert.equal(response.headers['Cross-Origin-Resource-Policy'], 'same-origin')
+  const url = `data:text/javascript;base64,${Buffer.from(response.body).toString('base64')}`
+  const { pagedSectors } = await import(url)
+  assert.equal(typeof pagedSectors, 'function')
+})
 
 test('all.mjs rejects unknown --only names and empty --only with exit 2', () => {
   for (const args of [

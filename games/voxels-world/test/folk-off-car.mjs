@@ -4,7 +4,7 @@
 //
 //   node games/voxels-world/test/folk-off-car.mjs      (after npm --prefix engine run core)
 import assert from 'node:assert/strict'
-import { ASPHALT, createLab, DT, loadCar, openCore, PAD_Y } from '../../../engine/test/lib/drive-lab.mjs'
+import { ASPHALT, createLab, DT, loadCar, openCore, PAD_Y } from '../../../engine/test/lib/drive-lab.ts'
 import { BONE } from '../../../engine/page/ragdoll-bridge.ts'
 import { createWasmRagdollCallbacks, RagdollLiveController } from '../../../engine/page/ragdoll-live.ts'
 import { createFolkRise } from '../places/sf/main/folk-rise.ts'

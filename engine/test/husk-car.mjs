@@ -17,7 +17,7 @@ import { drawHuskRanges, movingHuskDoors, writeHuskDoors, GLASS_WGSL, HUSK_WORLD
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
-import { assertStablePaint, assertStudioFinish } from './lib/car-inspection.mjs'
+import { assertStablePaint, assertStudioFinish } from './lib/car-inspection.ts'
 import { readSource } from './lib/page-source.mjs'
 
 const { HUSK_UNIT, HUSK_STREET_MODELS, huskCarHasDamage, huskCarNeedsCarved, huskCarParam, huskCarsParam, huskModelMatrix, huskStreetModels, huskVariantFor, huskVisibleRanges, planHuskLevelsMulti, transformPoint } = huskCar

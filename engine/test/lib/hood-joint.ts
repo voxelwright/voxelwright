@@ -9,7 +9,9 @@ const start = 1065, end = 1886, samples = 4
 const stride = (800 - 745) * samples
 const bakedStride = 170
 
-function project({ vertex, index }, side, trim, albedo) {
+interface JointMesh { vertex: ArrayLike<number>; index: ArrayLike<number> }
+
+function project({ vertex, index }: JointMesh, side: number, trim: boolean, albedo?: ReturnType<typeof readPng>) {
   const inner = albedo ? 680 : 745, cols = albedo ? bakedStride : stride
   const density = albedo ? 1 : samples
   const top = new Float32Array((end - start) * cols).fill(-Infinity)
@@ -53,7 +55,7 @@ function project({ vertex, index }, side, trim, albedo) {
 // millimetre along the hood look for a continuous feature at least 3 mm
 // across, visibly darker than both its shoulders. Tangent-space ripples
 // alone or the shadow off the edge of the wing cannot satisfy this.
-export function bakedJoint(part, side, albedo) {
+export function bakedJoint(part: JointMesh, side: number, albedo: ReturnType<typeof readPng>) {
   const light = project(part, side, false, albedo)
   const W = bakedStride
   let missing = 0, longest = 0, gap = 0, last
@@ -87,7 +89,7 @@ export function assertHoodJoints(pack) {
   const albedo = baked && readPng(pack.parts.find(p => p.name === 'outside').colourBytes)
   for (const { level, parts } of near) for (const side of [-1, 1]) {
     if (baked) {
-      const { missing, longest } = bakedJoint(parts.find(p => p.name === 'outside'), side, albedo)
+      const { missing, longest } = bakedJoint(parts.find(p => p.name === 'outside'), side, albedo as ReturnType<typeof readPng>)
       assert.ok(longest < 10 && missing < (end-start)*.02,
         `Hoshi L${level} side ${side} has ${missing} mm of missing baked joint, longest gap ${longest} mm`)
       continue

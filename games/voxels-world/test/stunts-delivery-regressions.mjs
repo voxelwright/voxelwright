@@ -15,7 +15,7 @@
 //   node games/voxels-world/test/stunts-delivery-regressions.mjs
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
-import { countReads, mapIn } from '../../../engine/test/lib/reads.mjs'
+import { countReads, mapIn } from '../../../engine/test/lib/reads.ts'
 
 // Minimal browser-event & DOM shim for `delivery.ts` and `stunts.ts` in Node.
 const eventBus = new EventTarget()

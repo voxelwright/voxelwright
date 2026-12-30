@@ -7,7 +7,7 @@
 //
 //   node test/together-passive.mjs [--out <dir>] [--spot x,z] [--built] [--night | --cost]
 import { tmpdir } from 'node:os'
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const night = process.argv.includes('--night'), cost = process.argv.includes('--cost')
 const t = await together(cost ? ['Ada'] : ['Ada', 'Bram'], { query: `&street=0${night ? '&hour=22' : ''}`, ...(cost ? { size: [1920, 1080] } : {}) })

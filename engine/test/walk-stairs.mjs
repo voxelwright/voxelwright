@@ -5,7 +5,7 @@
 //   node --test test/walk-stairs.mjs [CORE_WASM=another/core.wasm]
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createLab, openCore } from './lib/drive-lab.mjs'
+import { createLab, openCore } from './lib/drive-lab.ts'
 import { explain, openPlans, visit, wayUp } from './lib/walker.mjs'
 
 const module = openCore(process.env.CORE_WASM || undefined)

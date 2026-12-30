@@ -14,7 +14,7 @@
 // is not worked out in the programs that walk (there it cost a street of that city a millisecond and a half of 11).
 import { readFileSync } from 'node:fs'
 import { CHROME, launchChrome, serve } from './kit.mjs'
-import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 import { FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS } from '../page/wall-surface.ts'
 
 const failures = []

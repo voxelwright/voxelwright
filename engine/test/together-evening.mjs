@@ -2,7 +2,7 @@
 // --drive or --solo, --bail, --close, --doors, --phone, --map, --trees, --crash, --roll or --hill.
 // --three adds Cleo for rear seats, a tyre and a rocket. See guide/multiplayer.md.
 // With no flag, try the radio, a late passenger and a second delivery while the first car is occupied.
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 import { has } from './kit.mjs'
 
 setTimeout(() => { console.error('Evening exceeded its time budget'); process.kill(process.pid, 'SIGINT') }, 285_000).unref()

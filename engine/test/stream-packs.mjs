@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
-import { boundTo, placesFile, sideFiles } from './lib/bound-city.mjs'
+import { boundTo, placesFile, sideFiles } from './lib/bound-city.ts'
 import { DRIVE_REVERSE_GAP, DRIVE_STEADY_MS, DriveDetail, detailWithin, wantsFarDetail } from '../page/far-stream.ts'
 import { streamGroups } from '../page/stream-packs.ts'
 

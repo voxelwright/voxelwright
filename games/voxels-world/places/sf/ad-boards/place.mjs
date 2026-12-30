@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { openCity } from '../../../../../engine/test/lib/city.mjs'
+import { openCity } from '../../../../../engine/test/lib/city.ts'
 import { place } from '../../../../../engine/runtime/utm.ts'
 import { ADS } from './ads.ts'
 import { PANEL, SHORT, frameOf } from './board.ts'

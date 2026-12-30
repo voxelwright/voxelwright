@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, has } from './kit.mjs'
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const t = await together(['Ada', 'Bram'], { out: resolve(arg('out', join(homedir(), '.cache', 'vw-together', 'hurt'))) })
 const { ada, bram } = t, both = [ada, bram]

@@ -18,7 +18,7 @@
 import { readFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { about, APART } from '../../engine/about.mjs'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 import { street } from '../open-world/street/index.ts'
 import { FLOW_SLICE } from '../open-world/street/ped-flow.ts'
 import { UPKEEP_CELLS, WARM_TILES } from '../../engine/page/nav-warm.ts'

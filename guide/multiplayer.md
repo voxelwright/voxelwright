@@ -549,7 +549,7 @@ A player's colour is one of eight, none of them close to the orange-red of your 
 
 ### Several players on one machine
 
-[engine/test/lib/together.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/lib/together.mjs) is for work on what people see of each other. It builds the game (30 seconds), starts the real master and a dedicated server on a scratch world, and opens a page for each player you name. Each is driven by keys, and `shots` puts what they see beside each other in one picture:
+[engine/test/lib/together.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/test/lib/together.ts) is for work on what people see of each other. It builds the game (30 seconds), starts the real master and a dedicated server on a scratch world, and opens a page for each player you name. Each is driven by keys, and `shots` puts what they see beside each other in one picture:
 
 ```js
 const t = await together(['Ada', 'Bram'], { wears: { Ada: 'resident-03-marina-runner' } })

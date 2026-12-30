@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
-import { boundTo, placesFile, sideFiles } from './lib/bound-city.mjs'
+import { boundTo, placesFile, sideFiles } from './lib/bound-city.ts'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 const origin = 'https://example.test/', rules = Buffer.from('this city\'s rules')

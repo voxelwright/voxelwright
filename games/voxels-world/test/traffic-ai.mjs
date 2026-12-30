@@ -27,7 +27,7 @@ import {
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
 import { setHuskStreet } from '../../../engine/page/husk-car.ts'
 import { makeBayPack } from '../../../engine/test/bay-pack.mjs'
-import { countReads, mapIn } from '../../../engine/test/lib/reads.mjs'
+import { countReads, mapIn } from '../../../engine/test/lib/reads.ts'
 import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
 const failures = []

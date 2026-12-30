@@ -3,7 +3,7 @@
 // they were.
 //
 //   node test/together-chooser.mjs [--out <dir>] [--spot x,z] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const FIRST = 'resident-03-marina-runner', PICKED = 'resident-15-muni-commuter'
 const t = await together(['Ada', 'Bram'], { wears: { Ada: FIRST } })

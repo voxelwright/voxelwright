@@ -15,7 +15,7 @@
 //
 //   node engine/test/split-shade.mjs
 import { start } from './kit.mjs'
-import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 
 const { url, page: open, check, finish } = await start()
 

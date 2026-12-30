@@ -27,7 +27,7 @@ import { stepDeepensOverlap } from '../open-world/street/geometry.ts'
 import { ROBOTAXI_SERVICES } from '../../engine/page/robotaxi.ts'
 import { buildStationGeometry } from '../../engine/page/robotaxi-services.ts'
 import { CYCLE, buildSignalAxes, chance, idSeed, lightFor } from '../../engine/sf-walks.mjs'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 
 const failures = []
 const check = (ok, what) => {

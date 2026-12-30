@@ -13,7 +13,7 @@
 //   - Single-pass (`sparseVis: false`) vs multi-pass (`sparseVis: true`) pixel-for-pixel agreement.
 // Passing `--raw` draws hard ground the old way (`?smoothground=0`), which must fail the sloping-lot checks.
 import { CHROME, launchChrome, serve } from './kit.mjs'
-import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 
 const RAW_MODE = process.argv.includes('--raw')
 const failures = []

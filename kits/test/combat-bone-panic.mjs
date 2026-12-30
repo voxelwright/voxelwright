@@ -27,7 +27,7 @@ import {
 import { residents } from '../../engine/page/residents.ts'
 import { street } from '../open-world/street/index.ts'
 import { read } from '../../engine/page/told.ts'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 
 const failures = []
 const check = (cond, msg) => {

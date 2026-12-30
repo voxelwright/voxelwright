@@ -3,7 +3,7 @@
 // Every telling the world did not take is counted by the page that made it (`engine.refused`). None may be.
 //
 //   node test/together-honest.mjs [--out <dir>] [--spot x,z] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const t = await together(['Ada', 'Bram'], { query: '&street=0&quality=med' })
 const { ada, bram } = t

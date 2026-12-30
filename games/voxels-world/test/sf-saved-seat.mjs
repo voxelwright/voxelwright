@@ -7,7 +7,7 @@
 //   4. its lantern is a lamp the page is told to light, and it is one in the world.
 //
 //   node games/voxels-world/test/sf-saved-seat.mjs [--dist <a built realm>]      (default: engine/dist-sf)
-import { columnOf, openCity, walk } from '../../../engine/test/lib/city.mjs'
+import { columnOf, openCity, walk } from '../../../engine/test/lib/city.ts'
 import { FREE } from '../places/sf/features/saved-seat.ts'
 
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
