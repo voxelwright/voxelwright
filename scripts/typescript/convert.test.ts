@@ -250,3 +250,13 @@ test('types asked for beside a default import become one line of their own', () 
 test('a type added to an import list that ends in a comma leaves one comma', () => {
   assert.equal(oneComma("import {\n  a,\n  type B,\n  type C,,\n} from './a.ts'\nconst holes = [1,, 2]\n"), "import {\n  a,\n  type B,\n  type C,\n} from './a.ts'\nconst holes = [1,, 2]\n")
 })
+
+test('a setter that is set in two places gets its type once', () => {
+  using repo = fixture({
+    'engine/package.json': PACKAGE,
+    'engine/size.mjs': "let wide = 0\nexport const box = { set width(v) { wide = v }, wide: () => wide }\nbox.width = 3\nbox.width = 4\n",
+  })
+  const { status, out } = repo.tool('convert.ts', 'engine/size.mjs')
+  assert.equal(status, 0, out)
+  assert.match(repo.read('engine/size.ts'), /set width\(v: number\) \{/)
+})

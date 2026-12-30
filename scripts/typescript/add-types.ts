@@ -219,6 +219,8 @@ export function addTypes(root: string, files: string[], alsoRead: string[]): Typ
       // JSDoc exports every @typedef; TypeScript exports only what says so, and nothing inside a function.
       .map((c) => ({ at: c.span.start, length: c.span.length, add: name === 'convertTypedefToType' && !isInside(tree, c.span.start) ? c.newText.replace(/^(\s*)(interface|type)\b/, '$1export $2') : c.newText }))
       .filter((c) => !refused.has(`${path}\0${c.add}`))
+      // A setter's parameter is asked for once by the setter and again by each place that sets it.
+      .filter((c, i, every) => i === every.findIndex((o) => o.at === c.at && o.length === c.length && o.add === c.add))
     const test = isTestFile(relative(root, path)), parameters = test ? parameterEnds(tree) : null
     return write(path, asked.filter((c) => {
       if (holdsAny(c.add) && name === INFERRED && parameters?.has(c.at)) return false
