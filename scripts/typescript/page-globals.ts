@@ -62,7 +62,8 @@ import type { BootFeatureRegistry, GameServices } from '../../games/voxels-world
 import type { ShooterApi } from '../../games/voxels-world/places/sf/main/shooter-api.ts'
 import type { HuskLoadStamps, HuskStreetReport } from '../../games/voxels-world/places/sf/main/tier2-husk-residency.ts'
 import type { PerfSurface } from '../../games/voxels-world/places/sf/main/tier2-recovery.ts'
-import type { ToolsApiDeps, ToolsSurface } from '../../games/voxels-world/places/sf/main/tools-api.ts'
+import type { ToolsApiDeps } from '../../games/voxels-world/places/sf/main/tools-api.ts'
+import type { ToolsSurface } from '../../games/voxels-world/places/sf/main/tools-surface.ts'
 import type { Neighborhood } from '../../games/voxels-world/src/neighborhood.ts'
 
 type Gpu = GameServices['gpu']
