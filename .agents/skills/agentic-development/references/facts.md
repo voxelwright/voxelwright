@@ -21,7 +21,7 @@ Checked against `main` at `f6c6b401`, issue #304 and this machine. The code wins
   reader (`parseFrontmatter`), which does not treat ` #` as a comment. A YAML parser does: an unquoted description
   containing ` #` is cut there. Six skills' descriptions contain ` #` on this date (`claude-code-headless`,
   `facade-evidence`, `fal-model-api`, `lobby-transport`, `master-server`, `seat-transport`), and the session's
-  skill listing showed them cut before the issue number. `skills.mjs check` passes them. PyYAML's `safe_load` also rejects four more descriptions outright for an unquoted
+  skill listing showed them cut before the issue number. `skills.ts check` passes them. PyYAML's `safe_load` also rejects four more descriptions outright for an unquoted
   `: ` (`raw-webgpu`, `rust-wasm-core`, `sf-sky`, `site-craft`); Claude Code's listing still shows those whole, so
   its parser is more lenient there, but other tools may not be.
 - `node scripts/skills.ts for <path>...` lists the skills bound to a path in `guide/bindings.json`. This is how a

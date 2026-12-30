@@ -5,7 +5,7 @@
     ".agents/skills/trailer/rig/example/shots/": "camera scripts: pasted together as text (`// with places.inc.js`) and evaluated in the page"
   },
   "counts": {
-    ".agents/skills/trailer/rig": 8,
+    ".agents/skills/trailer/rig": 1,
     ".claude/hooks": 1,
     "engine": 24,
     "engine/bay": 2,
@@ -32,21 +32,20 @@
     "games/voxels-world/test/unit": 3,
     "kits/test": 89,
     "kits/test/motion": 9,
-    "scripts": 51,
+    "scripts": 28,
     "services/deploy": 23,
     "services/deploy/play-server": 6,
     "services/deploy/yt-egg-server": 1,
     "services/master/test": 3,
     "services/master/test/lib": 2,
     "services/site": 1,
-    "services/site/designs/support-button": 1,
     "services/site/posts/five-duelists": 1,
     "services/site/posts/keeping-the-button": 1,
     "services/site/posts/three-monuments": 1,
     "services/site/src": 1,
     "services/site/test": 25,
     "services/site/test/fixtures": 1,
-    "services/site/writing": 3,
+    "services/site/writing": 1,
     "services/site/writing/worker/src": 3,
     "tools/animation-colab": 1
   }

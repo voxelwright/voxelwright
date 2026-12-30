@@ -55,7 +55,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
 done
 
 if [[ -d "$ROOT/engine/node_modules/typescript" ]]; then
-  node "$ROOT/scripts/pipeline-registry-lint.mjs"
+  node "$ROOT/scripts/pipeline-registry-lint.ts"
 else
   echo "pre-push: skipping pipeline-registry-lint (engine/node_modules/typescript not installed; run node scripts/worktree-link.mjs or npm --prefix engine ci)" >&2
 fi

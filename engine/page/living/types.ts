@@ -189,7 +189,7 @@ export const kindsOf = (f: Fine): Uint16Array | null => {
 /**
  * What a look may be, whoever's record says it: a kept car's bake, a thing made by typing (make/alive.ts) and a
  * look from the shared world. Each limit is on what a look costs a page, counted over the parts a page wears (a
- * part of `per` 4 or more: hero-limits.mjs `isWornLook`; the coarser levels are small and drawn far), except the
+ * part of `per` 4 or more: hero-limits.ts `isWornLook`; the coarser levels are small and drawn far), except the
  * box of a part, which holds for every part:
  *
  * - `FINE_PARTS`: at most 8 parts.
@@ -210,7 +210,7 @@ export const kindsOf = (f: Fine): Uint16Array | null => {
 export const FINE_PARTS = 8, FINE_PART_CELLS = 5_000_000, FINE_CELLS = 12_000_000, FINE_FACES = 1_000_000
 const KEPT = /^[0-9a-f]{64}$/
 const cellsOf = (f: { size: readonly number[] }) => f.size[0] * f.size[1] * f.size[2]
-/** Which looks a page wears is hero-limits.mjs's (`wornLooks`); the bake counts those against `lookWithin`. */
+/** Which looks a page wears is hero-limits.ts's (`wornLooks`); the bake counts those against `lookWithin`. */
 export { FINE_LOOK_PER, isWornLook, wornLooks } from "../hero-limits.ts"
 /** Which of a look's limits its parts break by their sizes alone (null for none), in words for a warning or an error. */
 export function fineOver(parts: readonly { size: readonly number[]; per: number }[]): string | null {

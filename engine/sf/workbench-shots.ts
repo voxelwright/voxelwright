@@ -26,7 +26,7 @@ export const CITY_SHOTS: Shots = Object.freeze(([
 ] satisfies WorkbenchShot[]).map<Readonly<WorkbenchShot>>(Object.freeze))
 
 /**
- * The night lamp shots the output gates read (#584, sf/gates/night-lamps.ts, night-spill.mjs): on the car's axis, so
+ * The night lamp shots the output gates read (#584, sf/gates/night-lamps.ts, night-spill.ts): on the car's axis, so
  * the left and right lamps are as far from the camera as each other, each lit and then the same view with the lamps
  * off (scenario `pristine` at the preset's night hour), the pair a spill is measured against. A car in a livery
  * takes `variant` (`nightShots`).
