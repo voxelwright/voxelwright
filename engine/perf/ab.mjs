@@ -4,16 +4,17 @@
 // lock: its captures would then wait for the job that is waiting for them.
 //
 //   node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6]
-//                               [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm] [--json]
-//   node engine/perf/ab.mjs judge <matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>]
-//                               [--out <dir>] [--json]
+//                               [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm]
+//                               [--verbose|-v] [--json]
+//   node engine/perf/ab.mjs judge <dir|matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>]
+//                               [--out <dir>] [--verbose|-v] [--json]
 //   node engine/perf/ab.mjs presets [name...] [--verbose|-v] [--json]
 //
 // A dist is a built SF folder (node engine/sf/build.ts --fast --out <dir>), judged as it was built. Its core must be a
 // release build (dist-guard.mjs): `run` refuses any other unless `--allow-dev-wasm` is given. Exit of run and judge:
 // 0 SHIP, 1 REJECT, 2 INCONCLUSIVE, 64 bad usage.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,12 +24,14 @@ import { METRICS, PRESETS, buildPairs, buildScoreboard, captureArgs, getMetric, 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const EXIT = { SHIP: 0, REJECT: 1, INCONCLUSIVE: 2 }
 const USAGE_EXIT = 64
-const FLAGS = { run: ['base', 'cand', 'preset', 'pairs', 'max-attempts', 'metric', 'original', 'out', 'dry-run', 'allow-dev-wasm', 'json'], judge: ['preset', 'metric', 'original', 'out', 'json'], presets: ['json', 'verbose'] }
+const FLAGS = { run: ['base', 'cand', 'preset', 'pairs', 'max-attempts', 'metric', 'original', 'out', 'dry-run', 'allow-dev-wasm', 'json', 'verbose'], judge: ['preset', 'metric', 'original', 'out', 'json', 'verbose'], presets: ['json', 'verbose'] }
 const SWITCHES = ['dry-run', 'allow-dev-wasm', 'json', 'verbose']
 const USAGE = `usage:
-  node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm] [--json]
-  node engine/perf/ab.mjs judge <matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--json]
+  node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--allow-dev-wasm] [--verbose|-v] [--json]
+  node engine/perf/ab.mjs judge <dir|matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--verbose|-v] [--json]
   node engine/perf/ab.mjs presets [name...] [--verbose|-v] [--json]
+<dir> is a series folder: judge reads its matched.json. --verbose on run and judge prints the scoreboard with each
+capture's duration, impact wall time, peak JS heap and alerts.
 presets: ${Object.keys(PRESETS).join(', ')}
 metrics: ${Object.keys(METRICS).join(', ')}
 A --base or --cand is an http(s) URL or a built SF folder: node engine/sf/build.ts --fast --out <dir>
@@ -44,6 +47,7 @@ export function parseArgs(argv) {
   const opts = {}, args = []
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '-h') { opts.help = true; continue }
+    if (rest[i].startsWith('-v=')) throw new UsageError(`-v takes no value, not "${rest[i].slice(3)}"`)
     if (rest[i] === '-v') {
       if (!FLAGS[command].includes('verbose')) throw new UsageError(`${command} has no flag -v`)
       opts.verbose = true
@@ -146,10 +150,10 @@ function loadRows(matched, folder) {
   })
 }
 
-function score({ preset, rows, base, cand, metric, original = null, out }) {
+function score({ preset, rows, base, cand, metric, original = null, out, verbose = false }) {
   const pairs = buildPairs(rows, preset, { metric })
   const judgement = judgePairedSeries(pairs, preset, { metric })
-  const board = buildScoreboard({ preset, pairs, judgement, base, cand, original })
+  const board = buildScoreboard({ preset, pairs, judgement, base, cand, original, verbose })
   if (out) {
     mkdirSync(out, { recursive: true })
     writeJson(join(out, 'scoreboard.json'), board.json)
@@ -179,11 +183,14 @@ export function runSeries({ preset, base, cand, metric = preset.metric, pairs, m
   return { rows, matched }
 }
 
-function printResult(result, json) {
+/** `board` is given for --verbose: its table goes after the summary, or its captures into the JSON. */
+function printResult(summary, json, board = null) {
+  const result = board && json ? { ...summary, captures: board.json.captures } : summary
   if (json) { console.log(JSON.stringify(result, null, 2)); return }
   console.log(`${result.verdict}: ${result.reasons.join('; ')}`)
   console.log(`next: ${result.recommendedNextAction}`)
   console.log(`${result.validPairs} valid pairs, ${result.excludedPairs.length} excluded${result.out ? `; scoreboard in ${result.out}` : ''}`)
+  if (board) console.log(`\n${board.md.trimEnd()}`)
 }
 
 const summaryOf = ({ judgement, board }, out) => ({ preset: board.json.preset, verdict: judgement.verdict, metric: judgement.metric, reasons: judgement.reasons, recommendedNextAction: judgement.recommendedNextAction, validPairs: judgement.validPairs, excludedPairs: board.json.excludedPairs, rows: board.json.rows, out: out ?? null })
@@ -234,13 +241,14 @@ export function main(argv) {
   }
 
   if (command === 'judge') {
-    if (args.length !== 1) throw new UsageError(`judge takes one matched.json, not ${args.length} arguments`)
-    const file = resolve(args[0]), matched = readMatched(file)
+    if (args.length !== 1) throw new UsageError(`judge takes one series folder or matched.json, not ${args.length} arguments`)
+    const given = resolve(args[0]), file = statSync(given, { throwIfNoEntry: false })?.isDirectory() ? join(given, 'matched.json') : given
+    const matched = readMatched(file)
     // The series' own metric holds for its own preset; under another preset that preset's is judged.
     const { preset, metric } = choose(opts.preset ?? matched.preset, opts.metric, opts.preset && opts.preset !== matched.preset ? null : matched.metric)
     const out = opts.out ? resolve(opts.out) : null
-    const scored = score({ preset, rows: loadRows(matched, dirname(file)), base: matched.base, cand: matched.cand, metric, original: readOriginal(opts.original), out })
-    printResult(summaryOf(scored, out), opts.json)
+    const scored = score({ preset, rows: loadRows(matched, dirname(file)), base: matched.base, cand: matched.cand, metric, original: readOriginal(opts.original), out, verbose: opts.verbose })
+    printResult(summaryOf(scored, out), opts.json, opts.verbose ? scored.board : null)
     return EXIT[scored.judgement.verdict]
   }
 
@@ -277,8 +285,8 @@ export function main(argv) {
     return done.status ?? 1
   }
   const { rows } = runSeries({ preset, base, cand, metric, pairs, maxAttempts, out, run })
-  const scored = score({ preset, rows, base, cand, metric, original, out })
-  printResult(summaryOf(scored, out), opts.json)
+  const scored = score({ preset, rows, base, cand, metric, original, out, verbose: opts.verbose })
+  printResult(summaryOf(scored, out), opts.json, opts.verbose ? scored.board : null)
   return EXIT[scored.judgement.verdict]
 }
 

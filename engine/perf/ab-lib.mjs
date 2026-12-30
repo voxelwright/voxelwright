@@ -137,6 +137,26 @@ export function extractMetrics(capture) {
   }
 }
 
+const UNSAFE_KEYS = ['__proto__', 'constructor', 'prototype']
+
+/** What a capture says about why it was slow; shown beside the verdict and never judged. Null when it says none of it. */
+export function extractDiagnostics(capture) {
+  const d = capture?.demolition, impacts = d?.paged?.impacts
+  const counts = new Map()
+  for (const name of Array.isArray(d?.alerts) ? d.alerts : []) {
+    if (typeof name === 'string' && name && !UNSAFE_KEYS.includes(name)) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  const js = (Array.isArray(d?.samples) ? d.samples : []).map((x) => num(x?.js)).filter((v) => v !== null)
+  const wall = num(impacts?.wall)
+  const out = {
+    alerts: counts.size ? Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : 1))) : null,
+    impactWallMs: wall === null ? null : round(wall, 1),
+    impactMasks: num(impacts?.masks),
+    jsPeakMiB: js.length ? round(Math.max(...js) / 1048576, 1) : null,
+  }
+  return Object.values(out).some((v) => v !== null) ? out : null
+}
+
 /** The facts two runs must share to be a pair. */
 function workOf(c) {
   const volley = c.volley ?? c.demolition
@@ -153,7 +173,7 @@ export function evaluateRunValidity(capture, p, { metric = p.metric, sharedGpu =
   // play-gate writes its JSON and only then exits 3 on a refused GPU command or a gap from outside the window: the
   // exit code is the one place that says so. 0 and 1 are verdicts, 2 is a void run the capture explains.
   if (p.script === PLAY && exitCode !== null && ![0, 1, 2].includes(exitCode)) add('harness-failed', `play-gate exited ${exitCode}: GPU error or nothing judged`)
-  if (!capture) return { valid: false, exclusionReasons: ['no-capture: the harness wrote no JSON', ...reasons], metrics: {}, work: {} }
+  if (!capture) return { valid: false, exclusionReasons: ['no-capture: the harness wrote no JSON', ...reasons], metrics: {}, work: {}, diagnostics: null }
   const v = p.validity, metrics = extractMetrics(capture), work = workOf(capture)
   const voided = capture.verdict?.void
   if (sharedGpu || capture.sharedGpu === true || capture.contended?.length) add('shared-gpu', capture.contended?.join('; '))
@@ -186,7 +206,7 @@ export function evaluateRunValidity(capture, p, { metric = p.metric, sharedGpu =
     if (seen.some((x) => x?.governor?.shed > 0)) add('shed-mismatch', 'quality steps were shed')
   }
   if (num(metrics[metric]) === null) add('missing-metric', metric)
-  return { valid: !reasons.length, exclusionReasons: reasons, metrics, work }
+  return { valid: !reasons.length, exclusionReasons: reasons, metrics, work, diagnostics: extractDiagnostics(capture) }
 }
 
 /** Why two individually judged runs are still not a pair, beside their own reasons. */
@@ -206,12 +226,12 @@ export function evaluatePair(base, cand, p) {
 export function buildPairs(rows, p, options = {}) {
   return rows.map((row) => {
     const judge = (run) => {
-      if (!run) return { valid: false, exclusionReasons: ['no-capture: this side did not run'], metrics: {}, work: {} }
+      if (!run) return { valid: false, exclusionReasons: ['no-capture: this side did not run'], metrics: {}, work: {}, diagnostics: null }
       if (run.capture !== undefined) {
         const { capture, ...rest } = run
         return { ...rest, ...evaluateRunValidity(capture, p, { ...options, sharedGpu: run.sharedGpu, exitCode: run.exitCode }) }
       }
-      return { ...run, exclusionReasons: run.exclusionReasons ?? [], metrics: run.metrics ?? {}, work: run.work ?? {} }
+      return { ...run, exclusionReasons: run.exclusionReasons ?? [], metrics: run.metrics ?? {}, work: run.work ?? {}, diagnostics: run.diagnostics ?? null }
     }
     const base = judge(row.base), cand = judge(row.cand)
     return { pair: row.pair, order: row.order, base, cand, ...evaluatePair(base, cand, p) }
@@ -308,12 +328,14 @@ export function judgePairedSeries(pairs, p, { metric = p.metric, minPairs = p.mi
 const dash = '—'
 const fmt = (v) => (v === null || v === undefined ? dash : String(round(v, 2)))
 const cell = (spread, n) => (spread ? (n < 2 ? `${fmt(spread.median)}†` : `${fmt(spread.median)} (${fmt(spread.min)}–${fmt(spread.max)})`) : dash)
+const alertList = (alerts) => Object.entries(alerts ?? {}).map(([name, n]) => (n > 1 ? `${name}×${n}` : name)).join(', ') || dash
 
 /**
  * `scoreboard.json` and `scoreboard.md`. `original` is an earlier scoreboard.json: its "Original baseline" column (or,
- * the first time, its "Previous main") is carried forward.
+ * the first time, its "Previous main") is carried forward. `verbose` adds each capture's duration and diagnostics to
+ * the markdown; the JSON always has them.
  */
-export function buildScoreboard({ preset: p, pairs, judgement, base = '', cand = '', original = null }) {
+export function buildScoreboard({ preset: p, pairs, judgement, base = '', cand = '', original = null, verbose = false }) {
   const n = judgement.validPairs
   const before = new Map((original?.rows ?? []).map((r) => [r.key, r.originalBaseline !== dash ? r.originalBaseline : r.previousMain]))
   const keys = [judgement.metric, ...(p.script === MEMORY ? [] : [...Object.keys(METRICS).filter((k) => k !== judgement.metric && k !== 'peakMiB'), ...GUARDRAILS])]
@@ -340,13 +362,15 @@ export function buildScoreboard({ preset: p, pairs, judgement, base = '', cand =
   }
   const captures = pairs.flatMap((x) => ['base', 'cand'].map((side) => ({
     pair: x.pair, order: x.order, side, file: x[side].file ?? null, exitCode: x[side].exitCode ?? null, counted: x.valid,
-    work: x[side].work, metrics: x[side].metrics, exclusionReasons: x[side].exclusionReasons,
+    work: x[side].work, metrics: x[side].metrics, diagnostics: x[side].diagnostics ?? null, exclusionReasons: x[side].exclusionReasons,
   })))
   const excluded = pairs.filter((x) => !x.valid).map((x) => ({ pair: x.pair, order: x.order, exclusionReasons: x.exclusionReasons }))
   const json = { preset: p.name, base, cand, verdict: judgement.verdict, reasons: judgement.reasons, recommendedNextAction: judgement.recommendedNextAction, validPairs: n, excludedPairs: excluded, rows, captures, judgement }
 
   const line = (cells) => `| ${cells.map((c) => String(c).replaceAll('|', '\\|').replaceAll('\n', ' ')).join(' | ')} |`
   const s = judgement.stats[judgement.metric]
+  const extraHeads = verbose ? ['Duration s', 'Impact wall ms', 'JS peak MiB', 'Alerts'] : []
+  const extraCells = ({ work, diagnostics: d }) => (verbose ? [fmt(work.durationS), fmt(d?.impactWallMs), fmt(d?.jsPeakMiB), alertList(d?.alerts)] : [])
   const md = [
     `# A/B gate · ${p.name}: ${judgement.verdict}`,
     '',
@@ -363,9 +387,9 @@ export function buildScoreboard({ preset: p, pairs, judgement, base = '', cand =
     '',
     '## Every capture',
     '',
-    line(['Pair', 'Order', 'Side', 'Counted', judgement.metric, 'Worst gap ms', 'Late compiles', 'Exit', 'Excluded because']),
-    line(Array(9).fill('---')),
-    ...captures.map((c) => line([c.pair, c.order, c.side, c.counted ? 'yes' : 'no', fmt(c.metrics[judgement.metric]), fmt(c.metrics.worstGapMs), fmt(c.metrics.lateCompiles), c.exitCode ?? dash, c.exclusionReasons.join('; ') || (c.counted ? dash : 'its partner or the pair')])),
+    line(['Pair', 'Order', 'Side', 'Counted', judgement.metric, 'Worst gap ms', 'Late compiles', 'Exit', ...extraHeads, 'Excluded because']),
+    line(Array(9 + extraHeads.length).fill('---')),
+    ...captures.map((c) => line([c.pair, c.order, c.side, c.counted ? 'yes' : 'no', fmt(c.metrics[judgement.metric]), fmt(c.metrics.worstGapMs), fmt(c.metrics.lateCompiles), c.exitCode ?? dash, ...extraCells(c), c.exclusionReasons.join('; ') || (c.counted ? dash : 'its partner or the pair')])),
     '',
     ...(excluded.length ? ['## Excluded pairs', '', ...excluded.map((x) => `- Pair ${x.pair} (${x.order}): ${x.exclusionReasons.join('; ')}`), ''] : []),
   ].join('\n')
