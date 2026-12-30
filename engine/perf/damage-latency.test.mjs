@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
 import { analyzeDamageRun, buildImpactRows, damageInitScript, formatDamageReport, worstImpacts } from './damage-latency.mjs'
 
 const impact = (t, confirmed = 40, first) => ({
@@ -582,4 +583,203 @@ test('CLI --impacts and --top bound the rows, and bad options stop before SF ope
     }
   }
   assert.deepEqual(await readdir(dir), ['raw.json'])
+})
+
+test('workerProbe resolves all 8 causal StepStats indices and emits sparse perfStepStats only on active steps/actions', async () => {
+  const blobs = []
+  class Worker {
+    addEventListener(_, listener) { this.receive = data => listener({ data }) }
+    postMessage() {}
+  }
+  class GPUQueue { submit() {} }
+  class GPUCanvasContext { getCurrentTexture() { return {} } }
+  const world = { paged: { prediction: { gpuApplied: false, ring: [] } }, edit() {} }
+  const me = { asked() {} }
+  let time = 10
+  const page = {
+    Worker, GPUQueue, GPUCanvasContext, Blob,
+    URL: class extends URL { static createObjectURL(blob) { blobs.push(blob); return 'blob:test' } },
+    location: { href: 'https://localhost/' }, engine: { me, world },
+    performance: { now: () => time, timeOrigin: 1000 },
+    requestAnimationFrame() {},
+  }
+  runInNewContext(damageInitScript(), page)
+  const worker = new page.Worker('/mover.js')
+  page.__damage.begin()
+
+  // Simulate the worker environment with a fake WebAssembly.Instance exposing bodies_step_stats.
+  const buffer = new ArrayBuffer(1024)
+  const ptr = 64
+  const statsView = new Uint32Array(buffer, ptr, STEP_STATS_FIELDS.length)
+  const exportsObj = { memory: { buffer }, bodies_step_stats: () => ptr }
+  class FakeWasmInstance { get exports() { return exportsObj } }
+  const replies = []
+  const self = { addEventListener() {}, postMessage(data) { replies.push(data) } }
+  runInNewContext(await blobs[0].text(), {
+    self, URL, WebAssembly: { Instance: FakeWasmInstance },
+    performance: { timeOrigin: 1000, now: () => time },
+  })
+  // Trigger the WebAssembly.Instance.prototype.exports getter so workerProbe captures `core`.
+  const inst = new FakeWasmInstance()
+  assert.equal(inst.exports, exportsObj)
+
+  const setStat = (name, val) => {
+    const idx = STEP_STATS_FIELDS.indexOf(name)
+    assert.ok(idx >= 0, `expected ${name} in STEP_STATS_FIELDS`)
+    statsView[idx] = val
+  }
+
+  // 1. Idle step (all counters zero) must NOT attach perfStepStats.
+  statsView.fill(0)
+  self.postMessage({ step: true })
+  assert.deepEqual(structuredClone(replies[0].perfStep), [0, 0])
+  assert.ok(!('perfStepStats' in replies[0]), 'idle step must omit perfStepStats')
+
+  // 2. Active step populates only non-zero causal counters among the 8 fields.
+  statsView.fill(0)
+  setStat('supportLeft', 2)
+  setStat('forcedJobs', 1)
+  setStat('supportJobs', 3)
+  setStat('supportDone', 1)
+  setStat('solveCells', 221184)
+  setStat('born', 8)
+  setStat('fractures', 2)
+  setStat('farLeft', 4)
+  setStat('farReleases', 5)
+  setStat('breakBuilds', 2)
+  setStat('contacts', 999) // non-causal field must NOT be emitted
+  self.postMessage({ step: true })
+  assert.deepEqual(structuredClone(replies[1].perfStep), [2, 1])
+  assert.deepEqual(structuredClone(replies[1].perfStepStats), {
+    supportJobs: 3, supportDone: 1, solveCells: 221184, born: 8,
+    fractures: 2, farLeft: 4, farReleases: 5, breakBuilds: 2,
+  })
+
+  // 3. Action message with only 2 non-zero causal counters emits only those 2 keys.
+  statsView.fill(0)
+  setStat('supportLeft', 1)
+  setStat('supportJobs', 1)
+  setStat('breakBuilds', 2)
+  self.postMessage({ timing: { kind: 'blast' } })
+  assert.deepEqual(structuredClone(replies[2].perfStep), [1, 0])
+  assert.deepEqual(structuredClone(replies[2].perfStepStats), { supportJobs: 1, breakBuilds: 2 })
+
+  // 4. installDamage attaches stepStats only when non-empty in both action and step branches.
+  me.asked(0)
+  worker.postMessage({ tick: 0.016 })
+  time = 20
+  worker.receive({ step: true, perfStep: replies[0].perfStep, bodies: 5, burning: 0 })
+  time = 30
+  worker.receive({ timing: { kind: 'blast' }, perfStep: replies[2].perfStep, perfStepStats: replies[2].perfStepStats })
+  me.asked(0.005)
+  worker.postMessage({ tick: 0.016 })
+  time = 40
+  worker.receive({ step: true, perfStep: replies[1].perfStep, perfStepStats: replies[1].perfStepStats, bodies: 13, burning: 42 })
+  // Empty perfStepStats object must not be attached.
+  time = 50
+  worker.receive({ timing: { kind: 'release' }, perfStep: [0, 0], perfStepStats: {} })
+
+  const samples = structuredClone(page.__damage.samples)
+  assert.equal(samples.length, 4)
+  assert.ok(!('stepStats' in samples[0]), 'idle step sample must omit stepStats')
+  assert.deepEqual(samples[1].stepStats, { supportJobs: 1, breakBuilds: 2 })
+  assert.equal(samples[1].action, 'blast')
+  assert.deepEqual(samples[2].stepStats, {
+    supportJobs: 3, supportDone: 1, solveCells: 221184, born: 8,
+    fractures: 2, farLeft: 4, farReleases: 5, breakBuilds: 2,
+  })
+  assert.equal(samples[2].bodies, 13)
+  assert.equal(samples[2].burning, 42)
+  assert.ok(!('stepStats' in samples[3]), 'empty perfStepStats must be omitted')
+})
+
+test('supportTransitions preserves bodies, burning, and sanitized stepStats while keeping old fixtures identical', () => {
+  const enriched = analyzeDamageRun(run([impact(100)], [
+    { action: 'blast', atMs: 150, supportDepth: 3, forcedFlushes: 1, stepStats: { supportJobs: 1, solveCells: 221184, bad: NaN, neg: -1, frac: 1.5, str: 'x' } },
+    { ...sample(200, 1, 2.5, 0), bodies: 10, burning: 400, stepStats: { supportDone: 1, born: 8, fractures: 2, breakBuilds: 2 } },
+    { ...sample(250, 0, 0, 0), bodies: 0, burning: 0, stepStats: 'not-an-object' },
+    { ...sample(300, 1, 0, 0), stepStats: [1, 2] },
+    { ...sample(350, 0, 0, 0), stepStats: { onlyBad: Infinity } },
+  ]))
+  assert.deepEqual(enriched.recoveryBreakdown.supportTransitions, [
+    { dtMs: 50, supportDepth: 3, owedSimMs: null, forcedFlushes: 1, action: 'blast', stepStats: { supportJobs: 1, solveCells: 221184 } },
+    { dtMs: 100, supportDepth: 1, owedSimMs: 2.5, forcedFlushes: 0, action: null, bodies: 10, burning: 400, stepStats: { supportDone: 1, born: 8, fractures: 2, breakBuilds: 2 } },
+    { dtMs: 150, supportDepth: 0, owedSimMs: 0, forcedFlushes: 0, action: null, bodies: 0, burning: 0 },
+    { dtMs: 200, supportDepth: 1, owedSimMs: 0, forcedFlushes: 0, action: null },
+    { dtMs: 250, supportDepth: 0, owedSimMs: 0, forcedFlushes: 0, action: null },
+  ])
+  // Absent optional keys must not appear as undefined/null.
+  assert.ok(!('bodies' in enriched.recoveryBreakdown.supportTransitions[0]))
+  assert.ok(!('burning' in enriched.recoveryBreakdown.supportTransitions[0]))
+  assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[2]))
+  assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[3]))
+  assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[4]))
+})
+
+test('formatDamageReport --transitions prints aligned table for enriched, legacy, dropped, and empty transitions', async t => {
+  // 1. Enriched transitions with bodies, burning, and stepStats.
+  const enriched = analyzeDamageRun(run([impact(100)], [
+    { action: 'blast', atMs: 210, supportDepth: 7, forcedFlushes: 2, stepStats: { supportJobs: 1, supportDone: 0, solveCells: 221184, born: 8, fractures: 2, farLeft: 0, farReleases: 1, breakBuilds: 2 } },
+    { ...sample(500, 3, 4.5, 1), bodies: 10, burning: 22779, stepStats: { supportDone: 1 } },
+    { ...sample(1100, 0, 0, 0), bodies: 10, burning: 22779 },
+  ]))
+  const baseText = formatDamageReport(enriched)
+  assert.doesNotMatch(baseText, /Post-impact support transitions/)
+  const withTransitions = formatDamageReport(enriched, { transitions: true })
+  assert.ok(withTransitions.startsWith(baseText + '\n\n'))
+  assert.deepEqual(withTransitions.split('\n').slice(-5), [
+    'Post-impact support transitions (3 total; dt from last impact)',
+    '  dt(ms)  depth  owed  flush  action  bodies  burning  stepStats',
+    '   110.0      7     -      2   blast       -        -  jobs=1 done=0 cells=221184 born=8 frac=2 far=0 farRel=1 brk=2',
+    '   400.0      3   4.5      1       -      10    22779  done=1',
+    '  1000.0      0   0.0      0       -      10    22779  -',
+  ])
+
+  // 2. Legacy transitions without bodies, burning, or stepStats omit those columns.
+  const legacy = analyzeDamageRun(run([impact(100)], [
+    sample(200, 2, 1.5, 0),
+    sample(350, 0, 0, 0),
+  ]))
+  assert.deepEqual(formatDamageReport(legacy, { transitions: true }).split('\n').slice(-4), [
+    'Post-impact support transitions (2 total; dt from last impact)',
+    '  dt(ms)  depth  owed  flush  action',
+    '   100.0      2   1.5      0       -',
+    '   250.0      0   0.0      0       -',
+  ])
+
+  // 3. Dropped transitions (>24) note first/last 12 and mark the gap.
+  const reopenSamples = [
+    sample(150, 4, 0, 0),
+    sample(160, 0, 0, 0),
+    ...Array.from({ length: 18 }, (_, k) => [
+      sample(200 + k * 40, 1, 0, 0),
+      sample(220 + k * 40, 0, 0, 0),
+    ]).flat(),
+  ]
+  const capped = analyzeDamageRun(run([impact(100)], reopenSamples))
+  const cappedText = formatDamageReport(capped, { transitions: true })
+  assert.match(cappedText, /Post-impact support transitions \(showing first 12 and last 12 of 38; 14 dropped; dt from last impact\)/)
+  assert.match(cappedText, /\n  \.\.\. \(14 transitions omitted\)\n/)
+
+  // 4. Zero transitions prints a clean 1-line note.
+  const empty = analyzeDamageRun(run([impact(100)], [sample(200, 0, 0, 0)]))
+  assert.match(formatDamageReport(empty, { transitions: true }), /\n\nNo post-impact support transitions\.$/)
+
+  // 5. CLI --transitions prints the table without changing default or --json output.
+  const dir = await mkdtemp(join(tmpdir(), 'damage-transitions-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'raw.json')
+  const rawData = run([impact(100)], [
+    { ...sample(200, 2, 0, 0), bodies: 6, burning: 15, stepStats: { supportJobs: 1, breakBuilds: 1 } },
+    { ...sample(300, 0, 0, 0), bodies: 6, burning: 15 },
+  ])
+  await writeFile(file, JSON.stringify(rawData))
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), ...args], { encoding: 'utf8' })
+  assert.doesNotMatch(cli('analyze', file).stdout, /Post-impact support transitions/)
+  const cliTrans = cli('analyze', file, '--transitions')
+  assert.equal(cliTrans.status, 0, cliTrans.stderr)
+  assert.match(cliTrans.stdout, /Post-impact support transitions \(2 total; dt from last impact\)/)
+  assert.match(cliTrans.stdout, /jobs=1 brk=1/)
+  assert.deepEqual(JSON.parse(cli('analyze', file, '--transitions', '--json').stdout), analyzeDamageRun(rawData))
+  assert.match(cli('--help').stdout, /--transitions/)
 })
