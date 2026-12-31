@@ -20,7 +20,7 @@ export const CHECKS: Check[] = [
   // Static
   { name: 'skills', cwd: '.', run: ['node', 'scripts/skills.ts', 'check'], profiles: ['fast'], seconds: 1 },
   { name: 'docs', cwd: '.', run: ['node', 'scripts/docs.ts'], profiles: ['fast'], seconds: 4 },
-  { name: 'docs-mentions', cwd: '.', run: ['node', '--test', 'scripts/doc-mentions.test.mjs', 'scripts/doc-coverage.test.mjs', 'scripts/skills.test.mjs', 'scripts/checks.test.mjs', 'scripts/worktree-link.test.mjs', 'scripts/json-merge.test.mjs', 'scripts/devblog-harvest.test.mjs', 'scripts/report-triage.test.mjs', 'scripts/gameplay-lab.test.ts'], profiles: ['fast'], seconds: 3 },
+  { name: 'docs-mentions', cwd: '.', run: ['node', '--test', 'scripts/doc-mentions.test.mjs', 'scripts/doc-coverage.test.mjs', 'scripts/skills.test.mjs', 'scripts/checks.test.mjs', 'scripts/worktree-link.test.mjs', 'scripts/json-merge.test.mjs', 'scripts/devblog-harvest.test.mjs', 'scripts/report-triage.test.mjs', 'scripts/gameplay-lab.test.ts', 'scripts/gameplay-impact.test.ts'], profiles: ['fast'], seconds: 3 },
   { name: 'docs-coverage', cwd: '.', run: ['node', 'scripts/doc-coverage.ts'], profiles: ['fast'], seconds: 2 },
   { name: 'docs-site', cwd: '.', run: ['node', 'scripts/mint.ts'], seconds: 30 },
   { name: 'hygiene', cwd: '.', run: ['node', '--test', 'scripts/hygiene.test.mjs'], profiles: ['fast'], seconds: 5 },

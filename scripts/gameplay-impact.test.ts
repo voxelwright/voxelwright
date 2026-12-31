@@ -1,8 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { runTimeline } from '../engine/perf/timeline.ts'
 import { normalizeAudioTrack } from '../engine/perf/audio-track.mjs'
 import { loadReportFile, type RecorderReport } from './gameplay-lab.ts'
-import { explainImpact, type DamageRawRun, type TimelineTraceInput } from './gameplay-impact.ts'
+import { explainImpact, runImpactCli, type DamageRawRun, type TimelineTraceInput } from './gameplay-impact.ts'
 
 const FIXTURE_BLASTS = 'engine/test/fixtures/sessions/sf-blasts-foot.json'
 const STRIKE_14_AT = [521386, 340, 663354] as const
@@ -55,8 +59,8 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
     const recorder = loadReportFile(FIXTURE_BLASTS)
     // Include an earlier cue of the same kind so ordinal #1 does NOT correspond to strike 14.
     const audio = normalizeAudioTrack([
-      { kind: 'weapon_boom', scheduledMs: 100, travelMs: 2, pos: [521358, 296, 663399] },
-      { kind: 'weapon_boom', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 4, travelMs: 8, pos: [...STRIKE_14_AT] },
+      { kind: 'struck/skin/46', scheduledMs: 100, travelMs: 2, pos: [521358, 296, 663399] },
+      { kind: 'struck/skin/46', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 4, travelMs: 8, pos: [...STRIKE_14_AT] },
     ], { route: 'clay', demolition: 'drive', seconds: 30 })
 
     const res = explainImpact({
@@ -64,8 +68,9 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
       recorder,
       audio,
       timeline: makeTimeline(),
+      impactAt: STRIKE_14_AT,
       intent: 114,
-      clockBridge: { recorderOriginPerfMs: RECORDER_ORIGIN_PERF_MS, audioOriginPerfMs: AUDIO_ORIGIN_PERF_MS },
+      clockBridge: { recorderOriginPerfMs: RECORDER_ORIGIN_PERF_MS, audioOriginPerfMs: AUDIO_ORIGIN_PERF_MS, timeOrigins: { damage: 100, audio: 100, recorder: 100 } },
       refreshHz: 60,
     })
 
@@ -99,7 +104,7 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
     assert.equal(res.simulation.patchLen, 640)
 
     // Audio matched cue #2 by aligned time + matching cell position, not ordinal #1.
-    assert.equal(res.audio.scheduling.id, 'weapon_boom:2')
+    assert.equal(res.audio.scheduling.id, 'struck/skin/46:2')
     assert.equal(res.audio.scheduling.emissionOffsetMs, 4)
     assert.equal(res.audio.scheduling.travelMs, 8)
     assert.equal(res.audio.scheduling.nodeStartOffsetMs, 12)
@@ -135,13 +140,13 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
     const recorder = loadReportFile(FIXTURE_BLASTS)
     const earlyEdit = explainImpact({
       damage: makeDamageRun({ impactMs: IMPACT_PERF_MS + 18, workerPostMs: IMPACT_PERF_MS + 19, workerStartMs: IMPACT_PERF_MS + 20, workerDoneMs: IMPACT_PERF_MS + 24, replyMs: IMPACT_PERF_MS + 26, appliedMs: IMPACT_PERF_MS + 27, predictedSubmitMs: IMPACT_PERF_MS + 20, predictedPresentedMs: IMPACT_PERF_MS + 26, confirmedSubmitMs: IMPACT_PERF_MS + 30, confirmedPresentedMs: IMPACT_PERF_MS + 36 }),
-      recorder,
+      recorder, impactAt: STRIKE_14_AT,
       intent: 114,
-      clockBridge: { recorderOriginPerfMs: RECORDER_ORIGIN_PERF_MS },
+      clockBridge: { recorderOriginPerfMs: RECORDER_ORIGIN_PERF_MS, timeOrigins: { damage: 100, recorder: 100 } },
     })
     assert.equal(earlyEdit.verdict, 'mismatch')
     assert.equal(earlyEdit.joins.recorder.status, 'matched')
-    assert.equal(earlyEdit.firstMismatch?.kind, 'early_change')
+    assert.equal(earlyEdit.firstMismatch?.kind, 'clock_or_identity_suspect')
     assert.equal(earlyEdit.firstMismatch?.field, 'recorder.edits.t')
     assert.equal(earlyEdit.firstMismatch?.offsetMs, -18)
     assert.deepEqual(earlyEdit.firstMismatch?.source, { strikeIndex: 14, editIndex: 14, eventIndex: 75 })
@@ -149,14 +154,14 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
 
   it('catches an intentionally delayed audio cue while separating physical acoustic travelMs from scheduling lag', () => {
     const delayedTrack = normalizeAudioTrack([
-      { kind: 'break_brick', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 65, travelMs: 5, pos: [...STRIKE_14_AT] },
+      { kind: 'struck/lump/800', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 65, travelMs: 5, pos: [...STRIKE_14_AT] },
     ])
     const delayed = explainImpact({
       damage: makeDamageRun(),
       audio: delayedTrack,
       intent: 114,
       impactAt: STRIKE_14_AT,
-      clockBridge: { audioOriginPerfMs: AUDIO_ORIGIN_PERF_MS },
+      clockBridge: { audioOriginPerfMs: AUDIO_ORIGIN_PERF_MS, timeOrigins: { damage: 100, audio: 100 } },
     })
     assert.equal(delayed.verdict, 'mismatch')
     assert.equal(delayed.joins.audio.status, 'matched')
@@ -169,7 +174,7 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
     assert.equal(delayed.audio.heard.heardMs, null)
 
     // Distant cue (34 m -> travelMs=100) scheduled promptly (+3 ms) is NOT a delayed scheduling bug.
-    const bareEvents = [{ kind: 'break_brick', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 3, travelMs: 100, pos: [...STRIKE_14_AT] as const }]
+    const bareEvents = [{ kind: 'struck/lump/800', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 3, travelMs: 100, pos: [...STRIKE_14_AT] as const }]
     const distant = explainImpact({
       damage: makeDamageRun(),
       audio: bareEvents,
@@ -177,7 +182,8 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
       impactAt: STRIKE_14_AT,
       clockBridge: { audioOriginPerfMs: AUDIO_ORIGIN_PERF_MS },
     })
-    assert.equal(distant.verdict, 'matched_control')
+    assert.equal(distant.verdict, 'partial')
+    assert.equal(distant.firstMismatch, null)
     assert.equal(distant.audio.scheduling.emissionOffsetMs, 3)
     assert.equal(distant.audio.scheduling.travelMs, 100)
     assert.equal(distant.audio.scheduling.nodeStartOffsetMs, 103)
@@ -186,7 +192,7 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
   it('refuses unaligned clocks across real producers and returns a safe partial result listing missing observations', () => {
     const recorder = loadReportFile(FIXTURE_BLASTS)
     const audio = normalizeAudioTrack([
-      { kind: 'weapon_boom', scheduledMs: 805, travelMs: 4, pos: [...STRIKE_14_AT] },
+      { kind: 'struck/skin/46', scheduledMs: 805, travelMs: 4, pos: [...STRIKE_14_AT] },
     ])
 
     // Real damage-latency + real recorder + real audio with NO clockBridge cannot be joined.
@@ -226,7 +232,7 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
   it('refuses unrelated impacts and ambiguous cues instead of aligning by ordinal', () => {
     // Ordinal 1 audio cue at a distant world position (400 cells = 40 m away) is refused.
     const farCue = normalizeAudioTrack([
-      { kind: 'weapon_boom', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 4, travelMs: 2, pos: [521786, 340, 663354] },
+      { kind: 'struck/skin/46', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 4, travelMs: 2, pos: [521786, 340, 663354] },
     ])
     const spatialRefused = explainImpact({
       damage: makeDamageRun(), audio: farCue, intent: 114, impactAt: STRIKE_14_AT,
@@ -238,7 +244,7 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
 
     // Same location, but +1200 ms later -> unrelated impact.
     const lateCue = normalizeAudioTrack([
-      { kind: 'weapon_boom', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 1200, travelMs: 2, pos: [...STRIKE_14_AT] },
+      { kind: 'struck/skin/46', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 1200, travelMs: 2, pos: [...STRIKE_14_AT] },
     ])
     const timeRefused = explainImpact({
       damage: makeDamageRun(), audio: lateCue, intent: 114, impactAt: STRIKE_14_AT,
@@ -249,8 +255,8 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
 
     // Two audio cues in the same window -> ambiguous, refuses to pick index 0.
     const dupCues = normalizeAudioTrack([
-      { kind: 'weapon_boom', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 2, travelMs: 2, pos: [...STRIKE_14_AT] },
-      { kind: 'break_brick', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 6, travelMs: 2, pos: [...STRIKE_14_AT] },
+      { kind: 'struck/skin/46', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 2, travelMs: 2, pos: [...STRIKE_14_AT] },
+      { kind: 'struck/lump/800', scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + 6, travelMs: 2, pos: [...STRIKE_14_AT] },
     ])
     const ambiguous = explainImpact({
       damage: makeDamageRun(), audio: dupCues, intent: 114, impactAt: STRIKE_14_AT,
@@ -308,4 +314,118 @@ describe('gameplay-impact offline single-hit explainer (#2963)', () => {
     assert.equal(sparse.frames?.confirmedSubmit, null)
     assert.equal(sparse.frames?.confirmedPresentedEstimate, null)
   })
+})
+
+const hitAt = STRIKE_14_AT
+const damage = makeDamageRun()
+const intent = 114
+const clockBridge = { audioOriginPerfMs: AUDIO_ORIGIN_PERF_MS, recorderOriginPerfMs: RECORDER_ORIGIN_PERF_MS }
+const cue = (offset: number, kind = 'struck/lump/800', pos: readonly [number, number, number] = hitAt) =>
+  ({ kind, pos, scheduledMs: IMPACT_PERF_MS - AUDIO_ORIGIN_PERF_MS + offset, travelMs: 5 })
+
+it('requires an unambiguous hit selector and a real anchor', () => {
+  assert.throws(() => explainImpact({ damage }), /select/)
+  assert.throws(() => explainImpact({ damage, intent, impactIndex: 0 }), /select/)
+  assert.throws(() => explainImpact({ damage: { impacts: [{ intent }, { intent }] }, intent }), /duplicate/)
+  assert.equal(explainImpact({ damage: { impacts: [{}] } }).joins.damage.status, 'no_anchor')
+  assert.equal(explainImpact({ recorder: { keyframes: [{ t: 1000 }] } }).joins.recorder.status, 'no_anchor')
+})
+
+it('never promotes a timestamp alone to proof of location or a late cue', () => {
+  const rec = loadReportFile(FIXTURE_BLASTS)
+  const one = explainImpact({ damage, intent, recorder: rec, audio: [cue(140)], clockBridge })
+  assert.equal(one.joins.recorder.status, 'time_only')
+  assert.equal(one.joins.audio.status, 'time_only')
+  assert.equal(one.anchor.at, null)
+  assert.equal(one.recorder, null)
+  assert.equal(one.verdict, 'partial')
+  assert.equal(one.firstMismatch, null)
+  const head = explainImpact({ damage, intent, impactAt: hitAt, clockBridge, audio: [cue(200, 'ui_click', [0, 0, 0])] })
+  assert.equal(head.audio.scheduling.emissionOffsetMs, null)
+  assert.equal(head.firstMismatch, null)
+  assert.notEqual(head.verdict, 'matched_control')
+  const dog = explainImpact({ damage, intent, impactAt: hitAt, clockBridge, audio: [cue(200, 'dog_bark')] })
+  assert.equal(dog.joins.audio.status, 'refused_unrelated_impact')
+})
+
+it('rejects a competing strike and keeps the nearest out-of-window cue for diagnosis', () => {
+  const impacts = [...damage.impacts!, { intent: 115, impactMs: IMPACT_PERF_MS + 200 }]
+  const opts = { damage: { impacts }, intent, impactAt: hitAt, clockBridge }
+  const competing = explainImpact({ ...opts, audio: [cue(204)] })
+  assert.equal(competing.joins.audio.status, 'refused_ambiguous')
+  assert.equal(competing.firstMismatch, null)
+  impacts[2]!.impactMs = IMPACT_PERF_MS + 15
+  const recorder = explainImpact({ ...opts, recorder: loadReportFile(FIXTURE_BLASTS) })
+  assert.equal(recorder.joins.recorder.status, 'refused_ambiguous')
+  for (const offset of [300, -30]) {
+    const rejected = explainImpact({ damage, intent, impactAt: hitAt, clockBridge, audio: [cue(offset)] })
+    assert.equal(rejected.joins.audio.status, 'refused_unrelated_impact')
+    assert.equal(rejected.joins.audio.evidence?.nearestOffsetMs, offset)
+    assert.equal(rejected.audio.scheduling.emissionOffsetMs, null)
+  }
+})
+
+it('recognizes the paired blast, retaining both members and provenance of the clock', () => {
+  const opts = { damage, intent, impactAt: hitAt, clockBridge, audio: [cue(3), cue(4, 'struck/skin/46')] }
+  const result = explainImpact(opts)
+  assert.equal(result.joins.audio.status, 'matched')
+  assert.equal(result.audio.members.length, 2)
+  assert.equal(result.verdict, 'partial')
+  assert.equal(result.clockEvidence, 'caller_asserted')
+  assert.equal(explainImpact({ ...opts, audioKinds: ['struck/skin/46'] }).audio.scheduling.emissionOffsetMs, 4)
+  assert.equal(explainImpact({ ...opts, audioEventId: 'struck/lump/800:1' }).audio.scheduling.emissionOffsetMs, 3)
+  const uncertain = explainImpact({ ...opts, audio: [cue(65)] })
+  assert.equal(uncertain.verdict, 'partial')
+  assert.equal(uncertain.firstMismatch?.kind, 'delayed_cue')
+  const unrelated = explainImpact({ ...opts, clockBridge: { ...clockBridge, timeOrigins: { damage: 100, audio: 200 } } })
+  assert.equal(unrelated.joins.audio.status, 'refused_unaligned_clock')
+})
+
+it('checks the timeline index and time, without counting a re-export as independent evidence', () => {
+  const timeline = makeTimeline()
+  assert.equal(explainImpact({ damage, intent, timeline }).verdict, 'partial')
+  const wrong = { ...timeline.traceEvents![1], args: { impact: 0 } }
+  assert.equal(explainImpact({ damage, intent, timeline: { ...timeline, traceEvents: [wrong] } }).joins.timeline.status, 'refused_unrelated_impact')
+  const both = { ...timeline, traceEvents: [...timeline.traceEvents!, wrong] }
+  assert.equal(explainImpact({ damage, intent, timeline: both }).joins.timeline.status, 'matched')
+})
+
+it('reports missing or inconsistent times and keeps known faults when other sources cannot join', () => {
+  const broken = explainImpact({ intent, damage: makeDamageRun({ appliedMs: IMPACT_PERF_MS + 17 }), audio: [cue(3)] })
+  assert.equal(broken.firstMismatch?.kind, 'inconsistent_timestamps')
+  assert.equal(broken.verdict, 'mismatch')
+  assert.equal(broken.joins.audio.status, 'refused_unaligned_clock')
+  const sparse = explainImpact({ damage: { impacts: [{ impactMs: 10, appliedMs: 20, confirmedPresentedMs: 30 }], errors: ['PRIVATE_TEXT'] } })
+  for (const key of ['workerPostMs', 'workerStartMs', 'workerDoneMs', 'replyMs', 'confirmedSubmitMs']) {
+    assert.ok(sparse.missingObservations.includes('damage.impacts[].' + key))
+  }
+  assert.equal(sparse.captureErrorCount, 1)
+  assert.doesNotMatch(JSON.stringify(sparse), /PRIVATE_TEXT/)
+})
+
+it('exposes hit and sound selectors at the command line without echoing malformed files', async () => {
+  assert.match(runImpactCli(['--recorder', FIXTURE_BLASTS, '--strike', '14', '--text']), /keyframe gap 267 ms/)
+  assert.throws(() => runImpactCli(['--recorder', 'private.trace.json']), /engine\/replay/)
+  assert.throws(() => runImpactCli(['--at', '1,,3']), /Expected --at/)
+  const dir = mkdtempSync(join(tmpdir(), 'impact-'))
+  try {
+    const write = (name: string, value: unknown) => {
+      const path = join(dir, name + '.json')
+      writeFileSync(path, JSON.stringify(value))
+      return path
+    }
+    const args = ['--damage', write('damage', damage), '--intent', '114', '--at', hitAt.join(','), '--hz', '120',
+      '--audio', write('audio', [cue(3), cue(4, 'struck/skin/46')]), '--bridge', write('bridge', clockBridge)]
+    const timeline = join(dir, 'timeline.json')
+    await runTimeline(['--damage', args[1]!, '--out', timeline], async () => {})
+    const result = JSON.parse(runImpactCli([...args, '--audio-kind', 'struck/skin/46', '--timeline', timeline]))
+    assert.equal(result.joins.timeline.status, 'matched')
+    assert.equal(result.timeline.impactIndex, 1)
+    assert.equal(result.frames.audioEmissionScheduled, 0.48)
+    assert.match(runImpactCli([...args, '--audio-event-id', 'struck/lump/800:1', '--text']), /scheduled 3 ms/)
+    writeFileSync(args[1]!, '{"errors":[PRIVATE_TEXT')
+    assert.throws(() => runImpactCli(args), /^Error: Could not read a local JSON input$/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
