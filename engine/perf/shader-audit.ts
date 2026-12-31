@@ -14,14 +14,15 @@
 //     far the longer one, is only in the live timings.
 //   - Live timings of a readiness report run from the request to the callback, so they include waiting for the page.
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { WARM_PHASES, type WarmPhase } from '../page/pipeline-registry.ts'
 import {
   compilerVersionOf, compileWgslWithNaga, compileWgslWithTint, CORE_ENGINE_PASSES, ENGINE_PASSES, enginePassName, enginePassOfLabel,
   entryStages, extractEnginePassShaders, findNaga, parseCompilerChoice, parseOverrideDecls, resolveCompiler, validateOutPath,
+  writeOutPayload,
 } from './shader-isa.mjs'
 
 type Row = Record<string, unknown>
@@ -111,14 +112,16 @@ export async function extractSpecs(passes: readonly string[]): Promise<PipelineS
 
 export interface OverrideDecl {
   readonly name: string
+  /** The number of its `@id`, which `constants` may use instead of the name. */
+  readonly id: number | null
   readonly type: string
   readonly default: string | null
 }
 
 /** The `override` declarations of a module, with the type WGSL infers where none is written. */
 export function overrideDecls(wgsl: string): OverrideDecl[] {
-  return parseOverrideDecls(wgsl).map(({ name, type, default: value }) => ({
-    name, default: value,
+  return parseOverrideDecls(wgsl).map(({ name, id, type, default: value }) => ({
+    name, id, default: value,
     type: type ?? (value === 'true' || value === 'false' ? 'bool' : /^-?(0x[\da-f]+|\d+)u$/i.test(value ?? '') ? 'u32' : /^-?\d+i?$/.test(value ?? '') ? 'i32' : 'f32'),
   }))
 }
@@ -138,7 +141,7 @@ function effectiveValue(decl: OverrideDecl, given: number | boolean | undefined)
 
 /** Every override of the module with the value this pipeline gets. Two pipelines with the same text run the same code. */
 export function effectiveConstants(decls: readonly OverrideDecl[], given: Constants): string {
-  return decls.map((d) => `${d.name}=${effectiveValue(d, given[d.name])}`).join(',')
+  return decls.map((d) => `${d.name}=${effectiveValue(d, given[d.name] ?? (d.id === null ? undefined : given[d.id]))}`).join(',')
 }
 
 // ── What a real run compiled or drew cold ────────────────────────────────────
@@ -184,7 +187,9 @@ function noteCompile(into: Map<string, LiveCompile>, label: string, source: Live
     had.count++
     if (compileMs > had.compileMs) {
       had.compileMs = compileMs
-      if (tintMs !== undefined) had.tintMs = tintMs
+      // Tint's part belongs to the slowest compile. One without a Tint span leaves it unknown.
+      if (tintMs === undefined) delete had.tintMs
+      else had.tintMs = tintMs
     }
   }
 }
@@ -230,17 +235,19 @@ export function readReadiness(json: unknown): ReadinessEvidence {
 }
 
 /** Dawn's spans around a pipeline build: the call from the page, and the build on a worker thread of an async one. */
-const PIPELINE_SPAN = /^(?:DeviceBase::APICreate(?:Compute|Render)Pipeline(?:Async)?|Create(?:Compute|Render)?PipelineAsync\w*::\w+)$/
+const CALL_SPAN = /^DeviceBase::APICreate(?:Compute|Render)Pipeline(Async)?$/
+const WORKER_SPAN = /^Create(?:Compute|Render)?PipelineAsync\w*::\w+$/
 const TINT_SPAN = /^tint::\w+::writer::Generate/
 
 /**
  * Pipeline builds in a Chrome trace that recorded Dawn's category (`disabled-by-default-gpu.dawn`), by label. One
- * build may have a span for the call and one for the worker: both carry its label, and the longer one is the build.
+ * async build has a span for the call and one for the worker, both with its label. A worker span goes with the first call
+ * of that label and process before it that has none yet. The pair is one build, and the longer span is its time.
  */
 export function readChromeTrace(json: unknown): LiveCompile[] {
   const events: unknown = isRow(json) ? json.traceEvents : json
   if (!Array.isArray(events)) throw new UsageError('not a Chrome trace: expected traceEvents or an array of events')
-  type Span = { name: string; thread: string; from: number; to: number; label?: string }
+  type Span = { name: string; process: string; thread: string; from: number; to: number; label?: string }
   const spans: Span[] = [], open = new Map<string, Span[]>()
   for (const event of events) {
     if (!isRow(event) || typeof event.ts !== 'number') continue
@@ -252,14 +259,28 @@ export function readChromeTrace(json: unknown): LiveCompile[] {
     }
     if ((event.ph !== 'X' && event.ph !== 'B') || typeof event.name !== 'string') continue
     const label = isRow(event.args) && typeof event.args.label === 'string' ? event.args.label : undefined
-    const span = { name: event.name, thread, from: event.ts, to: event.ts, label }
+    const span = { name: event.name, process: `${event.pid}`, thread, from: event.ts, to: event.ts, label }
     if (event.ph === 'B') open.set(thread, [...(open.get(thread) ?? []), span])
     else if (typeof event.dur === 'number') spans.push({ ...span, to: event.ts + event.dur })
   }
   const tint = spans.filter((s) => TINT_SPAN.test(s.name))
+  const builds: Span[][] = [], waiting = new Map<string, Span[][]>()
+  // Outer spans first: a worker span may start with the call that it is in.
+  for (const s of spans.sort((a, b) => a.from - b.from || b.to - a.to)) {
+    const call = CALL_SPAN.exec(s.name)
+    if (!call && !WORKER_SPAN.test(s.name)) continue
+    const key = JSON.stringify([s.process, s.label ?? ''])
+    const called = call ? undefined : waiting.get(key)?.shift()
+    if (called) called.push(s)
+    else {
+      const build = [s]
+      builds.push(build)
+      if (call?.[1]) waiting.set(key, [...(waiting.get(key) ?? []), build])
+    }
+  }
   const found = new Map<string, LiveCompile>()
-  for (const s of spans) {
-    if (!PIPELINE_SPAN.test(s.name)) continue
+  for (const build of builds) {
+    const s = build.reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a))
     const inside = tint.filter((t) => t.thread === s.thread && t.from >= s.from && t.to <= s.to)
     noteCompile(found, s.label || '(unlabelled)', 'chrome-trace', round((s.to - s.from) / 1000, 3), inside.length ? round(sum(inside.map((t) => t.to - t.from)) / 1000, 3) : undefined)
   }
@@ -674,14 +695,12 @@ function chooseCompilers(choice: string | undefined, bench: boolean): Compiler[]
   return [{ name: 'naga', bin: naga, version: compilerVersionOf('naga', naga) }, tint]
 }
 
-function readJson(path: string, out: string | undefined): unknown {
+function readJson(path: string): unknown {
   let source: string
   try {
     const input = statSync(path)
     if (!input.isFile()) throw new UsageError('it is not a regular file')
     if (input.size > 256 * 1024 * 1024) throw new UsageError('it is over 256 MiB')
-    const output = out === undefined ? undefined : statSync(out, { throwIfNoEntry: false })
-    if (output && output.dev === input.dev && output.ino === input.ino) throw new UsageError('--out would overwrite it')
     source = readFileSync(path, 'utf8')
   } catch (e) {
     throw new UsageError(`cannot read ${path}: ${e instanceof Error ? e.message : e}`)
@@ -701,18 +720,16 @@ export async function runShaderAudit(argv: readonly string[], output: (message: 
     return 0
   }
   // All that can be wrong with the command is found before the work starts.
-  if (opts.out !== undefined) validateOutPath(opts.out)
-  const readiness = opts.readiness === undefined ? undefined : readReadiness(readJson(opts.readiness, opts.out))
-  const trace = opts['chrome-trace'] === undefined ? undefined : readChromeTrace(readJson(opts['chrome-trace'], opts.out))
+  const inputs = [opts.readiness, opts['chrome-trace']]
+  if (opts.out !== undefined) validateOutPath(opts.out, inputs)
+  const readiness = opts.readiness === undefined ? undefined : readReadiness(readJson(opts.readiness))
+  const trace = opts['chrome-trace'] === undefined ? undefined : readChromeTrace(readJson(opts['chrome-trace']))
   const compilers = chooseCompilers(opts.compiler, !!opts['bench-compile'])
   const report = auditShaders(await extractSpecs(opts.passes), { passes: opts.passes, budgets: opts.budgets, compilers, readiness, trace, top: opts.top })
   const json = `${JSON.stringify(report, null, 2)}\n`
   const shown = opts.json ? json : `${formatAudit(report, { markdown: opts.md, top: opts.top })}\n`
   await output(shown)
-  if (opts.out !== undefined) {
-    mkdirSync(dirname(opts.out), { recursive: true })
-    writeFileSync(opts.out, opts.md ? shown : json)
-  }
+  if (opts.out !== undefined) writeOutPayload(opts.out, opts.md ? shown : json, inputs)
   return opts.strict && !report.ok ? 1 : 0
 }
 

@@ -178,6 +178,8 @@ function usageError(message) {
 
 const IDENT_RE = /^\w+$/
 const FORBIDDEN_OVERRIDE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+/** A name, or the number of an `@id` as WebGPU writes it in `constants`. */
+const isOverrideKey = (key) => (/^\d/.test(key) ? /^(0|[1-9]\d*)$/.test(key) && Number(key) <= 65535 : IDENT_RE.test(key) && !FORBIDDEN_OVERRIDE_KEYS.has(key))
 const MATRIX_VARIANT_KEYS = new Set(['name', 'constants', 'overrides', 'replace', 'wgsl'])
 const U32_MAX = 4294967295
 const I32_MIN = -2147483648
@@ -213,8 +215,8 @@ export function parseOverrideAssignment(arg, flag = '--override') {
   const eq = arg.indexOf('=')
   if (eq < 1) throw usageError(`Invalid ${flag} '${arg}' (expected NAME=VALUE)`)
   const name = arg.slice(0, eq)
-  if (!IDENT_RE.test(name) || FORBIDDEN_OVERRIDE_KEYS.has(name)) {
-    throw usageError(`Invalid ${flag} name '${name}' (expected identifier)`)
+  if (!isOverrideKey(name)) {
+    throw usageError(`Invalid ${flag} name '${name}' (expected identifier or @id number)`)
   }
   const value = parseOverrideValue(arg.slice(eq + 1), name, flag)
   return [name, value]
@@ -259,7 +261,7 @@ function validateOverrideMap(map, fieldName, variantName) {
   }
   const normalized = {}
   for (const [k, v] of Object.entries(map)) {
-    if (!IDENT_RE.test(k) || FORBIDDEN_OVERRIDE_KEYS.has(k)) {
+    if (!isOverrideKey(k)) {
       throw usageError(`Matrix variant '${variantName}': invalid override name '${k}' in '${fieldName}'`)
     }
     if (typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v))) {
@@ -381,20 +383,52 @@ export async function loadMatrixFile(filePath) {
   return validateMatrix(raw)
 }
 
-const OVERRIDE_DECL_RE = /^(\s*)(?:@id\(\d+\)\s+)?override\s+(\w+)(?:\s*:\s*([^=;]+?))?(?:\s*=\s*([^;]+?))?\s*;/gm
+const OVERRIDE_DECL_RE = /(?:@\s*id\s*\(([^;]*?)\)\s*)?(?<![\p{XID_Continue}])override\s+([\p{XID_Start}_]\p{XID_Continue}*)\s*(?::\s*([^=;]+?)\s*)?(?:=\s*([^;]+?)\s*)?;/gu
 
-/**
- * The WGSL `override` declarations of `wgsl`. `type` and `default` are the source text, null where it has none.
- * @param {string} wgsl
- * @returns {{ name: string, type: string | null, default: string | null }[]}
- */
-export function parseOverrideDecls(wgsl) {
-  return [...wgsl.matchAll(OVERRIDE_DECL_RE)].map((m) => ({ name: m[2], type: m[3]?.trim() ?? null, default: m[4]?.trim() ?? null }))
+/** `wgsl` with spaces for comments, so that an index into one is an index into the other. */
+function blankWgslComments(wgsl) {
+  const lines = wgsl.split('\n')
+  return stripWgslComments(wgsl).split('\n').map((line, i) => line.padEnd(lines[i].length)).join('\n')
 }
 
-/** Returns the set of WGSL `override` constant names declared in `wgsl`. */
+/** The number in `@id(...)`, or null where it is an expression. */
+function overrideId(text) {
+  const literal = text?.trim().replace(/\s*,$/, '').match(/^(0x[\da-f]+|\d+)[iu]?$/i)
+  return literal ? Number(literal[1]) : null
+}
+
+/**
+ * The WGSL `override` declarations of `wgsl`, comments left out. `type` and `default` are the source text, null where
+ * it has none; `id` is the number of an `@id`; `start` and `end` are where the declaration is, `@id` and `;` included.
+ * @param {string} wgsl
+ * @returns {{ name: string, id: number | null, type: string | null, default: string | null, start: number, end: number }[]}
+ */
+export function parseOverrideDecls(wgsl) {
+  return [...blankWgslComments(wgsl).matchAll(OVERRIDE_DECL_RE)].map((m) => ({
+    name: m[2], id: overrideId(m[1]), type: m[3] ?? null, default: m[4] ?? null, start: m.index, end: m.index + m[0].length,
+  }))
+}
+
+/** What `constants` may call the overrides of `wgsl`: their names, and the numbers of those with an `@id`. */
 export function listDeclaredOverrides(wgsl) {
-  return new Set(parseOverrideDecls(wgsl).map((d) => d.name))
+  return new Set(parseOverrideDecls(wgsl).flatMap((d) => (d.id === null ? [d.name] : [d.name, String(d.id)])))
+}
+
+/**
+ * One map of override values by name, later layers over earlier ones. A key may be the number of an `@id`; a layer that
+ * gives one override by name and by number is a usage error. A key that nothing declares is kept.
+ */
+function mergeOverrides(decls, ...layers) {
+  const names = new Map(decls.filter((d) => d.id !== null).map((d) => [String(d.id), d.name]))
+  const merged = new Map()
+  for (const layer of layers) {
+    for (const [key, value] of Object.entries(layer ?? {})) {
+      const name = names.get(key) ?? key
+      if (name !== key && Object.hasOwn(layer, name)) throw usageError(`WGSL override '${name}' is given twice, by its name and as @id(${key})`)
+      merged.set(name, value)
+    }
+  }
+  return Object.fromEntries(merged)
 }
 
 /**
@@ -407,9 +441,11 @@ export function listDeclaredOverrides(wgsl) {
  * - any declared `override` has no default value and was not supplied in `overrides`.
  */
 export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = false } = {}) {
-  const declared = listDeclaredOverrides(wgsl)
+  const decls = parseOverrideDecls(wgsl)
+  const declared = new Set(decls.map((d) => d.name))
+  const given = mergeOverrides(decls, overrides)
   if (!allowUnknown) {
-    const unknown = Object.keys(overrides).filter((k) => !declared.has(k))
+    const unknown = Object.keys(given).filter((k) => !declared.has(k))
     if (unknown.length) {
       const list = [...declared].sort()
       throw usageError(
@@ -419,54 +455,53 @@ export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = fals
     }
   }
 
-  return wgsl.replace(
-    OVERRIDE_DECL_RE,
-    (_, indent, name, type, def) => {
-      const t = type?.trim()
-      const hasOverride = Object.hasOwn(overrides, name)
-      let val = hasOverride ? overrides[name] : undefined
-      if (val !== undefined) {
-        if (t === 'bool' || (t === undefined && (def?.trim() === 'true' || def?.trim() === 'false'))) {
-          if (val === true || val === 1 || val === '1' || val === 'true') val = 'true'
-          else if (val === false || val === 0 || val === '0' || val === 'false') val = 'false'
-          else throw usageError(`Invalid boolean value for WGSL override '${name}': ${JSON.stringify(val)}`)
-        } else if (t === 'u32') {
-          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
-          if (!Number.isFinite(num)) throw usageError(`Invalid u32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          const truncated = Math.trunc(num)
-          if (num < 0 || truncated < 0 || truncated > U32_MAX) {
-            throw usageError(`Out-of-range u32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected 0..${U32_MAX})`)
-          }
-          val = `${truncated === 0 ? 0 : truncated}u`
-        } else if (t === 'i32') {
-          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
-          if (!Number.isFinite(num)) throw usageError(`Invalid i32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          const truncated = Math.trunc(num)
-          if (truncated < I32_MIN || truncated > I32_MAX) {
-            throw usageError(`Out-of-range i32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected ${I32_MIN}..${I32_MAX})`)
-          }
-          val = `${truncated === 0 ? 0 : truncated}i`
-        } else if (t === 'f32' || t === 'f16') {
-          const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
-          if (!Number.isFinite(num)) throw usageError(`Invalid ${t} value for WGSL override '${name}': ${JSON.stringify(val)}`)
-          const maxAbs = t === 'f16' ? F16_MAX : F32_MAX
-          if (Math.abs(num) > maxAbs) {
-            throw usageError(`Out-of-range ${t} value for WGSL override '${name}': ${JSON.stringify(val)} (expected |v| <= ${maxAbs})`)
-          }
-          const s = String(num)
-          val = (s.includes('.') || s.includes('e') || s.includes('E')) ? s : `${s}.0`
-          if (t === 'f16') val += 'h'
-        } else {
-          val = String(val)
+  let out = ''
+  let copied = 0
+  for (const { name, type: t, default: def, start, end } of decls) {
+    let val = Object.hasOwn(given, name) ? given[name] : undefined
+    if (val !== undefined) {
+      if (t === 'bool' || (t === null && (def === 'true' || def === 'false'))) {
+        if (val === true || val === 1 || val === '1' || val === 'true') val = 'true'
+        else if (val === false || val === 0 || val === '0' || val === 'false') val = 'false'
+        else throw usageError(`Invalid boolean value for WGSL override '${name}': ${JSON.stringify(val)}`)
+      } else if (t === 'u32') {
+        const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+        if (!Number.isFinite(num)) throw usageError(`Invalid u32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
+        const truncated = Math.trunc(num)
+        if (num < 0 || truncated < 0 || truncated > U32_MAX) {
+          throw usageError(`Out-of-range u32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected 0..${U32_MAX})`)
         }
-      } else if (def !== undefined) {
-        val = def.trim()
+        val = `${truncated === 0 ? 0 : truncated}u`
+      } else if (t === 'i32') {
+        const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+        if (!Number.isFinite(num)) throw usageError(`Invalid i32 value for WGSL override '${name}': ${JSON.stringify(val)}`)
+        const truncated = Math.trunc(num)
+        if (truncated < I32_MIN || truncated > I32_MAX) {
+          throw usageError(`Out-of-range i32 value for WGSL override '${name}': ${JSON.stringify(val)} (expected ${I32_MIN}..${I32_MAX})`)
+        }
+        val = `${truncated === 0 ? 0 : truncated}i`
+      } else if (t === 'f32' || t === 'f16') {
+        const num = typeof val === 'boolean' ? (val ? 1 : 0) : Number(val)
+        if (!Number.isFinite(num)) throw usageError(`Invalid ${t} value for WGSL override '${name}': ${JSON.stringify(val)}`)
+        const maxAbs = t === 'f16' ? F16_MAX : F32_MAX
+        if (Math.abs(num) > maxAbs) {
+          throw usageError(`Out-of-range ${t} value for WGSL override '${name}': ${JSON.stringify(val)} (expected |v| <= ${maxAbs})`)
+        }
+        const s = String(num)
+        val = (s.includes('.') || s.includes('e') || s.includes('E')) ? s : `${s}.0`
+        if (t === 'f16') val += 'h'
       } else {
-        throw usageError(`WGSL override '${name}' has no default; pass --override ${name}=<value>`)
+        val = String(val)
       }
-      return `${indent}const ${name}${t ? `: ${t}` : ''} = ${val};`
-    },
-  )
+    } else if (def !== null) {
+      val = def
+    } else {
+      throw usageError(`WGSL override '${name}' has no default; pass --override ${name}=<value>`)
+    }
+    out += `${wgsl.slice(copied, start)}const ${name}${t ? `: ${t}` : ''} = ${val};`
+    copied = end
+  }
+  return out + wgsl.slice(copied)
 }
 
 // ── Executable normalization & occupancy estimation ──────────────────────────
@@ -685,6 +720,7 @@ export function diffIsa(beforeReport, afterReport) {
       instructionCountSource: b.instructionCountSource ?? null,
       binarySizeBytes: b.binarySizeBytes ?? null,
       estimatedOccupancyPct: b.estimatedOccupancyPct ?? null,
+      ...(beforeReport.compilerDiagnostics ? { compilerDiagnostics: beforeReport.compilerDiagnostics } : {}),
     },
     after: {
       source: afterReport.source ?? null,
@@ -697,6 +733,7 @@ export function diffIsa(beforeReport, afterReport) {
       instructionCountSource: a.instructionCountSource ?? null,
       binarySizeBytes: a.binarySizeBytes ?? null,
       estimatedOccupancyPct: a.estimatedOccupancyPct ?? null,
+      ...(afterReport.compilerDiagnostics ? { compilerDiagnostics: afterReport.compilerDiagnostics } : {}),
     },
     deltas,
     statisticsDeltas,
@@ -784,9 +821,40 @@ function compilerOf({ compiler, compilerVersion, compilerRequested } = {}) {
   return { compiler, compilerVersion: compilerVersion ?? null, ...(compilerRequested ? { compilerRequested } : {}) }
 }
 
+/** Refuses a named entry point that the module does not have, or has in another stage. */
+function checkEntryPoint(wgsl, { entryPoint, stage, sourceLabel = '<inline-wgsl>' }) {
+  if (!entryPoint) return
+  const stages = entryStages(wgsl)
+  const found = stages.get(entryPoint)
+  if (!found) {
+    const has = [...stages].map(([name, s]) => `${name} (${s})`).join(', ')
+    throw usageError(`${sourceLabel} has no entry point '${entryPoint}'. It has: ${has || 'none'}`)
+  }
+  if (stage && stage !== found) throw usageError(`${sourceLabel}: entry point '${entryPoint}' is a ${found} shader, not ${stage}`)
+}
+
+const MAX_DIAGNOSTICS = 4000
+
+/** What a compiler said about WGSL that it did compile, for a report: warnings, cut where they are very long. */
+function diagnosticsOf(diagnostics) {
+  if (!diagnostics) return {}
+  const cut = diagnostics.length - MAX_DIAGNOSTICS
+  return { compilerDiagnostics: cut > 0 ? `${diagnostics.slice(0, MAX_DIAGNOSTICS)}\n... (${cut} more characters)` : diagnostics }
+}
+
+/** One line on those warnings, for the text reports. */
+function diagnosticLines({ compilerDiagnostics: said } = {}, who = 'compiler') {
+  if (!said) return []
+  const lines = said.split('\n').filter((l) => l.trim())
+  return [`${who} warnings: ${lines[0].trim().slice(0, 200)}${lines.length > 1 ? ` (${lines.length} lines, --json has them)` : ''}`]
+}
+
 /** The one entry point to compile when none is named. Tint writes a file for one entry point only. */
 function soleEntryPoint(wgsl, { entryPoint, stage, sourceLabel = '<inline-wgsl>' }) {
-  if (entryPoint) return entryPoint
+  if (entryPoint) {
+    checkEntryPoint(wgsl, { entryPoint, stage, sourceLabel })
+    return entryPoint
+  }
   const found = [...entryStages(wgsl)].filter(([, s]) => !stage || s === stage).map(([name]) => name)
   if (found.length === 1) return found[0]
   throw usageError(found.length
@@ -827,6 +895,7 @@ function runCompiler(compiler, bin, wgsl, argsFor, { sourceLabel = '<inline-wgsl
  */
 export function compileWgslWithNaga(wgsl, opts = {}) {
   const source = opts.materializeOverrides === false ? wgsl : materializeOverrides(wgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+  checkEntryPoint(source, opts)
   return runCompiler('naga', opts.nagaBin ?? findNaga(), source, (wgslPath, spvPath) => [
     '--spirv-version', opts.spirvVersion ?? '1.5',
     ...(opts.compact ? ['--compact'] : []),
@@ -846,10 +915,10 @@ export function compileWgslWithTint(wgsl, opts = {}) {
   if (!tintBin) throw missingTint()
   // Also in native mode: it refuses undeclared names, values out of range, and required overrides without a value.
   const constant = opts.materializeOverrides === false ? wgsl : materializeOverrides(wgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
-  const declared = listDeclaredOverrides(wgsl)
+  const decls = parseOverrideDecls(wgsl)
   // Tint reads every value as a number.
   const native = opts.nativeOverrides
-    ? Object.entries(opts.overrides ?? {}).filter(([name]) => declared.has(name)).map(([name, value]) => `${name}=${Number(value)}`)
+    ? Object.entries(mergeOverrides(decls, opts.overrides)).filter(([name]) => decls.some((d) => d.name === name)).map(([name, value]) => `${name}=${Number(value)}`)
     : []
   const entryPoint = soleEntryPoint(wgsl, opts)
   return runCompiler('tint', tintBin, opts.nativeOverrides ? wgsl : constant, (wgslPath, spvPath) => [
@@ -981,6 +1050,8 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
     ? replacedWgsl
     : materializeOverrides(replacedWgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
 
+  checkEntryPoint(wgsl, { ...opts, sourceLabel })
+
   // Before the native tool is built or a GPU is asked: a missing compiler is the caller's to fix.
   const found = resolveCompiler(opts.compiler, opts)
   const { compiler, compilerBin } = found
@@ -1007,6 +1078,7 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
     return {
       ...report,
       ...compilerOf(found),
+      ...diagnosticsOf(built.diagnostics),
       timingMs: sumTimings([{ [`${compiler}Ms`]: compileMs, vulkanMs: report.timingMs.vulkanMs }]),
     }
   } finally {
@@ -1654,6 +1726,7 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
     if (opts.materializeOverrides !== false) {
       materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
     }
+    checkEntryPoint(replaced, { ...spec, sourceLabel: `${passName}/${spec.label}` })
   }
   const runInspect = wgslInspector(opts)
   const results = []
@@ -1694,7 +1767,7 @@ const STAGES = ['compute', 'fragment', 'vertex']
 /** Entry point name to stage, for every entry point the WGSL declares. */
 export function entryStages(wgsl) {
   const found = new Map()
-  for (const m of stripWgslComments(wgsl).matchAll(/@(compute|fragment|vertex)\b[^{};]*?\bfn\s+(\w+)/g)) found.set(m[2], m[1])
+  for (const m of stripWgslComments(wgsl).matchAll(/@\s*(compute|fragment|vertex)\b[^{};]*?\bfn\s+([\p{XID_Start}_]\p{XID_Continue}*)/gu)) found.set(m[2], m[1])
   return found
 }
 
@@ -1885,12 +1958,13 @@ export async function extractFrameCapturePipelines(json, opts = {}) {
   const used = new Set()
   const specs = matched.map((p) => {
     const { kept, ignored } = capturedConstants(p.label, p.stage, p.stages)
-    const declared = listDeclaredOverrides(opts.replace?.length ? applyWgslReplacements(p.stage.wgsl, opts.replace) : p.stage.wgsl)
+    const source = opts.replace?.length ? applyWgslReplacements(p.stage.wgsl, opts.replace) : p.stage.wgsl
+    const declared = listDeclaredOverrides(source)
     const over = Object.entries(asked).filter(([k]) => declared.has(k))
     for (const [k] of over) used.add(k)
     return {
       label: p.label, stage: p.stage.stage, entryPoint: p.stage.entryPoint, framePasses: [...p.passes], wgslHash: p.wgslHash,
-      overrides: { ...kept, ...Object.fromEntries(over) }, wgsl: p.stage.wgsl,
+      overrides: mergeOverrides(parseOverrideDecls(source), kept, Object.fromEntries(over)), wgsl: p.stage.wgsl,
       ...(p.stage.enginePass ? { enginePass: p.stage.enginePass, ignoredConstants: ignored } : {}),
     }
   })
@@ -2050,19 +2124,16 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
       const v = variants[vi]
       const displayName = multiBase ? `${baseLabel}:${v.name}` : v.name
       const effectiveReplace = [...cliReplace, ...v.replace]
-      const effectiveOverrides = {
-        ...(base.overrides ?? {}),
-        ...cliOverrides,
-        ...v.constants,
-        ...v.overrides,
-      }
       const rawSource = v.wgsl ?? base.wgsl
       let preparedWgsl
+      let effectiveOverrides
       try {
         const replaced = effectiveReplace.length ? applyWgslReplacements(rawSource, effectiveReplace) : rawSource
+        effectiveOverrides = mergeOverrides(parseOverrideDecls(replaced), base.overrides, cliOverrides, v.constants, v.overrides)
         preparedWgsl = opts.materializeOverrides === false
           ? replaced
           : materializeOverrides(replaced, effectiveOverrides, { allowUnknown: !!opts.allowUnknownOverrides })
+        checkEntryPoint(preparedWgsl, { ...base, sourceLabel: baseLabel })
       } catch (err) {
         throw usageError(`Variant '${displayName}': ${err.message}`)
       }
@@ -2167,6 +2238,7 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
       reflectedBindings: r.reflectedBindings ?? 0,
       primary: r.primary ?? null,
       executables: r.executables ?? [],
+      ...(r.compilerDiagnostics ? { compilerDiagnostics: r.compilerDiagnostics } : {}),
       timingMs: r.timingMs ?? { nagaMs: 0, vulkanMs: 0, totalMs: 0 },
     })
   }
@@ -2204,7 +2276,7 @@ async function comparedSpecs(opts) {
   }
   if (opts.vxshader) {
     const { absPath, stage, entryPoint, wrappedWgsl } = await compileVxShaderSource(opts.vxshader, opts.stage)
-    return [{ label: absPath, stage, entryPoint, overrides: opts.overrides, wgsl: wrappedWgsl }]
+    return [{ label: absPath, stage, entryPoint: opts.entryPoint ?? entryPoint, overrides: opts.overrides, wgsl: wrappedWgsl }]
   }
   if (opts.fromFrame) {
     const { abs, json } = loadFrameCapture(opts.fromFrame)
@@ -2247,7 +2319,7 @@ export async function compareCompilers(opts = {}) {
   })
   const pipelines = prepared.map(({ wgsl, ...spec }) => {
     const common = { entryPoint: spec.entryPoint, stage: spec.stage, sourceLabel: spec.label, materializeOverrides: false }
-    const side = ({ spirv, compileMs }) => ({ ...spirvStats(spirv), compileMs })
+    const side = ({ spirv, compileMs, diagnostics }) => ({ ...spirvStats(spirv), compileMs, ...diagnosticsOf(diagnostics) })
     const byNaga = side(compileWgslWithNaga(wgsl, { ...common, nagaBin: naga, compact: true }))
     const byTint = side(compileWgslWithTint(wgsl, { ...common, tintBin: tint }))
     return { ...spec, naga: byNaga, tint: byTint, deltas: compareStats(byNaga, byTint) }
@@ -2308,6 +2380,7 @@ export function formatCompilerComparison(report) {
     `SPIR-V of naga ${naga.version ?? ''} -> tint ${tint.version ?? ''} (compile ${report.timingMs.nagaMs} -> ${report.timingMs.tintMs} ms, no GPU)`,
     ...table.map((r) => `  ${r.map((c, col) => c.padEnd(widths[col])).join('  ').trimEnd()}`),
     '  Tint clamps indices for WebGPU robustness and naga here does not, so more code from Tint is expected.',
+    ...report.pipelines.flatMap((p) => COMPILERS.flatMap((name) => diagnosticLines(p[name], name)).map((l) => `  ${p.label}: ${l}`)),
   ].join('\n')
 }
 
@@ -2378,7 +2451,7 @@ export function formatMatrixReport(report) {
     rightAlign.has(headers[col]) ? c.padStart(widths[col]) : c.padEnd(widths[col])
   )).join('  ')
 
-  const irLines = rows.flatMap((r) => irSummary(r).map((l) => `  ${r.name}: ${l}`))
+  const irLines = rows.flatMap((r) => [...irSummary(r), ...diagnosticLines(r)].map((l) => `  ${r.name}: ${l}`))
   const sep = '  ' + widths.map((w) => '-'.repeat(w)).join('  ')
   const head = `ISA matrix (${targetDesc}) on ${report.device} (${report.driver})${viaCompiler(report)} [${report.timingMs?.totalMs ?? 0} ms]`
   return [head, `  ${baselineNote}`, fmtRow(headers), sep, ...tableRows.map(fmtRow), ...irLines].join('\n')
@@ -2417,7 +2490,7 @@ function formatIsa(report) {
       const rolePart = p.role ? ` [${p.role}]` : ''
       return `  ${(p.label + rolePart).padEnd(width)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
     })
-    const irLines = report.pipelines.flatMap((p) => irSummary(p).map((l) => `  ${p.label}: ${l}`))
+    const irLines = report.pipelines.flatMap((p) => [...irSummary(p), ...diagnosticLines(p)].map((l) => `  ${p.label}: ${l}`))
     return [head, ...rows, ...irLines].join('\n')
   }
   const e = report.primary ?? {}
@@ -2432,6 +2505,7 @@ function formatIsa(report) {
     `  instructions=${fmtInstr(e.instructionCount, e.instructionCountSource)}  binarySize=${fmtNum(e.binarySizeBytes, 'B')}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${occText}`,
     `  bindings=${report.reflectedBindings}  time=${report.timingMs?.totalMs ?? 0} ms (${report.compiler ?? 'naga'} ${report.timingMs?.[`${report.compiler ?? 'naga'}Ms`] ?? 0} ms, vk ${report.timingMs?.vulkanMs ?? 0} ms)`,
   ]
+  lines.push(...diagnosticLines(report).map((l) => `  ${l}`))
   for (const { name, irAnalysis } of report.executables ?? []) {
     if (irAnalysis) lines.push(`  IR [${name}]`, ...formatIrAnalysis(irAnalysis).split('\n').map((l) => `    ${l}`))
   }
@@ -2453,7 +2527,7 @@ export function formatDiff(diff) {
     `  instructions: ${fmtInstr(d.instructionCount.before, diff.before.instructionCountSource)} -> ${fmtInstr(d.instructionCount.after, diff.after.instructionCountSource)} (${fmtSigned(d.instructionCount.delta)}${d.instructionCount.pct !== null ? `, ${fmtSigned(d.instructionCount.pct, '%')}` : ''})`,
     `  binarySize:   ${fmtNum(d.binarySizeBytes.before, 'B')} -> ${fmtNum(d.binarySizeBytes.after, 'B')} (${fmtSigned(d.binarySizeBytes.delta, 'B')})`,
     `  occupancy<=:  ${fmtNum(d.estimatedOccupancyPct.before, '%')} -> ${fmtNum(d.estimatedOccupancyPct.after, '%')} (${fmtSigned(d.estimatedOccupancyPct.delta, '%')}, reg-only est)`,
-    ...[['before', diff.before], ['after', diff.after]].flatMap(([side, r]) => irSummary(r).map((l) => `  ${side}: ${l}`)),
+    ...[['before', diff.before], ['after', diff.after]].flatMap(([side, r]) => [...irSummary(r), ...diagnosticLines(r)].map((l) => `  ${side}: ${l}`)),
   ]
   return lines.join('\n')
 }
@@ -2523,8 +2597,21 @@ export function parseCli(argv) {
   return opts
 }
 
-/** Validates an `--out` file path upfront (rejects existing directories or non-directory parent paths). */
-export function validateOutPath(outPath) {
+/** Whether two paths name one file: the same path once `..` is resolved, or the same file through a link. */
+function isSameFile(a, b) {
+  if (resolve(a) === resolve(b)) return true
+  const [x, y] = [a, b].map((path) => statSync(path, { throwIfNoEntry: false }))
+  return !!x && !!y && x.dev === y.dev && x.ino === y.ino
+}
+
+/**
+ * Validates an `--out` file path upfront: no existing directory, no parent that is a file, and none of the files in
+ * `inputs`. Returns the absolute path to write.
+ * @param {string} outPath
+ * @param {readonly (string | undefined)[]} [inputs]
+ * @returns {string}
+ */
+export function validateOutPath(outPath, inputs = []) {
   if (typeof outPath !== 'string' || !outPath.trim()) {
     throw usageError('Missing file path for --out')
   }
@@ -2544,12 +2631,31 @@ export function validateOutPath(outPath) {
     if (parent === cur) break
     cur = parent
   }
+  for (const input of inputs) {
+    if (input && isSameFile(abs, input)) throw usageError(`--out would overwrite an input file: ${input}`)
+  }
+  return abs
 }
 
-function writeOutPayload(out, payload) {
-  validateOutPath(out)
-  mkdirSync(dirname(out), { recursive: true })
-  writeFileSync(out, payload)
+/**
+ * Writes an `--out` file, making its folders. The path is the one that was checked, with `..` resolved, and the inputs
+ * are checked again right before the write: files and links may have changed since the start.
+ * @param {string} out
+ * @param {string} payload
+ * @param {readonly (string | undefined)[]} [inputs]
+ */
+export function writeOutPayload(out, payload, inputs = []) {
+  mkdirSync(dirname(validateOutPath(out, inputs)), { recursive: true })
+  writeFileSync(validateOutPath(out, inputs), payload)
+}
+
+/** Every file that a command reads, the imports of a .vxshader included. */
+function inputFiles(opts) {
+  const named = [opts.wgsl, opts.vxshader, opts.spv, ...(opts.diff ?? []), opts.fromFrame, opts.matrix, opts.layoutPath].filter(Boolean)
+  return named.flatMap((path) => {
+    if (extname(path) !== '.vxshader' || !statSync(path, { throwIfNoEntry: false })?.isFile()) return [path]
+    return [path, ...[...loadVxBundleFiles(path).files.keys()].map((rel) => join(dirname(resolve(path)), rel))]
+  })
 }
 
 /** Saves the JSON payload when `--out` is given, and returns what stdout gets: that JSON, or the summary. */
@@ -2602,6 +2708,7 @@ export async function inspectDiff(beforePath, afterPath, opts = {}) {
       const wgsl = opts.materializeOverrides === false
         ? replaced
         : materializeOverrides(replaced, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
+      checkEntryPoint(wgsl, { ...opts, sourceLabel: abs })
       prepared.push({ kind: 'wgsl', abs, wgsl })
     }
   }
@@ -2667,7 +2774,7 @@ async function main() {
       '  --stage <compute|fragment|vertex>  Target shader stage (--from-frame: keep this stage)',
       '  --entry <name>                     Target entry point (every --pass but taa and puffs, --from-frame, --wgsl, --spv)',
       '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; other passes: pipeline name; --from-frame: a frame pass, or part of a label)',
-      '  --override <NAME=VALUE>            Specialize WGSL override constant (repeatable; layers on top of pass defaults)',
+      '  --override <NAME=VALUE>            Specialize WGSL override constant, by name or @id number (repeatable; layers on top of pass defaults)',
       '  --const <NAME=VALUE>               Alias for --override (repeatable; matches frame-lab.mjs)',
       '  --replace <old=new>                Literal global WGSL replacement split on first = (repeatable; fails fast if missing)',
       '  --matrix <variants.json>           Compare an array of { name, constants?, overrides?, replace? } variants (frame-lab.mjs compatible)',
@@ -2683,7 +2790,8 @@ async function main() {
     process.exit(opts.help ? 0 : 2)
   }
 
-  if (opts.out) validateOutPath(opts.out)
+  const inputs = opts.out ? inputFiles(opts) : []
+  if (opts.out) validateOutPath(opts.out, inputs)
 
   const hasOverrides = Object.keys(opts.overrides).length > 0
   if (opts.replace.length && (opts.listDevices || opts.spv)) {
@@ -2757,7 +2865,7 @@ async function main() {
 
   const payload = JSON.stringify(out, null, 2) + '\n'
   process.stdout.write(opts.json ? payload : text + '\n')
-  if (opts.out) writeOutPayload(opts.out, payload)
+  if (opts.out) writeOutPayload(opts.out, payload, inputs)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

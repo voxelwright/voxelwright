@@ -1,7 +1,7 @@
 // Offline only: no browser, no GPU. `node shader-audit.test.ts --unit` and `node --test shader-audit.test.ts` run the same suite.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -116,6 +116,15 @@ test('override types and values are read as WGSL means them', () => {
   assert.equal(effectiveConstants(overrideDecls('override C = 0x1Fu;\noverride E: f32;'), {}), 'C=31,E=unset')
 })
 
+test('overrides are found on one line, with an @id, and never in a comment', () => {
+  const wgsl = 'override A: bool = true; override B: u32 = 1u;\n@id( 7 ) override C: u32 = 2u;\n/* override X: bool = false; */ // override Y: bool = false;'
+  const decls = overrideDecls(wgsl)
+  assert.deepEqual(decls.map((d) => [d.name, d.id, d.type]), [['A', null, 'bool'], ['B', null, 'u32'], ['C', 7, 'u32']])
+  assert.equal(effectiveConstants(decls, { 7: 5 }), 'A=true,B=1,C=5')
+  assert.equal(effectiveConstants(decls, { 7: 5 }), effectiveConstants(decls, { C: 5 }))
+  assert.equal(auditPermutations([spec('a', { wgsl })]).modules[0].boolOverrides, 1)
+})
+
 test('the same pipeline under several labels is redundant, however its constants are written', () => {
   const audit = auditPermutations([
     spec('a'), spec('b', { overrides: { RAIN: 0, STEPS: 8 } }), spec('other format', { state: 'two' }),
@@ -181,9 +190,20 @@ test('a Chrome trace gives the build of each pipeline, with the part of Tint in 
     { ph: 'E', pid: 1, tid: 4, ts: 6000 }, { ph: 'M', name: 'thread_name' },
   ]
   assert.deepEqual(readChromeTrace({ traceEvents: trace }), [
-    { label: 'glow last', pass: 'glow', source: 'chrome-trace', count: 2, compileMs: 90, tintMs: 30 },
+    { label: 'glow last', pass: 'glow', source: 'chrome-trace', count: 1, compileMs: 90, tintMs: 30 },
     { label: 'gi-mip', pass: 'gi', source: 'chrome-trace', count: 1, compileMs: 4 },
   ])
+  // Two async builds at once, a third whose worker the trace missed, a synchronous one, and one of another process.
+  const call = 'DeviceBase::APICreateComputePipelineAsync', worker = 'CreatePipelineAsyncEvent::InitializeImpl', label = 'gi-mip'
+  const several = [
+    span(worker, 2, 100, 3000, label), span(call, 1, 0, 10, label), span(call, 1, 20, 10, label), span(worker, 3, 110, 4000, label),
+    span(call, 1, 5000, 10, label), span('DeviceBase::APICreateComputePipeline', 1, 6000, 20, label), { ...span(worker, 9, 7000, 50, label), pid: 2 },
+  ]
+  assert.deepEqual(readChromeTrace(several).map((c) => [c.label, c.count, c.compileMs]), [[label, 5, 4]])
+  // Tint's part is of the slowest build only.
+  const fastWithTint = [span(worker, 2, 0, 5000, label), span('tint::spirv::writer::Generate()', 2, 10, 4000)], slowWithout = span(worker, 2, 9000, 8000, label)
+  assert.deepEqual(readChromeTrace([...fastWithTint, slowWithout]), [{ label, pass: 'gi', source: 'chrome-trace', count: 2, compileMs: 8 }])
+  assert.deepEqual(readChromeTrace(fastWithTint).map((c) => c.tintMs), [4])
   assert.deepEqual(readChromeTrace([]), [])
   assert.throws(() => readChromeTrace({}), { exitCode: 2 })
 })
@@ -265,6 +285,23 @@ test('--out is written after stdout, as JSON or with --md as Markdown, in a new 
   const out = join(dir, 'text.json')
   assert.match((await run('--pass', 'gtao', '--out', out)).printed, /^Shader audit: 5 pipelines/)
   assert.equal(JSON.parse(readFileSync(out, 'utf8')).mode, 'shader-audit')
+})
+
+test('--out never replaces a report that is read, however the path is written', async () => {
+  const ready = save('ready.json', readiness), trace = save('trace.json', []), link = join(dir, 'ready-link.json')
+  symlinkSync(ready, link)
+  for (const [args, out] of [
+    [['--readiness', ready], `${dir}/absent/../ready.json`], [['--readiness', ready], link], [['--readiness', link], ready],
+    [['--readiness', ready, '--chrome-trace', trace], `${dir}/absent/../trace.json`],
+  ] satisfies [string[], string][]) {
+    await assert.rejects(run('--pass', 'gtao', ...args, '--out', out), { exitCode: 2, message: /would overwrite/ })
+  }
+  // Free at the start, and a link to the report by the time of the write.
+  const late = join(dir, 'late.json')
+  await assert.rejects(runShaderAudit(['--pass', 'gtao', '--readiness', ready, '--out', late], async () => symlinkSync(ready, late)), { exitCode: 2, message: /would overwrite/ })
+  assert.deepEqual(JSON.parse(readFileSync(ready, 'utf8')), readiness)
+  assert.equal(readFileSync(trace, 'utf8'), '[]')
+  assert.equal(existsSync(join(dir, 'absent')), false)
 })
 
 test('bad flags, files and compilers exit with 2 before any work, and say what is wrong', () => {
