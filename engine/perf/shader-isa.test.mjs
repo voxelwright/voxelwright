@@ -1265,7 +1265,7 @@ function fakeInspector(seen, { ir = SASS_TEXT } = {}) {
 }
 
 const PASS_ENTRIES = {
-  marchRefl: ['cs_refl_classify', 'cs_shade_tile_spans', 'cs_refl_trace', 'cs_refl_denoise', 'cs_env_probe'],
+  marchRefl: ['cs_refl_classify', 'cs_shade_tile_spans', 'cs_refl_trace', 'cs_refl_denoise', 'cs_env_probe', 'cs_lamp_tiles', 'cs_lamp_spans'],
   far: ['fs', 'fsOpaque', 'fsBoundaryDepth', 'fsSeed', 'fsNeon', 'fsVel', 'fsOpaqueVel', 'fsBoundaryDepthVel', 'fsSeedVel', 'fsNeonVel', 'cullDraws', 'compactJobs', 'count', 'blocks', 'whole', 'write', 'cs_hiz_spd_base', 'cs_hiz_spd_tail'],
   gi: ['cs_inject_radiance', 'cs_inject_worklist', 'cs_mip_radiance', 'cs_trace_gi', 'cs_svgf_temporal', 'cs_svgf_atrous', 'cs_demand_mark', 'cs_demand_compact', 'cs_demand_finalize', 'cs_demand_clear'],
   gtao: ['prefilter0to3', 'prefilter4', 'gtaoMain', 'denoiseMain', 'fs_contact_shadow'],

@@ -109,7 +109,7 @@ It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the
 - `marchVis` reports the six pipelines the desktop city runs (`cs_vis_coarse`, `cs_vis_edges`, `cs_vis_edges:panes`, `cs_vis_flat`, `cs_vis_walls`, `cs_vis_near`), with the constants `engine/page/march/pipelines.ts` sets for them, and the fallback `cs_vis`. `--entry` picks one entry point.
 - `marchShade` reports the `day`, `night` and `live-sun` variants. `--pipeline` picks one.
 - `taa` and `puffs` report the pipelines the page makes. `--pipeline` picks one by its label.
-- `marchRefl`, `far`, `gi`, `gtao`, `froxelFog`, `glow` and `pagedCascadeMips` do too, and also take `--entry`. `marchRefl` includes the shade tile lists and the environment probe, `far` the culling and the depth pyramid, `gtao` the contact shadows. A name that matches nothing exits with 2 and lists what there is.
+- `marchRefl`, `far`, `gi`, `gtao`, `froxelFog`, `glow` and `pagedCascadeMips` do too, and also take `--entry`. `marchRefl` includes the shade tile lists, the day's lamp tiles and the environment probe, `far` the culling and the depth pyramid, `gtao` the contact shadows. A name that matches nothing exits with 2 and lists what there is.
 
 Variant and matrix flags match `frame-lab.mjs`:
 

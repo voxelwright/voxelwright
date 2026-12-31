@@ -1438,9 +1438,9 @@ const RECORDED_PASSES = {
     if (!pipelines.some((p) => p.label.endsWith(' shown'))) throw new Error("the far model's culled pipelines were not made")
   },
   async marchRefl(device, { f16 }) {
-    const [{ reflCode }, lib, { LANDMARK_LIGHT }, { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES }, pipes] = await Promise.all([
+    const [{ reflCode }, lib, { LANDMARK_LIGHT }, { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES }, pipes, { makeLampTiles }] = await Promise.all([
       import('../page/march-trace/refl.ts'), import('../page/march/wgsl-lib.ts'), import('../page/march/materials.ts'),
-      import('../page/march/config.ts'), import('../page/march/pipelines.ts'),
+      import('../page/march/config.ts'), import('../page/march/pipelines.ts'), import('../page/march-shade/lamp-tiles.ts'),
     ])
     const { GLOBALS, GLASS, AIR, NOISE, sunlitText, lightWgsl } = lib
     const code = reflCode(DEFAULT_CITY_WORLD, {
@@ -1453,6 +1453,7 @@ const RECORDED_PASSES = {
       pipes.makeReflTracePipeline(st, module, false), pipes.makeReflTracePipeline(st, module, true),
       pipes.makeReflDenoisePipeline(st, module),
       pipes.makeEnvProbePipeline(st, module, false), pipes.makeEnvProbePipeline(st, module, true),
+      makeLampTiles(device, device.createBindGroupLayout({ entries: [] })),
     ])
   },
 }
@@ -1786,7 +1787,7 @@ const wgslOf = (o) => [o.code, o.wgsl].find((v) => typeof v === 'string' && v.tr
 
 /** Start of a shader module, frame pass or pipeline label to the engine pass that makes it. The first match counts. */
 const CAPTURE_LABELS = [
-  [/^march-(refl|env-probe|shade-tile-spans)\b/, 'marchRefl'], [/^march-?shade\b/i, 'marchShade'], [/^march-?vis\b/i, 'marchVis'],
+  [/^march-(refl|env-probe|shade-tile-spans|lamp-tiles|lamp-spans)\b/, 'marchRefl'], [/^march-?shade\b/i, 'marchShade'], [/^march-?vis\b/i, 'marchVis'],
   [/^(taa|fsr)\b/, 'taa'], [/^(puffs?|billows|flame-tongues)\b/, 'puffs'], [/^paged-cascade-mips\b/, 'pagedCascadeMips'], [/^(far|hiz-spd)\b/, 'far'],
   [/^gi\b/, 'gi'], [/^(gtao|contact-shadow)\b/, 'gtao'], [/^froxel\b/, 'froxelFog'], [/^glow\b/, 'glow'],
 ]

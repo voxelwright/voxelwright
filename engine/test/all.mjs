@@ -554,6 +554,7 @@ const ALL_CHECKS = [
   ['shade-class', 'node', ['test/shade-class-census.mjs', '--cpu'], false, here, { noCore: true }],
   ['shade-class-gates', 'node', ['--test', 'test/shade-class-gates.mjs'], false, here, { noCore: true }],
   ['shade-tile-lists', 'node', ['--test', 'test/shade-tile-lists.mjs'], false, here, { noCore: true }],
+  ['shade-lamp-tiles', 'node', ['--test', 'test/shade-lamp-tiles.ts'], false, here, { noCore: true }],
   ['shade-class-pipelines', 'node', ['--test', 'test/shade-class-pipelines.mjs'], false, here, { noCore: true }],
   ['shade-class-parity', 'node', ['test/shade-class-parity.mjs'], false, here, { noCore: true }],
   ['shade-class-parity-gpu', 'node', ['test/shade-class-parity.mjs', '--gpu'], true, here],

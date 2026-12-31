@@ -376,7 +376,7 @@ override GAIN: f32 = 1.0;
 
 // ── Real engine smoke test (offline, 0 crashes across core and all 11 passes) ─
 
-test('real engine smoke test: --pass core and --pass all lint all 108 pipelines offline with zero crashes', async () => {
+test('real engine smoke test: --pass core and --pass all lint all 110 pipelines offline with zero crashes', async () => {
   let coreOut = ''
   const coreRun = await runShaderLint(['--pass', 'core', '--json'], (text) => { coreOut = text })
   assert.equal(coreRun.exitCode, 0)
@@ -391,8 +391,8 @@ test('real engine smoke test: --pass core and --pass all lint all 108 pipelines 
   assert.equal(allRun.exitCode, 0)
   assert.ok(allRun.report)
   assert.equal(allRun.report.totals.errors, 0)
-  assert.equal(allRun.report.totalPipelines, 108)
-  assert.equal(allRun.report.totalShaders, 46)
+  assert.equal(allRun.report.totalPipelines, 110)
+  assert.equal(allRun.report.totalShaders, 47)
   assert.match(allOut, /\| Pass \/ Shader \| Struct ABI \| Spill Hazards \| NaN Hazards \| Complexity \| Validate \| Status \|/)
   assert.match(allOut, /\| marchVis\/march-vis \|/)
   assert.match(allOut, /\| marchShade\/march-shade \|/)

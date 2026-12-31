@@ -127,7 +127,7 @@ test('6-bucket disjoint mask classifier maps every non-empty 6-bit mask uniquely
   assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'shadeTileClassOf').match(/\breturn\b/g)?.length, 1)
   assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'shadeTileBucketOfMask').match(/\breturn\b/g)?.length, 1)
   assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'packShadeTileSpan').match(/\breturn\b/g)?.length, 1)
-  for (const [tx0, spanLen, ty] of [[0, 1, 0], [1, 1, 0], [0, 212, 80], [211, 1, 80], [0, 1024, 255], [1023, 1, 4095]]) {
+  for (const [tx0, spanLen, ty] of [[0, 1, 0], [1, 1, 0], [0, 212, 80], [211, 1, 80], [0, 1024, 255], [1023, 1, 1023]]) {
     assert.deepEqual(unpackShadeTileSpan(packShadeTileSpan(tx0, spanLen, ty)), [tx0, spanLen, ty])
   }
 })

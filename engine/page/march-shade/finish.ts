@@ -3,7 +3,7 @@ import { LIT_PANE_SURFACE } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
-import { SHADE_TILE_BUCKETS, SHADE_TILE_SIZE } from './tile-lists.ts'
+import { SHADE_TILE_BUCKETS, SHADE_TILE_LAMP_ANY, SHADE_TILE_LAMP_LIT, SHADE_TILE_LAMP_SHIFT, SHADE_TILE_LAMP_UNLIT, SHADE_TILE_SIZE } from './tile-lists.ts'
 import type { ShaderWorldSpec } from '../march-trace/common.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
@@ -226,12 +226,15 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
     let packed = shadeTileLists[idx];
     let tx0 = packed & 1023u;
     let spanLen = ((packed >> 10u) & 1023u) + 1u;
-    let ty = packed >> 20u;
+    let ty = (packed >> 20u) & 1023u;
+    // By day the lit tiles are the night set's and the others the day set's (lamp-tiles.ts); otherwise 0, and all are drawn.
+    let drawnBy = packed >> ${SHADE_TILE_LAMP_SHIFT}u;
+    let ours = drawnBy == ${SHADE_TILE_LAMP_ANY}u || drawnBy == select(${SHADE_TILE_LAMP_UNLIT}u, ${SHADE_TILE_LAMP_LIT}u, NIGHT);
     let x0 = f32(tx0 * ${SHADE_TILE_SIZE}u);
     let x1 = min(f32((tx0 + spanLen) * ${SHADE_TILE_SIZE}u), g.res.x);
     let y0 = f32(ty * ${SHADE_TILE_SIZE}u);
     let y1 = min(y0 + ${SHADE_TILE_SIZE}.0, g.res.y);
-    if (x1 > x0 && y1 > y0) {
+    if (ours && x1 > x0 && y1 > y0) {
       let ndcX0 = (x0 / g.res.x) * 2.0 - 1.0;
       let ndcX1 = (x1 / g.res.x) * 2.0 - 1.0;
       let ndcY0 = 1.0 - (y0 / g.res.y) * 2.0;

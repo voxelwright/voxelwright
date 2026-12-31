@@ -6,10 +6,12 @@ import { marchView, tell, lightsNow, wrap2048 } from './globals.ts'
 import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT, CS_SURFACE_GBUF_OFF, SHADE_CLASS_OFF, TILE_LISTS_OFF } from './config.ts'
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
-import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted, classPipelinesReady } from './pipelines.ts'
+import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted, classPipelinesReady, lampSplitReady } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
-import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, FAR_GOES, LATER_RESET_BYTES, NEAR_RESET_BYTES, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, FAR_GOES, LATER_RESET_BYTES, NEAR_RESET_BYTES, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, resolveShadeBind2, resolveShadeBind3, resolveLampTilesBind } from './resources.ts'
 import { LATER_GO } from '../march-trace/vis.ts'
+import { LAMP_SPAN_ROWS, LAMP_TILES_OFF } from '../march-shade/lamp-tiles.ts'
+import { CLASS_SKY } from '../march-shade/shade-class.ts'
 import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKETS, SHADE_TILE_MAX_COLS, SHADE_TILE_SPAN_MAX_ROWS, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
@@ -185,6 +187,12 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   runGtao &&= shade.useGtao
   const runGi = wantGi && useGi
   const runRestir = wantRestir && useRestir
+  // By day the lamps in a shop are all that asks for the night set. Then only the tiles they reach are drawn by it (#2855).
+  // (The city's own lamps and a picture on its windows light any tile, and ReSTIR's light is no lamp's reach.)
+  const lampSplit = lightsNow(st) <= 0 && st.screen.up <= 0 && wantsCluster && !runRestir && !isReadback && !wantUnder && !st.self.ablate?.has(LAMP_TILES_OFF)
+    ? lampSplitReady(st, shade)
+    : null
+  let lampSpansRan = false
 
   const prevMainAux = !isReadback ? st.lastAux : null
   const aux = isReadback ? st.lastAux : auxFor(st, allocSize)
@@ -453,7 +461,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   st.lastRestirRan = false
   st.lastReflRan = false
   st.lastTileListsRan = false
-  if (!isReadback) { st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastShadeTiled = false }
+  if (!isReadback) { st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastShadeTiled = false; st.lastLampSplit = false }
 
   if (runCompute) {
     paceRan(PACE_GPU_VIS_TRACE)
@@ -815,8 +823,19 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       pass.setBindGroup(1, st.reflClassifyBind1!)
       pass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
       if (emitTiles) {
-        pass.setPipeline(st.tileSpansPipe!)
-        pass.dispatchWorkgroups(1, 1, 1)
+        const lampBind = lampSplit && st.lampTiles ? resolveLampTilesBind(st, st.lampTiles.layout) : null
+        if (lampBind && st.lampTiles) {
+          pass.setBindGroup(0, lampBind)
+          pass.setBindGroup(1, resolveShadeBind2(st))
+          pass.setPipeline(st.lampTiles.tiles)
+          pass.dispatchWorkgroups(tilesX, tilesY, 1)
+          pass.setPipeline(st.lampTiles.spans)
+          pass.dispatchWorkgroups(Math.ceil(tilesY / LAMP_SPAN_ROWS), 1, 1)
+          lampSpansRan = true
+        } else {
+          pass.setPipeline(st.tileSpansPipe!)
+          pass.dispatchWorkgroups(1, 1, 1)
+        }
       }
       pass.end()
     }
@@ -1000,9 +1019,23 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         pass.setBindGroup(3, resolveShadeBind3(st))
         if (useClassDraw) {
           const tileArgs = st.tileArgsBuf!
-          for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
-            if (b > 0) pass.setPipeline(classPipes[b])
-            pass.drawIndirect(tileArgs, b * SHADE_TILE_ARGS_STRIDE_BYTES)
+          if (lampSplit && lampSpansRan) {
+            // Each span is marked for the day or the night set (`vsTile`), so the two together draw every tile once.
+            for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
+              pass.setPipeline(lampSplit[b])
+              pass.drawIndirect(tileArgs, b * SHADE_TILE_ARGS_STRIDE_BYTES)
+            }
+            for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
+              if (b === CLASS_SKY) continue // No lamp reaches the sky.
+              pass.setPipeline(classPipes[b])
+              pass.drawIndirect(tileArgs, b * SHADE_TILE_ARGS_STRIDE_BYTES)
+            }
+            st.lastLampSplit = true
+          } else {
+            for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
+              if (b > 0) pass.setPipeline(classPipes[b])
+              pass.drawIndirect(tileArgs, b * SHADE_TILE_ARGS_STRIDE_BYTES)
+            }
           }
           st.lastShadeTiled = true
         } else if (drawShade) {
