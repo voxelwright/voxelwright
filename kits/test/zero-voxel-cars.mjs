@@ -4,6 +4,7 @@
 //   3. #2239: absent, not broken. The procedural LOD2/LOD3 backup fleet, the HMS1 street meshes and the HSK1 packs were
 //      retired, so a record with only those (no sculpted package) leaves the spawn pool and every spawn path skips it:
 //      the police and the robotaxi fall back to a drawable car instead of an invisible one.
+//   4. #3053: automatic lamps fade together on the street meshes and in the local light buffer.
 //
 //   node ../kits/test/zero-voxel-cars.mjs
 
@@ -15,6 +16,8 @@ import { carPaintOverrideFor, FACTORY_BASE_PAINT, FLEET_PAINT_TILE_LUM } from '.
 import { CAR_REC_REF_LUM_OFFSET, writeCarPaintRec } from '../../engine/page/husk-materials.ts'
 import { ownsDetailedExterior } from '../open-world/street/car-detail.ts'
 import { createModelsRender } from '../open-world/street/models-render.ts'
+import { createTrafficSystem } from '../open-world/street/traffic-system.ts'
+import { createLocalLights } from '../../engine/page/lights.ts'
 import { nearEnough } from '../open-world/street/types.ts'
 import { VehicleTable } from '../open-world/street/vehicles.ts'
 import { MARKED_PATROL } from '../../engine/page/traffic-ai.ts'
@@ -168,3 +171,100 @@ for (const line of [1400, 1500]) {
   assert.deepEqual([line - 1, line, line * 1.09, line * 1.11].map((d) => nearEnough(d, line, true)), [true, true, true, false])
 }
 ok('a drawn car is kept to a tenth past the line, at a phone\'s distances')
+
+// #3053: the same automatic level drives each mesh lens and the beams the street submits.
+{
+  const view = { eye: [0, 20, 0], forward: [0, 0, 1], tanHalf: 0.6 }
+  const moving = {
+    kind: 'traffic', lifecycle: { kind: 'driving' }, v: 45,
+    model: { kind: 'car', front: 0, long: 44, wide: 18, size: [44, 15, 18] },
+    x: 0, y: 0, z: 100, pitch: 0, heading: -Math.PI / 2,
+  }
+  const taxi = { ...moving, model: { kind: 'robotaxi' } }
+  const fleet = [moving, taxi, { ...moving, kind: 'tram' }, { ...moving, kind: 'cable' }]
+  let dark = 0.2, samples = 0
+  const options = { shocks: [], lights: () => { samples++; return dark } }
+  const vehicles = new VehicleTable()
+  const hooks = { isEnabled: () => true, getSimTime: () => 0 }
+  const models = createModelsRender(options, vehicles, {}, hooks)
+  const street = createTrafficSystem(options, { drivingSign: 1 }, vehicles, {}, models, hooks)
+  street.traffic.push(moving)
+
+  // Capture the uniform upload from the real light packer with the car shining into view from behind.
+  let packet
+  const usage = globalThis.GPUBufferUsage
+  globalThis.GPUBufferUsage = { UNIFORM: 1, COPY_DST: 2 }
+  const lights = createLocalLights({
+    createBuffer: (desc) => desc,
+    queue: { writeBuffer(_buffer, _offset, data, start, size) { packet = new Float32Array(data, start, size / 4) } },
+  })
+  if (usage === undefined) delete globalThis.GPUBufferUsage
+  else globalThis.GPUBufferUsage = usage
+  const pack = () => {
+    lights.beginFrame({ eye: view.eye, forward: [0, 0, -1] }, 0, 0, 0, 'high', dark, 0)
+    street.lights(lights)
+    lights.finishFrame()
+    if (!lights.count) return 0
+    // Eight header words, 128 grid words, then RGB at word eight of each 16-word light.
+    const red = 8 + 128 + 8
+    assert.equal(packet[red], packet[red + 16], 'the twin beams have equal power')
+    return packet[red] / (8.4 * 0.76) // fraction of full twin low-beam power
+  }
+  for (const hz of [30, 60, 120]) {
+    let previous = 0, beam = 0
+    const span = 0.3 * hz
+    for (let i = 0; i <= 3 * span; i++) {
+      // Reverse twice mid-fade, then let the lamps reach both endpoints. Simulation time stays frozen.
+      dark = (i > 0 && i <= hz / 5) || (i > span && i <= 2 * span) ? 0.21 : 0.2
+      samples = 0
+      models.stepAutoLamps(1000 * i / hz)
+      models.show(moving, view)
+      const head = moving.lamps[2], red = pack()
+      assert.ok(Math.abs(head - previous) <= 1 / span + 1e-8, `${hz} Hz frame ${i}: lens ${previous} -> ${head}`)
+      assert.ok(Math.abs(red - beam) <= 1 / span + 0.021, `${hz} Hz frame ${i}: beam ${beam} -> ${red}`)
+      assert.ok(Math.abs(red - head) <= 0.021, 'packed beam follows mesh down to its cutoff')
+      assert.equal(pack(), red)
+      for (const car of fleet) assert.equal(models.carLampState(car, 0).head, head)
+      assert.equal(samples, 1, 'one darkness sample across vehicles, lenses and repeated light collection')
+      if (i === 0) assert.equal(head, 0, 'the threshold itself stays dark')
+      if (i === hz / 5) assert.ok(Math.abs(head - 2 / 3) < 1e-8)
+      if (i === span) assert.ok(Math.abs(head - 1 / 3) < 1e-8)
+      if (i === 2 * span) assert.equal(head, 1)
+      previous = head
+      beam = red
+    }
+    assert.ok(previous < 1e-8 && beam === 0)
+    ok(`automatic traffic lenses and packed beams fade together through reversals at ${hz} Hz`)
+  }
+
+  let hour = 23
+  const standalone = createModelsRender({ hour: () => hour }, vehicles, {}, hooks)
+  assert.equal(standalone.carLampState(moving, 0).head, 1)
+  hour = 12
+  assert.equal(standalone.carLampState(moving, 0.15).head, 0.5)
+  assert.equal(standalone.carLampState(taxi, 0.15).head, 0.5)
+  assert.equal(standalone.carLampState(moving, 0.3).head, 0)
+  ok('standalone draws share the same fade with the time-of-day fallback')
+
+  dark = 1
+  models.resetAutoLamps()
+  models.stepAutoLamps(1000)
+  const { carLampState } = models
+  assert.equal(carLampState(moving, 1).head, 1, 'first night frame starts fully lit')
+  const parked = { ...moving, kind: 'parked', lifecycle: { kind: 'parked' }, v: 0 }
+  assert.deepEqual(carLampState(parked, 1), { head: 0, brake: 0, hazard: 0 })
+  dark = 0.2
+  models.stepAutoLamps(1150)
+  const flashing = { ...moving, v: 0, beamFlash: 2 }
+  assert.deepEqual(carLampState(flashing, 1), { head: 1.8, brake: 0.65, hazard: 0 })
+  assert.deepEqual(carLampState(flashing, 2), { head: 0.5, brake: 0.65, hazard: 0 })
+  assert.equal(carLampState({ ...taxi, v: 0 }, 1).brake, 0.85)
+  const charging = { ...parked, model: taxi.model, lifecycle: { kind: 'depot', depot: { phase: 'charging' } } }
+  assert.deepEqual(carLampState(charging, 1), { head: 0.5, brake: 0.25, hazard: 0 })
+  const stuck = { ...taxi, lifecycle: { kind: 'robotaxi_stuck', stuck: { at: 1 } } }
+  assert.deepEqual(carLampState(stuck, 1), { head: 0.5, brake: 1, hazard: 1 })
+  assert.deepEqual(carLampState(stuck, 1.4), { head: 0.5, brake: 1, hazard: 0 })
+  moving.lifecycle = { kind: 'driven', thing: { alive: true } }
+  assert.equal(pack(), 0, 'the street leaves the driven car to the player lamp controls')
+  ok('night start, parked and driven cars, flash, brakes, charging and hazards during a fade')
+}

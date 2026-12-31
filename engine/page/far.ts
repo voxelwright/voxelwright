@@ -2856,7 +2856,7 @@ export async function far(
     }
     stats.held = held; stats.heldBytes = heldBytes
     // The faces' light was read off a clear afternoon: it is theirs as far as the day is clear (the march's own overcast).
-    const fair = Math.max(0, Math.min(1, activeMarch.day)) * (1 - Math.max(activeMarch.rain, activeMarch.cloud, 0.2 * activeMarch.fog))
+    const fair = Math.max(0, Math.min(1, activeMarch.day)) * (1 - activeMarch.dull)
     const w = listing.wedge && looksFromWedge(listing.wedge, ex, ez, view.tanHalf, self.cutAlone) ? listing.wedge : null
     const near = Math.min(reach, 10 * Math.max(self.near, onCut || exact ? landing?.reach ?? self.reach : 0))
     const wedge = w ? [w.at[0], w.at[1], w.far * 10, near, (w.from * Math.PI) / 180, (w.to * Math.PI) / 180] : null

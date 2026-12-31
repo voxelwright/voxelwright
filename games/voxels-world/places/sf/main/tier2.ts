@@ -822,6 +822,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 10. Tools bar, spells, `recore`, fine edits & compatibility harness API.
   toolsApi = await createToolsAndApi({
     query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, world,
+    watch: (each) => frameLoop.watchers.add(each),
     getPodiumActive, getAhead: () => camera.ahead,
     setRecoreState: personShadow.setRecoreState,
     getShadow: () => personShadow.shadow, getShadowAge: () => personShadow.shadowAge,
@@ -1136,7 +1137,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       reach: () => gpuSvc.pipelines!.farModel.reach * M,
       cell: (x, y, z) => cellDrawnAt(gpuSvc.world!.levels, camera.eyeFine([x, y, z])) / FINE,
       day: () => gpuSvc.pipelines!.march.day,
-      dull: () => { const { rain, cloud, fog } = gpuSvc.pipelines!.march; return Math.max(rain, cloud, 0.2 * fog) },
+      dull: () => gpuSvc.pipelines!.march.dull,
       faced: () => gpuSvc.pipelines!.farModel.depth,
       drawn: (id) => gpuSvc.pipelines!.march.dynamicSbv?.poseOf(id) ?? null,
     },

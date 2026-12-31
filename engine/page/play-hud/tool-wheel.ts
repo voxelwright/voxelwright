@@ -42,8 +42,14 @@ export function toolWheel(
   // direction points: the mouse's own on a desk (or, while the picture holds the pointer, how far it has moved since the
   // wheel came, shown by a dot), and by touch the finger's, over the disc or flicked from the key.
   // One bay holds one weapon, in a place that never moves (weapon-roster.ts), and Fists holsters. The wheel always opens on
-  // the arsenal. With the Experimental switch on there is a second page: Q / E, the hub, or a pad's d-pad turns to it.
-  const pageName = (p: number) => (p === 0 ? 'Arsenal' : pages[p].some((t) => t >= 0 && EXPERIMENTAL_TOOLS.has(name(t))) ? 'Experimental' : 'More')
+  // the arsenal. Only the second page can be called Experimental, even when Drill spills onto the next one.
+  const pageName = (p: number) => {
+    if (p === 0) return 'Arsenal'
+    const hasExperimentalPage = pages[1].some((t) => t >= 0 && EXPERIMENTAL_TOOLS.has(name(t)))
+    if (p === 1 && hasExperimentalPage) return 'Experimental'
+    const overflow = hasExperimentalPage ? p - 1 : p
+    return overflow === 1 ? 'More' : `More ${overflow}`
+  }
   const showName = (t: number) => (t === NONE ? '' : t === -1 ? FISTS : name(t))
   const pagesNow = () => wheelPages(choices, has)
   let pages = pagesNow(), page = 0

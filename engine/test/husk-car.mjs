@@ -10,6 +10,7 @@ import { judgeHuskLoad } from './play-verdict.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import ts from 'typescript'
 import { UPHOLSTERY, upholsteryFor } from '../page/husk-materials.ts'
 import * as huskCar from '../page/husk-car.ts'
 import { decodeHuskPack, huskWheels } from '../sf/husk-read.ts'
@@ -215,7 +216,17 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 {
   // The pass has no cap of its own and plans through the same function; the frame hands it the view and viewport.
   const pass = readFileSync(join(here, 'page/husk-street.ts'), 'utf8'), loop = readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-loop.ts'), 'utf8')
-  assert.doesNotMatch(pass, /HUSK_MAX\b|huskMaxParam|\bcap\b/, 'no cap on the cars of the model')
+  const printer = ts.createPrinter({ removeComments: true })
+  const stripComments = source => printer.printFile(ts.createSourceFile('husk-street.ts', source, ts.ScriptTarget.Latest))
+  const modelCap = /HUSK_MAX\b|huskMaxParam|\bcap\b/
+  const literals = 'const paths = ["https://example.test", "/*", `//`];'
+  const clean = stripComments(`/** Evict models over cap. */\n${literals} // cap`)
+  assert.doesNotMatch(clean, modelCap)
+  for (const literal of ['https://example.test', '/*', '`//`']) assert.ok(clean.includes(literal), clean)
+  for (const code of ['const cap = 4', 'HUSK_MAX', 'huskMaxParam']) {
+    assert.match(stripComments(`${literals} ${code}`), modelCap)
+  }
+  assert.doesNotMatch(stripComments(pass), modelCap, 'no cap on the cars of the model')
   assert.match(pass, /planHuskLevelsMulti\(activePlanGroups, cam, width, height, maxL0\)/, 'collectAll plans every model together under one global L0 cap')
   assert.match(pass, /for \(let h = 0; h < p\.car\.hide\.length; h\+\+\) \{ const piece = p\.car\.hide\[h\]; piece\.meshDrawn = true/, 'every planned intact car hides its voxel look')
   assert.match(loop, /husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\)/, 'the frame hands collectAll the view and the target size')
@@ -422,7 +433,33 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.doesNotMatch(streetSrc + overlays, /vehicleHero\(|m\.heroMesh|heroPiecesScratch/, 'no HMS1 hero mount on wake and no HMS1 hero draw in the overlays (#2239)')
   assert.match(overlays, /if \(husk && !podiumActive && !off\.has\('husk'\)\) \{/, 'nothing is prepared without the pass')
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
-  assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(tail\)/)
+  // Both draws follow nested pass setup. Check the direct guard of each real call, ignoring comments.
+  const overlayFile = ts.createSourceFile('frame-overlays.ts', overlays, ts.ScriptTarget.Latest, true)
+  const printer = ts.createPrinter({ removeComments: true })
+  const print = node => printer.printNode(ts.EmitHint.Unspecified, node, overlayFile)
+  const glassGuards = {}, glassDraws = []
+  function inspectGlass(node) {
+    if (ts.isVariableDeclaration(node) && ['sculptedGlass', 'deferCockpit', 'earlyGlass'].includes(node.name.getText())) {
+      glassGuards[node.name.getText()] = print(node.initializer)
+    }
+    if (ts.isCallExpression(node) && print(node.expression) === 'husk.recordGlass') {
+      const statement = node.parent, block = statement.parent, guard = block.parent
+      assert.ok(ts.isExpressionStatement(statement) && ts.isBlock(block) && ts.isIfStatement(guard) && guard.thenStatement === block,
+        'each husk glass draw belongs directly to its guarded block')
+      glassDraws.push([print(guard.expression), ...node.arguments.map(print)])
+    }
+    ts.forEachChild(node, inspectGlass)
+  }
+  inspectGlass(overlayFile)
+  assert.deepEqual(glassGuards, {
+    sculptedGlass: 'drawHusk && (husk?.hasGlass ?? true)',
+    deferCockpit: 'sculptedGlass && cockpitKey !== undefined && streetGlass.hasCockpit',
+    earlyGlass: 'sculptedGlass && (!deferCockpit || streetGlass.hasOther)',
+  })
+  assert.deepEqual(glassDraws, [
+    ['earlyGlass && husk', 'tail', 'Boolean(glassReactiveView)', 'deferCockpit ? streetGlass : undefined'],
+    ['deferCockpit && husk', 'pass', 'Boolean(glassReactiveView)', 'cockpitGlass'],
+  ])
   assert.match(overlays, /const runOverlayAux = taaActive && overlayAuxNeeded && !off\.has\('heroAux'\)/)
   assert.match(overlays, /const drawHuskAux = Boolean\(runOverlayAux && drawHusk && husk\)[\s\S]*if \(drawHuskAux && husk\) \{/)
   assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{[\s\S]*?if \(!totalVisible\) return false/, 'prepare draws nothing without a visible car')

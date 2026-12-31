@@ -774,9 +774,11 @@ function createValidatingGpu() {
     })
     await sculptedStreet.warm('rg11b10ufloat')
     await sculptedStreet.loadModel('valor_duelist', ['unused.bin'])
-    sculptedStreet.collectAll((id, out) => (id === 'valor_duelist' ? [makeCarPose(77)] : out), cam, 1280, 720)
+    sculptedStreet.collectAll((id, out) => (id === 'valor_duelist' ? [76, 77, 78].map(makeCarPose) : out), cam, 1280, 720)
     const snap = sceneCopy.prepare(1024, 576, 'rg11b10ufloat', true, [1280, 720])
+    const glassSplit = { carKey: 77, hasCockpit: false, hasOther: false }
     const prepared = sculptedStreet.prepare({
+      glassSplit,
       width: 1024, height: 576, format: 'rg11b10ufloat', view: cam,
       ndcJitter: [0, 0], writeVelocity: false, cameraCut: true,
       sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1], ambient: [0.3, 0.3, 0.3, 1],
@@ -818,6 +820,20 @@ function createValidatingGpu() {
     assert.ok(enc.passes[0].draws.length > 0, 'opaque pass issued solid sculpted draws')
     assert.ok(enc.passes[1].draws.length > 0, 'glass pass issued transparent sculpted glass draws')
     assert.deepEqual(enc.copies[0].extent, [1024, 576])
+    // The occupied car is in the middle of an instanced run. Neither neighbour may leak into the late pass.
+    const instances = filter => {
+      const drawn = []
+      sculptedStreet.recordGlass({
+        setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {}, setBindGroup() {},
+        drawIndexed(_, count, firstIndex, baseVertex, first) { drawn.push([first, count]) },
+      }, false, filter)
+      return drawn
+    }
+    assert.deepEqual(instances(), [[0, 3]], 'unfiltered glass keeps one instanced run')
+    assert.deepEqual(instances({ carKey: 77, mode: 'except' }), [[0, 1], [2, 1]], 'street runs stop at the cockpit')
+    assert.deepEqual(instances({ carKey: 77, mode: 'only' }), [[1, 1]], 'only the occupied car follows the wires')
+    assert.ok(glassSplit.hasCockpit && glassSplit.hasOther, 'both snapshots have visible consumers')
+    ok('real street glass splits a contiguous run around the occupied car')
     sculptedStreet.unload()
   } finally {
     globalThis.fetch = origFetch

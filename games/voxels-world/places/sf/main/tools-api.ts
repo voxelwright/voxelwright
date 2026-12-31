@@ -76,7 +76,7 @@ import { governorBudgetMs } from './frame-loop.ts'
 import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { film } from './film.ts'
-import { localStrike, strikeEnabled, type Strike, type StrikePort } from './local-strike.ts'
+import { localStrike, strikeEnabled, strikeHud, type Strike, type StrikePort } from './local-strike.ts'
 import type { ToolsSurface } from './tools-surface.ts'
 
 
@@ -104,6 +104,7 @@ export interface ToolEntry {
 
 export interface ToolsApiDeps {
   readonly query: URLSearchParams
+  readonly watch: (each: (gapMs: number) => void) => void
   readonly canvas: HTMLCanvasElement
   readonly gpu: Gpu
   readonly device: GPUDevice
@@ -582,7 +583,12 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     ? localStrike(controls, me, core, strike, () => getResetInProgress() || getPaused() || isMenuPaused() ||
       deps.getPodiumActive() || !!alive.riding || staff.held || blockIfShielded())
     : null
-  if (powered) { tools.push(powered.tool); mover.localStrike = powered }
+  if (powered) {
+    tools.push(powered.tool)
+    mover.localStrike = powered
+    const notices = document.getElementById('notices')
+    if (notices) deps.watch(strikeHud(notices, powered))
+  }
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
     name: 'fighting',

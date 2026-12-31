@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { approachPassed, placeRunner, sprint } from './breach-approach.ts'
 import { lookup, report, storefront, type Approach, type Step, type Volume } from './breach-approach-report.ts'
@@ -36,6 +40,7 @@ test('both directions accept a stepped panel only with a full return', () => {
     const result = report(setup, run, before, after, 0)
     assert.equal(result.trip, true)
     assert.equal(result.sprint, true)
+    assert.equal('firstGap' in result, false)
     assert.ok(approachPassed(result, true))
     assert.deepEqual(result.forward?.removed, [0, sign])
     assert.deepEqual(result.back?.removed, [2 * sign, sign])
@@ -171,6 +176,37 @@ test('both clear bands still need two metres inside, a reversal and one metre ba
   assert.equal(report(setup, { ...run, reverse: null }, before, after, 0).trip, false)
 })
 
+test('the first rejected feet distinguish a page discrepancy from a named traversal', () => {
+  for (const climbing of [null, 'vaultStep']) {
+    const { setup, run, before, after } = trial()
+    const rejected: Step['rejected'] = { solver: [4, 0, 0], page: [1, 4, 0], climbing, moves: 1, states: 1 }
+    run.steps[4] = { ...run.steps[4], at: null, rejected }
+    run.steps[7].at = null
+    const result = report(setup, run, before, after, 0)
+    assert.deepEqual(result.firstGap, { index: 4, tickBefore: 348, ms: 500,
+      reason: climbing ? 'traversal' : 'page/solver mismatch', ...rejected, distanceCm: 50 })
+    assert.ok(result.reasons.includes('Missing or discontinuous solver evidence'))
+    assert.equal(result.entry?.belowWalkMs, null)
+  }
+})
+
+test('a deleted reply leaves a tick gap at the next observed row', () => {
+  const { setup, run, before, after } = trial()
+  run.steps.splice(4, 1)
+  run.reverse--
+  const result = report(setup, run, before, after, 0)
+  assert.deepEqual(result.firstGap, { index: 4, tickBefore: 360, ms: 600, reason: 'tick mismatch', expectedTick: 348 })
+  assert.equal(result.trip, false)
+})
+
+test('a missing last reply has no observed tick or page time', () => {
+  const { setup, run, before, after } = trial()
+  run.steps.pop()
+  const result = report(setup, run, before, after, 0)
+  assert.deepEqual(result.firstGap, { index: 13, reason: 'end tick mismatch', expectedTick: 456, endTick: 468 })
+  assert.equal(result.exit?.belowWalkMs, null)
+})
+
 test('missing solver replies, truncated volumes and later obstructions cannot pass', () => {
   const { setup, run, before, after } = trial()
   assert.equal(report(setup, run, before, before, 0).forward?.outcome, 'occupied')
@@ -180,7 +216,10 @@ test('missing solver replies, truncated volumes and later obstructions cannot pa
   const missing = report(setup, { ...run, steps: sparse }, before, after, 0)
   assert.equal(missing.trip, false)
   assert.equal(missing.sprint, false)
+  assert.deepEqual(missing.firstGap, { index: 4, reason: 'missing reply', expectedTick: 348 })
   run.steps[1].at = null
+  assert.deepEqual(report(setup, run, before, after, 0).firstGap,
+    { index: 1, tickBefore: 312, ms: 200, reason: 'missing solver feet' })
   assert.equal(report(setup, run, before, after, 0).forward?.outcome, 'missing')
   assert.equal(report(setup, run, before, after, 0).trip, false)
 })
@@ -202,7 +241,9 @@ test('removing an entire crossing cannot hide a stall, even after adjusting the 
   assert.equal(complete.entry?.recoveryMs, 1000 / 60)
   // Re-numbering a gap cannot explain a 12-cell jump in two substeps.
   const relabelled = steps.toSpliced(157, 34).map((s, i) => ({ ...s, tickBefore: 300 + 2 * i }))
-  assert.equal(report(setup, { ...full, steps: relabelled, endTick: 822, reverse: 179 }, before, after, 0).trip, false)
+  const jumped = report(setup, { ...full, steps: relabelled, endTick: 822, reverse: 179 }, before, after, 0)
+  assert.equal(jumped.trip, false)
+  assert.equal(jumped.firstGap?.reason, 'implausible displacement')
   for (const [first, count] of [[157, 34], [173, 1], [234, 13]]) {
     const cut = { ...full, steps: steps.toSpliced(first, count), reverse: first < 213 ? 213 - count : 213 }
     const result = report(setup, cut, before, after, 0)
@@ -243,7 +284,10 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
   run.steps[0].speed = 38 // already at the configured fire distance but still jogging
   const comY = 7.000006675720215
   const height = comY + (6 * 0.6 - 0.5)
-  for (const fault of ['none', 'climbing', 'move', 'live', 'duplicate', 'x', 'height', 'z', 'tilted']) {
+  const faults = { none: undefined, climbing: 'traversal', move: 'missing MOVES', live: 'missing LIVE',
+    duplicate: 'duplicate MOVES', duplicateLive: 'duplicate LIVE', x: 'page/solver mismatch',
+    height: 'page/solver mismatch', z: 'page/solver mismatch', tilted: 'not upright' }
+  for (const [fault, reason] of Object.entries(faults)) {
     const me = { id: 0, feet: { at: run.start, speed: 65 }, climbing: null as string | null,
       heard(_answer: unknown, _told: unknown) { this.id = 7 },
       walk() { this.heard({ figure: 7 }, { figures: [{ id: 7, com: [2, comY, 1.5] }] }) } }
@@ -264,7 +308,8 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
       const [x, y, z] = row.at
       // Reuse the MOVES buffer as told.ts does. Page feet can diverge on any axis.
       pos[0] = x; pos[1] = y + height; pos[2] = z
-      me.feet.at = [x, y, z]
+      if (i === 1) me.feet.at = [x, y, z]
+      else me.feet.at.splice(0, 3, x, y, z) // reuse the page's feet too
       if (bad === 'x') me.feet.at[0]++
       if (bad === 'height') me.feet.at[1]++
       if (bad === 'z') me.feet.at[2]++
@@ -272,7 +317,7 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
       const move = { id: bad === 'move' ? 8 : 7, pos }
       const live = { id: bad === 'live' ? 8 : 7, frame: [bad === 'tilted' ? 1 : 0, 0, 0, 1], speed: row.speed, feet: 1 }
       me.heard({ step: true, steps: row.substeps, steppedSeconds: row.simSeconds },
-        { born: [], struck: [], live: [live], moves: bad === 'duplicate' ? [move, move] : [move] })
+        { born: [], struck: [], live: bad === 'duplicateLive' ? [live, live] : [live], moves: bad === 'duplicate' ? [move, move] : [move] })
       tick += row.substeps // physics-bridge ticks after heard
       if (i === 3) engine.recorder.edits.push({ op: 'strike', at: setup.target })
       done()
@@ -288,7 +333,10 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
     assert.equal(result.fireTick, run.fireTick)
     assert.deepEqual(Array.from(result.steps[0].at!), run.steps[0].at)
     assert.equal(result.steps[4].at === null, fault !== 'none', fault)
-    assert.equal(report(setup, result, before, after, 0).trip, fault === 'none', fault)
+    const score = report(setup, result, before, after, 0)
+    assert.equal(score.trip, fault === 'none', fault)
+    assert.equal(score.firstGap?.reason, reason, fault)
+    if (fault === 'x') assert.deepEqual(Array.from(score.firstGap!.page!), [5, 0, 0])
   }
 })
 
@@ -306,4 +354,112 @@ test('snapshot keeps non-solid material distinct from air and out-of-bounds cell
   assert.deepEqual(cell(0, 0, 1), { material: 5, solid: false })
   assert.deepEqual(cell(1, 0, 1), { material: 11, solid: true })
   assert.equal(cell(0, 1, 1), null)
+})
+
+function savedTrial(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'breach-approach-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { setup, run, before, after } = trial()
+  // The saved approach starts on the centre line of the selected z cell.
+  setup.start[0] = run.start[0]
+  run.start[2] += 0.5
+  for (const step of run.steps) step.at![2] += 0.5
+  // Pad the little stepped wall out to the recorder's entire frozen volume.
+  function pad(volume: Volume): Volume {
+    const rows = Array<string>(35 * 45).fill('0'.repeat(29))
+    volume.rows.forEach((row, i) => { rows[(22 + Math.floor(i / 13)) * 35 + 5 + i % 13] = '0000' + row + '0000' })
+    return { low: [-14, -5, -22], size: [29, 35, 45], rows }
+  }
+  const save = (name: string, value: unknown) => writeFileSync(join(dir, name + '.json'), JSON.stringify(value))
+  const original = pad(before), later = pad(after)
+  save('setup', setup)
+  save('run', { ...run, pageErrors: 0 })
+  save('before', original)
+  save('after', later)
+  function replay(status: number, ...args: string[]) {
+    const script = join(import.meta.dirname, 'breach-approach.ts')
+    const reads = [import.meta.dirname, join(import.meta.dirname, '../../../engine/rules'),
+      ...['setup', 'run', 'before', 'after'].map(name => join(dir, name + '.json'))]
+    const result = spawnSync(process.execPath, ['--permission', ...reads.map(path => '--allow-fs-read=' + path), script, '--replay', dir, ...args],
+      { encoding: 'utf8', env: { ...process.env, ENGINE_TURN: '' } })
+    assert.equal(result.status, status, result.stdout + result.stderr)
+    return result.stdout + result.stderr
+  }
+  return { dir, setup, run, original, later, save, replay }
+}
+
+test('read-only replay regrades a dropped reply despite a full passing report on disk', t => {
+  const { setup, run, original, later, save, replay } = savedTrial(t)
+  assert.match(replay(0, '--require-sprint'), /sprint pass/)
+  save('report', report(setup, run, original, later, 0))
+  run.steps.splice(4, 1)
+  save('run', { ...run, reverse: run.reverse - 1, pageErrors: 0 })
+  const output = replay(1)
+  assert.match(output, /firstGap .*"index":4.*"tickBefore":360.*"tick mismatch".*"expectedTick":348/)
+  assert.match(output, /entry minimum .*observed replies only/)
+})
+
+test('a run from the adjacent line cannot borrow this wall survey', t => {
+  const { run, save, replay } = savedTrial(t)
+  for (const axis of [0, 2]) {
+    const start = [...run.start]
+    start[axis] += 1
+    save('run', { ...run, start, pageErrors: 0 })
+    assert.match(replay(1, '--require-sprint'), /start does not match setup/)
+  }
+})
+
+test('slow trips only fail strict replay and show the first slow contacts on each leg', t => {
+  const { run, save, replay } = savedTrial(t)
+  Object.assign(run.steps[2], { speed: 32, hits: [{ other: 0, material: 10, born: null }] })
+  run.steps[3].speed = 0
+  Object.assign(run.steps[10], { speed: -25, hits: [{ other: 42, material: 9, born: { cells: 7 } }] })
+  save('run', { ...run, pageErrors: 0 })
+  const output = replay(0)
+  assert.equal(replay(1, '--require-sprint'), output)
+  assert.match(output, /round trip.*\nsprint fail/)
+  assert.match(output, /entry minimum 0\.00 m\/s.*grounded 4\/4.*removed 0 brick, 1 brick/)
+  assert.match(output, /entry first below 4 m\/s.*300.*3\.20 m\/s.*world wood/)
+  assert.match(output, /exit minimum 2\.50 m\/s.*drift 0\.100 m.*removed 2 brick, 1 brick/)
+  assert.match(output, /exit first below 4 m\/s.*1100.*2\.50 m\/s.*body 42 plaster.*7 cells/)
+  run.steps[9].speed = -39.99
+  save('run', { ...run, pageErrors: 0 })
+  assert.match(replay(0), /exit first below 4 m\/s.*1000.*<4\.00 m\/s.*none recorded/)
+})
+
+test('replay requires explicit page errors, complete inputs and intact aligned volumes', t => {
+  const { dir, run, save, replay, original, later } = savedTrial(t)
+  save('run', { ...run, pageErrors: 1 })
+  assert.match(replay(1), /Page error/)
+  for (const pageErrors of [undefined, null, false, -1, 0.5, '0']) {
+    save('run', { ...run, pageErrors })
+    assert.match(replay(1), /pageErrors/)
+  }
+  save('run', { ...run, pageErrors: 0, lostInput: undefined })
+  assert.match(replay(1), /run.json/)
+  save('run', { ...run, pageErrors: 0, strikes: [{ at: [0, 12] }] })
+  assert.match(replay(1), /run.json/)
+  save('run', { ...run, pageErrors: 0, steps: run.steps.with(2, { ...run.steps[2], ms: NaN }) })
+  assert.match(replay(1), /Invalid run.json reply 2/)
+  save('run', { ...run, pageErrors: 0 })
+  for (const rows of [later.rows.slice(1), later.rows.with(0, '0'), later.rows.with(0, '?'.repeat(29)), later.rows.with(0, 'g'.repeat(29))]) {
+    save('after', { ...later, rows })
+    assert.match(replay(1), /after.json/)
+  }
+  save('after', { ...later, low: [-14, -5, -21] })
+  assert.match(replay(1), /after.json/)
+  save('after', later)
+  save('before', { ...original, size: [29, 35, 44], rows: original.rows.slice(0, -35) })
+  assert.match(replay(1), /before.json/)
+  rmSync(join(dir, 'before.json'))
+  assert.match(replay(1), /before.json/)
+  writeFileSync(join(dir, 'setup.json'), '{')
+  assert.match(replay(1), /setup.json/)
+})
+
+test('replay rejects live options even at their defaults, multiple runs and unknown flags', t => {
+  const { dir, replay } = savedTrial(t)
+  for (const arg of ['--index=12', '--offset=0', '--dist=.', '--out=.', '--replay=' + dir])
+    assert.match(replay(1, arg), /Expected --replay DIR/)
+  assert.match(replay(1, '--unknown'), /Unknown option '--unknown'/)
 })

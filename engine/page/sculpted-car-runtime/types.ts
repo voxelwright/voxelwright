@@ -1,5 +1,5 @@
 import type { HuskLoaded } from '../husk-view.ts'
-import type { HuskStreetInput } from '../husk-street.ts'
+import type { HuskGlassFilter, HuskStreetInput } from '../husk-street.ts'
 import type { HuskCarPose, HuskPlanned } from '../husk-car.ts'
 import type { HuskPaintOverride } from '../husk-materials.ts'
 import type { DeformState } from '../crash-field.ts'
@@ -125,7 +125,7 @@ export interface SculptedCarRuntime {
     allPlanned?: readonly HuskPlanned[],
     paintOf?: (car: HuskCarPose) => HuskPaintOverride | null | undefined,
   ): SculptedModelDrawStats
-  draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive?: boolean): void
+  draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive?: boolean, filter?: HuskGlassFilter): void
   /** True when the 3-target sculpted glass velocity+reactive pipeline (`glass1React`) is compiled and ready. */
   glassReactiveReady(): boolean
   /** Adds the cars of people in passive mode, to be drawn after all that is solid (ghost-look.ts `drawGhosts`). */

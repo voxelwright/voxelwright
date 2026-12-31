@@ -745,6 +745,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const smokeRef = getSmoke()
       smokeRef?.setRate(worldRate)
       const v = view()
+      march.setFogEye(v.eye[0])
       steerParts.end('view')
       const to = !draw ? null : fitOrDrain ? fitOrDrain(inBurst !== true) : fit()
       if (draw && !to) {

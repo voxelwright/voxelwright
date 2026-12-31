@@ -40,7 +40,7 @@ Every letter key the page listens for is registered in `engine/page/keys.ts` (`n
 | Social prompts (within 6 m) | `G` Greet, `H` Antagonize, `F` Defuse / Intercept witness | Contextual pill buttons | - |
 | Interact (doors, stores, eggs, prompts) | `E` | Tap cue | `Y` / Triangle (away from cars) |
 | **Tools & combat** | | | |
-| Weapon wheel (0.15× solo slow-mo) | Hold `Tab`, flick & release (`Q`/`E` page 2 if Experimental on) | Flick tool key toward bay (or tap) | `LB` / `L1` (`D-pad` page 2) |
+| Weapon wheel (0.15× solo slow-mo) | Hold `Tab`, flick and release. Use `Q` or `E` to turn pages | Flick the tool key toward a bay, or tap it and tap the hub to turn pages | `LB` / `L1` and D-pad to turn pages |
 | Holster / draw / quick-pick | Tap `Tab`; `1`–`8` direct bay (tap again for page 2) | Tap bay | - |
 | Emote wheel (standing) | Hold `J` (tap to latch) | Emotes key | - |
 | Fire / use / reload | Left click / hold; `R` reload; `L` thermal/breach optic | Shoot / Use; Reload | `RT` / `RB`; `X` reload |
@@ -64,6 +64,8 @@ Every letter key the page listens for is registered in `engine/page/keys.ts` (`n
 | Time / Mirrors / Studio (dev) | `[` `]` ±30 min; `Shift+M` mirrors; `Cmd/Ctrl+Shift+I` Studio | Settings → World & Sky | - |
 
 While driving, the car owns a solid input mode (`engine/page/input.ts`): global keys (`Enter`, `/`, `O`, `M`, `Shift+M`) pass through, `F` exits, and `R` repairs the vehicle instead of reloading. Browser pinch/double-tap zoom is suppressed during play so touch controls stay fixed.
+
+The weapon wheel opens on **Arsenal**. Extra tools appear on **More**, after **Experimental** if that page is enabled. With the default bindings, wait for the wheel to open and keep holding `Tab`. Press `Q` once to go straight to the last page. Press the number beside the tool before releasing `Tab`. In solo SF development builds with `?poweredStrike=1`, choose **Strike** on **More** with `1` or, if Experimental is on, `2`. The equipped tool reads **Powered Strike**.
 
 **Weapon wheel roster (`engine/page/weapon-roster.ts`):** Page 1 holds the 8 finished `.glb` weapons (one tap or flick each, clockwise from 12 o'clock): **1** `AK47`, **2** `AWP`, **3** `Deagle .50`, **4** `6.7 Pistol`, **5** Fists, **6** `Laser`, **7** `Mac-10`, **8** `Rocket` (upgraded to the **Golden RPG** once all 102 AI billboards are destroyed; press `8` again for the standard launcher). Enabling **Settings → Controls → Experimental → Experimental weapons & tools** adds Page 2 (`Lightsaber`, `Cleave`, `Fireball`, `Torch`, Fists, `Charge`, `Wand`, `Big charge`) and the opt-in **Behind-the-wheel camera**.
 
@@ -277,7 +279,7 @@ On phones, every button is a `>= 44 px` frosted octagonal lens kept inside safe-
 
 ## Sky, sun and weather
 
-Three sky modes (`engine/page/modes.ts`): **Light** (17:15 clear), **Dark** (21:30 clear), and **SF now** (live San Francisco clock, sun/moon position via `almanac.ts`, and National Weather Service SFO `/weather` observations every 10 min via `services/deploy/worker.ts` mapped to **clear**, **overcast**, **fog**, or **rain**). Transitions ease smoothly (`weather.ts`); the Golden Gate has its own diurnal strait fog (`gateFog`); showers form downhill runoff puddles on desktop High/Ultra while wet grip applies city-wide. In multiplayer, the server owns the sky.
+Three sky modes (`engine/page/modes.ts`): **Light** (17:15 clear), **Dark** (21:30 clear), and **SF now** (live San Francisco clock, sun/moon position via `almanac.ts`, and National Weather Service SFO `/weather` observations every 10 min via `services/deploy/worker.ts` mapped to **clear**, **overcast**, **fog**, or **rain**). Local fog rolls east for 12 seconds (`weather.ts`). The bank slows near the starting viewpoint, crossing it at six seconds even if you move. The sky changes as the bank approaches you. The Golden Gate has its own diurnal strait fog (`gateFog`). Showers form downhill runoff puddles on desktop High/Ultra while wet grip applies city-wide. In multiplayer, the server owns the sky.
 
 ## Signs, banner planes, AI billboards & eggs
 

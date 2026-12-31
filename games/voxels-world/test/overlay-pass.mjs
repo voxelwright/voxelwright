@@ -28,7 +28,7 @@ function standIn() {
       const rec = {
         label: d.label,
         colors: d.colorAttachments.map((c) => ({ view: c.view, loadOp: c.loadOp })),
-        depth: { view: d.depthStencilAttachment.view, loadOp: d.depthStencilAttachment.depthLoadOp },
+        depth: { view: d.depthStencilAttachment?.view, loadOp: d.depthStencilAttachment?.depthLoadOp, readOnly: d.depthStencilAttachment?.depthReadOnly },
         draws: [], viewport: null, scissor: null, ended: false,
       }
       passes.push(rec); order.push(`begin ${d.label}`)
@@ -131,6 +131,215 @@ const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)[,)]/g)].map((m) => ({ at:
   check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'sparkling?.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'glowing?.record', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'falling.recordGlass']), `the crumbs, sparks, tube lights, beacons, lamps' glow and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
   const rec = crumbs.slice(crumbs.indexOf('    record(pass) {'), crumbs.indexOf('    draw(encoder, to, view, temporal) {'))
   check(/drawIndirect\(/.test(rec), 'the crumbs\' record is the indirect draw (crumbs.ts), the reason for the split')
+}
+
+console.log('wire fog and native TSR')
+{
+  const { createOverlayRenderer } = await import('../places/sf/main/frame-overlays.ts')
+  const { setHuskStreet } = await import('../../../engine/page/husk-car.ts')
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { UNIFORM: 64, COPY_DST: 8 }
+  globalThis.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 }
+  const device = {
+    createTexture: () => ({ createView: () => ({}), destroy() {} }), createBuffer: () => ({ destroy() {} }),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}),
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createComputePipelineAsync: async () => ({}), createRenderPipelineAsync: async () => ({}),
+    queue: { writeTexture() {} },
+  }
+  const events = [], none = () => null
+  const fog = { veil() {}, prepareApply: () => true, recordApply() { events.push('fog') } }
+  const wires = {
+    count: 1,
+    prepare() { events.push('prepare'); return true },
+    record(pass, volume) { events.push(volume === fog ? 'fogged' : 'inline') },
+  }
+  const alive = { inside: false }
+  const off = new Set(['contact', 'hiz'])
+  let pieces = null
+  const renderer = createOverlayRenderer({
+    device, sceneFormat: 'rgba16float', canvas: { width: 640, height: 360 }, farModel: {},
+    query: new URLSearchParams(), off, pluginDraws: { draw() { events.push('plugins') } },
+    getClock: none, getFroxelFogNeedsReset: () => false, setFroxelFogNeedsReset() {},
+    shedding: (step) => step === 'fogHalfRate', getFroxelFog: () => fog, getCatenaryWires: () => wires,
+    getTaaPass: () => ({ stats: () => ({ depthHistory: true }), reactiveTarget: () => 'reactive', setFrameReactive() {} }),
+    getCarWheels: none, getFalling: () => pieces, getShade: none, getRoadTracks: none, getFolk: none, getDebris: none,
+    getSmoke: none, getCombat: none, getStaff: none, getPodiumRefl: none, getSkyLut: none, getNeighborhood: none,
+    getWalkInSys: none, getRacing: none, getShaderProbeGpu: none, getEagerAll: none, getSeenFirst: none,
+    getCarplayUnit: none, getPlayHooks: () => ({ alive }),
+    march: {
+      day: 1, rain: 0, cloud: 0, sun: { s: [0, 1, 0] }, moon: { light: 0 },
+      surfaceAuxView: {}, vis0View: {}, vis1View: {}, velocityView: 'velocity', localLights: { feedFroxel() {} },
+      tubeLights: { prepare: () => false }, knobs: {}, overlaySun: [1, 1, 1], overlayAmbient: [1, 1, 1],
+      overlayHorizon: [1, 1, 1], overlayFogTint: [1, 1, 1], updateFroxelFog() { events.push('refresh') },
+    },
+  })
+  const frame = {
+    to: { size: [640, 360], allocSize: [800, 450], texture: {}, color: 'colour', depth: 'depth', format: 'rgba16float' },
+    view: { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalf: 0.7 },
+    aspect: 640 / 360, dt: 1 / 60, seconds: 0, fogLvl: 1, goldenHaze: 0, twilight: 1, shownLow: 0, shownDirect: 1,
+    froxelFogActive: true, upscaleActive: true, upscaleMode: 'tsr', jitter: [0, 0], taaReset: true,
+    catenaryWanted: true, taaActive: true, overlayTemporal: { ndcJitter: [0, 0], writeVelocity: true },
+  }
+  const run = () => {
+    events.length = 0
+    frame.encoder = standIn()
+    frame.encoder.copyTextureToTexture = () => events.push(frame.encoder.passes.some(p => !p.ended) ? 'copy-in-pass' : 'snapshot')
+    return renderer.draw(frame)
+  }
+  check(run().deferredFroxelSkyWeight === null && events.join() === 'prepare,refresh,fog,fogged,plugins',
+    'native zero-jitter TSR fogs the scene before wires on a volume refresh')
+  const late = frame.encoder.passes.at(-1)
+  check(renderer.overlayPasses.passes === 1 && frame.encoder.passes.length === 2 && late.depth.readOnly
+    && late.colors.map(c => c.view).join() === 'colour,velocity' && late.colors.every(c => c.loadOp === 'load')
+    && late.viewport.join() === '0,0,640,360,0,1' && late.scissor.join() === '0,0,640,360',
+    'wire-only fog frame skips empty early pass and loads both targets at active size with read-only depth')
+  frame.taaReset = false
+  check(run().fogCarried && events.join() === 'prepare,fog,fogged,plugins',
+    'carried volume still composites before wires without another refresh')
+  frame.catenaryWanted = false
+  check(run().deferredFroxelSkyWeight === 1, 'wire-free native TSR can still defer fog')
+  frame.catenaryWanted = true
+  frame.froxelFogActive = false
+  run()
+  check(events.join() === 'prepare,inline,plugins' && frame.encoder.passes.length === 1, 'dry wires stay in the shared overlay')
+  // Use the real instance tally and batch selection, including a second model with the same instance index.
+  const { createColorPass } = await import('../../../engine/page/sculpted-car-runtime/draw.ts')
+  const slots = []
+  const carFrame = { worldGroup: {}, velocityFlag: 1 }
+  const color = createColorPass({ slots, frame: carFrame, damageBridge: {} }, { glass1React: {}, glass0: {} }, {})
+  const car = (key, group = 'settled') => ({
+    ordered: [{ car: { key } }], [`${group}Count`]: 1, [`${group}Ranges`]: [{ first: 0, count: 1 }],
+    instCrashViews: [], instPrevCrashViews: [], damagedDrawsNow: 0,
+    tiers: [{ model: { vertex: key }, batches: [{ glass: true, group: {}, count: 3 }] }],
+    instPartMask: [0xffffffff], instShatteredGlass: [0], instShatteredPanes: [0], detachedWheelRange: { count: 0 },
+    drawsNow: 0, solidDrawsNow: 0, trianglesNow: 0,
+  })
+  alive.inside = true
+  alive.riding = { id: 77 }
+  slots.push(car(-42), car(77))
+  pieces = {
+    hasGlass: true, list: () => [], prepare: () => true, stats: () => ({}), dispatchCull() {}, record() {},
+    recordGlass(pass) { events.push(pass.rec.depth.loadOp === 'load' ? 'voxel' : 'wrong-depth') },
+  }
+  frame.activeProbe = null // A probe would suppress native TSR's post-resolve fog path.
+  setHuskStreet({
+    hasGlass: true, record() {}, ghosts() {}, glassReactiveReady: () => true,
+    prepare(input) {
+      carFrame.velocityFlag = Number(input.writeVelocity)
+      if (input.glassSplit) input.glassSplit.hasCockpit = input.glassSplit.hasOther = false
+      for (const slot of slots) color.tallyDraws(slot, input.glassSplit)
+      return true
+    },
+    recordGlass(pass, reactive, filter) {
+      let key
+      color.draw({
+        setPipeline() {}, setBindGroup() {}, setIndexBuffer() {},
+        setVertexBuffer(_, vertex) { key = vertex },
+        drawIndexed() { events.push(reactive ? String(key) : `plain(${key})`) },
+      }, 'glass', reactive, filter)
+    },
+  })
+  try {
+    check(run().glassWroteReactive && events.join() === 'prepare,inline,snapshot,-42,77,voxel,plugins',
+      'dry cockpit keeps all glass on the early path with one snapshot')
+    frame.froxelFogActive = frame.taaReset = true
+    const fresh = run()
+    const pane = frame.encoder.passes.at(-1)
+    check(fresh.glassWroteReactive && events.join() === 'prepare,snapshot,-42,voxel,refresh,fog,fogged,snapshot,77,plugins',
+      'only the occupied car refracts the fogged wire, with street and voxel glass before fog')
+    check(frame.encoder.passes.some(p => p.colors[2]?.loadOp === 'clear')
+      && frame.encoder.passes.some(p => p.colors[1]?.view === 'reactive' && p.colors[1].loadOp === 'load')
+      && pane.depth.readOnly && pane.colors[2]?.view === 'reactive' && pane.colors[2].loadOp === 'load',
+      'early glass initializes the reactive mask, fog and the cockpit preserve it')
+    check(frame.encoder.passes.filter(p => p.label.startsWith('overlay-tbdr')).length === 3
+      && renderer.overlayPasses.passes === 5, 'one early snapshot pass writes glass and reactivity before the voxel tail')
+    frame.taaReset = false
+    check(run().fogCarried && events.join() === 'prepare,snapshot,-42,voxel,fog,fogged,snapshot,77,plugins',
+      'carried fog keeps both snapshots and the same vehicle split')
+    const checkUnwired = (what, expected, carried = false) => {
+      const result = run(), last = frame.encoder.passes.at(-1)
+      check(!result.lastCatenaryActive && result.deferredFroxelSkyWeight === null && result.fogCarried === carried
+        && events.join() === expected && last.label === 'cockpit-glass' && last.depth.readOnly
+        && last.colors.map(c => c.view).join() === 'colour,velocity,reactive' && last.colors.every(c => c.loadOp === 'load')
+        && frame.encoder.passes.every(p => p.ended && p.label !== 'post-froxel-wires'), what)
+    }
+    wires.count = 0
+    frame.taaReset = true
+    const mixed = 'snapshot,-42,voxel,refresh,fog,snapshot,77,plugins'
+    checkUnwired('zero spans keep the cockpit after fresh fog at native resolution', mixed)
+    frame.taaReset = false
+    checkUnwired('zero spans keep the cockpit after carried fog', 'snapshot,-42,voxel,fog,snapshot,77,plugins', true)
+    frame.taaReset = true
+    wires.count = 1
+    frame.catenaryWanted = false
+    checkUnwired('disabling wires preserves the same native cockpit snapshots', mixed)
+    frame.jitter = [0.125, 0.25]
+    checkUnwired('jittered TSR also fogs the street before the cockpit', mixed)
+    frame.jitter = [0, 0]
+    slots.shift()
+    checkUnwired('cockpit alone needs only the late snapshot without wires', 'voxel,refresh,fog,snapshot,77,plugins')
+    alive.inside = false
+    check(run().deferredFroxelSkyWeight === 1 && events.join() === 'snapshot,77,voxel,refresh,plugins',
+      'wire-free chase view still defers fog after native TSR')
+    alive.inside = true
+    slots[0] = car(-42)
+    check(run().deferredFroxelSkyWeight === 1 && events.join() === 'snapshot,-42,voxel,refresh,plugins',
+      'missing occupied glass leaves native deferral intact without wires')
+    slots.push(car(77))
+    frame.catenaryWanted = true
+    alive.inside = false
+    check(run().glassWroteReactive && events.join() === 'prepare,snapshot,-42,77,voxel,refresh,fog,fogged,plugins',
+      'chase view keeps the ridden car early')
+    alive.inside = true
+    for (const group of ['damagedSettled', 'fading', 'damagedFading']) {
+      slots[0] = car(-42, group)
+      slots[1] = car(77, group)
+      check(run().glassWroteReactive && events.join() === 'prepare,snapshot,-42,voxel,refresh,fog,fogged,snapshot,77,plugins',
+        `${group} batches use the same cockpit filter across both model slots`)
+    }
+    // A shattered pane contributes no draw. Mirror and ceramic border geometry can survive in the glass batch.
+    const batch = slots[1].tiers[0].batches[0]
+    batch.partRanges = [{ first: 0, count: 3, partId: 0, paneId: 1 }]
+    slots[1].instShatteredPanes[0] = 1 << 1
+    check(run().glassWroteReactive && events.join() === 'prepare,snapshot,-42,voxel,refresh,fog,fogged,plugins',
+      'fully shattered cockpit skips the late snapshot')
+    batch.partRanges.push({ first: 3, count: 3, partId: 0, paneId: 0 })
+    batch.count = 6
+    check(run().glassWroteReactive && events.join() === 'prepare,snapshot,-42,voxel,refresh,fog,fogged,snapshot,77,plugins',
+      'surviving mirror or frit stays with the cockpit even when the pane is shattered')
+    slots.pop()
+    check(run().glassWroteReactive && events.join() === 'prepare,snapshot,-42,voxel,refresh,fog,fogged,plugins',
+      'no late snapshot without visible occupied glass')
+    slots[0] = car(77)
+    check(!run().glassWroteReactive && events.join() === 'prepare,voxel,refresh,fog,fogged,snapshot,77,plugins',
+      'cockpit alone skips the early snapshot and lets fog initialize reactivity')
+    slots.push(car(-42))
+    off.add('glassRefraction')
+    check(run().glassWroteReactive && events.join() === 'prepare,-42,voxel,refresh,fog,fogged,77,plugins'
+      && frame.encoder.passes.at(-1).colors[2]?.loadOp === 'load',
+      'a reactive cockpit needs a separate pass even without a snapshot')
+    frame.taaActive = frame.upscaleActive = frame.overlayTemporal.writeVelocity = false
+    check(!run().glassWroteReactive && events.join() === 'prepare,plain(-42),voxel,refresh,fog,fogged,plain(77),plugins'
+      && frame.encoder.passes.at(-1).label === 'post-froxel-wires' && renderer.overlayPasses.passes === 2,
+      'without refraction or TAA, the cockpit shares the wire pass and neither group copies')
+    wires.count = 0
+    check(!run().glassWroteReactive && events.join() === 'plain(-42),voxel,refresh,fog,plain(77),plugins'
+      && frame.encoder.passes.at(-1).label === 'cockpit-glass' && renderer.overlayPasses.passes === 2,
+      'without wires, refraction or TAA, only the cockpit needs a late pass')
+    off.delete('glassRefraction')
+    check(!run().glassWroteReactive && events.join() === 'snapshot,plain(-42),voxel,refresh,fog,snapshot,plain(77),plugins'
+      && frame.encoder.passes.at(-1).colors.length === 1,
+      'without wires or TAA, the cockpit still refracts the fogged scene')
+    wires.count = 1
+  } finally {
+    setHuskStreet(null)
+  }
+  run()
+  check(events.join() === 'prepare,voxel,refresh,fog,fogged,plugins' && frame.encoder.passes.at(-1).colors.length === 1
+    && frame.encoder.passes.at(-1).depth.readOnly && renderer.overlayPasses.passes === 2,
+    'voxel glass stays early without TAA, leaving wire depth read-only')
+  renderer.destroy()
 }
 
 console.log('a frame through the stand-in')

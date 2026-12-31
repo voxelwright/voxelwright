@@ -396,6 +396,7 @@ export function createTrafficSystem(
     lap('reachable')
     tc.offer(feet, view.forward)
     lap('offer')
+    models.stepAutoLamps(performance.now())
     const nowShow = simTimeNow()
     for (const c of parked.values()) show(c, view, nowShow)
     lap('showParked')
@@ -422,6 +423,7 @@ export function createTrafficSystem(
   }
 
   const reset = () => {
+    models.resetAutoLamps()
     for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables, ...pending.keys(), ...showcase, ...models.drawn, ...living]) hide(c)
     showcase.length = 0
     tc.hideStations()

@@ -132,6 +132,8 @@ export interface OverlayFrameInput {
 export interface OverlayDrawResult {
   drewPieces: boolean
   lastCatenaryActive: boolean
+  /** Visible occupied glass needs the fogged scene before temporal resolve. */
+  deferCockpit: boolean
   froxelFogRan: boolean
   /** The fog shown was made by an earlier frame (its passes wrote no timestamps). */
   fogCarried: boolean
