@@ -1463,3 +1463,21 @@ test('changed.mjs selects targeted all.mjs, sf-suite, and standalone checks for 
     }
   }
 })
+
+test('changed.mjs triggers runners for static player and SF --no-bundle import-graph roots (#3004)', () => {
+  for (const file of [
+    'engine/player/build.ts',
+    'engine/player/player.ts',
+    'engine/blocks/renderer.ts',
+    'engine/kit/src/index.ts',
+    'engine/page/build-skew.ts',
+    'games/voxels-world/places/sf/client.ts',
+  ]) {
+    const { names } = covering([file])
+    assert.ok(!names.has(EVERY), `${file} must keep a narrow rule`)
+    assert.ok(names.has('runners'), `${file} should trigger runners`)
+  }
+  assert.ok(!covering(['engine/kit/voxelmorphism.css']).names.has('runners'), 'non-source kit assets stay off runners')
+  assert.ok(!covering(['games/voxels-world/places/sf/almanac.ts']).names.has('runners'), 'narrow SF files stay off runners')
+  assert.ok(!covering(['games/voxels-world/src/something.ts']).names.has('runners'), 'broad games/voxels-world/src/ rule stays off runners')
+})

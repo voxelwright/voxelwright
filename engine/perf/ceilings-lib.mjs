@@ -127,7 +127,7 @@ export function framePassNextCommand(passName, { frame = {}, iters = 32 } = {}) 
     return `node engine/perf/cli.mjs frame ablate --pass march-vis --preset vis-lobes ${viewFlags} --iters ${iters} --json`
   }
   if (raw.startsWith('march-vis-')) {
-    if (raw === 'march-vis-walls') {
+    if (raw === 'march-vis-walls' || raw === 'march-vis-near') {
       return `node engine/perf/cli.mjs frame bench --pass ${raw} ${viewFlags} --iters ${iters} --json`
     }
     return `node engine/perf/cli.mjs frame ablate --pass ${raw} --preset vis-lobes ${viewFlags} --iters ${iters} --json`
@@ -425,6 +425,7 @@ function marchVisPassLabel(entry) {
     case 'cs_vis_coarse': return 'march-vis-coarse'
     case 'cs_vis_edges': return 'march-vis-edges'
     case 'cs_vis_flat': return 'march-vis-flat'
+    case 'cs_vis_near': return 'march-vis-near'
     case 'cs_vis_walls': return 'march-vis-walls'
     default: return 'march-vis'
   }

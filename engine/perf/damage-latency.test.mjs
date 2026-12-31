@@ -10,7 +10,7 @@ import { runInNewContext } from 'node:vm'
 import { ANOMALY_CAUSES, ANOMALY_EVENTS, ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
 import { coreBuildOf } from '../page/core-meta.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
-import { analyzeDamageRun, analyzeImpactTimelines, buildImpactRows, correlateImpactTimelines, damageCoreProbe, damageInitScript, formatDamageReport, parseImpactFilter, parseTimelineTrace, worstImpacts } from './damage-latency.mjs'
+import { analyzeDamageRun, analyzeImpactTimelines, buildImpactRows, compareDamageRuns, correlateImpactTimelines, damageCoreProbe, damageInitScript, formatDamageCompare, formatDamageReport, parseImpactFilter, parseTimelineTrace, worstImpacts } from './damage-latency.mjs'
 
 const impact = (t, confirmed = 40, first) => ({
   impactMs: t, workerPostMs: t + 2, workerStartMs: t + 3, workerDoneMs: t + 8, replyMs: t + 10,
@@ -1301,7 +1301,7 @@ test('formatDamageReport and CLI analyze --timeline render stage deltas, cap eve
   assert.match(mismatchJson.warnings[0], /do not align within 1 ms/)
 
   // Help documents --timeline
-  assert.match(cli('--help').stdout, /--timeline timeline\.json/)
+  assert.match(cli('--help').stdout, /--timeline <timeline\.json>/)
 
   // Error paths exit 2 cleanly (including missing metadata.originUs)
   const errorCases = [
@@ -1325,4 +1325,208 @@ test('formatDamageReport and CLI analyze --timeline render stage deltas, cap eve
     assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
     assert.match(res.stdout + res.stderr, pattern)
   }
+})
+
+test('compare shows each recorded core beside its run and distinguishes a legacy capture', () => {
+  const recorded = sha256 => ({ ...run(), coreBuild: { sha256 } })
+  const result = compareDamageRuns([
+    { label: 'original', raw: recorded('111111111111') },
+    { label: 'trial', raw: recorded('222222222222') },
+    { label: 'legacy', raw: run() },
+  ])
+  assert.deepEqual(result.runs.map(r => r.coreBuild?.sha256), ['111111111111', '222222222222', undefined])
+  const text = formatDamageCompare(result)
+  assert.match(text, /original +111111111111 +PASS/)
+  assert.match(text, /trial +222222222222 +PASS/)
+  assert.match(text, /legacy +unknown +PASS/)
+})
+
+test('compare accepts raw captures through both CLIs and never gates a failed run', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'damage-compare-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), ...args], { encoding: 'utf8', cwd: dir })
+  const help = cli('--help')
+  assert.equal(help.status, 0)
+  assert.match(help.stdout, /candidate - base.*negative/i)
+  for (const flag of ['--timeline', '--impact <intentId,...>', '--window-pad-ms', '--all-events', 'compare', '--labels']) {
+    assert.ok(help.stdout.includes(flag), flag)
+  }
+  await writeFile(join(dir, 'base.json'), JSON.stringify(run()))
+  await writeFile(join(dir, 'slow.json'), JSON.stringify(run([impact(100, 70)])))
+  const args = ['compare', 'base.json', 'slow.json', '--labels', 'orig,trial']
+  const json = cli(...args, '--json')
+  assert.equal(json.status, 0, json.stderr)
+  const comparison = JSON.parse(json.stdout)
+  assert.deepEqual(comparison.runs.map(r => [r.label, r.verdict]), [['orig', 'PASS'], ['trial', 'FAIL']])
+  assert.equal(comparison.deltas[0].confirmed.p95, 30)
+  const human = spawnSync(process.execPath, [join(import.meta.dirname, 'cli.mjs'), 'damage', ...args], { cwd: dir, encoding: 'utf8' })
+  assert.equal(human.status, 0, human.stderr)
+  assert.equal(human.stdout, formatDamageCompare(comparison) + '\n')
+  const duplicate = cli('compare', 'base.json', 'slow.json', 'base.json', '--json')
+  assert.equal(duplicate.status, 0, duplicate.stderr)
+  assert.deepEqual(JSON.parse(duplicate.stdout).runs.map(r => r.label), ['base#1', 'slow', 'base#2'])
+  await writeFile(join(dir, 'base#1.json'), JSON.stringify(run([], [])))
+  const collision = cli('compare', 'base.json', 'base#1.json', 'base.json', '--json')
+  assert.equal(collision.status, 0, collision.stderr)
+  assert.equal(new Set(JSON.parse(collision.stdout).runs.map(r => r.label)).size, 3)
+})
+
+test('compare rejects invalid files, labels and unrelated options before writing anything', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'damage-invalid-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), 'compare', ...args], { encoding: 'utf8', cwd: dir })
+  await writeFile(join(dir, 'raw'), JSON.stringify(run()))
+  await writeFile(join(dir, 'report'), JSON.stringify(analyzeDamageRun(run())))
+  await writeFile(join(dir, 'broken'), '{')
+  await writeFile(join(dir, 'wrong'), JSON.stringify({ impacts: [null], samples: [] }))
+  for (const args of [[], ['raw'], ['raw', 'missing'], ['raw', 'report'], ['raw', 'broken'], ['raw', 'wrong'],
+    ['raw', 'raw', '--labels', 'one'], ['raw', 'raw', '--labels', 'one, '], ['raw', 'raw', '--labels', 'a, a'],
+    ['raw', 'raw', '--unknown'],
+    ['raw', 'raw', '--scene', 'drive'], ['raw', 'raw', '--timeline', 'broken'], ['raw', 'raw', '--out', 'output']]) {
+    const bad = cli(...args)
+    assert.equal(bad.status, 2, args.join(' '))
+    assert.ok(bad.stderr.trim())
+    assert.doesNotMatch(bad.stderr, /\n\s+at /)
+  }
+  assert.equal(JSON.parse(cli('raw', 'broken', '--json').stdout).ok, false)
+  assert.ok(!(await readdir(dir)).includes('output'))
+})
+
+test('compare shows unconfirmed hits even when a failed gate masks incomplete evidence', () => {
+  const baseline = run([impact(100, 60), impact(150, 90)])
+  const candidate = run([impact(100, 60), { ...impact(150), confirmedPresentedMs: null }])
+  const comparison = compareDamageRuns([{ label: 'base', raw: baseline }, { label: 'trial', raw: candidate }])
+  const [base, trial] = comparison.runs
+  assert.equal(base.unconfirmed, 0)
+  assert.equal(trial.unconfirmed, 1)
+  assert.equal(trial.verdict, 'FAIL')
+  assert.deepEqual(trial.reasons, analyzeDamageRun(candidate).reasons)
+  assert.ok(trial.reasons.includes('impactToConfirmedPresentedMs: missing 1'))
+  const text = formatDamageCompare(comparison)
+  assert.match(text, /impacts\s+unconf\s+p50/)
+  assert.match(text, /trial\s+FAIL\s+2\s+1\s+60/)
+})
+
+test('compare distinguishes missing prior turns and cadence from measured zeroes', () => {
+  const capture = (priorTurns, end) => run([{ ...impact(100), work: { priorTurns } }], [sample(40), sample(end)])
+  const comparison = compareDamageRuns([
+    { label: 'base', raw: capture(1, 100) },
+    { label: 'legacy', raw: run() },
+    { label: 'zero', raw: run([{ ...impact(100), work: { priorTurns: 0 } }], [sample(95), sample(100)]) },
+  ])
+  const [, legacy, zero] = comparison.runs
+  const [missing, measured] = comparison.deltas
+  assert.equal(legacy.priorTurnsGt0, null)
+  assert.equal(missing.priorTurnsGt0, null)
+  for (const field of ['over25ms', 'over50ms']) {
+    assert.equal(legacy.stepCadence.volley[field], null)
+    assert.equal(legacy.stepCadence.post[field], null)
+    assert.equal(missing.stepCadence.volley[field], null)
+    assert.equal(zero.stepCadence.volley[field], 0)
+    assert.equal(measured.stepCadence.volley[field], -1)
+  }
+  assert.equal(zero.priorTurnsGt0, 0)
+  assert.equal(measured.priorTurnsGt0, -1)
+  assert.doesNotMatch(formatDamageCompare(comparison), /null|undefined/)
+})
+
+test('compare excludes steps already in flight at the final application from post-impact debt', () => {
+  const raw = run([impact(100)], [
+    { ...sample(120, 0, 3), postedMs: 110 }, { ...sample(130, 0, 4), postedMs: 111 }, sample(150),
+  ])
+  const { runs: [result] } = compareDamageRuns([{ label: 'base', raw }, { label: 'trial', raw: run() }])
+  assert.equal(result.owedTotal, 2)
+  assert.equal(result.owedPostImpact, 1)
+})
+
+test('compare ignores backward timestamps without moving the origin of the next step gap', () => {
+  const raw = run([impact(100)], [sample(150), sample(140), sample(210)])
+  const { runs: [result] } = compareDamageRuns([{ label: 'base', raw }, { label: 'trial', raw: run() }])
+  assert.equal(result.stepCadence.post.n, 1)
+  assert.equal(result.stepCadence.post.max, 60)
+})
+
+test('compare shows worker costs and signed hop and latency changes against the first of three runs', () => {
+  const entry = (label, ms, shift) => ({ label, raw: run([100, 300].map((t, i) => ({
+    ...impact(t, ms + i * 10, 20 - shift), confirmedSubmitMs: t + 30, workerPostMs: t + 2 + shift,
+    work: { mutation: 3 + i + shift, beforeImpact: i, priorTurns: i * 2 }, patchLen: 10 + 4 * i,
+  })), [sample(400 + shift)]) })
+  const comparison = compareDamageRuns([entry('base', 40, 0), entry('slow', 60, 1), entry('fast', 30, -1)])
+  const [base, slow] = comparison.runs
+  assert.equal(base.impacts, 2)
+  assert.equal(base.over50ms, 0)
+  assert.equal(slow.over50ms, 2)
+  assert.deepEqual(base.confirmed, { mean: 45, p50: 40, p95: 50, max: 50 })
+  assert.deepEqual(base.first, { mean: 20, p50: 20, p95: 20, max: 20 })
+  assert.deepEqual(base.hops.raf, { mean: 15, p50: 10, p95: 20, max: 20 })
+  assert.deepEqual(base.mutation, { mean: 3.5, p50: 3, p95: 4, max: 4 })
+  assert.deepEqual(base.beforeImpact, { mean: .5, p50: 0, p95: 1, max: 1 })
+  assert.equal(base.priorTurnsGt0, 1)
+  assert.deepEqual(base.patchLen, { mean: 12, p50: 10, p95: 14, max: 14 })
+  const [plus, minus] = comparison.deltas
+  assert.deepEqual(plus.confirmed, { p50: 20, p95: 20, max: 20 })
+  assert.deepEqual(minus.confirmed, { p50: -10, p95: -10, max: -10 })
+  assert.deepEqual(plus.hops, { post: { p95: 1 }, qWait: { p95: -1 }, wTurn: { p95: 0 }, ret: { p95: 0 },
+    apply: { p95: 0 }, toSub: { p95: 0 }, raf: { p95: 20 } })
+  assert.equal(plus.first.p95, -1)
+  assert.equal(minus.mutation.p95, -1)
+  assert.equal(minus.recoveryMs, -1)
+  const report = formatDamageCompare(comparison)
+  assert.match(report, /Δp95/)
+  assert.match(report, /slow\s+FAIL.*\+20/)
+  assert.match(report, /fast\s+PASS.*-10/)
+  assert.match(report, /post.*qWait.*wTurn.*mutation.*beforeImp.*prior>0.*patchLen/)
+  assert.match(report, /Δ slow\s+\+1\s+-1/)
+  assert.match(report, /volley.*>25ms.*>50ms/i)
+})
+
+test('compare assigns gaps by the ending step, skips actions, and counts debt from the final application', () => {
+  const hits = [impact(100), impact(226)]
+  const raw = run(hits, [
+    { ...sample(75, 0, 1), bodies: 2 }, sample(100), { ...sample(110, 0, 100), action: 'blast', bodies: 99 },
+    sample(150), sample(226), sample(236, 0, 4), sample(237, 0, 8), { ...sample(297), bodies: 6 },
+  ])
+  const { runs: [base], deltas: [delta] } = compareDamageRuns([
+    { label: 'original', raw }, { label: 'trial', raw: run(hits, [sample(100), sample(120), sample(300)]) },
+  ])
+  assert.deepEqual(base.stepCadence.volley, { n: 3, mean: 151 / 3, p50: 50, p95: 76, max: 76, over25ms: 2, over50ms: 1 })
+  assert.deepEqual(base.stepCadence.post, { n: 3, mean: 71 / 3, p50: 10, p95: 60, max: 60, over25ms: 1, over50ms: 1 })
+  assert.deepEqual(delta.stepCadence.volley, { p50: -30, p95: -56, over25ms: -2, over50ms: -1 })
+  assert.equal(base.owedTotal, 3)
+  assert.equal(base.owedPostImpact, 1)
+  assert.equal(base.owedMaxMs, 8)
+  assert.equal(base.bodiesMean, 4)
+  assert.equal(base.bodiesMax, 6)
+  assert.equal(base.recoveryMs, 71)
+})
+
+test('compare leaves missing measurements and deltas unavailable for empty or incomplete captures', () => {
+  const comparison = compareDamageRuns([{ label: 'empty', raw: run([], []) }, { label: 'minimal', raw: run() },
+    { label: 'no hits', raw: run([], [sample(1), sample(2, 0, 1)]) }])
+  const [empty, minimal, noHits] = comparison.runs
+  assert.equal(empty.verdict, 'INCOMPLETE')
+  assert.equal(empty.stepCadence.volley.n, 0)
+  assert.equal(empty.stepCadence.post.n, 0)
+  assert.equal(noHits.stepCadence.post.n, 0)
+  assert.equal(noHits.owedPostImpact, 0)
+  assert.equal(minimal.hops.raf.p95, null)
+  assert.equal(comparison.deltas[0].recoveryMs, null)
+  assert.equal(comparison.deltas[0].confirmed.p95, null)
+  assert.deepEqual(JSON.parse(JSON.stringify(comparison)), comparison)
+  assert.doesNotMatch(formatDamageCompare(comparison), /NaN|Infinity|undefined|null/)
+})
+
+test('compare preserves analyze nearest ranks, cross-clock clamping and unrounded threshold counts', () => {
+  const hits = Array.from({ length: 20 }, (_, i) => ({
+    ...impact(i, i === 19 ? 50.0001 : 30 + i), workerStartMs: i + 1.9,
+  }))
+  const raw = run(hits)
+  const report = analyzeDamageRun(raw)
+  const { runs: [result] } = compareDamageRuns([{ label: 'base', raw }, { label: 'other', raw: run() }])
+  assert.equal(result.verdict, report.verdict)
+  assert.equal(result.confirmed.p95, report.impactToConfirmedPresentedMs.p95Ms)
+  assert.equal(result.confirmed.p95, 48)
+  assert.equal(result.over50ms, 1)
+  assert.equal(result.hops.qWait.mean, 0)
+  assert.equal(result.hops.qWait.p95, report.workerQueueWaitMs.p95Ms)
 })
