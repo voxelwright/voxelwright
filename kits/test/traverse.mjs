@@ -9,6 +9,9 @@ import { FLOOR, RULED, course, onCar, outline } from './motion/course.mjs'
 import { breachApproach } from './motion/breach.ts'
 import { checkBreachBystanders } from './motion/breach-bystanders.ts'
 import { compareDebris } from './motion/breach-debris.ts'
+import { player } from './motion/cast.mjs'
+import { checkLandingByWall } from './motion/landing-by-wall.ts'
+import { takesOf } from '../characters/character-takes.ts'
 
 const FAST = ['KeyW', 'ShiftLeft']
 /** Runs a course by `keys(state)` for `seconds`, and tells what happened. */
@@ -24,6 +27,10 @@ function run({ seconds = 4, fps = 60, keys, can = null, ...o }) {
 /** Whether their chest was ever in one of the blocks (its middle: from 1.1 to 1.5 m over their feet). */
 const within = (rows, blocks) => rows.find((r) => blocks.some(([x0, y0, z0, x1, y1, z1]) => r.at[0] > x0 && r.at[0] < x1 && r.at[2] > z0 + 0.6 && r.at[2] < z1 - 0.6 && r.at[1] + 15 > y0 + 0.6 && r.at[1] + 11 < y1 - 0.6))
 const smooth = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.hypot(...r.at.map((v, a) => v - rows[i].at[a]))))
+// A heavy landing at a wall goes on to its end where the wall stops it (#2962). (A figure's takes are measured one at a time.)
+for (let i = 0; i < 24; i++) takesOf(player)
+checkLandingByWall(takesOf(player).landHeavy)
+
 const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'} (${r.busy.toFixed(1)} s); ends at ${r.end.at.map((v) => (v / 10).toFixed(1)).join(', ')} m, up to ${(r.high / 10).toFixed(1)} m, ${(smooth(r.rows) / 10).toFixed(2)} m a frame at the most`)
 
 // The experiment can change only fragments emitted by the blast. It

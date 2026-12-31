@@ -426,8 +426,19 @@ export function landing(s: Section, drop: Drop, speed: number, jump: number, pul
 }
 
 /** The ground under a body that keeps to it: how high it is at a place (NaN where there is none), and whether something is in the way there. */
-interface Ground { floorAt(x: number, y: number, z: number): number; shut(at: Readonly<Vec3>, way: readonly [number, number], high: number): boolean }
-/** Along the ground on a recording that keeps to it: a roll, a slide. */
+interface Ground {
+  floorAt(x: number, y: number, z: number): number
+  /** Cells within 6 ahead, over what the legs step up by themselves and under `high`. */
+  walled(at: Readonly<Vec3>, way: readonly [number, number], high: number): boolean
+  /** A car or a person that puts the body back the way it came. */
+  pushed(at: Readonly<Vec3>, way: readonly [number, number]): boolean
+  /** Either of them. */
+  shut(at: Readonly<Vec3>, way: readonly [number, number], high: number): boolean
+}
+/**
+ * Along the ground on a recording that keeps to it: a roll, a heavy landing. A wall ends a roll. A heavy landing goes no nearer to it
+ * and gets up where it is (#2962): let go of there, the legs had the body while it was still in a crouch.
+ */
 function along(name: TakeName, take: Take, asks: Asks, ground: Ground, out: number): Move {
   const way: [number, number] = [Math.sin(asks.yaw), -Math.cos(asks.yaw)], entry = Math.hypot(asks.speed[0], asks.speed[2])
   const at: Vec3 = [...asks.feet], below = ground.floorAt(at[0], at[1] + STEP_UP, at[2])
@@ -438,19 +449,32 @@ function along(name: TakeName, take: Take, asks: Asks, ground: Ground, out: numb
     while (began > 0 && wayAt(take, began)[1] < feet) began -= 1 / 120
     at[1] = below
   }
-  let t = began
+  // How far along its way it has come, and how far the recording has: the same, till a wall stops the body at `most`.
+  let t = began, gone = 0, recorded = 0, most = Infinity
+  const stays = name === 'landHeavy'
   const own = (wayAt(take, take.land)[0] - wayAt(take, began)[0]) / Math.max(0.1, take.land - began), rate = clamp(entry / Math.max(own, 10), 0.75, 1.35)
   return {
     step(dt, asks) {
       const f = wayAt(take, t)[0]
       t += dt
-      const go = (wayAt(take, t)[0] - f) * rate
+      let go = (wayAt(take, t)[0] - f) * rate
+      if (go > 0) {
+        const wall = ground.walled(at, way, 8)
+        if ((wall && !stays) || ground.pushed(at, way)) return { speed: [0, 0, 0], grounded: true, yaw: yawOf(way) }
+        if (wall) most = Math.min(most, gone)
+      }
+      if (stays) {
+        recorded += go
+        // (Back from the wall it goes once the recording is back from there too, so what it stands on slips no more than it must.)
+        if (most < Infinity) go = Math.min(recorded, most) - gone
+        gone += go
+      }
+      const stopped = most < Infinity
       const x = at[0] + way[0] * go, z = at[2] + way[1] * go, floor = ground.floorAt(x, at[1] + STEP_UP, z)
-      if (go > 0 && ground.shut(at, way, 8)) return { speed: [0, 0, 0], grounded: true, yaw: yawOf(way) }
-      if (!(at[1] - floor <= FOLLOWS_DOWN)) return { speed: [way[0] * entry * 0.8, 0, way[1] * entry * 0.8], grounded: false, yaw: asks.yaw }
+      if (!(at[1] - floor <= FOLLOWS_DOWN)) { const keeps = stopped ? 0 : 0.8; return { speed: [way[0] * entry * keeps, 0, way[1] * entry * keeps], grounded: false, yaw: asks.yaw } }
       at[0] = x; at[2] = z
       at[1] += clamp(floor - at[1], -40 * dt, 30 * dt)
-      if (t >= take.land) { const pace = asks.wish ? clamp(out * entry, 0, asks.top) : 10; return { speed: [way[0] * pace, 0, way[1] * pace], grounded: true, yaw: yawOf(way) } }
+      if (t >= take.land) { const pace = stopped || (stays && ground.walled(at, way, 8)) ? 0 : asks.wish ? clamp(out * entry, 0, asks.top) : 10; return { speed: [way[0] * pace, 0, way[1] * pace], grounded: true, yaw: yawOf(way) } }
       return { feet: [...at], yaw: yawOf(way), take: name, t, left: null, right: null, speed: [way[0] * go / Math.max(dt, 1e-4), 0, way[1] * go / Math.max(dt, 1e-4)] }
     },
   }
@@ -673,12 +697,16 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
   }
   const ground: Ground = {
     floorAt,
-    shut(at, way, high) {
+    walled(at, way, high) {
       const found = columns(at[0], Math.round(at[1]) + STEP_UP + 1, at[2], way[0], way[1], 7, 1, 1), rows = (1 << (high - STEP_UP)) - 1
       if (found) for (let i = 2; i < 7; i++) if (found[i * 3] & rows) return true
+      return false
+    },
+    pushed(at, way) {
       const by = o.push?.(ride ? ride.out(at) : at), [wx, wz] = ride ? ride.wayOut(way[0], way[1]) : way
       return !!by && by[0] * wx + by[2] * wz < -0.3
     },
+    shut: (at, way, high) => ground.walled(at, way, high) || ground.pushed(at, way),
   }
   /** The car the body stands on, and how fast it goes over what it stands on, where that is a car: on a roof at 40 km/h somebody who stands still does not run. */
   let on: Deck | null = null
