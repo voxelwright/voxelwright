@@ -16,6 +16,37 @@ fn a_blast_keeps_empty_columns_in_a_chunk_open() {
     assert!(crate::kinds::rubble(b.ground.kind(X, y + 1, Z)));
 }
 
+/// A cut post can stick up through a hole in a much lower flying slab.
+/// Loose bricks must roll off the stump without crossing a solid rim.
+#[test]
+fn a_low_fragment_cannot_fence_in_the_top_of_a_cut_post() {
+    use crate::kinds::rubble;
+    let y = 513;
+    let brick = kind(BRICK, OWN);
+    for enclosed in [false, true] {
+        let mut b = Bodies::new();
+        let mut boxes = vec![
+            BoxRun { x0: X - 8, x1: X + 9, y0: y - 1, y1: y, z0: Z - 8, z1: Z + 9, kind: brick },
+            BoxRun { x0: X, x1: X + 1, y0: y, y1: y + 6, z0: Z, z1: Z + 1, kind: brick },
+        ];
+        if enclosed {
+            for (x, z) in [(X - 2, Z), (X + 2, Z), (X, Z - 2), (X, Z + 2)] {
+                boxes.push(BoxRun { x0: x, x1: x + 1, y0: y, y1: y + 8, z0: z, z1: z + 1, kind: brick });
+            }
+        }
+        b.ground.push(Edit::Boxes(boxes), false, None);
+        let mut ring = vec![brick; 9];
+        ring[4] = 0;
+        let mut chunk = Body::new(1, ring, [3, 1, 3], [X - 1, y + 2, Z - 1]).seat(b.origin);
+        chunk.lump = true;
+        b.list.push(chunk);
+        b.heap_around(&[([X, y + 6, Z], brick)], &[1]);
+        assert_eq!(rubble(b.ground.kind(X, y + 6, Z)), enclosed, "only the solid rim can block the roll");
+        let floor = b.ground.region([X - 8, y, Z - 8], [17, 1, 17]);
+        assert_eq!(floor.cells.iter().filter(|&&k| rubble(k)).count(), usize::from(!enclosed));
+    }
+}
+
 /// A direct blast must account for each brick once, even at the phone debris cap (#2965).
 #[test]
 fn a_blast_cannot_heap_the_bricks_it_also_throws() {

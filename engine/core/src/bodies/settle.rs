@@ -43,19 +43,34 @@ const DUST_GREY_PERCENT: u32 = 15;
 
 /// Roll down even a single cell. Two-cell steps can catch a walker's leading corners (#2268).
 /// Keep rolling in the same direction where possible, turning only when blocked.
-fn downhill([x, y, z]: [i32; 3], direction: &mut usize, mut full: impl FnMut([i32; 3]) -> bool) -> Option<[i32; 3]> {
+fn downhill(
+    [x, y, z]: [i32; 3], direction: &mut usize, slide: &mut usize,
+    mut full: impl FnMut([i32; 3]) -> bool, mut blocked_below: impl FnMut([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
     // Directions are paired by axis. Try either side before reversing, breaking ties by position.
     let forward = *direction;
     let side = ((forward & 2) ^ 2) | (hash3(x, y, z, 77) & 1) as usize;
+    let mut best = None;
+    let mut reach = SLIDES - *slide;
     for next in [forward, side, side ^ 1, forward ^ 1] {
         let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][next];
-        let step = [x + dx, y - 1, z + dz];
-        if !full([x + dx, y, z + dz]) && !full(step) {
-            *direction = next;
-            return Some(step);
+        // A fragment below a ledge rules out a landing, but the air above it
+        // is still open. Find the nearest drop without crossing solid cells.
+        for distance in 1..=reach {
+            let (px, pz) = (x + dx * distance as i32, z + dz * distance as i32);
+            let step = [px, y - 1, pz];
+            if full([px, y, pz]) || full(step) { break; }
+            if blocked_below(step) { continue; }
+            best = Some((next, step, distance));
+            reach = distance - 1;
+            break;
         }
+        if reach == 0 { break; }
     }
-    None
+    let (next, step, distance) = best?;
+    *direction = next;
+    *slide += distance;
+    Some(step)
 }
 
 /// A pour needs the heights already filled in each column. One index per
@@ -575,11 +590,11 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let Some(next) = downhill(c, &mut direction, |s| {
-                        full(&cols, ground, s) || (!released.is_empty() && body_top_below(s[0], s[1], s[2]).is_some())
-                    }) else { break };
+                    let Some(next) = downhill(c, &mut direction, &mut slide,
+                        |s| full(&cols, ground, s),
+                        |[x, y, z]| !released.is_empty() && body_top_below(x, y, z).is_some(),
+                    ) else { break };
                     c = next;
-                    slide += 1;
                 }
                 // Never commit rubble inside a solid/body cell, on top of a protected body, or floating in empty air.
                 let below = [c[0], c[1] - 1, c[2]];
@@ -710,9 +725,8 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let Some(next) = downhill(c, &mut direction, |s| full(&put, s)) else { break };
+                    let Some(next) = downhill(c, &mut direction, &mut slide, |s| full(&put, s), |_| false) else { break };
                     c = next;
-                    slide += 1;
                 }
                 let below = [c[0], c[1] - 1, c[2]];
                 if full(&put, c) || body_at(below).is_some() || !full(&put, below) {
