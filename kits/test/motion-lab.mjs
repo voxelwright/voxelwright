@@ -4,11 +4,16 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, statSync } from 'node:fs'
 import { createMcpHandler } from '../../engine/studio/mcp.ts'
-import { roster } from './motion/cast.mjs'
+import { file, player, roster } from './motion/cast.mjs'
+import { sampleClipPose } from '../characters/character-anim.ts'
+import { wearMotion } from '../characters/motion-match.ts'
+import { parseMotionSet } from '../characters/motion-set.ts'
+import { street } from './motion/street.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
 import { firstFinding, reopen, roadMarks, sampleLabel, shownAt, tickAfter } from './motion/playback-page.ts'
-import { hash, replay } from './motion/replay.mjs'
+import { hash, replay, segmentsOf } from './motion/replay.mjs'
+import { diagnoseTurn } from './motion/turn-diagnosis.ts'
 import { save } from '../../scripts/motion-lab.ts'
 
 const clerk = 'npc-s06-bodega-clerk'
@@ -111,6 +116,60 @@ const fuzz = replay({ scenario: 'fuzz', seed: 1430 })
 assert.equal(fuzz.trace.frames.length, 1800)
 assert.ok(Object.keys(fuzz.trace.transitions).length > 5)
 assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
+
+// Compare equivalent 180° inputs on both paths. Only the pack fallback uses pivotWay.
+// The fitted player takes its facing from the motion matcher.
+const fitted = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
+function fittedTurn(fps, sign) {
+  const joints = []
+  const step = street(fps, { asset: fitted, observe({ inst, t }) {
+    if (Math.round(t * fps) === Math.round(1.7 * fps)) assert.ok(inst.matched, 'motion set active at reversal')
+    joints.push(hash(Buffer.from(inst.currJoints.slice().buffer)))
+  } })
+  for (const [seconds, strength, yaw = 0] of segmentsOf.reverse) {
+    for (let i = 0; i < Math.round(fps * seconds); i++) step(strength, sign * yaw)
+  }
+  return joints
+}
+
+const symptoms = d => d.findings.map(f => f.symptom)
+for (const [fps, frame] of [[30, 51], [60, 102], [120, 204]]) {
+  assert.deepEqual(fittedTurn(fps, 1), fittedTurn(fps, -1), 'same stick direction with player.mot')
+  const pair = diagnoseTurn({ fps }), { turn, sameStick, runs: [run, other] } = pair
+  assert.equal(hash(run.palettes), hash(replay({ fps, scenario: 'reverse' }).palettes), 'the same run as motion_replay records')
+  assert.deepEqual([turn.frame, turn.furtherDegrees, turn.lowerShoe], [frame, 0, 'leftFoot'])
+  // The original miss diverged on frame 102 at 60 Hz. Accept a fix that makes both turns agree.
+  const facingSplit = Math.sign(run.trace.frames[frame].facing) !== Math.sign(other.trace.frames[frame].facing)
+  assert.equal(turn.way !== sameStick.way, facingSplit)
+  assert.deepEqual(symptoms(pair), facingSplit ? ['rounding chose the way'] : [])
+  if (facingSplit) assert.deepEqual([pair.findings[0].frame, pair.findings[0].state], [frame, 'pivotWay'])
+
+  assert.deepEqual(symptoms(diagnoseTurn({ rig: clerk, fps })), [])
+  for (const yaw of [2.9, -2.9, 2.7, -2.7]) {
+    const near = diagnoseTurn({ fps, segments: [[0.5, 0], [1.2, 1], [0.6, 1, yaw]] })
+    assert.deepEqual(symptoms(near), [], 'a longer turn chosen by the planted shoe is allowed')
+  }
+
+  // Keep injected failures even if the natural half-turn split disappears.
+  for (const changePivot of [true, false]) {
+    const tied = diagnoseTurn({ rig: clerk, fps }, { draw({ inst, p, t }) {
+      if (Math.round(t * fps) === frame && p.yaw > Math.PI) {
+        inst.facing *= -1
+        if (changePivot) inst.pivotWay *= -1
+      }
+    } })
+    assert.deepEqual(tied.findings.map(f => [f.symptom, f.state, f.frame]), [
+      changePivot ? ['rounding chose the way', 'pivotWay', frame] : ['opposite facing', 'facing', frame],
+    ])
+  }
+  for (const run of ['baseline', 'candidate']) {
+    const jumped = diagnoseTurn({ rig: clerk, fps }, { draw({ inst, p, t }) {
+      if (Math.round(t * fps) === frame + 1 && (p.yaw > Math.PI) === (run === 'candidate')) inst.facing -= 0.3
+    } })
+    assert.deepEqual(jumped.findings.map(f => [f.symptom, f.frame, f.run]), [['facing jumped', frame + 1, run]])
+  }
+}
+console.log('motion-lab: paired half turns with and without player.mot, near turns, injected pivot, facing and speed faults')
 
 const mcp = createMcpHandler({ listExtensionTools: () => [] })
 const list = (await mcp.listTools()).filter(t => t.name.startsWith('motion_'))
