@@ -188,17 +188,15 @@ push-button in a steel collar, its lamp lit when ticked).
 A part is these files:
 
 ```
-src/components/<name>.js     the part
+src/components/<name>.ts     the part
 css/<name>.css               its CSS: layout and the plain version (tools/css.mjs puts it in the kit's one stylesheet)
-showcase/parts/<name>.html   its own page
-tools/parts/<name>.mjs       (if it has behaviour) a check with real input
 ```
 
 Copy the checkbox: `src/components/checkbox.ts`, `css/checkbox.css`.
 It is the example to hold yours beside. Read `src/looks/lit.ts` for a key, a well, a trench that
 fills, a switch, a float, and `src/core/light.ts` for the helpers.
 
-A part with "none" as its tool has no `.js` file unless it needs behaviour. For behaviour without
+A part with "none" as its tool has no script unless it needs behaviour. For behaviour without
 voxels, omit `build`: such a part gets no canvas and no model, and it may sit on the same element
 as a part that draws (a context menu on a recess). Put its wiring in `plain(el, on)`, and supply
 `bind(live)` too when it needs the stage.
@@ -292,13 +290,12 @@ change every part at once. Change them on purpose, and run the gates in [HILL.md
 
 1. Read this, the checkbox's three files, and the parts of `src/looks/lit.ts` nearest yours.
 2. Write the part. Start with the plain HTML and CSS, then the voxels.
-3. Its page shows it first **in use** (a few lines of a believable product), then **every state**.
-4. Run `PORT=5989 node tools/part.mjs <name>` and open `shots/parts/<name>/sheet.png` yourself
-   (`PORT=5989 node tools/parts.mjs <name> <name>` runs the harness and the checks of several).
-   Fix what it prints, then what you see: the largest fault first. Hold it beside the checkbox's
-   sheet.
-5. Press it: write `tools/parts/<name>.mjs` (copy the shape of `tools/lit-hand.mjs`: a real mouse
-   and real keys through Playwright, `ok` or `FAIL` per line, exit 1 on a failure) and run it.
-6. If it has legends on keys, run `PORT=5989 node tools/crisp.mjs showcase/parts/<name>.html`.
-7. Report what the tools printed on their last run, what is not done or not checked, and any
+3. Stand it in Studio's UI Kit (`/studio/ui-kit`), first **in use** (a few lines of a believable product),
+   then in **every state**. A hardware part also goes into `services/deploy/parts-bench.ts`, which
+   shoots every state in the finishes you ask for.
+4. Look at it yourself at 390 and 1280 px, by day and at night. Fix the largest fault first. Hold it
+   beside the checkbox.
+5. Press it: if it has behaviour, write a check in `engine/test/` with a real mouse and real keys
+   through Playwright, and run it.
+6. Report what the tools printed on their last run, what is not done or not checked, and any
    change a shared file needs.

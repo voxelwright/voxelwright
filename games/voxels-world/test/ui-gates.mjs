@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../../../engine/page/actions.ts'
 import { activeHudMode, applyUiAccess, computeCoverage, createEventQueue, createHealthVisibility, HEALTH_LOW_FRAC, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../../../engine/page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, input, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../../../engine/page/input.ts'
+import { PANEL, PRESS, RELEASE, SLIDE, springCurve } from '../../../engine/kit/src/core/motion.ts'
 import { PREFS } from '../../../engine/page/save.ts'
 import { FINISHES, hexToHsl, hslToHex, normalizeHex, paintPickerCss, paintPickerHtml } from '../../../engine/page/paint.ts'
 import { GARAGE_STYLE } from '../places/sf/garage-ui.ts'
@@ -1337,6 +1338,15 @@ check('landscape phone driving keeps [data-panel="stunts"] clear of [data-panel=
 
   // Landscape driving notices step to the bottom edge (overriding any inline hud.ts top unless the phone strip is open) while stunts are active/banked/busted.
   assert.match(idxCss, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*html\.driving:not\(\.phone-open\):has\([^\n]*\[data-panel="stunts"\]:is\(\[data-state="active"\],\s*\[data-state="banked"\],\s*\[data-state="busted"\]\)[^\n]*\)\s*#notices\s*\{\s*top:\s*auto\s*!important;\s*bottom:\s*calc\(env\(safe-area-inset-bottom,\s*0px\)\s*\+\s*12px\)/)
+})
+
+check("the kit's CSS springs are the ones its voxels move by", () => {
+  const css = readFileSync(new URL('../../../engine/kit/css/_kit.css', import.meta.url), 'utf8')
+  for (const [name, spring] of Object.entries({ press: PRESS, release: RELEASE, slide: SLIDE, panel: PANEL })) {
+    const { time, easing } = springCurve(spring)
+    assert.ok(css.includes(`--vx-${name}-time: ${time}ms;`), `--vx-${name}-time is ${time}ms in motion.ts`)
+    assert.ok(css.includes(`--vx-${name}-ease: ${easing};`), `--vx-${name}-ease is ${easing} in motion.ts`)
+  }
 })
 
 if (failures.length) {

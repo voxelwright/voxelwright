@@ -7,29 +7,17 @@ a phone. A change that earns its place is written into the spec.
 
 ## 1. The floor
 
-Every change passes these gates. Run them from `engine/kit` with the showcase server up
-(`PORT=5989 node tools/serve.mjs`).
+Every change passes these gates. The kit's parts stand in Studio at `/studio/ui-kit`; the showcase
+pages the older gates opened are gone, and those gates with them.
 
 ```sh
-cd engine/kit
-PORT=5989 node tools/shift.mjs      # nothing moves when voxels take over from plain
-PORT=5989 node tools/board.mjs      # the board and tab strips fit narrow screens
-PORT=5989 node tools/latch-fit.mjs  # ink clears the shutter, light stays inside, closed lamps are dark
-PORT=5989 node tools/behave.mjs     # the same behaviour plain and live
-PORT=5989 node tools/keys.mjs       # keyboard: tab order, rings, arrows, Escape
-PORT=5989 node tools/crisp.mjs      # words on keys and canvases start on whole pixels
-node tools/contrast.mjs             # 7:1 body text, 4.5:1 quiet text and labels
-PORT=5989 node tools/select.mjs     # lettering is text: it selects, copies, and plays
-PORT=5989 node tools/film.mjs       # every motion, frame by frame: must end "rehearsal passed"
-PORT=5989 node tools/seam.mjs       # a renderer handed to the kit: late, none, failing, lost
-PORT=5989 node tools/default.mjs    # who draws when no renderer is handed over
-PORT=5989 node tools/feel.mjs       # keys answer the hand alike plain and live; no two strokes sound the same
-node tools/root.mjs http://127.0.0.1:5989   # the address a person is given
+node engine/kit/tools/css.mjs --check     # voxelmorphism.css is what css/ makes
+node engine/kit/tools/contrast.mjs        # 7:1 body text, 4.5:1 quiet text and labels
+npm --prefix engine run check -- --only ui-gates,hardware-craft,hardware-light
+node services/deploy/parts-bench.ts --out <dir>   # every hardware part in every state, CSS beside WebGPU; 4.5:1 on each legend
 ```
 
-The engine's renderer is the default, so the gates run on it. Check each gate's own exit code;
-a pipe into `tail` hides it. `node tools/css.mjs --check` and `PORT=5989 node tools/parts.mjs`
-are worth running beside these when a change touches `css/` or a part.
+Check each gate's own exit code; a pipe into `tail` hides it.
 
 ## 2. Numbers
 
@@ -38,9 +26,7 @@ Where a number exists, read it before anyone gives an opinion.
 | Number | Tool |
 |---|---|
 | Gates passing | section 1 |
-| Motion: time to settle against the spec's range; `no response`, `pop`, `snap`, `empty frame` | `tools/film.mjs` |
-| Every part's page at 390 and 1280, plain and live, by day and night | `tools/parts.mjs` |
-| Before against after, every page and every part state | `tools/baseline.mjs` |
+| Contrast of every legend, as drawn, in each finish | `services/deploy/parts-bench.ts` |
 
 ## 3. Look and feel
 
@@ -69,8 +55,8 @@ describes what is not in the picture.
 ## 4. A round
 
 1. Say what is being tried and which criterion or number it should move.
-2. Shoot before and after with the same tool: `PORT=5989 node tools/baseline.mjs <name>`, then
-   `PORT=5989 node tools/baseline.mjs --compare <before> <after>`. Film any motion that changed.
+2. Shoot before and after with the same tool: `parts-bench.ts --out <before>`, then `--out <after>`.
+   Film any motion that changed.
 3. Run the floor.
 4. Score. Report the numbers as they are: a round that did not move the measure says so.
 5. Keep, change or drop. What is kept goes into `SPEC.md`.

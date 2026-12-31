@@ -165,7 +165,7 @@ export function rubberBand(overshoot: number, dimension: number, coeff = 0.55): 
  * A spring as a CSS easing, so the plain version moves by the same physics as the voxels:
  * { time: ms until it stays within 1% of its target, easing: 'linear(...)' } for a move from 0
  * to 1. The kit's stylesheet carries PRESS, RELEASE and SLIDE this way (--vx-press-*, and so on);
- * tools/feel.mjs checks that they still match.
+ * games/voxels-world/test/ui-gates.mjs checks that they still match.
  */
 export function springCurve({ k, c }: SpringShape, points = 24): { time: number; easing: string } {
   const s = new Spring(0, k, c).to(1), dt = 1 / 480, xs = [0];
