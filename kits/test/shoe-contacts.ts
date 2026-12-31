@@ -329,10 +329,15 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   // Unlike street(), this course puts the motor on the steps themselves.
   // Read the actual treads from the core and keep the raw suspension flag.
   march.day = march.direct = 1
-  for (const [grade, expectedAloft, minShaded, seed] of [[-0.15, 22, 20, 13], [-0.25, 77, 45, 14], [0, 39, 0, 15]]) {
+  for (const [grade, expectedAloft, minShaded, seed, riser = 1] of [
+    [-0.15, 22, 20, 13], [-0.25, 77, 45, 14], [0, 39, 0, 15],
+    // On 12-cell treads the displayed root can still be over the upper
+    // tread when the motor loses contact at a two-cell drop.
+    [-1 / 6, 47, 35, 17, 2],
+  ]) {
     const blocks: number[][] = []
     for (let d = -20; d < 300; d++) {
-      const h = Math.min(grade ? -1 : 0, Math.floor(grade * d))
+      const h = riser * Math.min(grade ? -1 : 0, Math.floor(grade * d / riser))
       blocks.push([-20, h - 6, d - 1, 20, h, d])
     }
     const { step, core, put } = course({ fps, own: true, floor: -21, takes: false })
@@ -372,11 +377,17 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
       const tails = patches.filter(q => q.reach > 0)
       strips += tails.length
       assert.equal(tails.length, Number(Math.abs(y - ground(x, z)) <= 1), 'project only near the root')
-      for (const q of tails) assert.ok(!q.ambient && Math.hypot(q.x - x, q.z - z) < 0.001 && Math.abs(q.y - ground(x, z)) < 0.1)
+      for (const q of tails) {
+        assert.equal(q.radius, Math.fround(1.4), 'narrow airborne strip')
+        assert.equal(q.ambient, 0)
+        assert.ok(Math.hypot(q.x - x, q.z - z) < 0.001 && Math.abs(q.y - ground(x, z) - 0.08) < 0.001,
+          'strip sits above the tread under the displayed root')
+      }
     }
     console.log('motor', { grade, frames, aloft, shaded, strips, high })
     assert.equal(frames, 180)
     assert.equal(aloft, expectedAloft)
+    if (riser === 2) assert.ok(strips > 0 && strips < aloft, 'exercise both airborne strip outcomes')
     assert.equal(Math.round(top), 70)
     if (!grade) assert.ok(high > 0, 'jump above 60 cm')
     if (shaded < minShaded) failures.push('lost shoe shade on stairs ' + grade)
