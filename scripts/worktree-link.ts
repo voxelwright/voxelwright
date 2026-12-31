@@ -167,7 +167,7 @@ function fill(folder: string, manifest: string, bytes: Buffer, lock: Lock) {
   try {
     copyFileSync(manifest, join(temp, 'package.json'))
     writeFileSync(join(temp, 'package-lock.json'), bytes)
-    execFileSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: temp, stdio: ['ignore', 'ignore', 'pipe'] })
+    execFileSync('npm', ['ci', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: temp, stdio: ['ignore', 'ignore', 'pipe'] })
     const error = problem(join(temp, 'node_modules'), lock)
     if (error) throw new Error(error)
     permissions(temp, true)
