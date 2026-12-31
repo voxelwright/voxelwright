@@ -892,8 +892,8 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
         && abs(expected - s.depth) < 0.004 && any(abs(params.jitterFlags.xy) > vec2f(1e-4));
     let stillEdge = stationary && edge;
     let sameCorner = gap < 0.004 && (edge || prevState == 3u) && s.tag != 0u && tag != 0u
-        && all(abs(delta) < margin + 0.008);
-    let boundary = prevSign == 3u && edge && (stationary || gap < 0.004);
+        && (all(abs(delta) < margin + 0.008) || (stationary && !wasReactive && !s.effect));
+    let boundary = (prevSign == 3u || (stillEdge && !wasReactive && !s.effect)) && edge && (stationary || gap < 0.004);
     // A distant strip can be narrower than a sample. Different phases
     // can see disjoint sets of faces at different depths along one street.
     let stable = stationary && !wasReactive && !s.effect;
@@ -1004,13 +1004,21 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     state = v.state;
     let motion = clamp(length(s.vel * outSize) * 0.16, 0.0, 1.0);
     let invalid = max(v.reject, v.shading);
-    let response = max(invalid, s.reactive);
+    // Static reflective facades (glass/metal) write surfaceAux.a without VFX (s.effect).
+    // Attenuate surfaceAux.a ONLY when the pixel is stationary AND its local neighborhood mean
+    // matches history (pure subpixel jitter). Real moving reflections or lighting changes shift
+    // cur.mean.x away from histYcc.x (or raise invalid), keeping 100% surface reactivity.
+    let stillSurface = !s.divergent && !s.effect && motion < 0.02 && invalid < 0.05;
+    let steadyReflective = !s.divergent && !s.effect && motion < 0.02 && any(abs(params.jitterFlags.xy) > vec2f(1e-4))
+        && abs(cur.mean.x - histYcc.x) < max(0.04, cur.sigma.x * 1.5);
+    let effReactive = select(s.reactive, s.reactive * 0.15, steadyReflective);
+    let response = max(invalid, effReactive);
     let hdr = smoothstep(0.56, 0.86, max(cur.hi.x, histYcc.x));
     if (DENSE_HISTORY && !s.divergent && params.metaFlags.x > 0.5) {
       let coverage = select(0.0, 1.0, cur.sigma.x > 0.008 || v.keepDetail > 0.05);
-      useDetail = coverage * (1.0 - v.left) * (1.0 - invalid) * (1.0 - smoothstep(0.0, 0.65, s.reactive)) * (1.0 - hdr);
+      useDetail = coverage * (1.0 - v.left) * (1.0 - invalid) * (1.0 - smoothstep(0.0, 0.65, effReactive)) * (1.0 - hdr);
     }
-    var gamma = mix(1.28, 0.92, motion);
+    var gamma = mix(select(1.28, 1.85, stillSurface), 0.92, motion);
     gamma *= 1.0 - 0.18 * motion * s.albedoEdge;
     gamma = mix(gamma, 2.1, v.keepDetail);
     gamma = mix(gamma, 0.30, response);
@@ -1034,12 +1042,19 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // Halve the weight on detailed surfaces when the footprint roughly
     // doubles over a typical 14-sample window. A receding wall stays sharp.
     prior /= 1.0 + 14.0 * v.stretch * smoothstep(0.008, 0.03, cur.sigma.x);
-    prior *= (1.0 - 0.72 * clipped.amount * (1.0 - max(useDetail, hold))) * (1.0 - invalid) * (1.0 - 0.88 * s.reactive);
-    let floorW = mix(mix(0.32, 0.018, upscale), 0.52, max(invalid, clipped.amount));
-    let incoming = max(cur.weight, max(floorW, s.reactive * 0.75));
-    let reactiveAlpha = dtAlpha(min(0.95, s.reactive * s.reactive * 1.45), fr);
+    let clipDrain = select(0.72, 0.20, stillSurface);
+    prior *= (1.0 - clipDrain * clipped.amount * (1.0 - max(useDetail, hold))) * (1.0 - invalid) * (1.0 - 0.88 * effReactive);
+    let floorW = mix(mix(select(0.32, 0.14, stillSurface), 0.018, upscale), 0.52, max(invalid, select(clipped.amount, clipped.amount * 0.25, stillSurface)));
+    let incoming = max(cur.weight, max(floorW, effReactive * 0.75));
+    let reactiveAlpha = dtAlpha(min(0.95, effReactive * effReactive * 1.45), fr);
     weight = prior + incoming;
     alpha = max(clamp(incoming / max(weight, 1e-4), 0.005, 1.0), reactiveAlpha);
+    // Once a stationary jittered pixel has settled past initial disocclusion (>= 4 samples), dampen
+    // both the color blend alpha and quadrant sub-luminance step (~45-sample effective EMA) so
+    // 8-phase Halton jitter on 1-px edges settles cleanly without altering the confidence cap (#2883).
+    if (stillSurface && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35) {
+      alpha = max(alpha * 0.22, reactiveAlpha);
+    }
   }
   var rgb = workInv(mix(history, fresh, alpha));
   let luma = ycocgLuma(rgb);
@@ -1049,8 +1064,11 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     // Clipping at a stationary edge can drain colour confidence even
     // while the quadrants still cover both sides. Treat the previous
     // grid as at least four samples to limit the influence of one phase.
-    let prior = max(hist.a * params.timeInfo.z, select(0.0, 4.0, state == 3u && !s.effect));
-    var gathered = accumulateSub(prevUV, renderPos, cur.taps, prior);
+    var subPrior = max(hist.a * params.timeInfo.z, select(0.0, 4.0, state == 3u && !s.effect));
+    if (!s.divergent && !s.effect && length(s.vel * outSize) < 0.12 && any(abs(params.jitterFlags.xy) > vec2f(1e-4)) && hist.a > 0.35) {
+      subPrior *= 4.5;
+    }
+    var gathered = accumulateSub(prevUV, renderPos, cur.taps, subPrior);
     // Bound the luminance on mixed layers and strong colour edges. On
     // a flat footprint keep the brief hold for a missed subpixel feature.
     let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;

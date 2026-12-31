@@ -256,6 +256,42 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
 
+      // When sub-pixel TAA jitter hops across a 1-px building corner or window mullion, the 2x2 tap
+      // at prevPos can land exclusively on the adjacent plane, resetting histLen=1 every phase and
+      // emitting raw 1-spp GI noise on every silhouette. Recover the matching plane from the 3x3
+      // neighborhood using the exact same normal/depth/tag gates (#2883).
+      if (sumW <= 0.01) {
+        let centerPrev = vec2i(round(prevPos));
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            let tc = centerPrev + vec2i(dx, dy);
+            if (tc.x < 0 || tc.y < 0 || tc.x >= prevSizeI.x || tc.y >= prevSizeI.y) {
+              continue;
+            }
+            let prevGeom = textureLoad(prevGeomIn, tc, 0);
+            let prevN = prevGeom.xyz;
+            let prevZ = prevGeom.w;
+            if (dot(prevN, prevN) < 0.25) {
+              continue;
+            }
+            let tapRay = prevRay + rayOf(vec2f(tc) + 0.5) - rayOf(prevPos + 0.5);
+            let gap = planeGap(curN, prevRay, expectedPrevZ, tapRay, prevZ);
+            let prevTag = decodeSurfTagNorm(textureLoad(prevSurfTagIn, tc, 0).r);
+            if (curTag > 0u && prevTag > 0u && curTag != prevTag && gap > gapMax) {
+              continue;
+            }
+            let nDot = dot(curN, prevN);
+            let relDz = abs(expectedPrevZ - prevZ) / max(expectedPrevZ, 1e-3);
+            if (nDot > normalDotThresh && (relDz < depthRelThresh || gap < gapMax)) {
+              let w = 1.0 / f32(1 + dx * dx + dy * dy);
+              sumGi += cleanRgb(textureLoad(histGiIn, tc, 0).rgb) * w;
+              sumMom += textureLoad(histMomIn, tc, 0).xyz * w;
+              sumW += w;
+            }
+          }
+        }
+      }
+
       if (sumW > 0.01) {
         let invW = 1.0 / sumW;
         let prevGi = sumGi * invW;

@@ -1019,6 +1019,7 @@ export async function createVoxelGI(
   let reallocs = 0
   let frames = 0
   let injectCalls = 0
+  let stableInjects = 0
   let resets = 0
   let lastOutTex: GPUTexture = atrousTex[0]
   let lastOutView: GPUTextureView = atrousView[0]
@@ -1140,7 +1141,6 @@ export async function createVoxelGI(
       const feedback = Math.max(0, Math.min(0.85, input.bounceFeedback ?? defaultFeedback))
       // Each cascade's stride and the gather rays follow the lighting budget (light-budget.ts: `giHalfRate`, `giFarLean`).
       const budget = lightBudget()
-      const gatherAlpha = Math.max(0.1, Math.min(1.0, input.gatherTemporalAlpha ?? 0.55))
       const gatherRaysBase = Math.max(4, Math.min(16, budget.giGatherRays, Math.round(input.gatherRays ?? 12)))
       const sunDir = unitVec3(input.sunDir)
       const skyGround: Vec3 = input.sky.ground ?? [
@@ -1171,6 +1171,15 @@ export async function createVoxelGI(
           snapAnchor(input.cameraPosCells[2], cascadeVoxelCells[2], dimZ),
         ],
       ]
+      // Lower multi-bounce gather EMA once each cascade has converged after boot/teleport (#2883):
+      // keep 0.55 during initial force-full bounce warmup and 0.35 through the first 2 sweeps per cascade
+      // so shadows/doorways reach steady state quickly, then drop to 0.05 to eliminate still-camera GI boil.
+      const anyOriginShifted = doReset || [0, 1, 2].some((c) => {
+        const p = curOrigins[c], n = nextOrigins[c]
+        return p[0] !== n[0] || p[1] !== n[1] || p[2] !== n[2]
+      })
+      if (anyOriginShifted) stableInjects = 0
+      else stableInjects++
 
       // Count actual injections, since the frame pacer can carry the entire GI pass. The
       // demand worklist has its own slice selection and requires all three grid passes.
@@ -1247,6 +1256,9 @@ export async function createVoxelGI(
         injectF32[32] = input.sky.horizon[0]
         injectF32[33] = input.sky.horizon[1]
         injectF32[34] = input.sky.horizon[2]
+        const cascadeWarmSweeps = 16 * (1 << c)
+        const cascadeDefaultAlpha = stableInjects <= 4 ? 0.55 : stableInjects < cascadeWarmSweeps ? 0.35 : 0.05
+        const gatherAlpha = Math.max(0.04, Math.min(1.0, input.gatherTemporalAlpha ?? cascadeDefaultAlpha))
         injectF32[35] = gatherAlpha
 
         injectF32[36] = skyGround[0]
@@ -1594,18 +1606,23 @@ export async function createVoxelGI(
       temporalF32[10] = normEnc
       temporalF32[11] = doReset ? 1 : 0
 
-      temporalF32[12] = maxHistory
-      temporalF32[13] = 0.05
+      const cam = input.camera
+      if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
+      const dEyeX = cam.eye[0] - prevEye[0], dEyeY = cam.eye[1] - prevEye[1], dEyeZ = cam.eye[2] - prevEye[2]
+      const dFwdX = cam.forward[0] - prevFwd[0], dFwdY = cam.forward[1] - prevFwd[1], dFwdZ = cam.forward[2] - prevFwd[2]
+      const camStill = prevCamValid && !doReset
+        && (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ) < 1e-8
+        && (dFwdX * dFwdX + dFwdY * dFwdY + dFwdZ * dFwdZ) < 1e-10
+      temporalF32[12] = camStill ? Math.max(maxHistory, 128) : maxHistory
+      temporalF32[13] = camStill ? 0.0078 : 0.05
       temporalF32[14] = 0.05
       temporalF32[15] = 0.85
 
-      const cam = input.camera
-      if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
       temporalF32[16] = cam.forward[0]; temporalF32[17] = cam.forward[1]; temporalF32[18] = cam.forward[2]; temporalF32[19] = cam.tanHalf
       temporalF32[20] = cam.right[0]; temporalF32[21] = cam.right[1]; temporalF32[22] = cam.right[2]; temporalF32[23] = cam.aspect
       temporalF32[24] = cam.up[0]; temporalF32[25] = cam.up[1]; temporalF32[26] = cam.up[2]; temporalF32[27] = 0
       temporalF32[28] = prevFwd[0]; temporalF32[29] = prevFwd[1]; temporalF32[30] = prevFwd[2]; temporalF32[31] = 0
-      temporalF32[32] = cam.eye[0] - prevEye[0]; temporalF32[33] = cam.eye[1] - prevEye[1]; temporalF32[34] = cam.eye[2] - prevEye[2]; temporalF32[35] = 0
+      temporalF32[32] = dEyeX; temporalF32[33] = dEyeY; temporalF32[34] = dEyeZ; temporalF32[35] = 0
       prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]
       prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2]
       prevCamValid = true

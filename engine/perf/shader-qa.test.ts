@@ -708,3 +708,34 @@ test('CLI invalid flags, missing files, and malformed JSON exit with status 2', 
     assert.equal(res.status, 2, `expected exit 2 for [${args.join(' ')}], got ${res.status}: ${res.stderr}`)
   }
 })
+
+test('still-camera boil regressions stay wired in shader-qa, GI, clouds, frame-scene, and Salesforce Tower stop (#2883)', () => {
+  const here = import.meta.dirname
+  const qaSrc = readFileSync(join(here, 'shader-qa.ts'), 'utf8')
+  assert.match(qaSrc, /hwui:\s*'0'/, 'shader-qa live capture must suppress hardware UI overlay via hwui=0')
+  const temporalIdx = qaSrc.indexOf("if (checksSet.has('temporal'))")
+  const exposureIdx = qaSrc.indexOf("if (checksSet.has('exposure'))")
+  assert.ok(temporalIdx > 0 && exposureIdx > 0 && temporalIdx < exposureIdx,
+    'shader-qa must capture temporal before exposure so rain runoff drying cannot contaminate dry-noon boil')
+  assert.match(qaSrc, /await settleStreet\(page,\s*96\)/, 'temporal still capture must settle amortized GI/cloud cycles')
+
+  const scenariosSrc = readFileSync(join(here, '../page/scenarios.ts'), 'utf8')
+  assert.match(scenariosSrc, /Salesforce Tower[\s\S]{0,120}streetAt:\s*\[530470,\s*673360\]/,
+    'Salesforce Tower stop must sit on open Mission St outside the tower footprint')
+
+  const giFiltersSrc = readFileSync(join(here, '../page/gi/filters.ts'), 'utf8')
+  assert.match(giFiltersSrc, /if \(sumW <= 0\.01\)\s*\{\s*let centerPrev = vec2i\(round\(prevPos\)\)/,
+    'GI SVGF temporal reprojection must keep 3x3 geometric fallback for jittered 1-px corners')
+
+  const giTraceSrc = readFileSync(join(here, '../page/gi/trace.ts'), 'utf8')
+  assert.match(giTraceSrc, /let blue = ign\(pxF\);/,
+    'GI trace Cranley-Patterson spatial blue noise must stay independent of frameIdx')
+
+  const cloudsSrc = readFileSync(join(here, '../page/volumetric-clouds.ts'), 'utf8')
+  assert.match(cloudsSrc, /const sceneSteady = steadyFrames >= 32/,
+    'volumetric clouds must wait 2 full 4x4 Bayer cycles (32 frames) before lowering steady-scene freshW')
+
+  const frameSceneSrc = readFileSync(join(here, '../../games/voxels-world/places/sf/main/frame-scene.ts'), 'utf8')
+  assert.match(frameSceneSrc, /localAirSeconds \+= dt \* worldRate/,
+    'SF airSeconds must scale with worldRate so tempo.rate=0 freezes clouds, wind, water, and runoff')
+})

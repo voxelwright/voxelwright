@@ -2307,7 +2307,7 @@ async function runLiveCapture(
             const query = new URLSearchParams({
               at: [sx, sy ?? 120, sz].join(','), look: basePreset.look.join(','),
               walk: '0', first: '0', arrival: '0', intro: '0', street: '0', boards: '0',
-              people: '0', rest: '0', hour: String(basePreset.hour), rain: '0', scale: '1', sound: '0',
+              people: '0', rest: '0', hour: String(basePreset.hour), rain: '0', scale: '1', sound: '0', hwui: '0',
             })
             await page.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
             await page.goto(`${site.url}/sf/index.html?${query}`, { waitUntil: 'domcontentloaded', timeout: 120000 })
@@ -2318,22 +2318,8 @@ async function runLiveCapture(
             // Apply shared ground-relative camera pose unconditionally before any SF check runs.
             await applyCameraAndWeather(page, basePreset)
 
-            if (checksSet.has('exposure')) {
-              const expDir = join(outDir, 'exposure')
-              mkdirSync(expDir, { recursive: true })
-              const exposureFrames: ExposureFrameInput[] = []
-              for (const preset of QA_LIGHTING_PRESETS) {
-                await applyCameraAndWeather(page, preset)
-                await settleStreet(page, 24)
-                const png = await shotBuffer(page, { requireCanvas: true })
-                writeFileSync(join(expDir, `${preset.condition}.png`), png)
-                const decoded = decodePng(png)
-                exposureFrames.push({ condition: preset.condition, label: preset.condition, width: decoded.width, height: decoded.height, rgba: decoded.rgba })
-              }
-              exposure = evaluateExposureHistogram(exposureFrames)
-              failures.push(...exposure.failures)
-            }
-
+            // Run `temporal` before `exposure` (whose `rain` preset soaks road-runoff for ~14 s of drying)
+            // so still-camera boil measures clean dry-noon temporal stability rather than post-rain road drying.
             if (checksSet.has('temporal')) {
               const stillDir = join(outDir, 'temporal', 'still')
               const panDir = join(outDir, 'temporal', 'pan')
@@ -2341,7 +2327,9 @@ async function runLiveCapture(
               mkdirSync(panDir, { recursive: true })
               await applyCameraAndWeather(page, basePreset)
               await page.evaluate(() => { globalThis.engine.tempo.rate = 0 })
-              await settleStreet(page, 24)
+              // Allow amortized GI cascades (8-frame stride x 4-frame c2 stagger), SVGF temporal history,
+              // volumetric cloud 4x4 cycle, and TAA stationary samples to converge after teleport before measuring boil.
+              await settleStreet(page, 96)
               const stillFrames: SrgbFrame[] = []
               for (let i = 0; i < RUN_TEMPORAL_FRAME_COUNT; i++) {
                 await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))))
@@ -2374,6 +2362,7 @@ async function runLiveCapture(
                 join(panDir, 'pan-meta.json'),
                 JSON.stringify({ yawStepRad, fovDeg, fovAxis: 'vertical', dxPx, dyPx: 0, steppedPan: true }, null, 2) + '\n',
               )
+              await page.evaluate(() => { globalThis.engine.tempo.rate = 1 })
               temporal = evaluateTemporalStability({
                 still: stillFrames,
                 pan: panFrames,
@@ -2383,6 +2372,22 @@ async function runLiveCapture(
                 steppedPan: true,
               })
               failures.push(...temporal.failures)
+            }
+
+            if (checksSet.has('exposure')) {
+              const expDir = join(outDir, 'exposure')
+              mkdirSync(expDir, { recursive: true })
+              const exposureFrames: ExposureFrameInput[] = []
+              for (const preset of QA_LIGHTING_PRESETS) {
+                await applyCameraAndWeather(page, preset)
+                await settleStreet(page, 24)
+                const png = await shotBuffer(page, { requireCanvas: true })
+                writeFileSync(join(expDir, `${preset.condition}.png`), png)
+                const decoded = decodePng(png)
+                exposureFrames.push({ condition: preset.condition, label: preset.condition, width: decoded.width, height: decoded.height, rgba: decoded.rgba })
+              }
+              exposure = evaluateExposureHistogram(exposureFrames)
+              failures.push(...exposure.failures)
             }
 
             if (checksSet.has('seams')) {

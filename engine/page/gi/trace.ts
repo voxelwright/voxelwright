@@ -264,9 +264,10 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
-  // Mode 0: Stochastic 1-spp (or 2-spp) cosine-weighted hemisphere bounce via R2 + IGN blue noise.
+  // Mode 0: Stochastic 1-spp (or 2-spp) cosine-weighted hemisphere bounce via Cranley-Patterson-rotated 2D R2 QMC.
+  // Keep both blue-noise spatial offsets independent of frameIdx so the R2 sequence preserves O(1/N) stratification (#2883).
   let pxF = vec2f(px);
-  let blue = ign(pxF + vec2f(f32(frameIdx & 63u) * 5.588238, f32((frameIdx >> 6u) & 63u) * 3.719283));
+  let blue = ign(pxF);
   let r2Shift = vec2f(
     fract(f32(frameIdx) * 0.7548776662),
     fract(f32(frameIdx) * 0.5698402910),
