@@ -16,6 +16,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { checkFlatVisibility } from './lib/march-vis-flat.ts'
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 Chrome/158.0' },
@@ -76,6 +77,10 @@ function extractWgslFn(wgsl, fnName) {
 }
 
 const stripComments = (src) => src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+
+const flatWorld = worldOf({ bricks: true, surveyedWalls: true })
+const flatSource = visCode(flatWorld, traceDeps)
+checkFlatVisibility((name) => stripComments(extractWgslFn(flatSource, name)), visCode(flatWorld, traceDeps, true))
 
 test('naga validates beamCode, visCode, and visPodiumCode across all world configurations with zero errors', () => {
   const nagaPath = findNaga()
