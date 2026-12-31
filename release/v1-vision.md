@@ -2,7 +2,7 @@
 
 Voxels.World is one evolving sandbox. Explore San Francisco at `voxels.world` in solo free roam or play with friends on the project's own server.
 
-> **North star.** Getting across San Francisco is fun in its own right. Drive the long way in a car you love, or make a shortcut through a building and see where you come out. A friend can follow the route you left behind.
+> **North star.** Getting across San Francisco is fun in its own right. Drive the long way in a car you love, race over the rooftops or make a shortcut through a building and see where you come out. A friend can follow the route you left behind.
 
 [#3057](https://github.com/voxelwright/voxelwright/issues/3057) maps the whole sandbox. [#2959](https://github.com/voxelwright/voxelwright/issues/2959) links the first playable route across an SF block. Work on either can advance as soon as its prerequisites are met. Choose the next change by what players can try and what it opens up for them.
 
@@ -13,11 +13,13 @@ Voxels.World is one evolving sandbox. Explore San Francisco at `voxels.world` in
 
 ---
 
-## Two ways across the same block (`#2504`, `#2590`, `#2959`)
+## Ways across the same block (`#2504`, `#2590`, `#2959`, `#3093`)
 
 **Ordinary free roam.** The first 30–60 seconds on **Clay St** (`?start=clay`, wet blue hour downhill toward the Pyramid, red Toro Furia at the kerb, normal traffic) must look and feel great. Run, jump, aim, shoot, take a car, crash through café tables and a real voxel storefront, get out and carry on. A glancing hit on a structural pier still feels heavy. Ordinary walking, jumping and driving stay useful alongside powers.
 
 **Make a route.** A wall between you and your destination is a choice. Fire through a door, sprint through the opening, follow a hallway you have never seen and break into a café where people are eating. Head out the front door and take the car outside. On a steep block the upper floor may lead straight to the next street. The surprise comes from how rooms, people, hills and traffic fit together.
+
+**Take the high route.** Parkour is a reason to explore the city in its own right. Look up from the pavement, pick a line across the bay windows and roof ridges and see how far you can get. A newcomer can reach the first roof without powers. A practiced runner can cross a neighborhood without touching the street. The moment to look for is a player reaching their destination, turning around and trying a different way back.
 
 **Two immediate playtests.** Sprint through a real storefront and come straight back out (`#2965`). In parallel, make the first live strike playable on an ordinary street in an opt-in build (`#2969`). Equip the strike. Tap to chip a wall, release a charged punch or sprint into a shoulder strike. Carry speed through two light partitions and feel the stop at a column. Compare the same intact storefront with the power off. Keep ordinary melee immediate. Give the owner the build, starting location and controls as soon as the strike is playable.
 
@@ -25,6 +27,12 @@ Voxels.World is one evolving sandbox. Explore San Francisco at `voxels.world` in
 
 - **Nothing staged.** Use normal controls, camera, and city traffic. The intro mission is off by default on first visit (`OPENING_ON_FIRST_VISIT = false`) and stays playable from Settings. No unasked DoorSmash offers until the player signs up in the app. Returning players keep their place and car.
 - **Desktop target on Clay St.** Aim for **165 fps** on the owner's desktop (`RTX 4090`, `3384×1289`, Ultra). The first target is a steady **82 fps**. Any visible trade-off such as lower internal resolution or upscaling requires owner frame sign-off first.
+
+### A permanent rooftop playtest (`#3093`)
+
+Keep **Castro Street to Duboce Avenue** alongside the Clay Street run (`#3038`). Climb the projecting bay windows, move around a corner, pull over the cornice and run past the rooftop machinery. Vault a parapet, cross a pitched roof and jump for the opposite eave. Come up short, catch it, swing a leg over and run on. Choose a way down. The architecture supplies the footholds and choices. No authored grips, checkpoints or prescribed path.
+
+Keep a repeatable start and input trace for the crossing, a save near the limit of reach and a genuine miss. Watch an uninterrupted run at game speed from the player's camera before reading measurements. Can a fresh viewer tell where the player is headed, what carries their weight and when they can steer again? Compare the same approach across builds, then take an alternate route and try an unfamiliar block. Count a second run chosen for fun separately from retries made because the player got stuck.
 
 ### How work advances
 
@@ -104,6 +112,7 @@ Gameplay Lab shares scenario IDs and timing across report replay, Motion Lab and
 
 ## Pillar 4 — Characters & Animation (`area:chars`)
 
+- **Carry the body's weight (`#3095`).** A planted foot drives the runner up the wall. Fingers catch a lip, shoulders take the load, hips swing in and a knee clears the edge. A light landing leads straight into a stride. A harder one spends momentum in a bend or roll. Read the push, catch and recovery on the dressed character, including a second body and a different approach.
 - **Power presets have distinct forms (`#2984`).** Each preset gets a striking, beautifully finished character model. A friend across the street can tell them apart by silhouette alone. Up close, give each form its own tailoring, materials and signature details. Players can keep a favorite appearance with a custom combination of powers.
 - **Transform without missing a step.** A swap gives immediate control of the new powers. Each form arrives with a swift, distinctive movement and a crisp sound that lands as the final detail clicks into place. Keep the player's stride, grip, aim and momentum through the change. Watch a sprint, a midair swap and a rapid reversal from both players' cameras. The change should feel satisfying even on the hundredth switch.
 - **No voxel characters ever (`#1097`):** Zero voxel fallback at any distance, crowd count, hit state, or ragdoll, and no voxel internals. Use mesh LODs/culling with seeded height variety and staggered clip phases.
@@ -157,6 +166,9 @@ Disabled on first visit (players start in free roam) and playable anytime from S
 
 ## Pillar 10 — Free-Roam Loops, Traversal & Recovery (`area:loop`)
 
+- **Connected parkour (`#3093`).** Direction, speed and the timing of jump and crouch carry the player from a sprint to a vault, wall push, lateral transfer, ledge catch and running landing. Use the same small set of actions on keyboard, controller and touch. Leave room to change course, hang, drop deliberately or save a short jump. A deliberate release stays released. A parachute opens on purpose. Carry speed where the line is clear and let the player feel what a brake, climb or impact costs (`#3094`).
+- **See the next move (`#3096`).** Show the landing before takeoff, follow the catch past the near roof and keep the player oriented during a fall. A wall can block the view. Recover the view of the body and the way out as soon as space opens up.
+- **Change the line (`#3097`).** Strength lets you dig a foothold into a wall. Speed carries you along it. A super jump clears the alley and a grapple can save a miss. Punch through a window halfway up, land through a roof or knock a pole across a gap for a friend. In a chase the runner can break a hold behind them. The next player can catch what remains, find another route or fall. Both players see the same damage.
 - **Vertical traversal.** The same impact rules apply to a person, a projectile and a moving car. Preserve momentum where the opening is clear. Let a player recover from a resisted strike or a missed landing without getting stuck inside the building.
   - *Climb and enter (`#2968`).* Catch a ledge, climb past a window and choose to break inward onto that floor. Keep the landing visible and the player in control.
   - *Punch and shoulder charge (`#2969`).* Tap to leave a small crater. Charge a punch or sprint into a shoulder strike to break through a partition. The body, sound, camera and wall respond at contact.
