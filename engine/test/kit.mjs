@@ -979,8 +979,9 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
         // Five seconds is not a frame on a machine with other work on its card, and what then stands in the copy is an
         // older picture: a check that reads the canvas waits for the frame it asked for (#2498).
         const came = await globalThis.__vwMirrorFlush(within)
-        // (An engine at rest draws no frame, and what it drew last is the picture.)
-        if (requireCanvas && !came && !globalThis.engine?.resting) throw new Error(`shotBuffer: the page drew no new frame in ${within / 1000} s, and the last one is not the picture asked for`)
+        // (An engine at rest draws no frame, but the flush answers true at once when what it drew last is laid down: false
+        // there means that its last frame was dropped or never painted, and an older picture stands in the copy, #3004.)
+        if (requireCanvas && !came) throw new Error(`shotBuffer: the page drew no new frame in ${within / 1000} s, and the last one is not the picture asked for`)
         await new Promise((done) => requestAnimationFrame(done))
       } else {
         await new Promise((done) => {

@@ -1,10 +1,11 @@
 // Unit tests for fault-injection tagging, scan.ts filtering, and inbox session anomaly recording (#304).
 // Fast, zero-GPU Node check.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { here } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { listInbox, saveFeedback, saveSession } from '../inbox.ts'
 import { anomalySignature, briefForCluster, classifyFeedback, feedbackSignature, isFaultInjectionSession, parseSince, scanInbox } from '../scan.ts'
 import { createRecorder, detectPedestrianGlitches, fitBeaconPayload, formatConsoleArg, isExplosionJump, CRASH_STORAGE_KEY } from '../page/recorder.ts'
@@ -12,6 +13,8 @@ import {
   PHYSICS_REPRO_KINDS,
   TRAFFIC_REPRO_KINDS,
   evaluateReplayVerdict,
+  captureReplayShot,
+  replayBundle,
   replayKeyframes,
   replayUncleanExit,
   splitReplayEdits,
@@ -978,6 +981,227 @@ try {
       if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow
       if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument
     }
+  }
+}
+
+/** Runs `run` with mirrorPage's page script live over a stand-in GPU: canvases to draw on, and readbacks that end when told (#3004). */
+const onMirror = async (run) => {
+  const names = ['GPUCanvasContext', 'GPUQueue', 'GPUTextureUsage', 'GPUBufferUsage', 'GPUMapMode', 'HTMLCanvasElement', 'VideoFrame', 'document', 'getComputedStyle', 'requestAnimationFrame', 'engine', '__vwMirrorFlush']
+  const before = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]))
+  const put = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
+  try {
+    class Canvas {
+      isConnected = true
+      width = 4
+      height = 4
+      dataset = {}
+      style = {}
+      nextSibling = null
+      constructor(parentElement) { this.parentElement = parentElement }
+      after(copy) { this.nextSibling = copy }
+      getContext() { return { clearRect() {}, drawImage() {} } }
+    }
+    class Context {
+      constructor(canvas) { this.canvas = canvas }
+      configure() {}
+      getCurrentTexture() { return { width: 4, height: 4 } }
+    }
+    class Queue { submit() {} }
+    /** The readbacks on their way: each is finished by calling it. */
+    const readbacks = []
+    const queue = new Queue()
+    const device = {
+      queue,
+      createBuffer: ({ size }) => ({ size, destroy() {}, unmap() {}, getMappedRange: () => new ArrayBuffer(size), mapAsync: () => new Promise((done) => readbacks.push(done)) }),
+      createCommandEncoder: () => ({ copyTextureToBuffer() {}, finish: () => ({}) }),
+    }
+    const body = {}
+    put('GPUCanvasContext', Context)
+    put('GPUQueue', Queue)
+    put('GPUTextureUsage', { RENDER_ATTACHMENT: 16, COPY_SRC: 1 })
+    put('GPUBufferUsage', { COPY_DST: 8, MAP_READ: 1 })
+    put('GPUMapMode', { READ: 1 })
+    put('HTMLCanvasElement', Canvas)
+    put('VideoFrame', class { close() {} })
+    put('document', { body, createElement: () => new Canvas(null), querySelector: () => world.canvas, querySelectorAll: () => [] })
+    put('requestAnimationFrame', (fn) => setTimeout(fn, 1))
+    put('getComputedStyle', () => ({}))
+    put('engine', { resting: false })
+    await mirrorPage({ addInitScript: async (fn) => fn() })
+    const world = new Context(new Canvas(body)), hud = new Context(new Canvas({}))
+    for (const c of [world, hud]) c.configure({ device, format: 'bgra8unorm' })
+
+    const settle = () => new Promise((done) => setTimeout(done, 5))
+    const draw = async (context) => { context.getCurrentTexture(); queue.submit([]); await settle() }
+    const finishAll = async () => { for (const done of readbacks.splice(0)) done(); await settle() }
+    const flush = (ms) => { const f = { came: null }; f.done = globalThis.__vwMirrorFlush(ms).then((came) => { f.came = came }); return f }
+
+    await run({ world, hud, readbacks, settle, draw, finishAll, flush })
+  } finally {
+    for (const [name, d] of before) { if (d) Object.defineProperty(globalThis, name, d); else delete globalThis[name] }
+  }
+}
+
+// mirrorPage's flush waits for a new world frame while the engine draws, and only for the last one once it rests (#3004)
+await onMirror(async ({ world, hud, readbacks, settle, draw, finishAll, flush }) => {
+  globalThis.engine.resting = true
+  const unpainted = flush(20)
+  await unpainted.done
+  check(unpainted.came === false, 'mirror flush: a resting engine that never painted the world does not claim a picture')
+
+  await draw(world)
+  const first = flush(200)
+  await settle()
+  const firstEarly = first.came
+  await finishAll()
+  await first.done
+  check(firstEarly === null && first.came === true, 'mirror flush: a resting engine waits for its very first world frame still being read')
+
+  globalThis.engine.resting = false
+  const active = flush(5000)
+  await settle()
+  const early = active.came
+  await draw(world)
+  const unread = active.came
+  await finishAll()
+  check(early === null && unread === null && active.came === true, 'mirror flush: a drawing engine waits for a new world frame and its readback')
+
+  // The HUD's frame comes after the world's last one and is still being read.
+  await draw(hud)
+  globalThis.engine.resting = true
+  const t0 = performance.now(), rested = flush(5000)
+  await rested.done
+  const took = performance.now() - t0
+  check(rested.came === true && took < 100, `mirror flush: a resting engine answers at once, whatever the HUD drew since (${took.toFixed(1)} ms)`)
+  await finishAll()
+
+  globalThis.engine.resting = false
+  await draw(world)
+  globalThis.engine.resting = true
+  const inFlight = flush(5000)
+  await settle()
+  const beforeRead = inFlight.came
+  await finishAll()
+  check(beforeRead === null && inFlight.came === true, 'mirror flush: a resting engine waits for its last world frame still being read')
+
+  // Four buffers a canvas: the fifth frame is not read, so what is laid down is older than what the engine drew last.
+  globalThis.engine.resting = false
+  for (let i = 0; i < 5; i++) await draw(world)
+  const read = readbacks.length
+  globalThis.engine.resting = true
+  await finishAll()
+  const dropped = flush(20)
+  await dropped.done
+  await draw(world)
+  await finishAll()
+  const restored = flush(20)
+  await restored.done
+  check(read === 4 && dropped.came === false && restored.came === true, `mirror flush: a last world frame that went unread is not called painted, and the next one read is (read ${read} of 5)`)
+})
+
+// replayBundle takes all three pictures through the mirror, and keeps its report when the world cannot be read (#3004)
+{
+  const dir = mkdtempSync(join(tmpdir(), 'vw-replay-shots-'))
+  const warn = console.warn
+  try {
+    const bundlePath = join(dir, 'bundle.json')
+    const keyframe = (t) => ({ t, mode: 'foot', pose: [0, 1, 0, 0, 0], foot: { at: [0, 0, 0] }, input: { held: [], stick: [0, 0] }, streetRng: 1 })
+    writeFileSync(bundlePath, JSON.stringify({
+      id: 'fb-shots', meta: { settings: {}, camera: [0, 1, 0, 0, 0, 70] },
+      keyframes: [keyframe(1000), keyframe(1050)], anomalies: [{ kind: 'vehicle_flipped' }],
+    }))
+    const shots = ['replay-view.png', 'replay-physics-end.png', 'replay-traffic-end.png']
+    /** What reading the world's canvas comes to: a picture, or a throw. */
+    const reads = async () => {}, black = async () => { throw new Error('the world came out black') }
+    const replay = async (out, read, noPicture = false) => {
+      const calls = [], captures = [], raw = [], warned = []
+      const page = {
+        on() {},
+        goto: async () => { calls.push('goto') },
+        waitForFunction: async () => {},
+        // What the page would answer, by what it is asked.
+        evaluate: async (fn) => {
+          const src = String(fn)
+          if (src.includes('beginHold')) return 1
+          if (src.includes('pickAt')) return { cell: [0, 0, 0] }
+          if (src.includes('summary()')) return { pose: { x: 0, y: 1, z: 0 }, foot: null, ride: null, anomalies: [], summary: {} }
+          if (src.includes('street.reset()')) return true
+          if (src.includes('cars:')) return { anomalies: [{ kind: 'vehicle_flipped' }], cars: 1 }
+          return null
+        },
+        // Only shotBuffer asks for a handle: it is where the world's canvas is read.
+        evaluateHandle: async (fn, args) => {
+          captures.push(args)
+          await read(fn, args)
+          return { evaluate: async () => {}, dispose: async () => {} }
+        },
+        screenshot: async (options) => {
+          if (!options?.path) return Buffer.from('with the world')
+          raw.push(options.path)
+          if (noPicture) throw new Error('screenshot timed out')
+          writeFileSync(options.path, 'plain')
+        },
+      }
+      const context = { addInitScript: async () => { calls.push('mirror') }, newPage: async () => page, close: async () => {} }
+      console.warn = (...words) => warned.push(words.join(' '))
+      try {
+        const { report, reportPath } = await replayBundle(bundlePath, { out: join(dir, out), url: 'http://replay.invalid', browser: { newContext: async () => context } })
+        const pictures = shots.map((name) => { const path = join(dir, out, name); return existsSync(path) ? readFileSync(path, 'utf8') : null })
+        return { calls, captures, raw, warned, report, saved: JSON.parse(readFileSync(reportPath, 'utf8')), pictures }
+      } finally {
+        console.warn = warn
+      }
+    }
+
+    const live = await replay('live', reads)
+    check(live.calls.join() === 'mirror,goto', `replayBundle mirrors the page before it is opened (${live.calls.join()})`)
+    check(
+      live.captures.length === 3 && live.captures.every(([requireCanvas, within]) => requireCanvas === true && within === 15_000)
+        && live.raw.length === 0 && live.pictures.every((p) => p === 'with the world') && live.saved.screenshotWarnings?.length === 0,
+      `replayBundle takes all three pictures with the world canvas required (captures=${live.captures.length}, plain=${live.raw.length})`,
+    )
+    const dead = await replay('dead', black)
+    check(
+      dead.captures.length === 3 && dead.raw.length === 3 && dead.pictures.every((p) => p === 'plain')
+        && dead.saved.screenshotWarnings?.length === 3 && shots.every((name, i) => dead.saved.screenshotWarnings[i].startsWith(name) && dead.saved.screenshotWarnings[i].includes('came out black'))
+        && dead.warned.length === 3 && dead.saved.pageErrors.length === 0 && dead.saved.physicsRepro && dead.saved.trafficRepro?.reproduced === true,
+      `replayBundle falls back to plain screenshots, says so and still writes its report when the world cannot be read (warnings=${dead.saved.screenshotWarnings?.length}, plain=${dead.raw.length})`,
+    )
+    const blind = await replay('blind', black, true)
+    const said = blind.saved.screenshotWarnings ?? []
+    check(
+      said.length === 6 && shots.every((name, i) => said[2 * i].startsWith(name) && said[2 * i].includes('came out black') && said[2 * i + 1].startsWith(name) && said[2 * i + 1].includes('screenshot timed out'))
+        && blind.pictures.every((p) => p === null) && blind.saved.pageErrors.length === 0 && blind.saved.trafficRepro?.reproduced === true,
+      `replayBundle still writes its report when the plain screenshots fail too (warnings=${said.length})`,
+    )
+
+    // The real shotBuffer over the real mirror, with the engine at rest and its last frame dropped.
+    await onMirror(async ({ world, draw, finishAll }) => {
+      for (let i = 0; i < 5; i++) await draw(world)
+      globalThis.engine.resting = true
+      await finishAll()
+      const page = {
+        evaluate: async () => null,
+        evaluateHandle: async (fn, args) => { await fn(args); return { evaluate: async () => {}, dispose: async () => {} } },
+        screenshot: async () => Buffer.from('with the world'),
+      }
+      const stalePath = join(dir, 'stale.png'), freshPath = join(dir, 'fresh.png')
+      const refused = await captureReplayShot(page, stalePath, 50).then(() => null, (e) => e.message)
+      check(/drew no new frame/.test(refused ?? '') && !existsSync(stalePath), `captureReplayShot refuses an older picture when a resting engine's last frame was dropped (${refused})`)
+      // (The same reading, not waited for as long.)
+      const stale = await replay('stale', (fn, [requireCanvas]) => fn([requireCanvas, 50]))
+      const told = stale.saved.screenshotWarnings ?? []
+      check(
+        told.length === 3 && shots.every((name, i) => told[i].startsWith(name) && told[i].includes('drew no new frame')) && stale.pictures.every((p) => p === 'plain') && stale.saved.pageErrors.length === 0,
+        `replayBundle warns of a dropped last frame and falls back to plain screenshots (warnings=${told.length}, plain=${stale.raw.length})`,
+      )
+      await draw(world)
+      await finishAll()
+      await captureReplayShot(page, freshPath, 50)
+      check(readFileSync(freshPath, 'utf8') === 'with the world', 'captureReplayShot takes a resting engine whose last frame is laid down')
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 
