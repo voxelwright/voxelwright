@@ -60,9 +60,19 @@ publish() (
   # other's output ("no root config found"). Take turns for the build and upload; the live checks still overlap.
   flock .cf-build.lock npx cf deploy "${args[@]}"
   deployed=true
-  npx wrangler deployments status --name "$worker" | tee "status.$worker.txt"
-  grep -Fq "(100%)" "status.$worker.txt"
-  grep -Fq "$GITHUB_SHA" "status.$worker.txt"
+  # Cloudflare can be a few seconds late to know a good upload (#3124): ask again. Each try judges only its own answer
+  # (tee empties the file first), chained with && because `set -e` is off inside `if`.
+  local try wait=${PUBLISH_CONFIRM_WAIT_SECONDS:-3}
+  for try in 1 2 3 4 5 6 7 8 9 10; do
+    if npx wrangler deployments status --name "$worker" | tee "status.$worker.txt" &&
+      grep -Fq "(100%)" "status.$worker.txt" &&
+      grep -Fq "$GITHUB_SHA" "status.$worker.txt"; then
+      break
+    fi
+    (( try < 10 )) || exit 1
+    echo "$worker deployment not confirmed yet (try $try/10; waiting ${wait}s)" >&2
+    sleep "$wait"
+  done
   # Retry HTTP 404 or a stale /current.json pin briefly: Cloudflare Workers edge propagation can
   # take several seconds after cf deploy reports 100% when a new release swaps thousands of assets.
   get() {
