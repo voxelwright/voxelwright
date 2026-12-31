@@ -13,6 +13,8 @@ Object.assign(globalThis, {
 
 async function recorder() {
   const uniforms = new Map()
+  const floatUniforms = new Map()
+  let temporalUniforms = null
   const device = {
     createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
     createComputePipelineAsync: async d => d,
@@ -21,7 +23,13 @@ async function recorder() {
     queue: {
       writeTexture() {},
       writeBuffer(buffer, offset, data) {
-        if (buffer.label.startsWith('gi-inject-ubo-')) uniforms.set(Number(buffer.label.at(-1)), new Uint32Array(data.slice(0)))
+        if (buffer.label.startsWith('gi-inject-ubo-')) {
+          const copy = data.slice(0)
+          uniforms.set(Number(buffer.label.at(-1)), new Uint32Array(copy))
+          floatUniforms.set(Number(buffer.label.at(-1)), new Float32Array(copy))
+        } else if (buffer.label === 'gi-temporal-ubo') {
+          temporalUniforms = new Float32Array(data.slice(0))
+        }
       },
     },
   }
@@ -31,9 +39,12 @@ async function recorder() {
     cameraPosCells: [0, 0, 0], source, sunDir: [0, 1, 0], sunIrradiance: [1, 1, 1],
     sky: { zenith: [1, 1, 1], horizon: [1, 1, 1] }, amortizeStride: 8,
   }
-  return (extra = {}) => {
+  const cam = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 1, aspect: 1 }
+  const dummyView = {}
+  const draw = (extra = {}) => {
     const passes = [], mips = [], faces = []
     uniforms.clear()
+    floatUniforms.clear()
     const encoder = {
       beginComputePass(desc) {
         return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { passes.push(desc) }, end() {} }
@@ -59,8 +70,24 @@ async function recorder() {
     assert.equal(grid[active.length - 1].timestampWrites?.endOfPassWriteIndex, extra.demand ? undefined : 1)
     assert.equal(grid[active.length].timestampWrites.beginningOfPassWriteIndex, 2)
     assert.equal(passes.at(-1).timestampWrites.endOfPassWriteIndex, 3)
-    return { active, mips, faces, uniforms }
+    return { active, mips, faces, uniforms, floatUniforms }
   }
+  draw.trace = (extra = {}) => {
+    temporalUniforms = null
+    const encoder = {
+      beginComputePass() { return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
+    }
+    gi.traceAndDenoise(encoder, {
+      depth: dummyView, normal: dummyView, velocity: dummyView,
+      renderSize: [64, 64], camera: cam, sunDir: [0, 1, 0],
+      sky: { zenith: [1, 1, 1], horizon: [1, 1, 1] }, ...extra,
+    })
+    return {
+      maxHistory: temporalUniforms[12],
+      minAlpha: temporalUniforms[13],
+    }
+  }
+  return draw
 }
 
 test('steady passes alternate the far cascades and keep both history sets current', async () => {
@@ -151,4 +178,71 @@ test('the live ledger switch restores every dispatch and flushes pending work', 
   }
   engine.off.clear()
   assert.deepEqual(draw().active, [0])
+})
+
+test('dynamic lighting keeps fast gather and SVGF history while active and through post-extinguish warmup (#2883)', async () => {
+  const draw = await recorder()
+  // Settle a static scene past 64 injects so gather drops to 0.05 and SVGF enters 128-frame steady mode.
+  for (let i = 0; i < 70; i++) {
+    draw()
+    draw.trace()
+  }
+  const settledInj = draw()
+  const settledTrace = draw.trace()
+  assert.ok(Math.abs(settledInj.floatUniforms.get(0)[35] - 0.05) < 1e-4, `expected settled gatherAlpha 0.05, got ${settledInj.floatUniforms.get(0)[35]}`)
+  assert.equal(settledTrace.maxHistory, 128)
+  assert.ok(Math.abs(settledTrace.minAlpha - 0.0078) < 1e-5)
+
+  // Dynamic lights (blasts, headlights, skyline, flames) run at gatherAlpha 0.55 & SVGF cap 32 without altering stride.
+  for (let i = 0; i < 100; i++) {
+    const inj = draw({ dynamicLighting: true })
+    const tr = draw.trace({ dynamicLighting: true })
+    assert.equal((inj.uniforms.get(0)[11] >> 8) & 255, 8, 'dynamicLighting must not alter amortizeStride')
+    assert.ok(Math.abs(inj.floatUniforms.get(0)[35] - 0.55) < 1e-4, `expected dynamic gatherAlpha 0.55 at frame ${i}`)
+    assert.equal(tr.maxHistory, 32)
+    assert.ok(Math.abs(tr.minAlpha - 0.05) < 1e-5)
+  }
+
+  // First frame after lights extinguish MUST stay at gatherAlpha 0.55 and SVGF cap 32 (no 128-frame afterglow).
+  const firstDarkInj = draw({ dynamicLighting: false })
+  const firstDarkTrace = draw.trace({ dynamicLighting: false })
+  assert.ok(Math.abs(firstDarkInj.floatUniforms.get(0)[35] - 0.55) < 1e-4, `expected post-extinguish gatherAlpha 0.55, got ${firstDarkInj.floatUniforms.get(0)[35]}`)
+  assert.equal(firstDarkTrace.maxHistory, 32)
+  assert.ok(Math.abs(firstDarkTrace.minAlpha - 0.05) < 1e-5)
+
+  // Hold SVGF cap 32 through the 24-inject warmup, then re-enter 128-frame steady mode.
+  for (let i = 1; i < 24; i++) {
+    draw({ dynamicLighting: false })
+    assert.equal(draw.trace({ dynamicLighting: false }).maxHistory, 32, `expected warmup hold at inject ${i}`)
+  }
+  draw({ dynamicLighting: false })
+  assert.equal(draw.trace({ dynamicLighting: false }).maxHistory, 128, 'expected return to 128-frame steady mode after 24 injects')
+})
+
+test('slow sun irradiance ramp and forceFull edits restart GI warmup from settled state (#2883)', async () => {
+  const draw = await recorder()
+  for (let i = 0; i < 70; i++) {
+    draw({ sunIrradiance: [8, 8, 8] })
+    draw.trace()
+  }
+  assert.equal(draw.trace().maxHistory, 128)
+
+  // Slow ramp: 8 -> 6 over 600 frames (~0.0033/frame < 0.01/frame) must still trigger warmup when cumulative drift exceeds 1e-2.
+  let rampTriggered = false
+  for (let i = 1; i <= 30; i++) {
+    const irr = 8 - (2 * i) / 600
+    const inj = draw({ sunIrradiance: [irr, irr, irr] })
+    if (inj.floatUniforms.get(0)[35] > 0.5) {
+      rampTriggered = true
+      break
+    }
+  }
+  assert.ok(rampTriggered, 'slow sun irradiance ramp must reset stableInjects against reference irradiance')
+
+  // Re-settle, then verify forceFull restores 0.55 gatherAlpha immediately.
+  for (let i = 0; i < 70; i++) draw({ sunIrradiance: [6, 6, 6] })
+  const settled = draw({ sunIrradiance: [6, 6, 6] })
+  assert.ok(Math.abs(settled.floatUniforms.get(0)[35] - 0.05) < 1e-4)
+  const edit = draw({ sunIrradiance: [6, 6, 6], forceFull: true, amortizeStride: 1 })
+  assert.ok(Math.abs(edit.floatUniforms.get(0)[35] - 0.55) < 1e-4)
 })

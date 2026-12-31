@@ -116,6 +116,15 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
       const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
       const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : st.skylineFeed
+      // Keep fast cascade gather & SVGF history whenever live dynamic emitters (blasts, driven
+      // vehicle headlights, skyline video radiance, flames, or declarative emitters) are active.
+      const giDynamicLighting = Boolean(
+        giForceFull
+        || st.voxelizer.emitterCount > 0
+        || activeSkyline != null
+        || (extra?.giFlames && extra.giFlames.length > 0)
+        || (extra?.giEmitters && extra.giEmitters.length > 0),
+      )
       const carried = carriesLight(extra, st.extGi.lit)
       st.lastGiCarried = carried
       if (!carried) {
@@ -143,6 +152,7 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
             amortizeStride: giStride,
             gatherRays: giForceFull ? 8 : 6,
             forceFull: giForceFull,
+            dynamicLighting: giDynamicLighting,
             reset: Boolean(extra?.giReset),
           },
           extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
@@ -172,11 +182,7 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
           atrousPasses: 3,
           surfTag: st.halfMatView,
           reset: Boolean(extra?.giReset || extra?.giSvgfReset),
-          dynamicLighting: Boolean(
-            giForceFull
-            || (extra?.giFlames && extra.giFlames.length > 0)
-            || (extra?.giEmitters && extra.giEmitters.length > 0),
-          ),
+          dynamicLighting: giDynamicLighting,
           scratchRaw: { texture: resolveTexture(giRawH), view: resolveView(giRawH) },
           scratchAtrous: { texture: resolveTexture(atrous1H), view: resolveView(atrous1H) },
         },

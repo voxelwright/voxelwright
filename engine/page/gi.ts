@@ -139,6 +139,8 @@ export interface VoxelGIInjectInput {
   reset?: boolean
   /** World edit / sun-map refresh: force full gather alpha (0.55) and restart multi-bounce warmup. */
   forceFull?: boolean
+  /** Active dynamic GI light sources (flames, blasts, vehicle headlights, video skyline): keeps fast gather alpha (0.55) and restarts warmup when extinguished without altering amortizeStride. */
+  dynamicLighting?: boolean
   /**
    * This frame's depth for demand activation: only visible cascade voxels (and a slow background
    * share of the rest) trace gather rays. Overrides `setDepthSource()`; `null` forces a full update.
@@ -1024,9 +1026,10 @@ export async function createVoxelGI(
   let frames = 0
   let injectCalls = 0
   let stableInjects = 0
-  const prevInjectSunDir: [number, number, number] = [0, 1, 0]
-  const prevInjectSunIrr: [number, number, number] = [-1, -1, -1]
-  const prevInjectSkyZen: [number, number, number] = [-1, -1, -1]
+  let prevDynamicLighting = false
+  const refInjectSunDir: [number, number, number] = [0, 1, 0]
+  const refInjectSunIrr: [number, number, number] = [-1, -1, -1]
+  const refInjectSkyZen: [number, number, number] = [-1, -1, -1]
   let resets = 0
   let lastOutTex: GPUTexture = atrousTex[0]
   let lastOutView: GPUTextureView = atrousView[0]
@@ -1185,15 +1188,21 @@ export async function createVoxelGI(
         const p = curOrigins[c], n = nextOrigins[c]
         return p[0] !== n[0] || p[1] !== n[1] || p[2] !== n[2]
       })
+      const dynamicNow = input.dynamicLighting === true
+      const dynamicTransition = dynamicNow || prevDynamicLighting
+      prevDynamicLighting = dynamicNow
       const lightingChanged =
-        Math.abs(sunDir[0] - prevInjectSunDir[0]) + Math.abs(sunDir[1] - prevInjectSunDir[1]) + Math.abs(sunDir[2] - prevInjectSunDir[2]) > 1e-3
-        || Math.abs(input.sunIrradiance[0] - prevInjectSunIrr[0]) + Math.abs(input.sunIrradiance[1] - prevInjectSunIrr[1]) + Math.abs(input.sunIrradiance[2] - prevInjectSunIrr[2]) > 1e-2
-        || Math.abs(input.sky.zenith[0] - prevInjectSkyZen[0]) + Math.abs(input.sky.zenith[1] - prevInjectSkyZen[1]) + Math.abs(input.sky.zenith[2] - prevInjectSkyZen[2]) > 1e-2
-      prevInjectSunDir[0] = sunDir[0]; prevInjectSunDir[1] = sunDir[1]; prevInjectSunDir[2] = sunDir[2]
-      prevInjectSunIrr[0] = input.sunIrradiance[0]; prevInjectSunIrr[1] = input.sunIrradiance[1]; prevInjectSunIrr[2] = input.sunIrradiance[2]
-      prevInjectSkyZen[0] = input.sky.zenith[0]; prevInjectSkyZen[1] = input.sky.zenith[1]; prevInjectSkyZen[2] = input.sky.zenith[2]
-      if (anyOriginShifted || input.forceFull === true || lightingChanged) stableInjects = 0
-      else stableInjects++
+        Math.abs(sunDir[0] - refInjectSunDir[0]) + Math.abs(sunDir[1] - refInjectSunDir[1]) + Math.abs(sunDir[2] - refInjectSunDir[2]) > 1e-3
+        || Math.abs(input.sunIrradiance[0] - refInjectSunIrr[0]) + Math.abs(input.sunIrradiance[1] - refInjectSunIrr[1]) + Math.abs(input.sunIrradiance[2] - refInjectSunIrr[2]) > 1e-2
+        || Math.abs(input.sky.zenith[0] - refInjectSkyZen[0]) + Math.abs(input.sky.zenith[1] - refInjectSkyZen[1]) + Math.abs(input.sky.zenith[2] - refInjectSkyZen[2]) > 1e-2
+      if (anyOriginShifted || input.forceFull === true || dynamicTransition || lightingChanged) {
+        stableInjects = 0
+        refInjectSunDir[0] = sunDir[0]; refInjectSunDir[1] = sunDir[1]; refInjectSunDir[2] = sunDir[2]
+        refInjectSunIrr[0] = input.sunIrradiance[0]; refInjectSunIrr[1] = input.sunIrradiance[1]; refInjectSunIrr[2] = input.sunIrradiance[2]
+        refInjectSkyZen[0] = input.sky.zenith[0]; refInjectSkyZen[1] = input.sky.zenith[1]; refInjectSkyZen[2] = input.sky.zenith[2]
+      } else {
+        stableInjects++
+      }
 
       // Count actual injections, since the frame pacer can carry the entire GI pass. The
       // demand worklist has its own slice selection and requires all three grid passes.
@@ -1624,6 +1633,10 @@ export async function createVoxelGI(
       if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
       const dEyeX = cam.eye[0] - prevEye[0], dEyeY = cam.eye[1] - prevEye[1], dEyeZ = cam.eye[2] - prevEye[2]
       const dFwdX = cam.forward[0] - prevFwd[0], dFwdY = cam.forward[1] - prevFwd[1], dFwdZ = cam.forward[2] - prevFwd[2]
+      if (input.dynamicLighting === true) {
+        stableInjects = 0
+        prevDynamicLighting = true
+      }
       const camStill = prevCamValid && !doReset && !input.dynamicLighting && stableInjects >= 24
         && (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ) < 1e-8
         && (dFwdX * dFwdX + dFwdY * dFwdY + dFwdZ * dFwdZ) < 1e-10

@@ -738,4 +738,10 @@ test('still-camera boil regressions stay wired in shader-qa, GI, clouds, frame-s
   const frameSceneSrc = readFileSync(join(here, '../../games/voxels-world/places/sf/main/frame-scene.ts'), 'utf8')
   assert.match(frameSceneSrc, /localAirSeconds \+= dt \* worldRate/,
     'SF airSeconds must scale with worldRate so tempo.rate=0 freezes clouds, wind, water, and runoff')
+
+  const drawLightingSrc = readFileSync(join(here, '../page/march/draw-lighting.ts'), 'utf8')
+  assert.match(drawLightingSrc, /st\.voxelizer\.emitterCount > 0[\s\S]{0,120}activeSkyline != null/,
+    'draw-lighting must include staged voxelizer emitters (blasts/headlights) and active skyline feed in giDynamicLighting')
+  assert.match(drawLightingSrc, /inject\([\s\S]{0,450}dynamicLighting:\s*giDynamicLighting/,
+    'draw-lighting must pass giDynamicLighting to gi.inject() so cascades stay fast during dynamic lights and extinguishment')
 })
