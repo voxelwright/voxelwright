@@ -8,6 +8,7 @@
 import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { parseArgs } from 'node:util'
+import { pairedStats } from './frame-lab-lib.mjs'
 import { GPU_PASS_KEYS, type GpuPassKey } from '../page/gpu-frame-cost.ts'
 
 // ── Hardware, targets and texture formats ────────────────────────────────────
@@ -74,7 +75,13 @@ interface PassSpec {
 }
 
 const round = (n: number, digits = 2) => Number(n.toFixed(digits))
-const sum = (values: readonly number[]) => values.reduce((a, b) => a + b, 0)
+function finite(n: number, what: string) {
+  if (!Number.isFinite(n)) throw Error(`${what} is out of range`)
+  return n
+}
+const sum = (values: readonly number[]) => finite(values.reduce((a, b) => a + b, 0), 'a sum of the input')
+/** How far a time is over its budget. Sums of decimals miss an exact tie by a rounding error: 1 ns is no overrun. */
+const overrun = (ms: number, budgetMs: number) => ms - budgetMs > 1e-6 ? ms - budgetMs : 0
 
 function entry(spec: PassSpec) {
   const { read = [], write = [], fixed, ms, aliases = [], stages = [], hotFullscreen = false } = spec
@@ -110,7 +117,7 @@ export const PASS_ROOFLINE_CATALOG: readonly CatalogEntry[] = [
     stages: [['march-vis'], ['march-vis-coarse', 'march-vis-flat', 'march-vis-edges']],
     read: [tex('r32float', 'beam', 1 / 16), tex('rgba32uint', 'coarse vis0', 1 / 4), tex('rgba32float', 'coarse vis1', 1 / 4)],
     write: [tex('r32float', 'beam', 1 / 16), tex('rgba32uint', 'coarse vis0', 1 / 4), tex('rgba32float', 'coarse vis1', 1 / 4), ...vis],
-    ms: [3.05, 1.95, 3.40], maxRegisters: 128, maxBinaryKiB: 128,
+    ms: [3.05, 1.95, 3.05], maxRegisters: 128, maxBinaryKiB: 128,
   }),
   entry({
     name: 'march-shade', tier: 'complex', bucket: 'marchShade', hotFullscreen: true, resScale: 1,
@@ -150,10 +157,13 @@ export const PASS_ROOFLINE_CATALOG: readonly CatalogEntry[] = [
     ms: [0.25, 0.17, 0],
   }),
   entry({
-    name: 'gtao', tier: 'simple', bucket: 'gtao', hotFullscreen: true, resScale: 1 / 4, stages: [['gtao-horizon', 'gtao-denoise']],
-    read: [...vis, tex('r32float', 'depth pyramid', 4 / 3), tex('rgba16float', 'raw'), tex('rgba16float', 'history')],
-    write: [tex('r32float', 'depth pyramid', 4 / 3), tex('rgba16float', 'raw'), tex('rgba16float', 'denoised'), tex('rgba16float', 'history')],
-    ms: [0.30, 0.20, 0.50],
+    // The depth pyramid is full resolution, from vis1. Horizon and denoise run on a quarter of the pixels (gtao.ts).
+    name: 'gtao', tier: 'simple', bucket: 'gtao', hotFullscreen: true, resScale: 1, stages: [['gtao-horizon', 'gtao-denoise']],
+    read: [tex('rgba32float', 'vis1'), tex('r32float', 'half-res depth pyramid', 1 / 4), tex('rgba32uint', 'half-res vis0, twice', 2 / 4),
+      tex('rgba16float', 'half-res raw', 1 / 4), tex('rgba16float', 'half-res history', 1 / 4)],
+    write: [tex('r32float', 'depth pyramid of 5 mips', 341 / 256), tex('rgba16float', 'half-res raw', 1 / 4),
+      tex('rgba16float', 'half-res denoised', 1 / 4), tex('rgba16float', 'half-res history', 1 / 4)],
+    ms: [0.30, 0.20, 0.85],
   }),
   entry({
     name: 'froxel-fog', tier: 'simple', bucket: 'froxelFog', aliases: ['froxel', 'post-froxel-fog'], hotFullscreen: true, resScale: 1,
@@ -176,7 +186,8 @@ export const PASS_ROOFLINE_CATALOG: readonly CatalogEntry[] = [
   }),
   entry({
     name: 'far', tier: 'complex', bucket: 'overlays', aliases: ['hiz'], resScale: 1, stages: [['far']],
-    read: scene, write: scene, ms: [0.70, 0.50, 0.80],
+    read: [...scene, tex('depth32float', 'depth for the Hi-Z')], write: [...scene, tex('r32float', 'Hi-Z mips from half res', 1 / 3)],
+    ms: [0.70, 0.50, 0.80],
   }),
   entry({
     name: 'overlay', tier: 'complex', bucket: 'overlays', aliases: ['overlays', 'grass', 'pieces', 'street-trees'], resScale: 1,
@@ -255,13 +266,16 @@ function list(value: unknown, field: string): unknown[] {
   if (!Array.isArray(value)) throw Error(`expected an array for ${field}`)
   return value
 }
-/** Null where the field is absent. A field that is there must be a finite number that is not negative. */
+/** Null where the value is absent. One that is there must be a finite number that is not negative. */
+function checked(value: unknown, name: string): number | null {
+  if (value == null) return null
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw Error(`invalid ${name}: ${JSON.stringify(value)}`)
+  return value
+}
+/** The first of these fields that is there. */
 function amount(source: Row, ...keys: string[]): number | null {
   const key = keys.find(k => Object.hasOwn(source, k) && source[k] != null)
-  if (key === undefined) return null
-  const value = source[key]
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw Error(`invalid ${key}: ${JSON.stringify(value)}`)
-  return value
+  return key === undefined ? null : checked(source[key], key)
 }
 const text = (value: unknown) => typeof value === 'string' && value.trim() ? value : null
 
@@ -277,6 +291,8 @@ export interface Timing {
   labels: string[]
   /** It timed only some stages of the pass, so `ms` is less than the pass takes. */
   partial: boolean
+  /** Labels of the pass that were in the frame and have no time. */
+  untimed: string[]
   capture: Capture
 }
 interface Worst { value: number, at: string }
@@ -288,10 +304,13 @@ export interface IsaStats {
   /** The occupancy is shader-isa's upper bound from the register count, not a driver's figure. */
   occupancyEstimated: boolean
   binaryBytes: Worst | null
+  /** Shaders whose report has none of these statistics. */
+  unread: string[]
   ir: { at: string, instructions: number | null, spillOps: number, hottestBlock: string | null } | null
 }
-export interface Sol { solPct: number | null, memSolPct: number | null, computeSolPct: number | null, topWarpStall: string | null }
-export interface FrameTime { ms: number, p50: number | null, p95: number | null, source: string }
+export interface Sol { solPct: number | null, memSolPct: number | null, computeSolPct: number | null, topWarpStall: string | null, limiter: string | null }
+/** Not `whole`: the play timed only some of the frame's passes, and `ms` is what those took. */
+export interface FrameTime { ms: number | null, whole: boolean, p50: number | null, p95: number | null, source: string }
 export interface Evidence {
   captures: Capture[]
   /** Keyed by catalog name, by `other`, or by names joined with ` + ` where a report does not tell passes apart. */
@@ -315,10 +334,39 @@ function percentile(values: number[], p: number) {
 const least = (values: (number | null)[]) => values.reduce((a, b) => a === null ? b : b === null ? a : Math.min(a, b), null)
 const most = (values: (number | null)[]) => values.reduce((a, b) => a === null ? b : b === null ? a : Math.max(a, b), null)
 
+/** The catalog pass has every stage it needs among these labels. */
+const covers = (pass: string, labels: Iterable<string>) => {
+  const seen = new Set([...labels].map(kebabLabel)), routes = byName.get(pass)?.stages ?? []
+  return !routes.length || routes.some(route => route.every(label => seen.has(label)))
+}
+
+/**
+ * One variant's times of each catalog pass. Its stages are added up iteration by iteration and only then reduced to a
+ * median: the medians of stages that trade places add up to a time the pass never took.
+ */
+function variantTimes(variant: Row, frameLabels: string[]) {
+  const parts = variant.passTimings === undefined ? [] : list(variant.passTimings, 'passTimings').map(p => row(p, 'pass timing'))
+  const labelled = parts.length ? parts.map(part => ({ label: text(part.label) ?? '(unlabelled)', part })) : frameLabels.map(label => ({ label, part: variant }))
+  const groups = [...Map.groupBy(labelled, ({ label }) => canonicalPass(label) ?? 'other')]
+  return groups.map(([pass, stages]) => {
+    const labels = [...new Set(stages.map(s => s.label))]
+    const samples = stages.map(({ part }) => part.samplesMs === undefined ? [] : list(part.samplesMs, 'samplesMs').map(v => checked(v, 'samplesMs') ?? NaN))
+    if (parts.length && samples.every(s => s.length && s.length === samples[0].length)) {
+      const { baseMs, candMs }: { baseMs: number, candMs: number } = pairedStats(samples[0].map((_, i) => sum(samples.map(s => s[i]))))
+      return { pass, labels, baseMs, candMs }
+    }
+    // The variant's own row is timed over all of its passes together.
+    const whole = groups.length === 1 && variant.baseMs != null ? variant : parts.length && stages.length === 1 ? stages[0].part : null
+    if (!whole) throw Error(`${pass}: ${labels.join(', ')} cannot be added up without samplesMs of equal length`)
+    const baseMs = amount(whole, 'baseMs')
+    if (baseMs === null) throw Error('expected baseMs in every variant')
+    return { pass, labels, baseMs, candMs: amount(whole, 'candMs') }
+  })
+}
+
 /** frame-lab `list`, `bench`, `ablate` and `inspect` JSON, and ceilings' raw-frame-*.json. */
 function readFrames(inputs: Input[], into: Evidence) {
-  const inFrame = new Set<string>()
-  const timed = new Map<string, { label: string, ms: number, candMs: number | null, capture: Capture }[]>()
+  const inFrame = new Set<string>(), timed: { pass: string, timing: Timing }[] = []
   for (const { source, data } of inputs) within(source, () => {
     const report = row(data, 'a frame-lab report')
     const frame = row(report.frame ?? report, 'frame')
@@ -329,48 +377,26 @@ function readFrames(inputs: Input[], into: Evidence) {
     into.captures.push(capture)
     const rows = report.rows !== undefined ? list(report.rows, 'rows').map(r => row(r, 'variant')) : report.baseMs !== undefined ? [report] : []
     const labels = passes.map(p => text(p.label) ?? '(unlabelled)')
-    // Only `list` sees every pass of the frame. A bench or ablation names those it replayed.
-    if (!rows.length) for (const label of labels) inFrame.add(kebabLabel(label))
-
-    // Every variant times the shipped shader again: take the median of those. A label runs several times in a frame.
-    const base = new Map<string, number[]>(), candidate = new Map<string, number[]>()
-    for (const variant of rows) {
-      const parts = variant.passTimings === undefined ? [] : list(variant.passTimings, 'passTimings').map(p => row(p, 'pass timing'))
-      const totals = new Map<string, { base: number, cand: number | null }>()
-      for (const part of parts.length ? parts : [{ ...variant, label: labels[0] }]) {
-        const label = text(part.label) ?? '(unlabelled)', ms = amount(part, 'baseMs'), cand = amount(part, 'candMs')
-        if (ms === null) throw Error('expected baseMs in every variant')
-        const had = totals.get(label) ?? { base: 0, cand: 0 }
-        totals.set(label, { base: had.base + ms, cand: had.cand === null || cand === null ? null : had.cand + cand })
-      }
-      for (const [label, total] of totals) {
-        push(base, label, total.base)
-        if (total.cand !== null) push(candidate, label, total.cand)
-      }
+    const add = (pass: string, ms: number, candMs: number | null, seen: string[]) =>
+      timed.push({ pass, timing: { ms, candMs, p50: null, p95: null, labels: [...new Set(seen)], partial: false, untimed: [], capture } })
+    if (!rows.length) {
+      // Only `list` sees every pass of the frame. A bench or ablation names those it replayed.
+      for (const label of labels) inFrame.add(kebabLabel(label))
+      const stages = passes.flatMap((p, i) => { const ms = amount(p, 'gpuMs'); return ms === null ? [] : [{ label: labels[i], ms }] })
+      for (const [pass, all] of Map.groupBy(stages, s => canonicalPass(s.label) ?? 'other')) add(pass, sum(all.map(s => s.ms)), null, all.map(s => s.label))
+      return
     }
-    if (!rows.length) passes.forEach((p, i) => { const ms = amount(p, 'gpuMs'); if (ms !== null) push(base, labels[i], ms) })
-    for (const [label, values] of base) {
-      const ms = percentile(values, 0.5)
-      if (ms !== null) push(timed, canonicalPass(label) ?? 'other', { label, ms, candMs: least(candidate.get(label) ?? []), capture })
+    // Every variant times the shipped shader again: take the median of those. The candidate is one whole variant.
+    for (const [pass, variants] of Map.groupBy(rows.flatMap(variant => variantTimes(variant, labels)), v => v.pass)) {
+      const ms = percentile(variants.map(v => v.baseMs), 0.5)
+      if (ms !== null) add(pass, ms, least(variants.map(v => v.candMs)), variants.flatMap(v => v.labels))
     }
   })
-  for (const [pass, parts] of timed) {
-    // Two captures of one label are two views: the slower one counts. Different labels are stages and add up.
-    const slowest = new Map<string, typeof parts[number]>()
-    for (const part of parts) if (part.ms > (slowest.get(part.label)?.ms ?? -1)) slowest.set(part.label, part)
-    const stages = [...slowest.values()], seen = new Set(stages.map(s => kebabLabel(s.label)))
-    const missing = [...inFrame].filter(label => canonicalPass(label) === pass && !seen.has(label))
-    const routes = byName.get(pass)?.stages ?? []
-    const partial = missing.length > 0 || (!inFrame.size && routes.length > 0 && !routes.some(route => route.every(label => seen.has(label))))
-    // The smallest picture of the stages gives the lowest floor, so it cannot flatter the pass.
-    const { capture } = stages.reduce((a, b) => pixels(b.capture) < pixels(a.capture) ? b : a)
-    const candidates = stages.map(s => s.candMs).filter(n => n !== null)
-    push(into.timings, pass, {
-      ms: sum(stages.map(s => s.ms)), candMs: candidates.length === stages.length ? sum(candidates) : null,
-      p50: null, p95: null, labels: stages.map(s => s.label), partial,
-      capture: { ...capture, scale: least(stages.map(s => s.capture.scale)) },
-    })
-    if (missing.length) into.notes.push(`${pass}: the frame also runs ${missing.join(', ')}, which no --frame capture timed.`)
+  // One capture has to time all of a pass. Stages of two captures are two frames, and do not add up to one.
+  for (const { pass, timing } of timed) {
+    const seen = new Set(timing.labels.map(kebabLabel))
+    const untimed = [...inFrame].filter(label => canonicalPass(label) === pass && !seen.has(label))
+    push(into.timings, pass, { ...timing, untimed, partial: untimed.length > 0 || (!inFrame.size && !covers(pass, seen)) })
   }
 }
 /** Says which file, or which pass, an error is about. */
@@ -390,61 +416,86 @@ function readCensus({ source, data }: Input, into: Evidence) {
   const passes = census ? list(census.passes, 'census.passes').map(p => row(p, 'census pass')) : []
   const governors = [report.governor, ...samples.map(s => s.governor)].filter(isRow)
 
-  // The screen-wide passes tell the picture's size. A window's own size comes from the owner's profile.
-  const target = passes.filter(p => /^render (?:glow-composite|hw-ui|glow-fx|glow-look|march-shade)$/.test(text(p.name) ?? ''))
-    .map(p => p.target).find(Array.isArray)
-  const probe = isRow(report.screen) && isRow(report.screen.probe) ? report.screen.probe.window : null
-  const size = Array.isArray(target) ? target : Array.isArray(probe) ? probe : []
-  const [width, height] = [amount({ width: size[0] }, 'width'), amount({ height: size[1] }, 'height')]
+  // The canvas and the scene's own targets are all the size of the picture. The smallest counts: a full-size HUD can lie
+  // over a smaller scene. A window's size is in CSS pixels, so it only stands in where nothing else was recorded.
+  const size = (value: unknown) => {
+    if (!Array.isArray(value)) return []
+    const [width, height] = [checked(value[0], 'width'), checked(value[1], 'height')]
+    return width === null || height === null ? [] : [{ width, height }]
+  }
+  const drawn = [
+    ...(isRow(report.device) ? size(report.device.canvas) : []),
+    ...passes.filter(p => /^render (?:march|march-shade|march-vis.*|far|glow-composite|glow-fx|glow-look|hw-ui)$/.test(text(p.name) ?? '')).flatMap(p => size(p.target)),
+  ]
+  const screen = isRow(report.screen) && isRow(report.screen.probe) ? size(report.screen.probe.window) : []
+  const { width, height } = (drawn.length ? drawn : screen).reduce<{ width: number | null, height: number | null }>(
+    (a, b) => a.width === null || a.height === null || b.width * b.height < a.width * a.height ? b : a, { width: null, height: null })
+  // The 4 Hz samples can miss a short drop of the scale. The stalls record theirs too.
+  const stalls = report.stalls == null ? [] : list(report.stalls, 'stalls').map(s => row(s, 'stall'))
   const capture: Capture = {
     source, width, height,
-    scale: least([...samples, ...governors].map(s => amount(s, 'scale'))),
+    scale: least([...samples, ...stalls, ...governors].map(s => amount(s, 'scale'))),
     shed: most(governors.map(g => amount(g, 'shed'))),
   }
   into.captures.push(capture)
 
-  // Buckets are the page's own breakdown (gpu-frame-cost.ts). Null in one means it was not measured.
-  const history = samples.map(s => s.passes).filter(isRow)
+  // Buckets are the page's own breakdown (gpu-frame-cost.ts). Null in one means it was not measured. The page starts on
+  // its simpler clock, so those samples count only where the run never timed every pass.
+  const recorded = samples.map(s => s.passes).filter(isRow), every = recorded.length ? recorded : last ? [last] : []
+  const full = every.filter(b => b.mode === 'full'), history = full.length ? full : every
+  const series = (key: string) => history.map(b => amount(b, key)).filter(n => n !== null)
+  const mean = (values: number[]) => values.length ? sum(values) / values.length : null
   const buckets = GPU_PASS_KEYS.map(key => {
-    const values = (history.length ? history : last ? [last] : []).map(b => amount(b, key)).filter(n => n !== null)
     const members = key === 'other' ? [] : PASS_ROOFLINE_CATALOG.filter(e => e.bucket === key).map(e => e.name)
-    return { key, values, members }
-  }).filter(b => b.values.length)
-  const add = (pass: string, ms: number, labels: string[], values: number[] = []) => push(into.timings, pass, {
-    ms, candMs: null, p50: percentile(values, 0.5), p95: percentile(values, 0.95), labels, partial: false, capture,
+    return { labels: [`${key}`], values: series(key), members }
+  })
+  // The clock times the march as one span, with the light passes nested in it.
+  const nested = ['march-vis', 'march-shade', 'march-refl', 'gi', 'restir', 'gtao']
+  buckets.push({ labels: ['marchSpan'], values: series('marchSpan'), members: PASS_ROOFLINE_CATALOG.filter(e => nested.includes(e.name)).map(e => e.name) })
+  const add = (pass: string, ms: number, labels: string[], values: number[] = [], untimed: string[] = [], partial = false) => push(into.timings, pass, {
+    ms, candMs: null, p50: percentile(values, 0.5), p95: percentile(values, 0.95), labels, untimed, partial, capture,
   })
 
-  const measured = new Map<string, { ms: number, labels: string[] }>()
+  const measured = new Map<string, { ms: number, labels: string[], untimed: string[] }>()
   for (const pass of passes) {
     const name = text(pass.name), ms = amount(pass, 'gpuMs')
     if (name === null) throw Error('expected a name for every census pass')
-    if (ms === null) continue
-    const key = canonicalPass(name) ?? 'other', had = measured.get(key) ?? { ms: 0, labels: [] }
-    measured.set(key, { ms: had.ms + ms, labels: [...had.labels, name] })
+    const key = canonicalPass(name) ?? 'other', had = measured.get(key) ?? { ms: 0, labels: [], untimed: [] }
+    measured.set(key, had)
+    if (ms === null) had.untimed.push(name)
+    else { had.ms = sum([had.ms, ms]); had.labels.push(name) }
   }
-  if (measured.size) {
-    for (const [pass, { ms, labels }] of measured) {
-      const bucket = buckets.find(b => b.members.length === 1 && b.members[0] === pass)
-      add(pass, ms, labels, bucket?.values)
+  const detailed = [...measured.values()].some(m => m.labels.length)
+  if (detailed) {
+    for (const [pass, { ms, labels, untimed }] of measured) {
+      const bucket = buckets.find(b => b.members.length === 1 && b.members[0] === pass), values = bucket?.values ?? []
+      const complete = !untimed.length && covers(pass, labels), whole = mean(values) ?? 0
+      // The page's bucket holds all of the pass, so it stands in for stages the census did not time.
+      if (!complete && bucket && whole > 0) add(pass, Math.max(whole, ms), whole > ms ? bucket.labels : labels, values)
+      else add(pass, ms, labels, values, untimed, !complete)
     }
-  } else if (buckets.length) {
-    into.notes.push(`${source} has no census: its passes are the page's own buckets, some of which hold several passes.`)
-    const rest = buckets.filter(b => !b.members.length)
-    for (const { key, values, members } of buckets) if (members.length) add(members.join(' + '), sum(values) / values.length, [key], values)
-    if (rest.length) add('other', sum(rest.map(b => sum(b.values) / b.values.length)), rest.map(b => b.key))
-  } else into.notes.push(`${source} has no GPU timings.`)
+  } else if (buckets.some(b => b.values.length)) into.notes.push(`${basename(source)} has no census timings: its passes are the page's own buckets, some of which hold several passes.`)
+  else into.notes.push(`${basename(source)} has no GPU timings.`)
+  // Buckets of passes the census has no time for. The march span always counts: it is all the clock has of the march.
+  for (const { labels, values, members } of buckets) {
+    const ms = mean(values)
+    if (ms === null || !members.length || (detailed && !ms)) continue
+    if (labels[0] === 'marchSpan' || !detailed || !members.some(m => measured.has(m))) add(members.join(' + '), ms, labels, values)
+  }
+  const rest = buckets.filter(b => !b.members.length && b.values.length)
+  if (!detailed && rest.length) add('other', sum(rest.map(b => mean(b.values) ?? 0)), rest.flatMap(b => b.labels))
 
+  // Zero in these is a clock that was off. The page's breakdown is the whole frame only when it times every pass.
   const cost = isRow(report.governor) && isRow(report.governor.cost) ? report.governor.cost : {}
-  const [p50, p95] = [amount(cost, 'p50'), amount(cost, 'p95')]
-  const totals = census && isRow(census.totals) ? amount(census.totals, 'gpuMs') : null
-  const whole = history.map(b => b.mode === 'full' ? amount(b, 'totalGpuMs') : null).filter(n => n !== null)
-  const ms = totals ?? (whole.length ? sum(whole) / whole.length : last?.mode === 'full' ? amount(last, 'totalGpuMs') : null) ?? p50
-  if (ms !== null) into.frame = { ms, p50, p95, source }
+  const [p50, p95] = [amount(cost, 'p50') || null, amount(cost, 'p95') || null]
+  const total = mean(series('totalGpuMs')) || null
+  const whole = most([census && isRow(census.totals) ? amount(census.totals, 'gpuMs') || null : null, full.length ? total : null]) ?? p50
+  into.frame = { ms: whole ?? total, whole: whole !== null, p50, p95, source }
 }
 
 /** Any `shader-isa --json` shape but a diff. In a matrix only the baseline is the shipped shader. */
 function readIsa(inputs: Input[], into: Evidence) {
-  const shaders: { pass: string, label: string, role: string | null, exec: Row, ir: Row | null }[] = []
+  const shaders: { pass: string, label: string, fallback: boolean, exec: Row }[] = []
   let unknown = 0
   const visit = (value: unknown, hint: string | null) => {
     if (Array.isArray(value)) { for (const item of value) visit(item, hint); return }
@@ -458,28 +509,33 @@ function readIsa(inputs: Input[], into: Evidence) {
       visit(list(node.variants, 'variants').filter(v => isRow(v) && v.isBaseline === true), target ?? pass)
       return
     }
-    const first = Array.isArray(node.executables) && isRow(node.executables[0]) ? node.executables[0] : null
-    const exec = isRow(node.primary) ? node.primary : first
-    if (!exec) throw Error('expected primary or executables in every shader (shader-isa --json; a --diff has none)')
+    // `primary` is the first executable again. A driver can split a shader into several, and each has its own limits.
+    const executables = node.executables == null ? [] : list(node.executables, 'executables').map(e => row(e, 'executable'))
+    const execs = [...(isRow(node.primary) ? [node.primary] : []), ...executables]
+    if (!execs.length) throw Error('expected primary or executables in every shader (shader-isa --json; a --diff has none)')
     const label = text(node.label) ?? text(node.source) ?? pass ?? 'shader'
     const names = [text(node.enginePass), pass, ...(Array.isArray(node.framePasses) ? node.framePasses.map(text) : []), label]
     const name = names.map(n => n === null ? null : canonicalPass(n)).find(n => n !== null)
     if (!name) { unknown++; return }
-    const ir = [first?.irAnalysis, exec.irAnalysis, exec.ir].find(isRow) ?? null
-    shaders.push({ pass: name, label, role: text(node.role), exec, ir })
+    for (const exec of execs) {
+      const part = executables.length > 1 && exec !== node.primary && exec !== executables[0] ? ` (${text(exec.name) ?? `executable ${executables.indexOf(exec) + 1}`})` : ''
+      shaders.push({ pass: name, label: label + part, fallback: node.role === 'fallback', exec })
+    }
   }
   for (const { source, data } of inputs) within(source, () => visit(data, null))
   if (!shaders.length && !unknown) throw Error('the ISA report holds no shader')
   if (unknown) into.notes.push(`${unknown} inspected shaders belong to no pass of the catalog.`)
 
-  // `cs_vis` stands in when the sparse visibility entries cannot run: not judged beside them.
-  const live = new Set(shaders.filter(s => s.role === 'live').map(s => s.pass))
-  for (const [pass, all] of Map.groupBy(shaders.filter(s => s.role !== 'fallback' || !live.has(s.pass)), s => s.pass)) {
-    const worst = (keys: string[], sign: 1 | -1 = 1) => all.reduce<Worst | null>((had, { exec, label }) => {
+  for (const [pass, all] of Map.groupBy(shaders, s => s.pass)) {
+    // `cs_vis` stands in when the sparse visibility entries cannot run. Its size is not judged beside them, but no
+    // shader of a pass may spill.
+    const live = all.some(s => !s.fallback) ? all.filter(s => !s.fallback) : all
+    const worst = (from: typeof all, keys: string[], sign: 1 | -1 = 1) => from.reduce<Worst | null>((had, { exec, label }) => {
       const value = within(label, () => amount(exec, ...keys))
       return value === null || (had && sign * value <= sign * had.value) ? had : { value, at: label }
     }, null)
-    const irs = all.flatMap(({ ir, label }) => {
+    const irs = all.flatMap(({ exec, label }) => {
+      const ir = [exec.irAnalysis, exec.ir].find(isRow)
       if (!ir || ir.available === false) return []
       const hot = Array.isArray(ir.hotBlocks) && isRow(ir.hotBlocks[0]) ? ir.hotBlocks[0] : null
       return [{
@@ -487,11 +543,13 @@ function readIsa(inputs: Input[], into: Evidence) {
         hottestBlock: hot && text(hot.label) ? `${text(hot.label)} (${amount(hot, 'densityPct') ?? 0}% local memory)` : null,
       }]
     })
-    const occupancyPct = worst(['occupancyPct', 'estimatedOccupancyPct'], -1)
+    const REGISTERS = ['registers', 'vgprs'], MEMORY = ['localMemoryBytes', 'lmemBytes'], OCCUPANCY = ['occupancyPct', 'estimatedOccupancyPct'], BINARY = ['binarySizeBytes', 'binaryBytes']
+    const occupancyPct = worst(live, OCCUPANCY, -1), labels = [...new Set(all.map(s => s.label))]
     into.isa.set(pass, {
-      shaders: all.length, registers: worst(['registers', 'vgprs']), localMemoryBytes: worst(['localMemoryBytes', 'lmemBytes']),
-      occupancyPct, occupancyEstimated: occupancyPct !== null && all.some(s => s.label === occupancyPct.at && s.exec.occupancyPct == null),
-      binaryBytes: worst(['binarySizeBytes', 'binaryBytes']), ir: irs.toSorted((a, b) => b.spillOps - a.spillOps)[0] ?? null,
+      shaders: labels.length, registers: worst(live, REGISTERS), localMemoryBytes: worst(all, MEMORY),
+      occupancyPct, occupancyEstimated: occupancyPct !== null && live.some(s => s.label === occupancyPct.at && s.exec.occupancyPct == null),
+      binaryBytes: worst(live, BINARY), ir: irs.toSorted((a, b) => b.spillOps - a.spillOps)[0] ?? null,
+      unread: labels.filter(label => !all.some(s => s.label === label && [...REGISTERS, ...MEMORY, ...OCCUPANCY, ...BINARY].some(key => s.exec[key] != null))),
     })
   }
 }
@@ -509,13 +567,17 @@ function readCounters({ data }: Input, into: Evidence) {
     const item = row(value, 'a counter row'), pass = name === null ? null : canonicalPass(name)
     if (pass === null) { unknown++; continue }
     const m = isRow(item.metrics) ? item.metrics : item
-    const memSolPct = amount(m, 'memSolPct') ?? most(['texPct', 'l1Pct', 'l2Pct', 'dramPct'].map(k => amount(m, k)))
+    const memSolPct = amount(m, 'memSolPct') ?? most([amount(m, 'l1TexPct', 'texPct'), ...['l1Pct', 'l2Pct', 'dramPct'].map(k => amount(m, k))])
     const computeSolPct = amount(m, 'computeSolPct', 'smPct')
-    const stall = [m.topWarpStall, Array.isArray(m.stalls) ? m.stalls[0] : null].find(s => s != null)
+    // gpu-counters ranks its stalls. A stall has a share, or warps per issue where the listing has no denominator.
+    const stalls = Array.isArray(m.stalls) ? m.stalls.filter(s => isRow(s) && s.reason !== 'selected' && s.reason !== 'not_selected') : []
+    const stall = [m.topWarpStall, stalls[0]].find(s => s != null)
     const reason = isRow(stall) ? text(stall.reason) : text(stall), pct = isRow(stall) ? amount(stall, 'pct') : null
+    const warps = isRow(stall) ? amount(stall, 'warpsPerIssue') : null
+    const held = pct !== null ? ` ${round(pct)}%` : warps !== null ? ` ${round(warps)} warps/issue` : ''
     const sol: Sol = {
       solPct: amount(m, 'solPct') ?? most([memSolPct, computeSolPct]), memSolPct, computeSolPct,
-      topWarpStall: reason && pct !== null ? `${reason} ${pct}%` : reason,
+      topWarpStall: reason && reason + held, limiter: isRow(item.bottleneck) ? text(item.bottleneck.limiter) : text(item.bottleneck),
     }
     // Several launches of one pass: the one closest to a hardware limit.
     if ((sol.solPct ?? 0) >= (into.counters.get(pass)?.solPct ?? 0)) into.counters.set(pass, sol)
@@ -545,12 +607,14 @@ function resolveSettings(s: Settings) {
 export function bandwidthFloor(pass: Pick<CatalogEntry, 'resScale' | 'fixedBytes'> & { bytesPerPixel: { total: number } }, width: number, height: number, bandwidthGBs: number) {
   const effectivePixels = width * height * pass.resScale
   const trafficBytes = effectivePixels * pass.bytesPerPixel.total + pass.fixedBytes
-  return { effectivePixels, trafficBytes, bandwidthFloorMs: trafficBytes / (bandwidthGBs * 1e9) * 1000 }
+  const bandwidthFloorMs = trafficBytes / finite(bandwidthGBs * 1e9, 'the memory bandwidth') * 1000
+  return { effectivePixels, trafficBytes, bandwidthFloorMs: finite(bandwidthFloorMs, 'the bandwidth floor') }
 }
 
 export type Violation = 'governor' | 'frame-budget' | 'budget' | 'local-memory' | 'registers' | 'occupancy' | 'binary-size' | 'partial'
 export interface Finding {
-  level: 'FAIL' | 'WARN'
+  /** PARTIAL: a measurement is missing, so nothing shows that the pass is within its limits. Both fail --strict. */
+  level: 'FAIL' | 'PARTIAL'
   pass: string
   kind: Violation
   message: string
@@ -587,20 +651,24 @@ export function evaluateRoofline(settings: Settings, evidence: Evidence) {
     const floors = members.map(m => bandwidthFloor(m, width, height, profile.bandwidthGBs))
     const floorMs = members.length ? sum(floors.map(f => f.bandwidthFloorMs)) : null
     const actualMs = timing?.ms ?? null
-    // A floor for the whole pass at full scale says nothing about some of its stages, or about fewer pixels.
-    const comparable = timing !== null && !timing.partial && (timing.capture.scale ?? 1) >= 1
-    const efficiencyPct = comparable && floorMs !== null && timing.ms > 0 ? floorMs / timing.ms * 100 : null
+    // A floor for the whole pass at full scale says nothing about some of its stages, or about fewer pixels. A joined
+    // row may hold passes that did not run.
+    const comparable = timing !== null && !timing.partial && members.length === 1 && (timing.capture.scale ?? 1) >= 1
+    const efficiencyPct = comparable && floorMs !== null && timing.ms > 0 ? finite(floorMs / timing.ms * 100, `the efficiency of ${name}`) : null
     const isa = members.length === 1 ? evidence.isa.get(name) ?? null : null
-    const failures: Finding[] = []
+    const overMs = actualMs === null ? 0 : overrun(actualMs, budgetMs), failures: Finding[] = []
     const report = (level: Finding['level'], kind: Violation, message: string) => failures.push({
       level, pass: name, kind, message, efficiencyPct,
-      msOverBudget: actualMs === null ? 0 : Math.max(0, actualMs - budgetMs), localMemoryBytes: isa?.localMemoryBytes?.value ?? 0,
+      msOverBudget: overMs, localMemoryBytes: isa?.localMemoryBytes?.value ?? 0,
     })
-    if (actualMs !== null && actualMs > budgetMs) {
-      report('FAIL', 'budget', budgetMs ? `${round(actualMs, 3)} ms, ${round(actualMs - budgetMs, 3)} over its ${round(budgetMs, 3)} ms`
+    if (actualMs !== null && overMs) {
+      report('FAIL', 'budget', budgetMs ? `${round(actualMs, 3)} ms, ${round(overMs, 3)} over its ${round(budgetMs, 3)} ms`
         : `${round(actualMs, 3)} ms, and the ${settings.target} frame has no time for this pass`)
     }
-    if (timing?.partial) report('WARN', 'partial', `only ${timing.labels.join(', ')} timed: the pass takes longer than ${round(timing.ms, 3)} ms`)
+    if (timing?.partial) {
+      report('PARTIAL', 'partial', `only ${timing.labels.join(', ') || 'nothing'} timed${timing.untimed.length ? `, not ${timing.untimed.join(', ')}` : ''}: the pass takes longer than ${round(timing.ms, 3)} ms`)
+    }
+    if (isa?.unread.length) report('PARTIAL', 'partial', `no shader statistics for ${isa.unread.join(', ')}`)
     const [limits] = members
     const maxBinaryKiB = limits ? Math.min(limits.maxBinaryKiB, profile.l1ICacheKiB) : null
     if (isa && maxBinaryKiB !== null) {
@@ -611,7 +679,7 @@ export function evaluateRoofline(settings: Settings, evidence: Evidence) {
       if (bin && bin.value > maxBinaryKiB * 1024) report('FAIL', 'binary-size', `${round(bin.value / 1024, 1)} KiB of code in ${bin.at}, at most ${maxBinaryKiB} (L1 I-cache ${profile.l1ICacheKiB} KiB)`)
     }
     findings.push(...failures)
-    const status: Status = failures.some(f => f.level === 'FAIL') ? 'FAIL' : timing?.partial ? 'PARTIAL'
+    const status: Status = failures.some(f => f.level === 'FAIL') ? 'FAIL' : failures.length ? 'PARTIAL'
       : timing && cheaper(timing.capture).length ? 'GOVERNED' : timing || isa ? 'PASS' : 'NO DATA'
     return {
       name, members: members.map(m => m.name), status, actualMs, candMs: timing?.candMs ?? null, p50: timing?.p50 ?? null, p95: timing?.p95 ?? null,
@@ -648,19 +716,21 @@ export function evaluateRoofline(settings: Settings, evidence: Evidence) {
   const own = new Map(passes.filter(p => p.members.length < 2).map(p => [p.name, p.actualMs ?? 0]))
   const joined = passes.filter(p => p.members.length > 1).map(p => Math.max(0, (p.actualMs ?? 0) - sum(p.members.map(m => own.get(m) ?? 0))))
   const timedMs = sum([...own.values(), ...joined])
-  const actualMs = evidence.frame?.ms ?? (evidence.timings.size ? timedMs : null)
-  const overMs = actualMs === null ? 0 : Math.max(0, actualMs - target.frameBudgetMs)
+  const wholeFrame = evidence.frame?.whole ?? false
+  const actualMs = wholeFrame ? evidence.frame?.ms ?? null : most([evidence.frame?.ms ?? null, evidence.timings.size ? timedMs : null])
+  const overMs = actualMs === null ? 0 : overrun(actualMs, target.frameBudgetMs)
   const common = { level: 'FAIL', pass: 'frame', msOverBudget: overMs, localMemoryBytes: 0, efficiencyPct: null } as const
   if (reasons.length) findings.push({ ...common, kind: 'governor', message: reasons.join('; ') })
   if (overMs > 0) findings.push({ ...common, kind: 'frame-budget', message: `${round(target.frameBudgetMs + overMs, 3)} ms, ${round(overMs, 3)} over the ${target.frameBudgetMs} ms frame` })
+  // A play is evidence for the whole frame, so it has to have timed all of it. A bench is evidence for its pass.
+  if (evidence.frame && !wholeFrame) findings.push({ ...common, level: 'PARTIAL', kind: 'partial', message: 'the play did not time the whole frame' })
   findings.sort(rank)
 
-  const violations = findings.filter(f => f.level === 'FAIL').length
   return {
-    version: 1, ok: violations === 0, violations,
+    version: 1, ok: !findings.length, violations: findings.length,
     profile: { name: settings.profile, ...profile }, target: { name: settings.target, ...target },
     frame: {
-      actualMs, wholeFrame: evidence.frame !== null, p50: evidence.frame?.p50 ?? null, p95: evidence.frame?.p95 ?? null,
+      actualMs, wholeFrame, p50: evidence.frame?.p50 ?? null, p95: evidence.frame?.p95 ?? null,
       budgetMs: target.frameBudgetMs, headroomMs: actualMs === null ? null : target.frameBudgetMs - actualMs,
     },
     governor, captures: evidence.captures, passes, findings, notes: evidence.notes,
@@ -705,11 +775,11 @@ export function formatScorecard(report: RooflineReport, md = false) {
   const bullet = md ? '- ' : '  ', section = (s: string) => ['', (md ? '## ' : '') + s, ...(md ? [''] : [])]
   const seen = passes.filter(p => p.actualMs !== null || p.isa || p.counters)
   const rows = seen.map(p => [
-    p.name, fixed(p.actualMs), fixed(p.budgetMs), fixed(p.bandwidthFloorMs, 3), p.efficiencyPct === null ? '-' : fixed(p.efficiencyPct, 1) + (p.cacheAccelerated ? '*' : ''),
+    p.name, (p.timings.some(t => t.partial && t.ms === p.actualMs) ? '>' : '') + fixed(p.actualMs), fixed(p.budgetMs), fixed(p.bandwidthFloorMs, 3), p.efficiencyPct === null ? '-' : fixed(p.efficiencyPct, 1) + (p.cacheAccelerated ? '*' : ''),
     fixed(p.isa?.registers?.value, 0), fixed(p.isa?.localMemoryBytes?.value, 0),
     p.isa?.occupancyPct ? (p.isa.occupancyEstimated ? '<=' : '') + p.isa.occupancyPct.value : '-',
     p.isa?.binaryBytes ? fixed(p.isa.binaryBytes.value / 1024, 1) : '-',
-    p.counters ? [p.counters.solPct === null ? null : p.counters.solPct + '%', p.counters.topWarpStall].filter(Boolean).join(' / ') || '-' : '-', p.status,
+    p.counters ? [[p.counters.solPct === null ? null : round(p.counters.solPct, 1) + '%', p.counters.limiter].filter(Boolean).join(' '), p.counters.topWarpStall].filter(Boolean).join(' / ') || '-' : '-', p.status,
   ])
   const shown = findings.slice(0, 15), absent = passes.filter(p => p.status === 'NO DATA' && p.name !== 'other').map(p => p.name)
   const actual = frame.actualMs === null ? 'not timed' : `${frame.wholeFrame ? '' : 'at least '}${fixed(frame.actualMs)} of ${fixed(frame.budgetMs)} ms`
@@ -750,7 +820,7 @@ Inputs (at least one, or --catalog)
   --frame FILE           frame-lab list, bench or ablate --json, or ceilings raw-frame-*.json (repeatable)
   --census FILE          play-gate --census --json
   --isa FILE             shader-isa --json, or ceilings raw-isa.json (repeatable, worst shader counts)
-  --counters FILE        GPU counters by pass (solPct, memSolPct, computeSolPct, topWarpStall)
+  --counters FILE        gpu-counters --json with kernels named after passes, or counters by pass (solPct, topWarpStall)
 Options
   --profile NAME         ${Object.keys(GPU_PROFILES).join(' | ')} (default rtx4090)
   --target NAME          ${Object.keys(TARGET_BUDGETS).join(' | ')} (default by profile)
@@ -759,7 +829,7 @@ Options
   --catalog              print the passes, their traffic, floors and limits
   --json | --md          JSON or Markdown on stdout, instead of plain text
   --out FILE             also save the report: .json as JSON, .md as Markdown, any other as printed
-  --strict               exit 1 on any violation
+  --strict               exit 1 on any violation, also where a pass was timed only in part
   --help, -h             this help
 Exit: 0 scored, 1 violations with --strict, 2 bad options or input`
 
@@ -788,6 +858,7 @@ function options(argv: string[]) {
   const inputs = [...values.frame ?? [], ...values.isa ?? [], values.census, values.counters].filter(f => f !== undefined)
   if (values.json && values.md) throw Error('choose --json or --md')
   if (!values.help && !values.catalog === !inputs.length) throw Error(inputs.length ? '--catalog takes no input files' : 'supply at least one input, or --catalog (see --help)')
+  if (!values.help && values.catalog && values.strict) throw Error('--strict has nothing to judge in a --catalog')
   const settings: Settings = {
     profile, target, width: positive(values.width, 'width', true), height: positive(values.height, 'height', true),
     bandwidthGBs: positive(values['bandwidth-gbs'], 'bandwidth-gbs', false),
@@ -838,7 +909,8 @@ export function runRoofline(argv: string[], print: (text: string) => void = s =>
     census: opts.census ? readInput(opts.census) : undefined, counters: opts.counters ? readInput(opts.counters) : undefined,
   })
   // A gate that judged nothing must not pass.
-  if (opts.strict && !evidence.timings.size && !evidence.isa.size) throw Error('--strict needs pass timings or shader statistics, and the inputs have none')
+  const read = [...evidence.isa.values()].some(i => i.registers ?? i.localMemoryBytes ?? i.occupancyPct ?? i.binaryBytes)
+  if (opts.strict && !evidence.timings.size && !read) throw Error('--strict needs pass timings or shader statistics, and the inputs have none')
   const report = evaluateRoofline(settings, evidence)
   emit(report, md => formatScorecard(report, md))
   return opts.strict && !report.ok ? 1 : 0

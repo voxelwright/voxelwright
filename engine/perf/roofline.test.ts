@@ -59,11 +59,12 @@ const census = (passes: Record<string, number | null>, more: { scale?: number, s
     governor: { scale, shed, cost: { p50: total, p95: total + 1 } },
     census: { frames: 90, totals: { gpuMs: total }, passes: [
       { name: 'render glow-composite', gpuMs: 0.1, target },
-      { name: 'render dynamic-shadows-pass-c#', gpuMs: null, target: [2048, 2048] },
+      { name: 'render dynamic-shadows-pass-c#', gpuMs: 0.05, target: [2048, 2048] },
       ...Object.entries(passes).map(([name, gpuMs]) => ({ name, gpuMs, target: null })),
     ] },
   }
 }
+const gtao = { 'compute gtao-horizon': 0.02, 'compute gtao-denoise': 0.01 }
 const shader = (label: string, primary: object, more = {}) => ({ label, primary, ...more })
 const good = { registers: 64, localMemoryBytes: 0, estimatedOccupancyPct: 66.7, binarySizeBytes: 30000 }
 
@@ -152,7 +153,7 @@ test('a pass faster than its floor is marked cache accelerated, not clamped', ()
 })
 
 test('a pass of 0 ms has no efficiency, and never NaN or Infinity', () => {
-  const report = score({ census: census({ 'compute gi-trace': 0 }) })
+  const report = score({ census: census({ 'compute gi-trace': 0, 'compute gi-svgf-temporal': 0 }) })
   assert.equal(pass(report, 'gi').efficiencyPct, null)
   assert.equal(pass(report, 'gi').cacheAccelerated, false)
   assert.doesNotMatch(formatScorecard(report), /NaN|Infinity|undefined/)
@@ -176,7 +177,7 @@ test("a phone's smaller instruction cache lowers the code limit", () => {
 
 test('a lowered scale or shed quality fails the gate however fast the frame is', () => {
   for (const [more, reason] of [[{ scale: 0.7 }, /scale fell to 0\.7/], [{ shed: 2 }, /shed 2 quality steps/], [{ target: [1920, 1080] }, /1920x1080 drawn/]] as const) {
-    const saved = census({ 'compute gtao-horizon': 0.01 }, { total: 5, ...more, target: 'target' in more ? [...more.target] : undefined })
+    const saved = census(gtao, { total: 5, ...more, target: 'target' in more ? [...more.target] : undefined })
     const report = score({ census: saved })
     assert.equal(report.governor.governorNonCompliant, true)
     assert.match(report.governor.reasons.join(), reason)
@@ -187,11 +188,11 @@ test('a lowered scale or shed quality fails the gate however fast the frame is',
     assert.equal(cli('--census', save(saved), '--strict').status, 1)
     assert.equal(cli('--census', save(saved)).status, 0)
   }
-  assert.equal(score({ census: census({ 'compute gtao-horizon': 0.01 }) }).ok, true)
+  assert.equal(score({ census: census(gtao) }).ok, true)
 })
 
 test('the lowest scale and highest shed of the whole run count, not the last ones', () => {
-  const saved = census({ 'compute gtao-horizon': 0.1 })
+  const saved = census(gtao)
   saved.samples.push({ at: 2, scale: 0.85, gpuMs: 9, passes: null, governor: { scale: 0.85, shed: 3 } })
   const { governor } = score({ census: saved })
   assert.equal(governor.scale, 0.85)
@@ -199,7 +200,7 @@ test('the lowest scale and highest shed of the whole run count, not the last one
 })
 
 test('a scaled capture has no efficiency, because the floor is for full scale', () => {
-  assert.equal(pass(score({ census: census({ 'compute gtao-horizon': 0.1 }, { scale: 0.7 }) }), 'gtao').efficiencyPct, null)
+  assert.equal(pass(score({ census: census(gtao, { scale: 0.7 }) }), 'gtao').efficiencyPct, null)
 })
 
 test('frame-lab bench: repeated labels add up, and the shipped shader is the actual time', () => {
@@ -241,7 +242,8 @@ test('timing only some stages of a pass is not a pass', () => {
   assert.equal(pass(score({ frames: [refl, frame(['march-shade', 'far'])] }), 'march-shade').status, 'PASS')
   const both = score({ frames: [refl, frame(['march-shade', 'world-decals'])] })
   assert.equal(pass(both, 'march-shade').status, 'PARTIAL')
-  assert.match(both.notes.join(), /world-decals/)
+  assert.match(both.findings.map(f => f.message).join(), /only march-shade timed, not world-decals/)
+  assert.equal(both.ok, false)
 })
 
 test('a frame-lab list has no timings: strict refuses to judge it', () => {
@@ -304,7 +306,7 @@ test('shader-isa: the worst live shader of a pass counts, under any of its names
   assert.deepEqual(isa.localMemoryBytes, { value: 16, at: 'coarse' })
   assert.deepEqual(isa.occupancyPct, { value: 33.3, at: 'panes' })
   assert.equal(isa.occupancyEstimated, true)
-  assert.equal(isa.shaders, 2)
+  assert.equal(isa.shaders, 3)
   const shade = pass(report, 'march-shade').isa
   assert.deepEqual([shade?.registers?.value, shade?.localMemoryBytes?.value, shade?.binaryBytes?.value, shade?.occupancyEstimated], [90, 4, 2048, false])
 })
@@ -323,16 +325,24 @@ test('shader-isa: arrays, a matrix baseline, a frame and SASS metrics', () => {
   assert.match(report.notes.join(), /1 inspected shaders belong to no pass/)
 })
 
-test('counters: named speed-of-light shares, raw unit shares, and none', () => {
+test('counters: real gpu-counters launches, shares by pass, and none', () => {
   const timed = census({ 'compute gi-trace': 0.4 })
-  const named = score({ census: timed, counters: { passes: { gi: { solPct: 61, memSolPct: 61, computeSolPct: 30, topWarpStall: 'TEX' } } } })
-  assert.deepEqual(pass(named, 'gi').counters, { solPct: 61, memSolPct: 61, computeSolPct: 30, topWarpStall: 'TEX' })
-  assert.match(formatScorecard(named), /61% \/ TEX/)
-  const raw = score({ census: timed, counters: { kernels: [
-    { kernel: 'gi-trace', metrics: { smPct: 40, texPct: 20, l2Pct: 55, dramPct: null, stalls: [{ reason: 'LGMEM', pct: 48 }] } },
-    { kernel: 'unrelated', metrics: { smPct: 99 } },
+  // The JSON of gpu-counters.ts, with kernels named after passes.
+  const kernel = (name: string, metrics: object, limiter: string) => ({ id: '1', processId: '42', kernel: name, metrics, bottleneck: { limiter, reason: '' } })
+  const real = score({ census: timed, counters: { kernels: [
+    kernel('marchShade', { smPct: 20, l1TexPct: 94, l1Pct: 18, l2Pct: 12, dramPct: 9, occupancyPct: 25, durationUs: 2800,
+      stalls: [{ reason: 'long_scoreboard', pct: 48.127 }, { reason: 'texture', pct: 20 }] }, 'tex-l1'),
+    kernel('gi-trace', { smPct: 40, l2Pct: 55, stalls: [{ reason: 'selected', warpsPerIssue: 1 }, { reason: 'long_scoreboard', warpsPerIssue: 3.5 }] }, 'latency-stall'),
+    kernel('unrelated', { smPct: 99 }, 'compute-sm'),
   ] } })
-  assert.deepEqual(pass(raw, 'gi').counters, { solPct: 55, memSolPct: 55, computeSolPct: 40, topWarpStall: 'LGMEM 48%' })
+  assert.deepEqual(pass(real, 'march-shade').counters, { solPct: 94, memSolPct: 94, computeSolPct: 20, topWarpStall: 'long_scoreboard 48.13%', limiter: 'tex-l1' })
+  assert.deepEqual(pass(real, 'gi').counters, { solPct: 55, memSolPct: 55, computeSolPct: 40, topWarpStall: 'long_scoreboard 3.5 warps/issue', limiter: 'latency-stall' })
+  assert.match(formatScorecard(real), /94% tex-l1 \/ long_scoreboard 48\.13%/)
+  assert.match(real.notes.join(), /1 counter rows/)
+  const named = score({ census: timed, counters: { passes: { gi: { solPct: 61, memSolPct: 61, computeSolPct: 30, topWarpStall: 'TEX' } } } })
+  assert.deepEqual(pass(named, 'gi').counters, { solPct: 61, memSolPct: 61, computeSolPct: 30, topWarpStall: 'TEX', limiter: null })
+  assert.match(formatScorecard(named), /61% \/ TEX/)
+  assert.equal(pass(score({ census: timed, counters: { gi: { texPct: 70 } } }), 'gi').counters?.solPct, 70)
   assert.equal(pass(score({ census: timed }), 'gi').counters, null)
 })
 
@@ -340,23 +350,176 @@ test('findings rank by failure, ms over budget, local memory, then efficiency', 
   const isa = [{ pass: 'taa', primary: { ...good, localMemoryBytes: 32 } }, { pass: 'gtao', primary: { ...good, localMemoryBytes: 64 } },
     { pass: 'marchShade', primary: { ...good, localMemoryBytes: 4 } }]
   const inputs = {
-    isa, census: census({ 'render march-shade': 3, 'compute march-beam': 4 }),
+    isa, census: census({ 'render march-shade': 3, 'compute march-vis-coarse': 1, 'compute march-vis-flat': 1, 'compute march-vis-edges': 2 }),
     frames: [{ frame: frame(['gi-trace']), ...variant('c', timing('gi-trace', 0.5)) }],
   }
   const { findings } = score(inputs)
   assert.deepEqual(findings.map(f => [f.level, f.pass, f.kind]), [
     ['FAIL', 'march-vis', 'budget'], ['FAIL', 'march-shade', 'budget'], ['FAIL', 'march-shade', 'local-memory'],
-    ['FAIL', 'gtao', 'local-memory'], ['FAIL', 'taa', 'local-memory'], ['WARN', 'gi', 'partial'],
+    ['FAIL', 'gtao', 'local-memory'], ['FAIL', 'taa', 'local-memory'], ['PARTIAL', 'gi', 'partial'],
   ])
   assert.deepEqual(score({ ...inputs, isa: isa.toReversed() }).findings, findings)
   // Same time over budget and no shader data: the least efficient pass first.
-  const tied = score({ census: census({ 'compute vol-clouds': 0.15 + 0.5, 'compute froxel-fog': 0.25 + 0.5 }) }).findings
+  const tied = score({ census: census({ 'compute vol-clouds-trace': 0.15, 'compute vol-clouds-reproject': 0.5, 'compute froxel-fog': 0.25 + 0.5 }) }).findings
   assert.deepEqual(tied.map(f => f.pass), ['vol-clouds', 'froxel-fog'])
 })
 
 test('a pass that a phone does not run has no budget there', () => {
   const report = score({ census: census({ 'compute gi-trace': 0.1 }, { target: [780, 1688] }) }, { profile: 'phone', target: 'phone-60' })
   assert.deepEqual(kinds(report, 'gi'), ['budget'])
+})
+
+test('the canvas and the smallest scene target set the resolution, not the largest', () => {
+  const strict = (data: unknown) => cli('--census', save(data), '--strict', '--target', 'ultrawide-82').status
+  const bare = { ...census({ 'render march-shade': 1 }), screen: null }
+  const untargeted = { ...bare, census: { ...bare.census, passes: bare.census.passes.map(p => ({ ...p, target: null })) } }
+  assert.equal(strict({ ...untargeted, device: { window: [3384, 1289], canvas: [3384, 1289] } }), 0)
+  assert.equal(strict({ ...untargeted, device: { window: [3384, 1289], canvas: [1920, 1080] } }), 1)
+  assert.equal(strict({ ...untargeted, device: { canvas: null }, screen: { probe: { window: [1920, 1080] } } }), 1)
+  // A HUD of the full size over a smaller scene.
+  for (const name of ['render march-shade', 'render far']) {
+    const masked = { ...bare, device: { canvas: [3384, 1289] }, census: { ...bare.census, passes: [
+      { name: 'render hw-ui', gpuMs: 0.1, target: [3384, 1289] }, { name, gpuMs: 0.4, target: [1692, 645] },
+    ] } }
+    assert.deepEqual(score({ census: masked }).captures.map(c => [c.width, c.height]), [[1692, 645]])
+    assert.equal(strict(masked), 1)
+  }
+  // Half-res and shadow targets are not the picture.
+  const small = { ...bare, census: { ...bare.census, passes: [...bare.census.passes, { name: 'render march-refl-raw-clear', gpuMs: 0, target: [1692, 645] }] } }
+  assert.equal(score({ census: small }).captures[0].width, 3384)
+})
+
+test('a scale recorded only in a stall counts', () => {
+  const saved = { ...census(gtao), stalls: [{ gapMs: 180, scale: 0.6 }] }
+  assert.equal(score({ census: saved }).governor.scale, 0.6)
+  assert.equal(cli('--census', save(saved), '--strict').status, 1)
+})
+
+test('stages add up iteration by iteration, not as medians', () => {
+  // In ABBA order. The two stages trade places, and every iteration takes 0.8 ms.
+  const stage = (label: string, base: number[], cand: number[]) => {
+    const samplesMs = base.flatMap((_, i) => i % 2 ? [] : [base[i], cand[i], cand[i + 1], base[i + 1]])
+    return { label, baseMs: 0.3, candMs: 0.3, samplesMs }
+  }
+  const low = 0.3, high = 0.5
+  const bench = { frame: frame(['taa-prepare', 'taa-accumulate']), name: 'c', baseMs: 0.8, candMs: 0.8, passTimings: [
+    stage('taa-prepare', [low, low, high, low, high, high], [low, low, low, low, low, low]),
+    stage('taa-accumulate', [high, high, low, high, low, low], [low, low, low, low, low, low]),
+  ] }
+  const taa = pass(score({ frames: [bench] }), 'taa')
+  near(taa.actualMs, 0.8)
+  near(taa.candMs, 0.6)
+  assert.equal(taa.status, 'FAIL')
+  assert.equal(cli('--frame', save(bench), '--strict').status, 1)
+  const noSamples = { ...bench, passTimings: bench.passTimings.map(({ samplesMs: _, ...t }) => t) }
+  near(pass(score({ frames: [noSamples] }), 'taa').actualMs, 0.8)
+  // Several passes without samples: nothing tells how their stages go together.
+  const mixed = { ...noSamples, passTimings: [...noSamples.passTimings, timing('march-shade', 1)] }
+  assert.throws(() => score({ frames: [mixed] }), /taa: taa-prepare, taa-accumulate cannot be added up without samplesMs/)
+})
+
+test('an ablation candidate is one whole variant, never the best stages of several', () => {
+  const rows = [variant('a', timing('taa-prepare', 0.4, 0.1), timing('taa-accumulate', 0.4, 0.5)),
+    variant('b', timing('taa-prepare', 0.4, 0.5), timing('taa-accumulate', 0.4, 0.1))]
+  const taa = pass(score({ frames: [{ frame: frame(['taa-prepare', 'taa-accumulate']), rows }] }), 'taa')
+  near(taa.candMs, 0.6)
+  near(taa.actualMs, 0.8)
+})
+
+test('stages timed in two captures do not add up to a pass', () => {
+  const one = (label: string) => ({ frame: frame([label]), ...variant('c', timing(label, 0.1)) })
+  const report = score({ frames: [one('taa-prepare'), one('taa-accumulate')] })
+  assert.equal(pass(report, 'taa').status, 'PARTIAL')
+  assert.equal(report.ok, false)
+})
+
+test('a census stage without a time falls back to the page bucket, or is partial', () => {
+  const bucket = (taa: number | null) => ({ mode: 'full', totalGpuMs: 9, taa })
+  const untimed = census({ 'compute taa-prepare': 0.1, 'compute taa-accumulate': null })
+  const filled = score({ census: { ...untimed, gpuPassMs: bucket(2) } })
+  near(pass(filled, 'taa').actualMs, 2)
+  assert.deepEqual(kinds(filled, 'taa'), ['budget'])
+  assert.equal(cli('--census', save({ ...untimed, gpuPassMs: bucket(2) }), '--strict').status, 1)
+  for (const saved of [untimed, { ...untimed, gpuPassMs: bucket(null) }, census({ 'compute taa-prepare': 0.1 }), census({ 'render march-shade': null })]) {
+    const report = score({ census: saved })
+    assert.equal(report.passes.filter(p => p.status === 'PARTIAL').length, 1)
+    assert.equal(report.ok, false)
+    assert.equal(cli('--census', save(saved), '--strict').status, 1)
+  }
+  assert.match(formatScorecard(score({ census: untimed })), /PARTIAL taa partial: only compute taa-prepare timed, not compute taa-accumulate/)
+  // A pass that the census does not name at all, but the page timed.
+  near(pass(score({ census: { ...census(gtao), gpuPassMs: bucket(2) } }), 'taa').actualMs, 2)
+})
+
+test('clock mode: the march span counts, nested light passes count once, and the frame is a lower bound', () => {
+  const clock = (marchSpan: number) => ({ supported: true, mode: 'clock', totalGpuMs: marchSpan + 0.3, marchMs: marchSpan, marchSpan, marchVis: null, marchShade: null, gtao: 0.2, taa: 0.3 })
+  const play = (marchSpan: number) => ({ census: null, device: { canvas: [3384, 1289] }, samples: [], gpuPassMs: clock(marchSpan), governor: { scale: 1, shed: 0, cost: { on: false, p50: 0, p95: 0 } } })
+  const slow = score({ census: play(19) }), span = pass(slow, 'march-vis + march-shade + march-refl + gi + restir + gtao')
+  near(span.actualMs, 19)
+  assert.equal(span.status, 'FAIL')
+  assert.equal(span.efficiencyPct, null)
+  near(slow.frame.actualMs, 19.3)
+  assert.equal(slow.frame.wholeFrame, false)
+  assert.ok(kinds(slow, 'frame').includes('frame-budget'))
+  // Fast enough, but overlays, glow and the rest were never timed.
+  const quick = score({ census: play(5) })
+  assert.deepEqual(quick.findings.map(f => [f.level, f.pass]), [['PARTIAL', 'frame']])
+  assert.equal(cli('--census', save(play(5)), '--strict').status, 1)
+  // Clock samples from before the page timed every pass do not count beside full ones.
+  const full = { mode: 'full', totalGpuMs: 9, marchVis: 3, marchShade: 2, taa: 0.5 }
+  const late = score({ census: { ...play(5), gpuPassMs: full, samples: [{ scale: 1, passes: clock(19) }, { scale: 1, passes: full }] } })
+  assert.equal(late.frame.actualMs, 9)
+  assert.ok(!late.passes.some(p => p.actualMs === 19))
+})
+
+test('a shader report without statistics is no evidence', () => {
+  const empty = save({ pass: 'taa', primary: {} })
+  const alone = cli('--isa', empty, '--strict')
+  assert.equal(alone.status, 2)
+  assert.match(alone.stderr, /needs pass timings or shader statistics/)
+  assert.equal(cli('--isa', empty, '--census', save(census(gtao)), '--strict').status, 1)
+  const mixed = score({ isa: [{ pass: 'taa', pipelines: [shader('taa-prepare', good), shader('taa-accumulate', {})] }] })
+  assert.equal(pass(mixed, 'taa').status, 'PARTIAL')
+  assert.match(mixed.findings[0].message, /no shader statistics for taa-accumulate/)
+})
+
+test('every executable is judged, and a fallback shader may not spill either', () => {
+  const second = { pass: 'taa', primary: good, executables: [{ ...good, name: 'CS' }, { ...good, name: 'CS 2', localMemoryBytes: 12 }] }
+  const report = score({ isa: [second] })
+  assert.deepEqual(pass(report, 'taa').isa?.localMemoryBytes, { value: 12, at: 'taa (CS 2)' })
+  assert.deepEqual(kinds(report, 'taa'), ['local-memory'])
+  assert.equal(cli('--isa', save(second), '--strict').status, 1)
+  const fallback = score({ isa: [{ pass: 'marchVis', pipelines: [
+    shader('coarse', good, { role: 'live' }), shader('cs_vis', { ...good, registers: 168, localMemoryBytes: 8 }, { role: 'fallback' }),
+  ] }] })
+  assert.deepEqual(kinds(fallback, 'march-vis'), ['local-memory'])
+  assert.equal(pass(fallback, 'march-vis').isa?.registers?.value, 64)
+})
+
+test('GTAO: a full-res depth pyramid and quarter-count AO stages', () => {
+  // Bytes: vis1 in and 5 pyramid mips out for each pixel. On a quarter of them the horizon reads the pyramid and vis0
+  // and writes raw, and the denoise reads raw, vis0 and history and writes denoised and history.
+  const prefilter = 16 + 4 * (1 + 1 / 4 + 1 / 16 + 1 / 64 + 1 / 256), horizon = 4 + 16 + 8, denoise = 8 + 16 + 8 + 8 + 8
+  const bytes = 3384 * 1289 * (prefilter + (horizon + denoise) / 4)
+  const gtaoFloor = bandwidthFloor(catalog('gtao'), 3384, 1289, 1008)
+  near(gtaoFloor.trafficBytes, bytes, 1)
+  near(gtaoFloor.bandwidthFloorMs, 0.174514, 1e-6)
+})
+
+test('an exact tie is within budget, and 1 ns more is not', () => {
+  assert.ok(0.2 + 0.1 > 0.3)
+  const tie = census({ 'compute gtao-horizon': 0.2, 'compute gtao-denoise': 0.1 })
+  assert.equal(pass(score({ census: tie }), 'gtao').status, 'PASS')
+  assert.equal(cli('--census', save(tie), '--strict').status, 0)
+  assert.deepEqual(kinds(score({ census: census({ 'compute gtao-horizon': 0.2, 'compute gtao-denoise': 0.10001 }) }), 'gtao'), ['budget'])
+  assert.equal(score({ census: census(gtao, { total: 12.2 + 1e-12 }) }).ok, true)
+})
+
+test('arithmetic that leaves the range of numbers is refused', () => {
+  assert.throws(() => evaluateRoofline({ ...ultrawide, bandwidthGBs: 1e-320 }, collect({ census: census(gtao) })), /bandwidth floor is out of range/)
+  assert.throws(() => catalogReport({ ...ultrawide, bandwidthGBs: 1e308 }), /memory bandwidth is out of range/)
+  assert.throws(() => score({ census: census({ 'compute gtao-horizon': 1e308, 'compute gtao-denoise': 1e308 }) }), /out of range/)
+  assert.throws(() => score({ census: census({ 'compute gtao-horizon': 0, 'compute gtao-denoise': 1e-320 }) }), /efficiency of gtao is out of range/)
 })
 
 test('malformed fields are refused with the file and field, not read as zero', () => {
@@ -410,7 +573,8 @@ test('bad options, paths and JSON exit 2 and write nothing', () => {
     [], ['--nope'], ['--census', join(dir, 'missing.json')], ['--census', dir], ['--census', save('(node:1) Warning\n{}')], ['--census', save('')],
     ['--census', file, '--profile', 'toaster'], ['--census', file, '--profile', 'constructor'], ['--census', file, '--target', 'toString'],
     ['--census', file, '--width', '0'], ['--census', file, '--height', '1.5'], ['--census', file, '--bandwidth-gbs', 'fast'], ['--census', ''],
-    ['--census', file, '--json', '--md'], ['--census', file, '--catalog'], ['--census', file, '--out', file],
+    ['--census', file, '--json', '--md'], ['--census', file, '--catalog'], ['--catalog', '--strict'], ['--catalog', '--bandwidth-gbs', '1e-320'], ['--catalog', '--bandwidth-gbs', '1e308'],
+    ['--census', file, '--bandwidth-gbs', '1e-320'], ['--census', file, '--out', file],
     ['--census', file, '--out', join(dir, 'no', 'such.json')], ['--census', file, '--out', dir], ['--isa', file],
   ]
   for (const args of calls) {
