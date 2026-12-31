@@ -495,14 +495,20 @@ export const scanRunner = (source) => {
   }
 }
 const readRunner = (runner) => readFileSync(join(tests, runner), 'utf8')
+/** The checks a suite lists, one to a line in its source: [name, its script's name with no folder or extension]. */
+const stepsIn = (source) =>
+  [...withoutComments(source).matchAll(/^\s*\[['"]([\w-]+)['"], ['"](?:[\w./-]*\/)?([\w-]+)(?:\.(?:mjs|ts))?['"]/gm)].map((m) => [m[1], m[2]])
+export const suiteSteps = (runner) => stepsIn(readRunner(runner))
+/** What sf-suite.mjs starts. It lists its steps apart from the commands that run them, and a command runs only for a step still listed. */
+export const scanSfSuite = (source) => {
+  const { tests: commands, perf } = scanRunner(source), listed = new Set(stepsIn(source).map(([, script]) => script))
+  return { tests: new Set([...commands].filter((path) => listed.has(stem(path.replace(/^.*\//, ''))))), perf }
+}
 /** What the three runners start between them. */
 export const registeredScripts = () => {
-  const found = ['all.mjs', 'sf-suite.mjs', 'lobby-suite.mjs'].map((runner) => scanRunner(readRunner(runner)))
+  const found = [scanRunner(readRunner('all.mjs')), scanSfSuite(readRunner('sf-suite.mjs')), scanRunner(readRunner('lobby-suite.mjs'))]
   return { tests: new Set(found.flatMap((f) => [...f.tests])), perf: new Set(found.flatMap((f) => [...f.perf])) }
 }
-/** A suite's checks, one to a line in its source: [name, its script's name with no folder or extension]. */
-export const suiteSteps = (runner) =>
-  [...withoutComments(readRunner(runner)).matchAll(/^\s*\[['"]([\w-]+)['"], ['"](?:[\w./-]*\/)?([\w-]+)(?:\.(?:mjs|ts))?['"]/gm)].map((m) => [m[1], m[2]])
 
 /**
  * What the runners have wrong about a changed test script (#3004), for runners.test.mjs to refuse here as it does in

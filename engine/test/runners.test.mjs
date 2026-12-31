@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { after, suite, test } from 'node:test'
 import { setImmediate as nextTask } from 'node:timers/promises'
-import { EVERY, OUTSIDE_RUNNERS, TEST_DIRS, covering, isTestScript, outsideRunner, pick, registeredScripts, scanRunner, withoutComments } from './changed.mjs'
+import { EVERY, OUTSIDE_RUNNERS, TEST_DIRS, covering, isTestScript, outsideRunner, pick, registeredScripts, scanRunner, scanSfSuite, withoutComments } from './changed.mjs'
 import * as kit from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.ts'
 import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.ts'
@@ -1551,7 +1551,7 @@ test('an OUTSIDE_RUNNERS entry excuses the script in its own folder only (#3004)
 
 test('a commented-out runner entry registers nothing, and either quote does (#3004)', () => {
   const src = readFileSync(join(here, 'test/all.mjs'), 'utf8')
-  const line = src.split('\n').find((l) => l.startsWith("  ['far-jitter',"))
+  const line = src.split('\n').find((l) => /^  \[['"]far-jitter['"],/.test(l))
   const path = 'test/far-jitter.mjs', files = [['far-jitter.mjs', path]]
   assertRegistered(files, scanRunner(src).tests)
   for (const off of [`  // ${line.trim()}`, `  /* ${line.trim()} */`, `  /*\n${line}\n  */`]) {
@@ -1567,6 +1567,24 @@ test('a commented-out runner entry registers nothing, and either quote does (#30
   const rows = `['a', 'node', ['test/a.mjs']],\n['b', 'node', ['../kits/test/b.ts']],\n['perf-c', 'node', ['perf/c.test.ts', '--unit']],\n// ['perf-d', 'node', ['perf/d.test.mjs']],`
   assert.deepEqual(scanRunner(rows), { tests: new Set(['test/a.mjs', '../kits/test/b.ts']), perf: new Set(['perf/c.test.ts']) })
   assert.deepEqual(scanRunner(rows.replaceAll("'", '"')), scanRunner(rows))
+})
+
+test('a script of sf-suite.mjs is registered only while its step is there and its command runs it (#3004)', () => {
+  const src = readFileSync(join(here, 'test/sf-suite.mjs'), 'utf8')
+  const path = 'test/tier-repeat.mjs', files = [['tier-repeat.mjs', path]], all = scanSfSuite(src).tests
+  // Every command in the file belongs to a step today.
+  assert.deepEqual(all, scanRunner(src).tests)
+  assertRegistered(files, all)
+  const step = src.split('\n').find((l) => /^  \[['"]sf-tier['"],/.test(l))
+  const command = src.split('\n').find((l) => l.startsWith('if (') && l.includes(path))
+  for (const line of [step, command]) {
+    for (const off of [`// ${line}`, `/* ${line} */`, '']) {
+      const { tests } = scanSfSuite(src.replace(line, () => off))
+      assert.ok(!tests.has(path), off || `without ${line}`)
+      assert.equal(tests.size, all.size - 1, 'nothing else goes with it')
+      assert.throws(() => assertRegistered(files, tests), /engine\/test\/tier-repeat\.mjs/)
+    }
+  }
 })
 
 test('--changed names the runner that has each check all.mjs does not (#3004)', async () => {
