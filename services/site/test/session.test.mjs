@@ -14,7 +14,7 @@ import { sessionMarkdown, twinText } from "../lib/session/render.ts";
 import { build, ContentError } from "../generator/build.ts";
 
 const FIXTURE = path.join(import.meta.dirname, "fixtures/claude-code-decision.jsonl");
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 
 test("a Claude Code transcript imports with decisions, models per turn, and no thinking or tool output", () => {
   const { session } = importSession({ file: FIXTURE, as: "Mira" });

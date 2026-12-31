@@ -151,9 +151,9 @@ test('the root check ends by saying it ran no engine code, passed or failed, unl
   const dir = scratch(t)
   mkdirSync(join(dir, 'scripts'))
   copyFileSync(join(ROOT, 'scripts/check.ts'), join(dir, 'scripts/check.ts'))
-  writeFileSync(join(dir, 'scripts/json-merge.mjs'), 'export const installMergeDriver = () => {}')
+  writeFileSync(join(dir, 'scripts/json-merge.ts'), 'export const installMergeDriver = () => {}')
   writeFileSync(join(dir, 'scripts/worktree-link.ts'), 'export const linkNodeModules = () => []')
-  writeFileSync(join(dir, 'scripts/checks.mjs'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
+  writeFileSync(join(dir, 'scripts/checks.ts'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
 export const ENGINE_PROFILES = {}, PROFILES = { fast: {}, car: {} }, engineCheckNames = () => [], profileProblems = () => [], failureExcerpt = () => ''`)
   mkdirSync(join(dir, 'test'))
   writeFileSync(join(dir, 'test/all.mjs'), '')
@@ -207,6 +207,8 @@ test('a rule of --changed, a workflow, a git hook and a shell script name files 
   // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
   const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n')
   const there = (name) => files.some((file) => file.endsWith(name)), gone = []
+  /** Names of files on another machine that a script has to know by their old name: it removes them there. */
+  const OLD = new Set(['services/deploy/play-server/install.sh: update.mjs'])
   /** Each name a pattern gives with its extension, by itself or in a group. */
   const named = (pattern) => [...pattern.replaceAll('\\', '').matchAll(/(?:\((?:\?:)?([\w|/-]+)\)|([\w-]+))\.(m?js|ts)\b/g)].flatMap(([, group, one, ext]) => (group ?? one).split('|').map((name) => `${name}.${ext}`))
   for (const [rule, what] of RULES) {
@@ -216,7 +218,19 @@ test('a rule of --changed, a workflow, a git hook and a shell script name files 
   for (const file of files.filter((name) => name.startsWith('.github/workflows/')))
     gone.push(...named(read(file)).filter((name) => !there(name)).map((name) => `${file}: ${name}`))
   for (const file of files.filter((name) => (name.endsWith('.sh') || name.startsWith('.githooks/')) && existsSync(join(ROOT, name))))
-    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`)) gone.push(`${file}: ${name}`)
+    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`) && !OLD.has(`${file}: ${name}`)) gone.push(`${file}: ${name}`)
+  // `$here/pack.mjs` is the file beside the script, whatever else has that name.
+  for (const file of files.filter((name) => name.endsWith('.sh') && existsSync(join(ROOT, name))))
+    for (const [, name] of read(file).matchAll(/\$here\/([\w/-]+\.(?:mjs|ts))\b/g)) if (!files.includes(join(dirname(file), name))) gone.push(`${file}: $here/${name}`)
+  assert.deepEqual(gone, [])
+})
+
+test('a program given to node as text imports a file that is there (#2877)', () => {
+  // `node -e "import('./site.config.mjs')"` resolves from the folder it runs in, so no import check and no converter sees it.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
+  const gone = []
+  for (const file of files.filter((name) => /\.(mjs|ts|sh|yml|json)$/.test(name) && !/(^|\/)test\/|\.test\./.test(name)))
+    for (const [, name] of read(file).matchAll(/\bimport\(\s*\\?["'`]\.{1,2}\/([\w./-]+\.mjs)\\?["'`]/g)) if (!files.some((there) => `/${there}`.endsWith(`/${name.replace(/^(\.\.?\/)+/, '')}`))) gone.push(`${file}: ${name}`)
   assert.deepEqual(gone, [])
 })
 
@@ -307,7 +321,7 @@ test('the page server serves a renamed module and nothing it did not before (#28
 test('the sound workbench sends /app.js from app.ts, stripped (#2877)', async (t) => {
   const dir = scratch(t)
   put(dir, 'pages/app.ts', 'export const typed: number = 1\n')
-  const { createAudioWorkbenchServer } = await import('../sound/workbench/server.mjs')
+  const { createAudioWorkbenchServer } = await import('../sound/workbench/server.ts')
   const bench = await createAudioWorkbenchServer({ port: 0, pages: join(dir, 'pages'), outDir: join(dir, 'out'), catalogPath: join(dir, 'catalog.json'), stagingDir: join(dir, 'staging'), runtimePath: join(dir, 'runtime.json'), writeRuntimeState: false })
   t.after(() => bench.close())
   const res = await fetch(new URL('/app.js', bench.url))

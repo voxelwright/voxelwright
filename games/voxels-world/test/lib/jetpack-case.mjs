@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { landmarksBin } from '../../../../engine/sf/landmarks.mjs'
+import { landmarksBin } from '../../../../engine/sf/landmarks.ts'
 import { here } from '../../../../engine/test/kit.mjs'
 import { place } from '../../../../engine/runtime/utm.ts'
 import { casePlace } from '../../places/sf/features/jetpack-find.ts'

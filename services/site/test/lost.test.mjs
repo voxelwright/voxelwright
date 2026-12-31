@@ -9,7 +9,7 @@ import { build } from "../generator/build.ts";
 import { notFoundPage } from "../generator/pages.ts";
 import { BANDS, MARGIN, field, place } from "../static/lost/fog.ts";
 
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 const ROOT = path.resolve(import.meta.dirname, "..");
 
 test("the 404 page is served from any depth, so every URL in it is absolute", async () => {

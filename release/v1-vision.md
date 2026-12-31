@@ -4,7 +4,7 @@ Canonical product vision, launch bar, and cutline for **Voxels.World — Public 
 
 - **Git owns current truth & gates:** this file holds present-tense product requirements and cutlines (git history is the decision log); [`release/rubric.json`](rubric.json) binds each pillar to automated checks, watched paths, and commit-stamped sign-offs.
 - **GitHub owns work in flight:** Milestone [**Public Release 1**](https://github.com/voxelwright/voxelwright/milestone/14) (`#14`) tracks launch-blocking work under `v1:*` labels.
-- **Live scorecard & queue:** run `node scripts/release-status.mjs` (`--html`, `--snapshot`, or `--next` with optional `--label` / `--lane`). Hardware slot caps live in [`release/lanes.json`](lanes.json).
+- **Live scorecard & queue:** run `node scripts/release-status.ts` (`--html`, `--snapshot`, or `--next` with optional `--label` / `--lane`). Hardware slot caps live in [`release/lanes.json`](lanes.json).
 
 > **North star:** Consistency and fun across the whole vertical slice. Give players something fun to do with cars they love looking at and driving, make collisions fun in their own right, and judge on-foot movement at gameplay speed beside a polished modern open-world game.
 

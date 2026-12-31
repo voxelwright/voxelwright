@@ -2,7 +2,7 @@
   "mcpServers": {
     "voxelwright-game": {
       "command": "node",
-      "args": ["engine/studio/mcp.mjs"]
+      "args": ["engine/studio/mcp.ts"]
     }
   }
 }

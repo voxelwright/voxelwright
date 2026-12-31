@@ -6,7 +6,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 
 | Where you run it | What it runs | What it covers |
 |---|---|---|
-| Repository root | `node scripts/check.ts` (root `package.json`) | The list in `scripts/checks.mjs`: the docs gate (`skills`, `docs`, `docs-mentions`, `docs-coverage`, `docs-site`), then checks of `home/`, `host/` and `street/`, which AGENTS.md lists as paused |
+| Repository root | `node scripts/check.ts` (root `package.json`) | The list in `scripts/checks.ts`: the docs gate (`skills`, `docs`, `docs-mentions`, `docs-coverage`, `docs-site`), then checks of `home/`, `host/` and `street/`, which AGENTS.md lists as paused |
 | `engine/` | `node test/all.mjs` (`engine/package.json`) | `cargo test --release` in `engine/core`, `tsc --noEmit`, then about 150 check scripts (about 100 open the real page in Chrome, the rest are Node only): the active stack |
 
 - `node scripts/check.ts --list` on this date: 65 checks, 18 eligible for CI, 45 local-only, 2 skipped
@@ -16,7 +16,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 - The root runner keeps each check's whole log in `.check/<name>.log` and prints the last 15 lines of each failure.
   It exits non-zero when a check named with `--only` was skipped, or when nothing ran: "A check asked for by
   name and skipped, or a run in which nothing ran, is not a pass."
-- `scripts/checks.mjs` records, per check, why it is `local` or `skip`, with the measurement behind it (for example
+- `scripts/checks.ts` records, per check, why it is `local` or `skip`, with the measurement behind it (for example
   `host-villager`: "a network reset, then one of 341 cases, on #282 and #283"). That is the flake register for the
   root runner.
 
@@ -45,7 +45,7 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 | `check` | Required check (always runs). On `push` to `main` or PRs touching `home/`/`host/`, runs `npm ci` in `home` and `host` then `npm run check -- --ci --webgl --timeout 240`; otherwise runs only the active root gates (`--profile=fast`, plus `docs-site` when `guide/` changes). Always refuses new JavaScript files (`scripts/typescript/js-count.ts`), converted files whose code changed, and more `any` in shipped TypeScript (`same-code.ts`) |
 | `deploy`, `site` | `npm test` in each (path-filtered on PRs to their own and imported files; always runs on `push` to `main`) |
 | `engine-core-build` | Compiles `engine/core`'s lib test binary once (`cargo test --locked --lib --no-run`) with Cargo target caching (restored on PRs, saved on `main`), runs `scripts/core-tests.test.mjs` and `engine/core/brotli` tests, and uploads the binary artifact (path-filtered on PRs, skipped when `engine-core-passed` matches) |
-| `engine-core (1/12)`…`(12/12)` | Downloads the pre-built binary and runs `node scripts/core-tests.mjs --bin ... --shard i/12`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time |
+| `engine-core (1/12)`…`(12/12)` | Downloads the pre-built binary and runs `node scripts/core-tests.ts --bin ... --shard i/12`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time |
 | `engine-core-clippy` | Runs `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings` with cached target artifacts (path-filtered on PRs, skipped when `engine-core-passed` matches) |
 | `shared-city` | Who can hurt whom in a shared city, without a page: `passive`, `shared-valet`, `valet-hill`, `player-hits`, `driver-hits`, `knocked-out`, `car-ways-in` and the others named there (path-filtered on PRs) |
 | `streets` | Traffic, walkers and shop goods in plain node: the `traffic-*`, `street-*` and `ped-*` checks named there, `crowd-wiring`, `neighborhood`, `prop-breakage` and others (path-filtered on PRs) |
@@ -76,7 +76,7 @@ and tests for `master/`.
 | `npm --prefix engine run studio` | `studio/bridge.ts` alone |
 | `npm run audio` (root) | The audio workbench and its MCP |
 
-- `.mcp.json` registers two MCP servers: `voxelwright-game` (`engine/studio/mcp.mjs`, 19 `game_*` tools on this date)
+- `.mcp.json` registers two MCP servers: `voxelwright-game` (`engine/studio/mcp.ts`, 19 `game_*` tools on this date)
   and `voxelwright-audio`. `game-studio` is the skill for the tools.
 
 ## What creators and agents write against

@@ -279,7 +279,7 @@ const ROUTES: Route[] = [
   { m: 'POST', p: '/plugins/look', who: 'admin', rate: 'ask', why: 'the plugins read again from the host\'s disk' },
   { m: 'POST', p: '/core/look', who: 'admin', rate: 'ask', why: 'the core read again from the host\'s disk' },
 ]
-/** A connection's own limits, a second unless said (flags of server.mjs). `backlog` is bytes of replies a page has asked for and not read. */
+/** A connection's own limits, a second unless said (flags of server.ts). `backlog` is bytes of replies a page has asked for and not read. */
 const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20, ask: 15, say: 3, here: 15, act: 10, drive: 12, look: 20, valet: 3,
   // What one person who is not an admin may make (#526), kept by who they are, not by their connection: things made a
   // minute, changes to things' records a minute (each is kept for good), shots a second (blasts, fires and balls, by
@@ -1146,7 +1146,7 @@ export function door(o: DoorOptions) {
 
   return {
     lobby,
-    /** How many are playing, and a word to all of them, for who runs the server (server.mjs). */
+    /** How many are playing, and a word to all of them, for who runs the server (server.ts). */
     people: () => welcomed().length,
     say(words: string) { for (const w of welcomed()) tell(w, { told: { text: words } }) },
     close(why = 'the server is stopping') {

@@ -19,7 +19,7 @@ import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_CAPTURES_DIR, GameSessionHub } from './game-hub.ts'
-import { BRIDGE_STATE_PATH, createMcpHandler } from './mcp.mjs'
+import { BRIDGE_STATE_PATH, createMcpHandler } from './mcp.ts'
 import {
   buildGameMessageContext,
   DEFAULT_STUDIO_DIR,
@@ -280,8 +280,7 @@ export async function createStudioBridge({
     ...(idleMs !== undefined ? { idleMs } : {}),
   })
   const shaders = shaderRequests()
-  // mcp.mjs is still JavaScript, and its `= {}` default leaves `shaders` out of the type read from it.
-  const mcp = createMcpHandler(hub, { shaders } as object)
+  const mcp = createMcpHandler(hub, { shaders })
   const uiSockets = new Set<import('./ws-server.ts').StudioWebSocket>() // StudioWebSocket instances from in-game Studio UI (/studio/ws/t3)
   const uiSubs = new Map<import('./ws-server.ts').StudioWebSocket, Map<unknown, () => void>>() // each socket's subscriptions
 

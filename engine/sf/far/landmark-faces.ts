@@ -5,7 +5,7 @@ import { materials, palette } from '../../page/march.ts'
 import { FAR_LAMP } from '../../page/far.ts'
 import type { OfflineCore } from '../houses.ts'
 import type { CityLandmark } from '../landmark-tiles.ts'
-import { landmarkPaint } from '../landmarks.mjs'
+import { landmarkPaint } from '../landmarks.ts'
 import type { Vec3 } from '../shapes.ts'
 
 /** What of a core gives a landmark's faces, and the box they lie in. */

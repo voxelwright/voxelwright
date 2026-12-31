@@ -9,7 +9,7 @@ export const hostCommand = (master: string): string => [
   'cd engine',
   'npm ci && npm run core',
   'node sf/build.ts',
-  'node server.mjs \\',
+  'node server.ts \\',
   '  --world ~/my-world.log \\',
   '  --release dist-sf \\',
   `  --master ${quoted(master)} \\`,

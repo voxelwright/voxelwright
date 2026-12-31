@@ -39,7 +39,7 @@ Never brief 4–5 deliverables into one pillar-scoped thread. Split into three c
 
 - **Planner (30–45 min, Neon `xhigh` / Opus `high`–`xhigh` / Astra `high`):** 1 fault or 1 rubric subcheck per thread; posts concrete slices on the issue (exact files, exact change, `<= 2` skills, failing-before/passing-after CPU check).
 - **Implementer (`<= 20 min` target / `30 min` hard stop, Neon `high` / Sonnet `high` / Hydrogen `high` / Astra):** 1 slice = 1 PR (~100–250 LOC), fast CPU checks only, zero GPU/CI/review waiting; opens PR + 5-line issue relay and exits.
-- **Verifier (`15 min` cap, Neon `high` / Astra `medium`):** launch only when `node engine/heavy.ts status` shows a free GPU slot; batches GPU checks and cold visual review on ready PR head(s), merges or files fix slices, updates proven `release/rubric.json` subchecks, and runs `node scripts/release-status.mjs --snapshot`.
+- **Verifier (`15 min` cap, Neon `high` / Astra `medium`):** launch only when `node engine/heavy.ts status` shows a free GPU slot; batches GPU checks and cold visual review on ready PR head(s), merges or files fix slices, updates proven `release/rubric.json` subchecks, and runs `node scripts/release-status.ts --snapshot`.
 - **Tripwires:** `10` commits warn / `15` stop; implementer `> 20 min` (hard stop `30 min`) or idling on queue; `3` same-check failures; `3` waves with `0` rubric subchecks moved -> ask a fresh un-anchored Neon `high`–`xhigh` advisor *"do you agree with the direction and implementation?"*. Rotate coordinator after a wave lands or 6 hours.
 
 ## What every brief must contain

@@ -1,4 +1,4 @@
-// A server that stands on a site's release by its address (server.mjs --release https://…/current.json, #2386) and is
+// A server that stands on a site's release by its address (server.ts --release https://…/current.json, #2386) and is
 // started again after the site has moved on: it reads the files beside the release that are there now, not the copies it
 // kept, and lets the older release go. A small site on this machine; ground.ts alone, no core.
 //

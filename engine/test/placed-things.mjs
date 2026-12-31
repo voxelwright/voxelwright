@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { checkPlacedInRelease, fallen, loadPlacedThings, ofCells, settling } from '../sf/placed-things.ts'
 import { placeRulesBin } from '../sf/place-rules.ts'
 import { encodeHouses, give, openCore } from '../sf/houses.ts'
-import { landmarksBin } from '../sf/landmarks.mjs'
+import { landmarksBin } from '../sf/landmarks.ts'
 import { tunnelsBin } from '../sf/tunnels.ts'
 
 const wasm = join(import.meta.dirname, '../page/core.wasm'), offline = readFileSync(wasm)

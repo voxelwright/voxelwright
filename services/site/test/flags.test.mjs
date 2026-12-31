@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { build, ContentError } from "../generator/build.ts";
 import { flagsOn } from "../lib/flags.ts";
 
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 
 function fixture(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "site-flags-"));

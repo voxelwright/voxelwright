@@ -1,8 +1,8 @@
 # Project-scoped Codex MCP configuration for Voxelwright (#98).
 [mcp_servers.voxelwright-game]
 command = "node"
-args = ["engine/studio/mcp.mjs"]
+args = ["engine/studio/mcp.ts"]
 
 [mcp_servers.voxelwright-audio]
 command = "node"
-args = ["engine/sound/workbench/mcp.mjs"]
+args = ["engine/sound/workbench/mcp.ts"]

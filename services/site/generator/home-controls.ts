@@ -66,7 +66,7 @@ ${key(ICONS.next, 'data-home="radio-next" data-needs="radio-on" aria-label="Next
 /**
  * The finished sheet for the controls: controls.css and the kit's rules they use, to be inlined in the page.
  * It names one font, the blog's own Inter.
- * @param {string} base where the site is mounted (site.config.mjs `base`)
+ * @param {string} base where the site is mounted (site.config.ts `base`)
  */
 export function homeControlsCss(base: string = "/"): string {
   const own = fs.readFileSync(path.resolve(import.meta.dirname, "../static/home/controls.css"), "utf8");

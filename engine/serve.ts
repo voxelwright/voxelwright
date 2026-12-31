@@ -341,7 +341,7 @@ if (process.argv.includes('--separate-building-worlds')) {
 }
 const realmsDir = arg('realms', worldFile ? `${worldFile.replace(/\.log$/, '')}.realms` : '')
 const IDLE = Number(arg('idle', '300'))
-/** The sky of home (serve/sky.ts): none, unless a dedicated server says it has one (server.mjs `--sky`): '1', or what was asked of it. */
+/** The sky of home (serve/sky.ts): none, unless a dedicated server says it has one (server.ts `--sky`): '1', or what was asked of it. */
 const SKY: SkyAsk | true | null = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
 const REALMS_MOST = 64, AWAKE_MOST = 16
 const realms = new Map<string, Realm>()
@@ -710,7 +710,7 @@ const server = createServer((req, res) => {
       : url.pathname
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
 })
-/** What else ends with this process (server.mjs's door): each is started when it is told to stop, and waited for. */
+/** What else ends with this process (server.ts's door): each is started when it is told to stop, and waited for. */
 export const endings: (() => unknown)[] = []
 let stopping = false
 /** Ends this process once every world has put what it holds into its file. A world that does not answer is not waited for. */

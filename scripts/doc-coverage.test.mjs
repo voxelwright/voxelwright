@@ -387,7 +387,7 @@ function docsFixture() {
   const root = mkdtempSync(join(tmpdir(), 'vw-docs-pages-'))
   git(root, 'init', '-b', 'main')
   mkdirSync(join(root, 'scripts'), { recursive: true })
-  for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.mjs']) {
+  for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.ts']) {
     copyFileSync(join(REPO_ROOT, 'scripts', file), join(root, 'scripts', file))
   }
   const json = (rel, value) => writeFile(root, rel, JSON.stringify(value) + '\n')
@@ -395,11 +395,11 @@ function docsFixture() {
   json('engine/package.json', {})
   writeFile(root, 'engine/page/plugins.ts', 'export interface Pass { name: string }\n')
   writeFile(root, 'scripts/check.ts', '')
-  writeFile(root, 'scripts/checks.mjs', "export const CHECKS = [{ name: 'docs' }]\n")
+  writeFile(root, 'scripts/checks.ts', "export const CHECKS = [{ name: 'docs' }]\n")
   writeFile(root, 'src.txt', 'fact\n')
   json('guide/bindings.json', {
     'guide/one.md': { 'src.txt': 'file' }, 'guide/two.md': { 'src.txt': 'file' },
-    'guide/checks.md': { 'scripts/checks.mjs': 'checks' }, 'guide/plugin-types.md': { 'engine/page/plugins.ts': 'types' },
+    'guide/checks.md': { 'scripts/checks.ts': 'checks' }, 'guide/plugin-types.md': { 'engine/page/plugins.ts': 'types' },
   })
   json('guide/stamps.json', {})
   json('guide/mention-ignores.json', { 'guide/checks.md': { '--only': 'the fixture has no check runner' }, 'guide/plugin-types.md': { '/render-passes': 'not in the fixture' } })
@@ -466,7 +466,7 @@ test('docs.ts inventory includes guide/*.mdx pages', () => {
   try {
     git(scratch, 'init', '-b', 'main')
     mkdirSync(join(scratch, 'scripts'), { recursive: true })
-    for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.mjs']) {
+    for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.ts']) {
       copyFileSync(join(REPO_ROOT, 'scripts', file), join(scratch, 'scripts', file))
     }
     writeFile(scratch, 'engine/package.json', '{}\n')

@@ -35,7 +35,7 @@ A mocked provider or a saved model reply proves the pipeline, never a model inte
 
 ## The root check runner
 
-`scripts/check.ts` runs the checks listed in `scripts/checks.mjs` with free ports, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. Unless it ran an engine profile, it ends with a reminder that it covers no engine code and names the engine's own check command. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers skills, documentation, hygiene, architecture lints and five local checks of the built San Francisco release (`sf-carriageway`, `sf-streets`, `sf-steps`, `sf-mission-bay` and `sf-spots`, where `engine/dist-sf` exists). Run `npm run check -- --only sf-highway-grades` separately with a tagged city rebake and the offline core. It runs none of the engine's, kit's, master's, site's or deploy's own tests.
+`scripts/check.ts` runs the checks listed in `scripts/checks.ts` with free ports, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. Unless it ran an engine profile, it ends with a reminder that it covers no engine code and names the engine's own check command. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers skills, documentation, hygiene, architecture lints and five local checks of the built San Francisco release (`sf-carriageway`, `sf-streets`, `sf-steps`, `sf-mission-bay` and `sf-spots`, where `engine/dist-sf` exists). Run `npm run check -- --only sf-highway-grades` separately with a tagged city rebake and the offline core. It runs none of the engine's, kit's, master's, site's or deploy's own tests.
 
 ## The documentation gate
 
@@ -79,9 +79,9 @@ If the script cannot check file times, it counts the worktree as changed and kee
 Under T3 Code, Antigravity (Neon) sessions read T3's per-machine config (`~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json`, outside the repository) rather than `.agents/plugins/*/mcp_config.json` (which Antigravity's standalone app reads). Register `voxelwright-game` and `voxelwright-audio` there once so Neon sessions can reach both servers through `call_mcp_tool` (a session started before the file was written does not have them):
 
 ```sh
-node scripts/antigravity-mcp.mjs            # dedicated Voxelwright host (knz-omarchy): plain form
-node scripts/antigravity-mcp.mjs --guarded  # machines that also hold other projects: /bin/sh guard checks for a Voxelwright checkout
-node scripts/antigravity-mcp.mjs --check    # verify either form is registered (exits non-zero if missing or mismatched)
+node scripts/antigravity-mcp.ts            # dedicated Voxelwright host (knz-omarchy): plain form
+node scripts/antigravity-mcp.ts --guarded  # machines that also hold other projects: /bin/sh guard checks for a Voxelwright checkout
+node scripts/antigravity-mcp.ts --check    # verify either form is registered (exits non-zero if missing or mismatched)
 ```
 
 Without `--guarded` (or `--force`), the script refuses when T3 has other projects besides Voxelwright. It merges into existing JSON, saves a `.before` copy of any non-empty file, and never reads other files in the provider folder. `scripts/antigravity-mcp.test.mjs` proves the script against temp directories and runs in `npm run check` as `antigravity-mcp`.

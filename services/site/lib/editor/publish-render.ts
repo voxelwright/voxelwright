@@ -4,7 +4,7 @@
 import { renderPost, useHighlighter } from "../../generator/render.ts";
 import { heroPicture, openingPicture } from "../picture.ts";
 import { normalizeBase, postPath, sitePath } from "../paths.ts";
-import siteConfig from "../../site.config.mjs";
+import siteConfig from "../../site.config.ts";
 import { validatePostSource } from "./markdown.ts";
 
 /** Where the build says which renderer this is (generator/store.ts). */

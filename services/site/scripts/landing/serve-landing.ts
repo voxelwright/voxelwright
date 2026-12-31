@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "../../generator/build.ts";
-import site from "../../site.config.mjs";
+import site from "../../site.config.ts";
 import { startServer } from "../serve.ts";
 
 export interface LandingServer {

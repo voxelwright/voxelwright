@@ -66,7 +66,7 @@ The helper refuses a request whose `Host` is not this machine's own name, a brow
 
 ### Making in a lobby
 
-A visitor who joins a lobby from a realm that allows making makes things with the page's maker, but the world it asks and sends to is the host's (`Seam.lobby` in `engine/page/maker.ts`). Before any model is asked, the page asks the host whether it may make now. The host counts what each person who is not an admin makes (`LIMITS` in `engine/door.ts`). By default that is 6 things a minute, 40 standing, 4,000,000 cells in all, within 120 m of where their page says they are; `engine/server.mjs` sets other values with `--things-minute`, `--things`, `--cells` and `--reach`. A host can let only admins build. The world server inside the host's dedicated server checks a stranger's thing again whatever the page checked (`stranger` in `engine/serve.ts`). See [multiplayer](/multiplayer).
+A visitor who joins a lobby from a realm that allows making makes things with the page's maker, but the world it asks and sends to is the host's (`Seam.lobby` in `engine/page/maker.ts`). Before any model is asked, the page asks the host whether it may make now. The host counts what each person who is not an admin makes (`LIMITS` in `engine/door.ts`). By default that is 6 things a minute, 40 standing, 4,000,000 cells in all, within 120 m of where their page says they are; `engine/server.ts` sets other values with `--things-minute`, `--things`, `--cells` and `--reach`. A host can let only admins build. The world server inside the host's dedicated server checks a stranger's thing again whatever the page checked (`stranger` in `engine/serve.ts`). See [multiplayer](/multiplayer).
 
 ## The shelf
 

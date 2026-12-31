@@ -105,6 +105,9 @@ export function apartFromDefault(source: string, changes: readonly Change[]): Ch
 /** A fix that adds a type to an import list ending in a comma may leave two commas, which is a syntax error. */
 export const oneComma = (source: string): string => source.replace(/^(import (?:type )?\{[^}]*?,)(?:\s*,)+/gm, '$1')
 
+/** Each type once: a setter's parameter is asked for by the setter and again by each place that sets it. Of the commas that part a list's names, each is needed. */
+export const onceEach = (changes: readonly Change[]): Change[] => changes.filter((c, i) => !c.add.startsWith(':') || i === changes.findIndex((o) => o.at === c.at && o.add === c.add))
+
 /** Turns the checker off for a whole file: the comment counts only above the first statement, and `#!` only on line one. */
 export function uncheck(root: string, file: string): void {
   const path = join(root, file), source = readFileSync(path, 'utf8'), [first = ''] = /^#!.*(?:\n|$)/.exec(source) ?? []
@@ -220,7 +223,7 @@ export function addTypes(root: string, files: string[], alsoRead: string[]): Typ
       .map((c) => ({ at: c.span.start, length: c.span.length, add: name === 'convertTypedefToType' && !isInside(tree, c.span.start) ? c.newText.replace(/^(\s*)(interface|type)\b/, '$1export $2') : c.newText }))
       .filter((c) => !refused.has(`${path}\0${c.add}`))
     const test = isTestFile(relative(root, path)), parameters = test ? parameterEnds(tree) : null
-    return write(path, asked.filter((c) => {
+    return write(path, onceEach(asked).filter((c) => {
       if (holdsAny(c.add) && name === INFERRED && parameters?.has(c.at)) return false
       if (holdsAny(c.add) || saysNothing(c.add)) onlyAny.push(place(path, source, c.at, c.add))
       else if (name === INFERRED && c.add.length > TYPE_MOST) needsName.push(place(path, source, c.at, c.add))

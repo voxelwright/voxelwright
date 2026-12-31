@@ -9,7 +9,7 @@ import { after, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { splitSymbols } from '../core/build.ts'
 import { coreBuildOf } from '../page/core-meta.ts'
-import { createMcpHandler } from '../studio/mcp.mjs'
+import { createMcpHandler } from '../studio/mcp.ts'
 import { MARK_NAME } from '../test/play-trace.mjs'
 import { assertReport } from './autopsy.mjs'
 import { writeTape } from './tape-lib.mjs'
@@ -99,7 +99,7 @@ test('A/B provider diagnostics stay off stdout and cannot hide a child signal', 
 })
 
 test('stdio serves local Perf Lab calls even without a bridge', () => {
-  const server = fileURLToPath(new URL('../studio/mcp.mjs', import.meta.url))
+  const server = fileURLToPath(new URL('../studio/mcp.ts', import.meta.url))
   const input = JSON.stringify(request('ab', { action: 'presets' })) + '\n'
   const p = spawnSync(process.execPath, [server, '--bridge', 'http://127.0.0.1:1'], { input, encoding: 'utf8', timeout: 10000 })
   assert.equal(p.status, 0, p.stderr)

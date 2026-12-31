@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DRIVER, format, installMergeDriver, mergeJson } from './json-merge.mjs'
+import { DRIVER, format, installMergeDriver, mergeJson } from './json-merge.ts'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const stamp = hash => ({ verified: 'a'.repeat(40), sources: { 'x.mjs': hash } })
@@ -29,7 +29,8 @@ function makeRepo({ driver }) {
   git(dir, 'config', 'user.email', 'test@example.com')
   mkdirSync(join(dir, 'scripts'))
   mkdirSync(join(dir, 'guide'))
-  copyFileSync(join(REPO_ROOT, 'scripts/json-merge.mjs'), join(dir, 'scripts/json-merge.mjs'))
+  // Git's setting names json-merge.mjs, which runs json-merge.ts.
+  for (const name of ['json-merge.ts', 'json-merge.mjs']) copyFileSync(join(REPO_ROOT, 'scripts', name), join(dir, 'scripts', name))
   copyFileSync(join(REPO_ROOT, '.gitattributes'), join(dir, '.gitattributes'))
   if (driver) git(dir, 'config', 'merge.vwjson.driver', DRIVER)
   return dir
@@ -162,7 +163,7 @@ test('input that is not in a known format falls back to git\'s line merge, marke
   try {
     const [b, o, t] = ['base', 'ours', 'theirs'].map(name => join(dir, name))
     writeFileSync(b, 'one\ntwo\n'); writeFileSync(o, 'one\nours\n'); writeFileSync(t, 'one\ntheirs\n')
-    const r = spawnSync('node', [join(dir, 'scripts/json-merge.mjs'), b, o, t], { encoding: 'utf8' })
+    const r = spawnSync('node', [join(dir, 'scripts/json-merge.ts'), b, o, t], { encoding: 'utf8' })
     assert.equal(r.status, 1)
     assert.match(readFileSync(o, 'utf8'), /<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs/)
   } finally { rmSync(dir, { recursive: true, force: true }) }

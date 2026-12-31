@@ -90,7 +90,7 @@ if (cmd === "find") {
   if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) die("--post <slug> is required: the post folder under posts/");
   const name = (flag("name") ?? "session").replace(/\.session\.json$/, "");
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) die("--name must be a lowercase slug");
-  const site: { author?: string } = (await import(path.join(ROOT, "site.config.mjs"))).default;
+  const site: { author?: string } = (await import(path.join(ROOT, "site.config.ts"))).default;
   const as = flag("as") ?? (site.author && !site.author.startsWith("TODO") ? site.author : "Author");
   const names = Object.fromEntries(((flags.rename as string[] | undefined) ?? []).map((r: string) => r.split("=")).filter((p) => p.length === 2));
   const literals = flag("private") ? fs.readFileSync(flag("private")!, "utf8").split("\n") : [];

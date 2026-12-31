@@ -1,18 +1,21 @@
 // Exercise the installed page and its workers in a fresh session, with no edits.
-// node engine/bay/recon/check_pack.mjs <solids> <private pack output>
+// node engine/bay/recon/check_pack.ts <solids> <private pack output>
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { plain } from '../../player/serve.ts'
+import { plain, type PlainHost } from '../../player/serve.ts'
 import { launchChrome, still, turn } from '../../test/kit.mjs'
+import type { Browser, Page } from 'playwright'
+import type { Solid } from './far.ts'
+import type { AuditEntry } from './pack.ts'
 
-const json = file => JSON.parse(readFileSync(file, 'utf8'))
+const json = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
 
-export async function checkCells(page, folder, out, entry) {
+export async function checkCells(page: Page, folder: string, out: string, entry: AuditEntry) {
   const { origin, size, file, sort } = entry
-  const { plan } = json(join(folder, file))
+  const { plan }: Solid = json(join(folder, file))
   const path = '/audit-' + sort + '.cells'
-  await page.route('**' + path, route => route.fulfill({ path: join(out, sort + '.cells') }), { times: 1 })
+  await page.route('**' + path, (route) => route.fulfill({ path: join(out, sort + '.cells') }), { times: 1 })
   const result = await page.evaluate(async ({ path, origin, size, plan }) => {
     const [ox, oy, oz] = origin, [nx, ny, nz] = size, layer = nx * nz
     const bytes = await (await fetch(path)).arrayBuffer()
@@ -38,21 +41,21 @@ export async function checkCells(page, folder, out, entry) {
   return result
 }
 
-async function check(folder, out) {
-  const entries = json(join(out, 'audit.json'))
+async function check(folder: string, out: string) {
+  const entries: AuditEntry[] = json(join(out, 'audit.json'))
   assert(entries.length)
   const done = await turn()
-  let site, browser
+  let site: PlainHost | undefined, browser: Browser | undefined
   try {
     site = await plain(join(out, 'dist'), '127.0.0.1', 0)
-    browser = await launchChrome()
+    browser = await launchChrome() as Browser
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
     await page.goto(site.url + '/sf/index.html?first=0&intro=0&arrival=0&people=0&sound=0&street=0&rest=0')
     await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && engine.realmControls, null, { timeout: 150000 })
     for (const entry of entries) {
       await page.evaluate(({ origin, size }) => {
         const [x, y, z] = origin.map((v, i) => (v + size[i] / 2) / 10)
-        if (engine.menuPaused) document.querySelector('#realm .fold')?.click()
+        if (engine.menuPaused) document.querySelector<HTMLElement>('#realm .fold')?.click()
         engine.first?.engage()
         if (engine.me?.on) engine.me.walk(false)
         Object.assign(engine.pose, { x, y: y + size[1] / 20 + 5, z, pitch: -1.45 })
@@ -66,4 +69,4 @@ async function check(folder, out) {
   }
 }
 
-if (import.meta.main) await check(...process.argv.slice(2).map(p => resolve(p)))
+if (import.meta.main) await check(...process.argv.slice(2).map(p => resolve(p)) as [folder: string, out: string]) // the usage line's two; `join` refuses a missing one

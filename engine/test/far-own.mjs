@@ -3,14 +3,14 @@
 //
 // Before it, the bridge past 500 m was the release's: packed from an older bake, it stood in another colour before the new one.
 import assert from 'node:assert/strict'
-import { landmarksBin } from '../sf/landmarks.mjs'
+import { landmarksBin } from '../sf/landmarks.ts'
 import { ownFar as shipped } from '../sf/far/own.ts'
 import { readFaces } from '../sf/far/codec.ts'
 import { ownFar, withoutOwn } from '../page/far-own.ts'
 import { GROWN } from '../page/far-cull.ts'
 import { farWhole } from '../page/far.ts'
 import { place } from '../page/bay.ts'
-import { loadLandmarksInto } from '../sf/landmarks.mjs'
+import { loadLandmarksInto } from '../sf/landmarks.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { here } from './kit.mjs'

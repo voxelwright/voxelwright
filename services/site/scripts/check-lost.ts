@@ -48,7 +48,7 @@ try {
     assert.match(res.headers.get("content-type") ?? "", /text\/html/, `${path}: the 404 is HTML`);
     assert.match(body, /Nothing here but fog/, `${path}: the 404 body is the lost page`);
   }
-  // dist/ is mounted under /blog/ (site.config.mjs base); the 404 page itself sits at the root
+  // dist/ is mounted under /blog/ (site.config.ts base); the 404 page itself sits at the root
   for (const asset of ["/blog/lost/lost.css", "/blog/lost/lost.js", "/blog/lost/fog.js", "/blog/landing/ina.webp"]) {
     const res = await fetch(url(asset));
     assert.equal(res.status, 200, `${asset} is served`);

@@ -1,6 +1,6 @@
 // The servers' screens (#2386, page/lobbies.ts, latency.ts, join-link.ts) in a browser with no GPU: a bare page that
 // runs the game's own join (start-join.ts) and the console, at the address a friend's link has. The states first,
-// on a master that says what it is told to; then the whole way in on the real master with a real server.mjs.
+// on a master that says what it is told to; then the whole way in on the real master with a real server.ts.
 //
 //   node test/server-screens.mjs [--ports 6700] [--shots <dir>] [--backdrop <picture>] [--only states|join|game]
 //        [--release dist-sf-lobby]   the built game as well: how long from the address to a card one can type in;
@@ -594,7 +594,7 @@ if (only !== 'states') {
   stops.push(() => m.kill('SIGKILL'))
   for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) throw new Error('the master did not start'); await wait(100) } }
   const start = async (...more) => {
-    const p = spawn('node', ['server.mjs', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'bricks and talk', '--password-file', file('password', PASSWORD), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+    const p = spawn('node', ['server.ts', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'bricks and talk', '--password-file', file('password', PASSWORD), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
     stops.push(() => p.kill('SIGKILL'))
     const said = []
     const phrase = await new Promise((done, no) => {

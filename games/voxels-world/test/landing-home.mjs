@@ -32,7 +32,7 @@ console.log('one sky')
   const page = await import('../../../services/site/static/home/sky.ts')
   const city = await import('../places/sf/landing/sky.ts')
   const { homePage } = await import('../../../services/site/generator/home.ts')
-  const { default: config } = await import('../../../services/site/site.config.mjs')
+  const { default: config } = await import('../../../services/site/site.config.ts')
   const { html } = homePage(config)
   await check('the still and the city open at one hour, by night', () => {
     assert.equal(page.HOURS.night, city.OPENS_AT)

@@ -58,7 +58,7 @@ function boundTo(file: string): { release: string; core: string | null } | null 
 }
 
 /**
- * Where a server that keeps rebuilt cities apart (server.mjs --separate-building-worlds) has its world: the file it was
+ * Where a server that keeps rebuilt cities apart (server.ts --separate-building-worlds) has its world: the file it was
  * given where `stands` is null (an ordinary city or the town), else one for that release and core alone, always the same
  * and beside the given one, which is not opened. All that is named after a world's file, its realms among them, goes
  * with it. The digests are whole, so no two cities share a folder, and `bindRelease` still looks at what is in it.
