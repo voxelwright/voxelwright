@@ -3,7 +3,7 @@ import { actions } from "../actions.ts"
 import { ensureStylesheet } from "../css-link.ts"
 import { watchHudScale } from "../hud-shell.ts"
 import { PAD } from "../input.ts"
-import { toolIcon } from "../radial.ts"
+import { toolCaption, toolIcon } from "../radial.ts"
 import { placeEnterKey } from "../hud-enter.ts"
 import { emoteWheel } from "./emote-wheel.ts"
 import { getGlobalEngine, type HudOptions } from "./context.ts"
@@ -27,7 +27,6 @@ export function playHud(o: HudOptions): PlayHud {
   watchHudScale()
   const coarse = matchMedia('(pointer: coarse)')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
-  const short = (name: string) => name === 'Lightsaber' ? 'Saber' : name
 
   const place = hudPlacement()
   const kit = hudKit(o, coarse)
@@ -96,7 +95,7 @@ export function playHud(o: HudOptions): PlayHud {
       const wheelGlyph = o.input.device === 'pad' ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
       held.setAttribute('aria-label', t < 0 ? `Holstered. Tap ${wheelGlyph} to draw or hold ${wheelGlyph} to choose a tool` : `Tool: ${label}. Tap ${wheelGlyph} to holster or hold ${wheelGlyph} to choose another`)
       toolkey.querySelector('.ic')!.innerHTML = ic
-      toolkey.querySelector('.name')!.textContent = short(label)
+      toolkey.querySelector('.name')!.textContent = toolCaption(label, 'key')
       toolkey.setAttribute('aria-label', mode === 'wheel' ? `Tool: ${label}. Hold and slide to choose another` : `Tool: ${label}. Tap for the next`)
       const useIc = root.querySelector<HTMLElement>('.act .use .ic')
       if (useIc) useIc.innerHTML = ic

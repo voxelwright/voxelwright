@@ -111,7 +111,7 @@ globalThis.document = {
 }
 
 const radialSrc = read('page/radial.ts')
-const { radial, TOOL_ICONS, WHEEL_TIME_SCALE, wheelTimeScale, wheelAccent, WHEEL_FINISHES } = await import('../page/radial.ts')
+const { radial, toolCaption, TOOL_ICONS, WHEEL_TIME_SCALE, wheelTimeScale, wheelAccent, WHEEL_FINISHES } = await import('../page/radial.ts')
 const { HARDWARE_OPTIONS, HARDWARE_PRESETS } = await import('../kit/src/core/hardware-theme.js')
 const { ARSENAL, EXPERIMENTAL, WEAPON_CLASS } = await import('../page/weapon-roster.ts')
 const { toolWheel } = await import('../page/play-hud/tool-wheel.ts')
@@ -187,7 +187,7 @@ check('the hub distinguishes Experimental from More and keeps Powered Strike in 
   }
   for (const experimental of [false, true]) {
     picker.setExperimental(experimental)
-    const firstTwo = experimental ? ['Drill', 'Powered Strike'] : ['Powered Strike', '']
+    const firstTwo = experimental ? ['Drill', 'Strike'] : ['Strike', '']
     for (const direction of ['KeyE', 'KeyQ']) {
       held = 0
       picker.choose(true)
@@ -198,10 +198,21 @@ check('the hub distinguishes Experimental from More and keeps Powered Strike in 
       }
       key(direction)
       page('More', [...firstTwo, '', '', 'Fists', '', '', ''])
+      const strike = root.querySelectorAll('.slot')[experimental ? 1 : 0]
+      assert.equal(strike.getAttribute('aria-label'), 'Powered Strike')
+      assert.equal(strike.querySelector('.glyph').textContent, 'P')
+      key('ArrowLeft') // Fists
+      key('ArrowLeft') // last occupied bay before Fists
+      assert.equal(root.querySelector('.middle .word').textContent, 'Powered Strike')
       key(experimental ? 'Digit2' : 'Digit1')
       assert.equal(tools[held], 'Powered Strike')
     }
   }
+})
+check('the touch key uses Strike and keeps its existing short captions', () => {
+  assert.equal(toolCaption('Powered Strike', 'key'), 'Strike')
+  assert.equal(toolCaption('Lightsaber', 'key'), 'Saber')
+  assert.equal(toolCaption('Drill', 'key'), 'Drill')
 })
 check('the guns are cut from the models the game draws, and are not stale (#2407)', () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('../sf/weapons/silhouettes.ts', import.meta.url)), '--check'], { stdio: 'pipe' })
