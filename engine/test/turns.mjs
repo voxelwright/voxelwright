@@ -229,10 +229,16 @@ check(standAsideDurationMs(2000, 0) >= 600, `a short watch still stands aside fo
 check(standAsideDurationMs(120_000, 0) === 8000 && standAsideDurationMs(120_000, 0.5) === 12_000, 'the two-minute watch stands aside for 8 s and up')
 check(standAsideDurationMs(2000, 0.5) > standAsideDurationMs(2000, 0), 'the time aside differs by chance, so two waiters do not stay in step')
 
-// The same, where the earlier one takes 350 ms to stop its drawing: its time aside begins once its turn is free, not
-// before, so the child has the GPU the first time the earlier one stands aside.
+// The same, where the earlier one takes 1300 ms to stop its drawing, longer than the longest time aside (1200 ms): its
+// time aside begins once its turn is free. Counted from before, it would be over by then, and the earlier one would
+// take its turn back at once (`aside`: from the end of `idle(true)` to `idle(false)`, the first time).
 const slowIdle = run(`const lend = await turn({ mine: false }), t0 = Date.now()
-const earlier = begin(\`const t = await turn(); const q = await quiet({ idle: (on) => new Promise((r) => setTimeout(r, on ? 350 : 0)) }); console.log(JSON.stringify({ at: Date.now() })); q(); t()\`)
+const earlier = begin(\`const t = await turn(); let stopped = 0, aside = null
+const idle = async (on) => {
+  if (on) { await new Promise((r) => setTimeout(r, 1300)); stopped = Date.now() }
+  else if (aside === null) { aside = Date.now() - stopped; console.log(JSON.stringify({ aside })) }
+}
+const q = await quiet({ idle }); console.log(JSON.stringify({ at: Date.now(), aside })); q(); t()\`)
 const { existsSync } = await import('node:fs')
 while (!existsSync(process.env.HOME + '/.village/engine/turns-wanted/' + earlier.pid)) await new Promise((r) => setTimeout(r, 50))
 const child = begin(\`const q = await quiet(); console.log(JSON.stringify({ at: Date.now() })); q()\`, { ENGINE_TURN: '1' })
@@ -240,8 +246,9 @@ let childSaid = '', earlierSaid = ''
 child.stdout.on('data', (d) => { childSaid += d }); earlier.stdout.on('data', (d) => { earlierSaid += d })
 await exited(child); lend()
 await exited(earlier)
-console.log(JSON.stringify({ child: (last(childSaid)?.at ?? 0) - t0, earlier: (last(earlierSaid)?.at ?? 0) - t0 }))`, { ENGINE_TURN_WATCH: '2', ENGINE_TURN_WAIT: '15' })
-check(slowIdle.child > 0 && slowIdle.child < 5000 && slowIdle.earlier > slowIdle.child, `an earlier one slow to stop drawing still lets the check on a lent turn through the first time it stands aside (${slowIdle.child} ms, then ${slowIdle.earlier} ms)`)
+console.log(JSON.stringify({ child: (last(childSaid)?.at ?? 0) - t0, earlier: (last(earlierSaid)?.at ?? 0) - t0, aside: last(earlierSaid)?.aside ?? null }))`, { ENGINE_TURN_WATCH: '2', ENGINE_TURN_WAIT: '15' })
+check(slowIdle.aside !== null && slowIdle.aside >= 550, `one slow to stop drawing stands aside in full once its turn is free (${slowIdle.aside} ms)`)
+check(slowIdle.child > 0 && slowIdle.child < 5000 && slowIdle.earlier > slowIdle.child, `and the check on a lent turn has the GPU alone that first time (${slowIdle.child} ms, then ${slowIdle.earlier} ms)`)
 
 // One that holds nothing has nothing to stand aside with: it takes a turn that comes free just after its watch would
 // have ended. (Standing aside in step with the one it waits on, it missed that one's time aside. The longest time
