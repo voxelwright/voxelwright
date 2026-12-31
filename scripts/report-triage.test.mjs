@@ -1463,8 +1463,13 @@ test('promote status: needs-owner label parks the cluster, --status wins, anythi
   assert.equal(resolvePromotedClusterStatus('bug, NEEDS-OWNER '.split(',')), 'needs_owner')
   assert.equal(resolvePromotedClusterStatus(['bug'], 'needs_owner'), 'needs_owner')
   assert.equal(resolvePromotedClusterStatus(['needs-owner'], ' fixing '), 'fixing')
-  assert.throws(() => resolvePromotedClusterStatus([], 'needs-owner'), /Invalid --status "needs-owner" \(expected one of: new, /)
+  assert.throws(() => resolvePromotedClusterStatus([], 'needs-owner'), /Invalid --status "needs-owner"/)
   assert.throws(() => resolvePromotedClusterStatus(['needs-owner'], ''), /Invalid --status ""/)
+  assert.equal(resolvePromotedClusterStatus(['needs-owner'], 'issue_opened'), 'issue_opened')
+  // A closed status would be reopened by the next ingest and lose its issue; the others do not follow from opening one.
+  for (const status of ['resolved', 'ignored', 'new', 'triaging', 'pr_open', 'merged', 'stale_review']) {
+    assert.throws(() => resolvePromotedClusterStatus([], status), new RegExp(`Invalid --status "${status}" for promote \\(expected one of: issue_opened, needs_owner, fixing\\)`))
+  }
 })
 
 test('CLI promote --labels needs-owner keeps the cluster out of later ingests until its issue is closed (#3004)', () => {
@@ -1479,9 +1484,12 @@ test('CLI promote --labels needs-owner keeps the cluster out of later ingests un
     assert.deepEqual(actionable(), [owner, plain].sort())
 
     // Neither a bad status nor a dry run may open an issue or change the cluster.
-    const bad = box.run('promote', owner, '--title', 'T', '--status', 'parked')
-    assert.notEqual(bad.status, 0)
-    assert.match(bad.stderr, /Invalid --status "parked"/)
+    for (const status of ['parked', 'resolved', 'ignored', 'new']) {
+      const bad = box.run('promote', owner, '--title', 'T', '--status', status)
+      assert.notEqual(bad.status, 0, status)
+      assert.match(bad.stderr, new RegExp(`Invalid --status "${status}" for promote`))
+      assert.equal(box.ghCalls(), '', `--status ${status} must be refused before gh runs`)
+    }
     const dry = box.run('promote', owner, '--title', 'T', '--labels', 'needs-owner', '--dry-run')
     assert.equal(dry.status, 0, dry.stderr)
     assert.match(dry.stdout, /^TITLE: T\nSTATUS: needs_owner\n\n/)
@@ -1506,6 +1514,37 @@ test('CLI promote --labels needs-owner keeps the cluster out of later ingests un
     box.closeIssue('2026-12-30T12:00:00.000Z')
     assert.deepEqual(actionable(), [])
     assert.equal(box.cluster(owner).status, 'resolved')
+  } finally {
+    box.remove()
+  }
+})
+
+test('a needs_owner cluster follows its issue and never its pull request (#3004)', () => {
+  const box = triageSandbox(['2100_2600'])
+  try {
+    const [id] = box.ids
+    const closedAt = '2026-12-30T12:00:00.000Z'
+    const merged = { state: 'MERGED', mergedAt: closedAt, mergeCommit: { oid: SHA_A } }
+    const unmerged = { state: 'CLOSED', mergedAt: null, mergeCommit: null }
+    const open = { state: 'OPEN', closedAt: null }
+    const closed = { state: 'CLOSED', closedAt }
+    const ingestWith = (links, pr, issue) => {
+      const state = loadState(box.stateDir)
+      Object.assign(state.clusters[id], links)
+      saveState(state, box.stateDir)
+      const exec = (cmd, args) => cmd === 'gh' ? JSON.stringify(args[0] === 'pr' ? pr : issue) : d1Rows([])
+      return runIngest({ targets: ['prod'], downloadBlobs: false, stateDir: box.stateDir, exec })
+    }
+
+    const parked = { status: 'needs_owner', githubIssue: 77, prNumber: 88 }
+    assert.deepEqual(ingestWith(parked, merged, open).reconciled, [], 'a merged PR must not settle an open owner issue')
+    assert.equal(box.cluster(id).status, 'needs_owner')
+    assert.deepEqual(ingestWith({ ...parked, githubIssue: null }, merged, open).reconciled, [], 'nor a cluster with no issue')
+    assert.equal(box.cluster(id).status, 'needs_owner')
+
+    const [settled] = ingestWith(parked, unmerged, closed).reconciled
+    assert.equal(settled?.kind, 'issue', 'a closed owner issue must settle the cluster whatever became of its PR')
+    assert.equal(box.cluster(id).status, 'resolved')
   } finally {
     box.remove()
   }

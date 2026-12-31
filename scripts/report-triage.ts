@@ -13,7 +13,7 @@
 // Usage:
 //   node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]
 //   node scripts/report-triage.ts brief <cluster_id> [--json]
-//   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status <status>] [--dry-run]
+//   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]
 //   node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]
 //   node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]
 //   node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]
@@ -207,6 +207,9 @@ const VALID_CLUSTER_STATUSES = new Set<ClusterStatus>([
   'needs_owner',
   'stale_review',
 ]) as ReadonlySet<ClusterStatus> as KnownWords<ClusterStatus>
+/** What a cluster can be once its issue is open. A closed one would be reopened by the next ingest, and lose the issue. */
+const PROMOTED_STATUSES = ['issue_opened', 'needs_owner', 'fixing'] as const satisfies readonly ClusterStatus[]
+type PromotedStatus = (typeof PROMOTED_STATUSES)[number]
 
 // Closed allowlists for client-supplied telemetry enums (N2: never pass raw strings into summaries/issues/headers).
 export const KNOWN_ANOMALY_KINDS = new Set<TriageKind>([
@@ -2076,14 +2079,16 @@ export function reconcileTrackedClusters(state: TriageState, { exec = execFileSy
   const reconciled: Reconciled[] = []
   for (const c of Object.values(state.clusters)) {
     if (!c || !['issue_opened', 'needs_owner', 'fixing', 'pr_open'].includes(c.status)) continue
-    if (!c.githubIssue && !c.prNumber) continue
+    // The owner settles a parked cluster by closing its issue, whatever became of a pull request.
+    const prNumber = c.status === 'needs_owner' ? null : c.prNumber
+    if (!c.githubIssue && !prNumber) continue
     try {
       let closedAt: string | null = null
       let sha: string | null = null
       let kind: Reconciled['kind'] = null
 
-      if (c.prNumber) {
-        const out = exec('gh', ['pr', 'view', String(c.prNumber), '--json', 'state,mergedAt,mergeCommit'], {
+      if (prNumber) {
+        const out = exec('gh', ['pr', 'view', String(prNumber), '--json', 'state,mergedAt,mergeCommit'], {
           cwd: REPO_ROOT,
           encoding: 'utf8',
           timeout: GH_EXEC_TIMEOUT_MS,
@@ -2899,8 +2904,13 @@ function parseClusterStatus(raw: string): ClusterStatus {
 }
 
 /** The status of a cluster once `promote` has opened its issue. One left to the owner is parked, so `ingest` stops offering it. */
-export function resolvePromotedClusterStatus(labels: string[], requestedStatus?: string): ClusterStatus {
-  if (requestedStatus !== undefined) return parseClusterStatus(requestedStatus)
+export function resolvePromotedClusterStatus(labels: string[], requestedStatus?: string): PromotedStatus {
+  if (requestedStatus !== undefined) {
+    const status = requestedStatus.trim()
+    const promoted = PROMOTED_STATUSES.find((s) => s === status)
+    if (!promoted) throw new Error(`Invalid --status "${status}" for promote (expected one of: ${PROMOTED_STATUSES.join(', ')})`)
+    return promoted
+  }
   return labels.some((l) => l.trim().toLowerCase() === 'needs-owner') ? 'needs_owner' : 'issue_opened'
 }
 
@@ -2924,7 +2934,7 @@ function printUsage() {
     'Usage:',
     '  node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]',
     '  node scripts/report-triage.ts brief <cluster_id> [--json]',
-    '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status <status>] [--dry-run]',
+    '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--status issue_opened|needs_owner|fixing] [--dry-run]',
     '  node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]',
     '  node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]',
     '  node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]',
