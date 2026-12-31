@@ -38,3 +38,37 @@ The course applies a direct voxel blast after the controller sample at 1,000 ms.
 - Use `--baseline-clock` and `--candidate-clock` to declare the expected sources, or `--clock` for both. A conflicting declaration rejects the comparison.
 
 Run `node --test scripts/gameplay-lab.test.ts` for the offline cases. They also run under the root fast checks.
+
+## Explain one impact
+
+Start with the checked-in recorder fixture. It identifies the strike at 40,801 ms and a 267 ms gap between samples. It cannot time the first visible opening. Omit `--text` for source indices, stage offsets, missing measurements and frame equivalents at the supplied refresh rate.
+
+```sh
+node scripts/gameplay-impact.ts --recorder engine/test/fixtures/sessions/sf-blasts-foot.json --strike 14 --text
+```
+
+For a saved Perf Lab damage run use the raw `--out` file. Select a row by intent or by zero-based `--impact-index` when the run has multiple hits. A timeline made from that run can place the marker within a frame. It repeats the damage evidence, so it cannot independently confirm a hit.
+
+```sh
+node engine/perf/timeline.ts --damage raw.json --out timeline.json
+node scripts/gameplay-impact.ts --damage raw.json --impact-index 0 --timeline timeline.json --hz 60 --text
+```
+
+### Comparing sources from one page
+
+The usual damage and audio commands each open their own page. Keep those runs separate. For a test that captured multiple sources together, supply the measured impact position with `--at x,y,z` in 10 cm cells. Add the matching files with `--recorder session.json`, `--audio track.json` and `--bridge clocks.json`. Record the following numbers during capture.
+
+| Bridge field | What to record |
+| --- | --- |
+| `recorderOriginPerfMs` | The recorder's `startedMs` on the page performance clock |
+| `audioOriginPerfMs` | Page `performance.now()` at the audio track's `begin()`, when the audio clock is sampled |
+| `timeOrigins` | An object with the page's `performance.timeOrigin` for each supplied source under `damage`, `recorder` and `audio` |
+
+Omit unavailable fields. Different page origins or unaligned clocks prevent a match. Without recorded origins a numeric bridge is labelled `caller_asserted`. Cross-source findings in that case are provisional. The offline breach course uses simulation time and stays separate from the page clock.
+
+- The recorder window is ±50 ms. Audio emission must fall from 25 ms before to 250 ms after the request. Positions must agree within one cell. A time-only candidate cannot supply a missing location or confirm a delay. An overlapping impact makes the association ambiguous.
+- By default the tool looks for the blast's crack and boom. At the same position within 3 ms they form one pair. JSON lists both under `audio.members`. Use `--audio-kind struck/skin/46` or `--audio-event-id struck/skin/46:1` to inspect an individual cue. IDs are local to each track. A head cue has no world position.
+- The diagnostic flags emission scheduled over 25 ms late and a confirmed presentation estimate over 100 ms late. These are inspection thresholds. Propagation time is listed separately. An early recorder entry can indicate a clock or identity problem. The recorder logs a request.
+- Check `joins` and `missingObservations` before judging `firstMismatch`. A confirmed submission and the next animation frame estimate separate stages. Physical contact, visible change, display scanout and heard sound remain unknown. A clean timing result says nothing about whether a player saw or heard the impact.
+
+Run `node --test scripts/gameplay-impact.test.ts scripts/gameplay-lab.test.ts` for the offline tests. The root fast checks include both suites.
