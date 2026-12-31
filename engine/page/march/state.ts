@@ -303,7 +303,6 @@ export class MarchState {
   nearBuf!: GPUBuffer | null
   nearCapPixels!: number
   nearResetBuf!: GPUBuffer | null
-  nearNoneBuf!: GPUBuffer | null
   /** The coarse and edge stages leave a pane that is looked through to a pass that has the whole walk in it. */
   panesLaterEnabled!: boolean
   /** Desktop coarse/edge stages defer near L0 surface refinement to `cs_vis_near` (#2855). */

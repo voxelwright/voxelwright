@@ -272,8 +272,9 @@ export interface MarcherQualityFlags {
   readonly fastShade?: boolean
 }
 
-/** Five disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft]`, WS1 slice S7a, #2646). */
+/** Six disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft, surveyed]`, WS1 slice S7a, #2646, #2855). */
 export type TiledShadePipelines = readonly [
+  GPURenderPipeline,
   GPURenderPipeline,
   GPURenderPipeline,
   GPURenderPipeline,
@@ -281,13 +282,13 @@ export type TiledShadePipelines = readonly [
   GPURenderPipeline,
 ]
 
-/** Compile-time telemetry for one variant's 5 disjoint tiled class pipelines (ms, #2646 S7a). */
+/** Compile-time telemetry for one variant's 6 disjoint tiled class pipelines (ms, #2646 S7a, #2855). */
 export interface ShadeClassCompileRecord {
-  /** Per-bucket driver compile durations in ms: `[fallback, sky, ground, wall, soft]`. */
-  readonly buckets: readonly [number, number, number, number, number]
-  /** Sum of the 5 per-bucket compile durations in ms. */
+  /** Per-bucket driver compile durations in ms: `[fallback, sky, ground, wall, soft, surveyed]`. */
+  readonly buckets: readonly [number, number, number, number, number, number]
+  /** Sum of the 6 per-bucket compile durations in ms. */
   readonly total: number
-  /** Wall-clock ms across the 5-pipeline batch (excluding pre-dismiss loader queue wait). */
+  /** Wall-clock ms across the 6-pipeline batch (excluding pre-dismiss loader queue wait). */
   readonly wall: number
 }
 
@@ -416,9 +417,9 @@ export interface Marcher {
   readonly tileGrid: readonly [number, number]
   /** Reads back per-bucket coalesced span counts (`counts`), raw 16x16 tile counts (`tileCounts`), and `vertexCount`s. */
   readShadeTileStats(): Promise<{
-    counts: readonly [number, number, number, number, number]
-    tileCounts: readonly [number, number, number, number, number]
-    vertexCounts: readonly [number, number, number, number, number]
+    counts: readonly [number, number, number, number, number, number]
+    tileCounts: readonly [number, number, number, number, number, number]
+    vertexCounts: readonly [number, number, number, number, number, number]
     totalSpans: number
     totalTiles: number
     grid: readonly [number, number]

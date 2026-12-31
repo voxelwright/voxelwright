@@ -141,7 +141,7 @@ function makeStubDevice({ holdTiledPipelines = false, compileDelayMs = 0 } = {})
         return new Promise((resolve) => {
           heldTiled.push({
             label: pipe.label,
-            bucket: desc.vertex.constants?.CLASS,
+            bucket: desc.vertex.constants?.TILE_BUCKET,
             desc,
             resolve: () => resolve(pipe),
           })
@@ -241,7 +241,7 @@ test('naga validates vsTile and all 5 tiled bucket entry points across day/night
   const src = shade()
   const vsTileFn = extractWgslFn(src, 'vsTile')
   assert.equal((vsTileFn.match(/\breturn\b/g) ?? []).length, 1, 'vsTile stays single-exit')
-  assert.match(vsTileFn, /arrayLength\(&shadeTileLists\)\s*\/\s*5u/)
+  assert.match(vsTileFn, new RegExp(`arrayLength\\(&shadeTileLists\\)\\s*\\/\\s*${SHADE_TILE_BUCKETS}u`))
   assert.match(vsTileFn, /g\.res\.x\s*>\s*0\.0\s*&&\s*g\.res\.y\s*>\s*0\.0/)
   assert.match(vsTileFn, /select\(ndcX0,\s*ndcX1,\s*isRight\)/)
   assert.match(vsTileFn, /select\(ndcY0,\s*ndcY1,\s*isBottom\)/)
@@ -266,9 +266,8 @@ test('naga validates vsTile and all 5 tiled bucket entry points across day/night
         for (let bucket = 0; bucket < SHADE_TILE_BUCKETS; bucket++) {
           const tiledConsts = shadeTiledClassConstants(bucket)
           const set = {
-            CLASS: `${tiledConsts.CLASS}u`,
-            CLASS_EXACT: tiledConsts.CLASS_EXACT ? 'true' : 'false',
-            CLASS_CHECK_DISCARD: tiledConsts.CLASS_CHECK_DISCARD ? 'true' : 'false',
+            ...Object.fromEntries(Object.entries(tiledConsts).map(([k, v]) => [k, k === 'CLASS' || k === 'TILE_BUCKET' ? `${v}u` : (v ? 'true' : 'false')])),
+            TILE_BUCKET: `${bucket}u`,
             ...Object.fromEntries(on.map((name) => [name, 'true'])),
           }
           const wgsl = mod.replace(/override (\w+): (\w+) = ([^;]+);/g, (_, name, type, value) => `const ${name}: ${type} = ${set[name] ?? value};`)
@@ -471,8 +470,8 @@ test('tiled class pipelines add +0 boot/+0 loader compiles, respect takesUpgrade
     assert.ok(shadeDraws.length >= 1 && shadeDraws.every((d) => d.kind === 'draw' && d.vertexCount === 3 && d.entryPoint === 'vs'), 'draws full-screen monolith vs while class pipelines are warming')
     assert.equal(m.shadeDrawn.tiled, false, 'shadeDrawn.tiled is false before all 5 class pipelines are ready')
 
-    // Verify atomic readiness and descriptor layout/constants across all 5 buckets for the active day variant.
-    // With maxConcurrentCompiles = 4, buckets 0..3 start first while bucket 4 waits in pipeline-registry's bounded queue!
+    // Verify atomic readiness and descriptor layout/constants across all 6 buckets for the active day variant.
+    // With maxConcurrentCompiles = 4, buckets 0..3 start first while buckets 4..5 wait in pipeline-registry's bounded queue!
     const monolithPipe = stub.renderCreates.find((p) => p.desc?.vertex?.entryPoint === 'vs')
     const seenActive = new Map()
     const collectActive = () => {
@@ -481,37 +480,36 @@ test('tiled class pipelines add +0 boot/+0 loader compiles, respect takesUpgrade
       }
     }
     collectActive()
-    assert.equal(seenActive.size, 4, 'first 4 day buckets occupy the 4 concurrent slots while bucket 4 queues')
-    // Resolve buckets 0..3 -> bucket 4 starts in flight, and classPipelinesReady MUST STILL return null (4/5)!
+    assert.equal(seenActive.size, 4, 'first 4 day buckets occupy the 4 concurrent slots while buckets 4..5 queue')
+    // Resolve buckets 0..3 -> buckets 4..5 start in flight, and classPipelinesReady MUST STILL return null (4/6)!
     for (let b = 0; b < 4; b++) seenActive.get(b).resolve()
     await new Promise((r) => setTimeout(r, 15))
     collectActive()
-    assert.equal(seenActive.size, SHADE_TILE_BUCKETS, 'all 5 buckets for active day variant entered compilation')
-    assert.equal(m.classPipelinesReady(activeKey), null, 'classPipelinesReady returns null when only 4/5 buckets are compiled')
+    assert.equal(seenActive.size, SHADE_TILE_BUCKETS, 'all 6 buckets for active day variant entered compilation')
+    assert.equal(m.classPipelinesReady(activeKey), null, 'classPipelinesReady returns null when only 4/6 buckets are compiled')
     for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
       const h = seenActive.get(b)
+      const exp = shadeTiledClassConstants(b)
       assert.ok(h, `bucket ${b} (${SHADE_TILE_BUCKET_NAMES[b]}) present`)
       assert.equal(h.desc.layout, monolithPipe.desc.layout, `bucket ${b} shares exact PipelineLayout with monolith`)
       assert.equal(h.desc.vertex.entryPoint, 'vsTile')
-      assert.equal(h.desc.vertex.constants.CLASS, b)
-      assert.equal(h.desc.fragment.constants.CLASS, b)
-      assert.equal(h.desc.fragment.constants.CLASS_EXACT, b === CLASS_ALL ? 0 : 1)
-      assert.equal(h.desc.fragment.constants.CLASS_CHECK_DISCARD, 0)
+      assert.equal(h.desc.vertex.constants.TILE_BUCKET, b)
+      for (const [k, v] of Object.entries(exp)) assert.equal(h.desc.fragment.constants[k], v, `bucket ${b} fragment constant ${k}`)
     }
 
-    // Resolve bucket 4 and drain any remaining queued neighbour buckets cleanly.
+    // Resolve remaining buckets and drain any queued neighbour buckets cleanly.
     for (let pass = 0; pass < 8 && getPipelineRegistrySnapshot(stub.device).upgradesPending > 0; pass++) {
       for (const h of stub.heldTiled) h.resolve()
       await new Promise((r) => setTimeout(r, 15))
     }
 
     const readySet = m.classPipelinesReady(activeKey)
-    assert.ok(readySet && readySet.length === SHADE_TILE_BUCKETS, 'classPipelinesReady returns all 5 pipelines once all 5 complete')
+    assert.ok(readySet && readySet.length === SHADE_TILE_BUCKETS, 'classPipelinesReady returns all 6 pipelines once all 6 complete')
     assert.equal(m.classPipelinesReady(), readySet, 'defaulting variantKey returns the active variant set')
 
-    // Verify telemetry recorded 5 bucket timings + total + wall.
+    // Verify telemetry recorded 6 bucket timings + total + wall.
     const stats = m.classCompileMs
-    assert.ok(stats && stats.buckets.length === 5, 'classCompileMs records 5 bucket timings')
+    assert.ok(stats && stats.buckets.length === SHADE_TILE_BUCKETS, 'classCompileMs records 6 bucket timings')
     assert.ok(stats.buckets.every((ms) => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0))
     assert.ok(typeof stats.total === 'number' && Number.isFinite(stats.total) && stats.total >= 0)
     assert.ok(typeof stats.wall === 'number' && Number.isFinite(stats.wall) && stats.wall >= 0)
@@ -743,10 +741,11 @@ test('boot frames with transient useGi=false/useRestir=false (even after extGi/e
   m.warmSecondary()
   await m.whenWarm()
   const wave1Keys = [...m.liveClassVariants]
+  const wave1Expected = MAX_LIVE_CLASS_VARIANTS * SHADE_TILE_BUCKETS
   assert.equal(wave1Keys.length, MAX_LIVE_CLASS_VARIANTS, `Wave 1 queues 2 steady-state variants (got ${JSON.stringify(wave1Keys)})`)
-  assert.equal(tiledCreates().length, MAX_LIVE_CLASS_VARIANTS * SHADE_TILE_BUCKETS, `Wave 1 queues exactly 10 tiled compiles (got ${tiledCreates().length})`)
-  assert.ok(tiledCreates().every((p) => p.desc.fragment.constants.USE_GI === 1), 'all 10 Wave 1 tiled compiles target USE_GI=1')
-  assert.equal(tiledCreates().filter((p) => p.desc.fragment.constants.NIGHT === 1 && p.desc.fragment.constants.USE_RESTIR === 1).length, 5, 'Wave 1 night set targets USE_RESTIR=1')
+  assert.equal(tiledCreates().length, wave1Expected, `Wave 1 queues exactly ${wave1Expected} tiled compiles (got ${tiledCreates().length})`)
+  assert.ok(tiledCreates().every((p) => p.desc.fragment.constants.USE_GI === 1), `all ${wave1Expected} Wave 1 tiled compiles target USE_GI=1`)
+  assert.equal(tiledCreates().filter((p) => p.desc.fragment.constants.NIGHT === 1 && p.desc.fragment.constants.USE_RESTIR === 1).length, SHADE_TILE_BUCKETS, 'Wave 1 night set targets USE_RESTIR=1')
 
   // Attach extGi + extRestir (exact verify-2733-live trigger where st.extGi is non-null before voxelizer/halfMaker/giActive are ready).
   const dummyGiView = stub.device.createTexture({ label: 'gi-out', size: [160, 90], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView()
@@ -775,21 +774,21 @@ test('boot frames with transient useGi=false/useRestir=false (even after extGi/e
     giActive: false, restirActive: false,
   })
   assert.deepEqual(m.liveClassVariants, wave1Keys, 'day transient useGi=false frame must NOT evict Wave 1')
-  assert.equal(tiledCreates().length, 10, 'day transient useGi=false frame triggers +0 tiled compiles')
+  assert.equal(tiledCreates().length, wave1Expected, 'day transient useGi=false frame triggers +0 tiled compiles')
 
   seedNightLamp()
   m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 2, undefined, undefined, undefined, {
     clusterActive: true, giActive: false, restirActive: false,
   })
   assert.deepEqual(m.liveClassVariants, wave1Keys, 'night transient useGi=false/useRestir=false frame must NOT evict Wave 1')
-  assert.equal(tiledCreates().length, 10, 'night transient useGi=false/useRestir=false frame triggers +0 tiled compiles')
+  assert.equal(tiledCreates().length, wave1Expected, 'night transient useGi=false/useRestir=false frame triggers +0 tiled compiles')
 
   seedNightLamp()
   m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 3, undefined, undefined, undefined, {
     clusterActive: true, giActive: true, restirActive: false,
   })
   assert.deepEqual(m.liveClassVariants, wave1Keys, 'night transient useRestir=false frame must NOT evict Wave 1')
-  assert.equal(tiledCreates().length, 10, 'night transient useRestir=false frame triggers +0 tiled compiles')
+  assert.equal(tiledCreates().length, wave1Expected, 'night transient useRestir=false frame triggers +0 tiled compiles')
 
   // Lighting finishes ramping up: request.useGi and request.useRestir flip to true (old Wave 3 trigger).
   m.light([0.3, 0.9, 0.3], 1, 0)
@@ -809,14 +808,14 @@ test('boot frames with transient useGi=false/useRestir=false (even after extGi/e
   const steadyNightKey = m.shadeDrawn.requestedKey
   assert.ok(wave1Keys.includes(steadyNightKey), `steady-state night key ${steadyNightKey} matches Wave 1 (${JSON.stringify(wave1Keys)})`)
 
-  // Resolve all Wave 1 promises: total tiled compiles across the entire boot sequence MUST stay <= 10 with 0 discards!
-  assert.equal(tiledCreates().length, 10, 'total tiled compiles across entire boot ramp-up sequence stays at 10 (<= 10, 0 evictions)')
+  // Resolve all Wave 1 promises: total tiled compiles across the entire boot sequence MUST stay <= 12 with 0 discards!
+  assert.equal(tiledCreates().length, wave1Expected, `total tiled compiles across entire boot ramp-up sequence stays at ${wave1Expected} (0 evictions)`)
   for (const h of stub.heldTiled) h.resolve()
   await new Promise((r) => setTimeout(r, 25))
   assert.deepEqual(m.liveClassVariants, wave1Keys, 'Wave 1 pair remains intact after settlement')
-  assert.equal(m.classPipelinesReady(steadyDayKey)?.length, SHADE_TILE_BUCKETS, 'Wave 1 steady-state day tiled set resolves 5/5')
-  assert.equal(m.classPipelinesReady(steadyNightKey)?.length, SHADE_TILE_BUCKETS, 'Wave 1 steady-state night tiled set resolves 5/5')
-  assert.equal(tiledCreates().length, 10, 'zero extra tiled compiles after settlement')
+  assert.equal(m.classPipelinesReady(steadyDayKey)?.length, SHADE_TILE_BUCKETS, 'Wave 1 steady-state day tiled set resolves 6/6')
+  assert.equal(m.classPipelinesReady(steadyNightKey)?.length, SHADE_TILE_BUCKETS, 'Wave 1 steady-state night tiled set resolves 6/6')
+  assert.equal(tiledCreates().length, wave1Expected, 'zero extra tiled compiles after settlement')
 
   // Genuine mode change 1: disabling GI/ReSTIR via applyQualityFlags (even with extGi/extRestir still attached) updates liveClassVariants cleanly (<= 2).
   m.applyQualityFlags({ gi: false, restir: false })

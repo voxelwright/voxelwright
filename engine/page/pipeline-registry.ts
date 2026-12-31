@@ -220,9 +220,10 @@ interface IdleQueueEntry {
 }
 
 interface AsyncCompileWaiter {
-  readonly priority: number
+  priority: number
   readonly heavy: boolean
   readonly upgrade: boolean
+  readonly label: string
   readonly start: () => void
 }
 
@@ -501,12 +502,31 @@ function runBoundedAsyncCompile<T>(
       priority,
       heavy,
       upgrade,
+      label,
       start: () => {
         startBoundedAsyncCompile(st, heavy, upgrade, label, run, true).then(resolve, reject)
       },
     })
     drainAsyncCompileWaiters(st)
   })
+}
+
+/**
+ * Promotes waiting `upgrade` pipeline compiles whose label starts with `labelPrefix` ahead of sibling
+ * upgrade sets (e.g. active tiled shade variant ahead of its day/night neighbour) without ever preempting
+ * `boot`, `first5m`, non-upgrade `heavy`, or `idle` compiles (#2855).
+ */
+export function prioritizeUpgradeCompiles(device: GPUDevice, labelPrefix: string): void {
+  const st = stateFor(device)
+  let changed = false
+  for (let i = 0; i < st.asyncCompileWaiters.length; i++) {
+    const w = st.asyncCompileWaiters[i]
+    if (w.upgrade && w.label.startsWith(labelPrefix) && w.priority > 3.5) {
+      w.priority = 3.5
+      changed = true
+    }
+  }
+  if (changed) drainAsyncCompileWaiters(st)
 }
 
 function freeCompileSlot(st: DeviceRegistryState, heavy: boolean, upgrade: boolean): void {

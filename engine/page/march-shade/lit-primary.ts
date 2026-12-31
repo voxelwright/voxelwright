@@ -12,7 +12,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   return /* wgsl */ `fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
-  let seawallWater = HAS_CLEAR && rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
+  let seawallWater = HAS_WATER && rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
   let stuff = select(rawStuff, 7u, seawallWater);
   let paintKind = select(hit.kind, 7u, seawallWater);
   var at = p;
@@ -25,7 +25,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   let qc = clamp((p - g.level[hit.level].boxMin) * lvScale - vec3f(hit.cell - lvCells), vec3f(0.0), vec3f(0.999));
   var face = n;
   // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
-  let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
+  let onWall = ${world.options.surveyedWalls ? '(TILE_SURVEYED || refinedWall(v0Center.w, roadMeta))' : 'false'};
   let ground = HAS_TREADS && !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
   let fittedCurb = HAS_ROAD && !onWall && (paintKind & 0xff1fu) == 0x0607u && roadMeta <= -1024.0;
   var slope = onWall || fittedCurb;
@@ -574,7 +574,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (HAS_CLEAR && windowGlass(hit.kind) && lot && !(USE_UPPER_WINDOW && UPPER_PARALLAX_ENABLED && isSealedUpperWindow(hit.kind))) {
+    if (HAS_GLASS && windowGlass(hit.kind) && lot && !(USE_UPPER_WINDOW && UPPER_PARALLAX_ENABLED && isSealedUpperWindow(hit.kind))) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);

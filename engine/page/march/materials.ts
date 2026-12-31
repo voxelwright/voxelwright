@@ -475,17 +475,21 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
         v *= 1.0 - 0.22 * crisp * tileBand(fs, 0.15, 0.23, w);
       }
     }
-    let rough = (soft(vec2f(along / 2.5, f32(dot(cell, vec3i(n))) * 0.37), 61u) - 0.5) + (soft(vec2f(along * 1.7, fu * 1.7), 62u) - 0.5) * 0.35;
-    let mottle = 0.55 + 0.45 * soft(vec2f(along * 4.0, fu * 4.0), 65u);
-    if (tileTerrain(low)) {
-      let reach = 0.35 + 0.7 * rough;
-      creep = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fu)) * mottle;
-      stain = tileStain(low);
-    }
-    if (tileTerrain(beside)) {
-      let reach = 0.25 + 0.6 * rough;
-      let edge = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fs)) * mottle;
-      if (edge > creep) { creep = edge; stain = tileStain(beside); }
+    let lowTerr = tileTerrain(low);
+    let besideTerr = tileTerrain(beside);
+    if (lowTerr || besideTerr) {
+      let rough = (soft(vec2f(along / 2.5, f32(dot(cell, vec3i(n))) * 0.37), 61u) - 0.5) + (soft(vec2f(along * 1.7, fu * 1.7), 62u) - 0.5) * 0.35;
+      let mottle = 0.55 + 0.45 * soft(vec2f(along * 4.0, fu * 4.0), 65u);
+      if (lowTerr) {
+        let reach = 0.35 + 0.7 * rough;
+        creep = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fu)) * mottle;
+        stain = tileStain(low);
+      }
+      if (besideTerr) {
+        let reach = 0.25 + 0.6 * rough;
+        let edge = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fs)) * mottle;
+        if (edge > creep) { creep = edge; stain = tileStain(beside); }
+      }
     }
   } else if (n.y > 0.5 && paved) {
     // A paved top beside terrain: the terrain's stain creeps over its edge.
@@ -497,15 +501,19 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
     if (q.z < 0.5) { sz = vec3i(0, 0, -1); dz = q.z; }
     let kx = kindNear(c + sx, level);
     let kz = kindNear(c + sz, level);
-    let at = vec2f(f32(cell.x), f32(cell.z)) + q.xz;
-    let rough = (soft(at / 2.5, 63u) - 0.5) + (soft(at * 1.7, 64u) - 0.5) * 0.35;
-    let mottle = 0.55 + 0.45 * soft(at * 4.0, 66u);
-    let reach = 0.3 + 0.6 * rough;
-    let fw = max(w, 0.12);
-    if (tileTerrain(kx)) { creep = (1.0 - smoothstep(reach - fw, reach + fw, dx)) * mottle; stain = tileStain(kx); }
-    if (tileTerrain(kz)) {
-      let edge = (1.0 - smoothstep(reach - fw, reach + fw, dz)) * mottle;
-      if (edge > creep) { creep = edge; stain = tileStain(kz); }
+    let kxTerr = tileTerrain(kx);
+    let kzTerr = tileTerrain(kz);
+    if (kxTerr || kzTerr) {
+      let at = vec2f(f32(cell.x), f32(cell.z)) + q.xz;
+      let rough = (soft(at / 2.5, 63u) - 0.5) + (soft(at * 1.7, 64u) - 0.5) * 0.35;
+      let mottle = 0.55 + 0.45 * soft(at * 4.0, 66u);
+      let reach = 0.3 + 0.6 * rough;
+      let fw = max(w, 0.12);
+      if (kxTerr) { creep = (1.0 - smoothstep(reach - fw, reach + fw, dx)) * mottle; stain = tileStain(kx); }
+      if (kzTerr) {
+        let edge = (1.0 - smoothstep(reach - fw, reach + fw, dz)) * mottle;
+        if (edge > creep) { creep = edge; stain = tileStain(kz); }
+      }
     }
   }
   var col = albedo;
