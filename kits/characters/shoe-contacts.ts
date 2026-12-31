@@ -3,6 +3,7 @@
 import type { Person, ShoeContact, ShoeContacts } from '../../engine/page/people.ts'
 
 type Ground = NonNullable<Person['footGround']>
+const CONTACT = 0.15, FADE_END = 2
 
 // A missing deck or unloaded column can echo the reference height. At that
 // exact height check that the surface stays put when the reference moves.
@@ -27,7 +28,7 @@ function fits(ground: Ground, ref: number, x: number, y: number, z: number, gx: 
 // more samples than the usual hundred across the two shoes.
 let points = new Float64Array(128 * 4)
 function contact(out: ShoeContact, ground: Ground, ref: number, count: number, side: number): void {
-  out.radius = 0
+  out.radius = out.ambient = 0
   let cx = 0, cz = 0, n = 0
   for (let i = 0; i < count; i += 4) if (points[i] === side) {
     cx += points[i+1]; cz += points[i+3]; n++
@@ -48,11 +49,13 @@ function contact(out: ShoeContact, ground: Ground, ref: number, count: number, s
   if (at < 0) return
   const floor = surface(ground, points[at+1], points[at+3], ref)
   const gap = points[at+2] - floor
-  // Allow 1.5 cm of clearance. Reject deep intersections at a riser.
-  if (!(gap >= -0.2 && gap <= 0.15)) return
+  // A tread is in contact only within 1.5 cm. During a running step the
+  // ground below the free shoe still darkens, fading out by 20 cm.
+  if (!(gap >= -0.2 && gap < FADE_END)) return
+  const clearance = Math.min(CONTACT, Math.max(0, gap))
   // Blend the lowest 2 cm to avoid jumping between extremal vertices.
   // Narrow the band as the shoe rolls onto its last touching edge.
-  const band = 0.2 - 0.5 * Math.max(0, gap)
+  const band = 0.2 - 0.5 * clearance
   let x = 0, z = 0, sum = 0
   for (let i = 0; i < count; i += 4) if (points[i] === side) {
     const h = points[i+2] - gx*(points[i+1] - cx) - gz*(points[i+3] - cz)
@@ -64,12 +67,13 @@ function contact(out: ShoeContact, ground: Ground, ref: number, count: number, s
   if (!(Math.abs(y - floor - gx*(x - points[at+1]) - gz*(z - points[at+3])) <= 0.18)) return
   // Limit the change in ground height under the horizontal quad to 2 cm
   // on a grade. Pull the edge in as the foot lifts or approaches a gap.
-  let radius = Math.min(1.4 - 3 * Math.max(0, gap), 0.2 / Math.hypot(gx, gz))
+  let radius = Math.min(1.4 - 3 * clearance, 0.2 / Math.hypot(gx, gz))
   if (!fits(ground, ref, x, y, z, gx, gz, radius)) {
     radius *= 0.5
     if (!fits(ground, ref, x, y, z, gx, gz, radius)) return
   }
   out.x = x; out.y = y; out.z = z; out.radius = radius
+  out.ambient = gap <= CONTACT ? 1 : (FADE_END - gap) / (FADE_END - CONTACT)
 }
 
 export function sampleShoeContacts(out: ShoeContacts, samples: Float32Array, joints: Float32Array, base: number,
@@ -97,4 +101,22 @@ export function sampleShoeContacts(out: ShoeContacts, samples: Float32Array, joi
   const ref = anchor[1] + model[13]
   contact(out.left, ground, ref, count, 3)
   contact(out.right, ground, ref, count, 4)
+
+  // Project the body from the displayed root, independently of which tread
+  // is closest. Only inspect the map on an echo with no usable shoe samples.
+  if (out.sun || !(out.left.radius || out.right.radius)) {
+    out.x = anchor[0] + model[12]
+    out.z = anchor[2] + model[14]
+    const y = surface(ground, out.x, out.z, ref)
+    out.y = Math.abs(y - ref) <= 1 ? y : NaN
+    if (!out.left.radius && !out.right.radius && Number.isNaN(y) && ground(out.x, out.z, ref) === ref) {
+      // footGroundAt cannot resolve a laid floor more than four cells
+      // from the map. The raw map height can identify that case, but
+      // cannot establish support at either shoe.
+      const map = ground(out.x, out.z)
+      // A missing deck can also echo the reference (zero by default).
+      // Require a real, stable map surface at the distant height.
+      out.offMap = Number.isFinite(map) && Math.abs(map - ref) > 4 && surface(ground, out.x, out.z, map) === map
+    }
+  }
 }

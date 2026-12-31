@@ -261,9 +261,13 @@ export interface PersonCarEntryAnim {
   readonly seatBlend?: number
 }
 
-/** World cells. A zero radius means this shoe has no supported contact this draw. */
-export interface ShoeContact { x: number; y: number; z: number; radius: number }
-export interface ShoeContacts { known: boolean; left: ShoeContact; right: ShoeContact }
+/** World cells. Only full ambient strength denotes a supporting tread. */
+export interface ShoeContact { x: number; y: number; z: number; radius: number; ambient: number }
+export interface ShoeContacts {
+  known: boolean; left: ShoeContact; right: ShoeContact
+  /** The displayed body's projection for direct light and floors outside the terrain sampler's range. */
+  sun: boolean; x: number; y: number; z: number; offMap: boolean
+}
 
 export interface Person {
   /** How far they are gone into passive mode, 0 to 1 (ghost-look.ts): they and what is in their hand are drawn see-through. */
@@ -754,14 +758,17 @@ struct Shade {
   @location(1) at: vec3f,
   @location(2) @interpolate(flat) long: f32,
   @location(3) @interpolate(flat) ghost: f32,
+  @location(4) @interpolate(flat) ambient: f32,
 }
 @vertex fn shadowVs(@builtin(vertex_index) v: u32, @location(0) feet: vec4f, @location(1) lie: vec4f) -> Shade {
   let corner = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1))[v % 6u];
   // Along: from a little behind the feet to the shadow's end. Across: the body's width.
   let along = lie.xy;
   let across = vec2f(-along.y, along.x);
-  let reach = lie.z;
-  let wide = feet.w;
+  // Negative width is a strip alone. With no strip the reach slot can
+  // carry a fading round's negative strength. Ordinary figures keep both.
+  let reach = max(0.0, lie.z);
+  let wide = abs(feet.w);
   let a = mix(-wide, reach + wide, corner.x);
   let b = (corner.y * 2.0 - 1.0) * wide;
   let lay = along * a + across * b;
@@ -773,12 +780,13 @@ struct Shade {
   out.at = world + u.eye;
   out.long = reach / wide;
   out.ghost = lie.w;
+  out.ambient = select(select(1.0, -lie.z, lie.z < 0.0), 0.0, feet.w < 0.0);
   return out;
 }
 struct ShadowVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 fn evalShadow(in: Shade) -> vec4f {
   // The round under the feet.
-  let near = 1.0 - smoothstep(0.3, 1.0, length(in.uv));
+  let near = in.ambient * (1.0 - smoothstep(0.3, 1.0, length(in.uv)));
   // The long one: a strip with round ends, soft at its edges and softer the further from the feet.
   let x = clamp(in.uv.x, 0.0, in.long);
   let off = length(in.uv - vec2f(x, 0.0));
@@ -2337,8 +2345,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   }
   const packed = new Float32Array(MOST * EACH), shade = new Float32Array(1024 * 8)
   const contacts: ShoeContacts = {
-    known: false, left: { x: 0, y: 0, z: 0, radius: 0 }, right: { x: 0, y: 0, z: 0, radius: 0 },
+    known: false, sun: false, x: 0, y: NaN, z: 0, offMap: false,
+    left: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 }, right: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 },
   }
+  const bodyShade: ShoeContact = { x: 0, y: 0, z: 0, radius: 2.6, ambient: 0.5 }
   const boxPersonData = new Uint32Array(MOST)
   const personPrevData = new Float32Array(MAX_PEOPLE_TEMPORAL * 8)
   const boxPrevData = new Float32Array(MOST * BOX_PREV_FLOATS)
@@ -2587,6 +2597,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           !p.climbing && !p.vaulting && !p.gettingUp && !p.canopy && p.jet === undefined ? contacts : null
         if (shoes) {
           shoes.known = Boolean(p.aloft)
+          shoes.sun = !p.aloft && reach > 0 && march.day > 0 && march.direct > 0
+          shoes.offMap = false
+          shoes.y = NaN
           shoes.left.radius = shoes.right.radius = 0
           if (!p.aloft) p.shoeContacts = shoes
         }
@@ -2693,15 +2706,31 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           }
         }
         if (claimedBySkinned && shoes?.known) {
-          // The stronger contact owns the one possible sun strip and the last
-          // slot if the buffer is full. Don't double-darken close-set shoes.
-          const first = shoes.left.radius >= shoes.right.radius ? shoes.left : shoes.right
-          const second = first === shoes.left ? shoes.right : shoes.left
+          let first = shoes.left, second = shoes.right
+          // On an upper floor only the motor can vouch for the ground at
+          // the actor. Never turn an echoed height into a shoe contact.
+          if (shoes.offMap && p.aloft === false) {
+            first = bodyShade
+            first.x = shoes.x = at[0]; first.y = shoes.y = at[1]; first.z = shoes.z = at[2]
+          } else if (second.ambient > first.ambient || (second.ambient === first.ambient && second.radius > first.radius)) {
+            // Prefer a planted tread over a fading round, then the larger round.
+            first = shoes.right; second = shoes.left
+          }
+          // One strip stays with the body even between running contacts.
+          if (shoes.sun && Number.isFinite(shoes.y)) {
+            const o = lies++ * 8
+            shade[o] = shoes.x - anchor[0]; shade[o+1] = shoes.y - anchor[1] - 0.04; shade[o+2] = shoes.z - anchor[2]
+            shade[o+3] = -1.4
+            shade[o+4] = -sun[0] / flat; shade[o+5] = -sun[2] / flat
+            shade[o+6] = reach; shade[o+7] = p.ghost ?? 0
+          }
+          // Don't double-darken close shoes or let a faint swing shadow
+          // suddenly cut into a planted tread.
           if (second.radius) {
             const apart = Math.hypot(first.x - second.x, first.z - second.z)
             if (apart <= first.radius * 0.65) second.radius = 0
             else {
-              first.radius = Math.min(first.radius, apart * 0.72)
+              first.radius -= second.ambient * Math.max(0, first.radius - apart * 0.72)
               second.radius = Math.min(second.radius, apart * 0.72)
             }
           }
@@ -2712,8 +2741,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             // shadowVs lifts the quad by 0.12. Keep 0.08 cell of depth bias.
             shade[o] = q.x - anchor[0]; shade[o+1] = q.y - anchor[1] - 0.04; shade[o+2] = q.z - anchor[2]
             shade[o+3] = q.radius
-            shade[o+4] = sun[0] || sun[2] ? -sun[0] / flat : 1; shade[o+5] = -sun[2] / flat
-            shade[o+6] = i === 0 && march.day > 0 && march.direct > 0 ? reach : 0
+            shade[o+4] = 1; shade[o+5] = 0
+            shade[o+6] = q.ambient === 1 ? 0 : -q.ambient
             shade[o+7] = p.ghost ?? 0
           }
         } else if (decal) {
