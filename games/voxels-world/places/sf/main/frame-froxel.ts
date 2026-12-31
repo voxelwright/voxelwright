@@ -4,7 +4,7 @@ import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, Froxel
 import { createHeldView, frameTurns } from '../../../../../engine/page/turns.ts'
 import { MOON_DIRECT_SHARE, type View } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
-import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
+import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, skyDayFade, nightWeight } from '../../../../../engine/page/style.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import { usesNativeDemod } from '../../../../../engine/page/taa-config.ts'
 import type { OverlayDrawResult, OverlayFrameInput, OverlayRendererDeps } from './frame-overlays-types.ts'
@@ -18,6 +18,7 @@ interface MutableFroxelUpdateParams {
   maxDist: number
   baseDensity: number
   heightDensity: number
+  dayLayer: number
   weatherFrontX: number
   aheadBaseDensity: number
   aheadHeightDensity: number
@@ -99,6 +100,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
     maxDist: 6000,
     baseDensity: 0,
     heightDensity: 0,
+    dayLayer: 0,
     weatherFrontX: 1e9,
     aheadBaseDensity: 0,
     aheadHeightDensity: 0,
@@ -239,6 +241,8 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
           froxelUpdateParamsScratch.bankBreakup = skyC.fogBankBreakup * fogLowDay
           froxelUpdateParamsScratch.baseDensity = baseDens; froxelUpdateParamsScratch.heightDensity = heightDens
           froxelUpdateParamsScratch.weatherFrontX = weatherFrontX
+          // Only commanded fog adds a daylight layer. Marine-only fog keeps its low profile.
+          froxelUpdateParamsScratch.dayLayer = Math.max(0, march.fog - marine) * fogLowDay * skyDayFade(march.sun.s[1])
           froxelUpdateParamsScratch.aheadBaseDensity = fogBase(marine, skyC.fogLowLying * fogBank(marine), fogBankDayAmount(skyC, marine, fogDayBlend)) + ambientBase
           froxelUpdateParamsScratch.aheadHeightDensity = fogHeight(marine) + ambientHeight
           froxelUpdateParamsScratch.heightBase = 0
