@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createChargedJump } from '../../characters/charged-jump.ts'
-import { BODY } from '../../../engine/page/person.ts'
-import { read } from '../../../engine/page/told.ts'
-import { course, FLOOR, START } from './course.mjs'
-import { jumpCourse } from './charged-jump.ts'
+import type { Me } from '../../../engine/page/person.ts'
+import { course, FLOOR } from './course.mjs'
+import { jumpCourse, workerPad } from './charged-jump.ts'
 
 // course.mjs has no types, so its empty default reads as never[].
 const rail = [[-60, 0, 60, 60, 6, 63]] as never[]
+
+/** One tap's jump, asked of the person itself. */
+const ask = (me: Me, onLaunch: () => void) => me.requestGroundJump(7.4, onLaunch)
 
 function recovered(run: ReturnType<typeof jumpCourse>) {
   assert.ok(run.approach > 25, 'moving before release')
@@ -101,36 +103,43 @@ for (const fps of [144, 165, 240] as const) {
   })
 }
 
-test('240 Hz • keep one launch through skipped steps and restore the custom motor each frame', () => {
-  const { me, core, step } = course({ fps: 240 })
-  me.can = { pace: 45, jump: 12, fall: 0.8 }
-  const before = me.can, action = createChargedJump(me)
-  let presses = 0
-  function frame(held: boolean) {
-    let height = 0
-    const launch = action.step(held, 1 / 240, () => {
-      step(['KeyW'])
-      height = me.can.jump!
-      return core.bodies_last_steps()
-    })
-    if (launch !== undefined) presses++
-    assert.deepEqual(me.can, before)
-    return height
-  }
-  // One extra approach frame puts the release between solver steps.
-  for (let i = 241; i > 0; i--) frame(i <= 192)
-  const target = frame(false)
-  assert.ok(target > 59 && target <= 60)
-  assert.equal(core.bodies_last_steps(), 0)
-  action.cancel() // cannot retract a press already sent
-  assert.equal(frame(false), target)
-  assert.equal(core.bodies_last_steps(), 1)
-  assert.equal(frame(false), 12)
-  assert.equal(core.bodies_last_steps(), 0)
-  frame(true)
-  frame(false)
-  assert.equal(presses, 1, 'a stationary frame during takeoff cannot rearm the jump')
-})
+for (const interrupted of [false, true]) {
+  test(`240 Hz • one launch through skipped steps, and the custom motor is the caller's all along${interrupted ? ', even on a failed step' : ''}`, () => {
+    const { me, core, step } = course({ fps: 240 })
+    me.can = { pace: 45, jump: 12, fall: 0.8 }
+    const before = me.can, action = createChargedJump(me), launches: number[] = []
+    let apex = 0
+    function frame(held: boolean, keys = ['KeyW']) {
+      const launched = action.step(held, 1 / 240, () => {
+        step(keys)
+        assert.equal(me.can, before)
+        apex = Math.max(apex, me.feet!.at[1] - FLOOR)
+        return core.bodies_last_steps()
+      })
+      if (launched !== undefined) launches.push(launched)
+    }
+    // One extra approach frame puts the release between solver steps.
+    for (let i = 241; i > 0; i--) frame(i <= 192)
+    if (interrupted) assert.throws(() => action.step(false, 1 / 240, () => { step(['KeyW']); throw new Error('interrupted') }), /interrupted/)
+    else {
+      frame(false)
+      assert.ok(launches[0] > 59 && launches[0] <= 60)
+    }
+    assert.equal(core.bodies_last_steps(), 0)
+    action.cancel() // cannot retract a jump already sent
+    // A tap on a standing frame of the takeoff cannot add another.
+    frame(false)
+    frame(true)
+    frame(false)
+    assert.equal(launches.length, interrupted ? 0 : 1)
+    for (let i = 0; i < 960; i++) frame(false)
+    assert.ok(apex > 59 && apex < 61, `rose ${apex}`)
+    apex = 0
+    frame(false, ['KeyW', 'Space'])
+    for (let i = 0; i < 480; i++) frame(false)
+    assert.ok(apex > 11 && apex < 13, `ordinary Space then rose ${apex}`)
+  })
+}
 
 test('an extra tap during takeoff and a hold from midair through landing cannot stack or queue jumps', () => {
   const scene = course({ fps: 120 })
@@ -180,26 +189,6 @@ test('knockdown and loss of footing discard held charge even when control return
   for (let i = 0; i < 120; i++) step(true)
   assert.ok(!me.aloft && !me.isDown)
   step(false)
-})
-
-test('release restores custom motor settings and consumes the press even on a failed step', () => {
-  const { me, step, core } = course({ fps: 60 })
-  me.can = { pace: 45, jump: 12, fall: 0.8 }
-  const before = me.can, action = createChargedJump(me)
-  function advance() {
-    assert.deepEqual(me.can, before)
-    step()
-    return core.bodies_last_steps()
-  }
-  for (let i = 0; i < 30; i++) action.step(true, 1 / 60, advance)
-  assert.throws(() => action.step(false, 1 / 60, () => {
-    step()
-    assert.ok(me.can.jump! > 12)
-    assert.deepEqual(me.can, { ...before, jump: me.can.jump })
-    throw new Error('interrupted')
-  }), /interrupted/)
-  assert.deepEqual(me.can, before)
-  assert.equal(action.step(false, 1 / 60, advance), undefined)
 })
 
 // Zero-based input frames. The runner reaches automatic vault range at 90,
@@ -334,26 +323,6 @@ test('a knockdown on the release frame discards the launch', () => {
   for (let i = 0; i < 240; i++) { step(); assert.ok(me.feet!.at[1] - y < 0.5) }
 })
 
-test('a request made as the person leaves the body does not wait for control to return', () => {
-  const { me, core } = course({ fps: 60 })
-  let launches = 0
-  const request = () => me.requestGroundJump(() => { launches++ })
-  me.walk(false)
-  request()
-  assert.equal(me.frame(1 / 60), false)
-  me.walk(true)
-  // The same body again, standing on the pad.
-  const told = () => read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_advance(1 / 60)))
-  core.living_figure(START[0] - 2, FLOOR + 3, START[1] - 1, ...BODY)
-  const figure = core.living_last()
-  me.heard({ figure, spawned: figure, bodies: 1 } as Parameters<typeof me.heard>[0], told())
-  me.frame(1 / 60)
-  assert.equal(launches, 0, 'a request cannot wait for control to return')
-  request()
-  me.frame(1 / 60)
-  assert.equal(launches, 1)
-})
-
 test('60 Hz • a launch stopped against a low ceiling leaves the next ordinary Space alone', () => {
   const { me, step, put, core } = course({ fps: 60 }), action = createChargedJump(me)
   const roof = [[-60, 18, -60, 60, 20, 200]]
@@ -372,3 +341,216 @@ test('60 Hz • a launch stopped against a low ceiling leaves the next ordinary 
   assert.ok(heights[70] - heights[69] > 0.5, 'the ordinary press jumps on its own frame')
   assert.ok(Math.max(...heights) > 7 && Math.max(...heights) < 8)
 })
+
+// From here the physics is the page's worker: bodies come and go, and answers can be late.
+function rig(fps: number, options: Omit<Parameters<typeof workerPad>[0], 'fps'> = {}) {
+  const pad = workerPad({ fps, ...options }), { me } = pad, action = createChargedJump(me)
+  let launches = 0, apex = 0
+  function stand() {
+    for (let i = 0; i < 10 && !me.feet; i++) pad.frame()
+    for (let i = 0; i < fps / 4; i++) pad.frame()
+    assert.ok(me.feet && !me.aloft)
+  }
+  /** Returns the solver steps of the frame. */
+  function frame(held = false, keys: string[] = []) {
+    let steps = 0
+    if (action.step(held, 1 / fps, () => steps = pad.frame(keys)) !== undefined) launches++
+    if (me.feet) apex = Math.max(apex, me.feet.at[1])
+    return steps
+  }
+  function release(extra = 0, keys: string[] = []) {
+    for (let i = 0; i < Math.ceil(fps * 0.8) + extra; i++) frame(true, keys)
+    const was = launches, steps = frame(false, keys)
+    assert.equal(launches, was + 1)
+    return steps
+  }
+  /** How far the feet rise in the next frames, the first with `keys`. */
+  function rise(count: number, keys: string[] = []) {
+    const from = apex = me.feet!.at[1]
+    frame(false, keys)
+    for (let i = 1; i < count; i++) frame()
+    return apex - from
+  }
+  stand()
+  return { ...pad, pad, action, stand, frame, release, rise, launches: () => launches }
+}
+
+for (const [fps, extra] of [[60, 0], [240, 0], [240, 1]] as const) {
+  test(`${fps} Hz + ${extra} • a new body has neither the height nor the takeoff of the last one`, () => {
+    for (const next of ['Space', 'charge']) {
+      const { me, action, stand, frame, release, rise, launches } = rig(fps)
+      release(extra)
+      action.cancel()
+      me.walk(false)
+      me.walk(true)
+      stand()
+      frame() // the button is up
+      if (next === 'charge') for (let i = 0; i < fps * 0.8; i++) frame(true)
+      const rose = rise(fps * 2, next === 'Space' ? ['Space'] : [])
+      assert.equal(launches(), next === 'Space' ? 1 : 2)
+      assert.ok(next === 'Space' ? rose > 7 && rose < 8 : rose > 59 && rose < 61, `${next} rose ${rose}`)
+    }
+  })
+}
+
+test('240 Hz • a request goes with its body even when no frame runs before the next one', () => {
+  for (const when of ['before', 'between']) {
+    const { me, pad } = rig(240)
+    let fired = 0
+    const request = () => ask(me, () => { fired++ })
+    if (pad.frame() === 0) pad.frame()
+    request()
+    assert.equal(pad.frame(), 0, 'no solver step on release')
+    assert.equal(fired, 1)
+    if (when === 'before') request()
+    me.walk(false)
+    if (when === 'between') request()
+    me.walk(true)
+    pad.physics()
+    assert.ok(me.feet)
+    pad.frame()
+    assert.equal(fired, 1, when)
+  }
+})
+
+const interruptions: [string, (me: Me) => void][] = [
+  ['knockdown', me => { me.down(1); me.down(0) }],
+  ['tumble', me => { me.tumble = { at: me.feet!.at, yaw: 0 } as unknown as Me['tumble']; me.tumble = null }],
+  ['car entry', me => { me.carEntryPose = { at: me.feet!.at, yaw: 0 } as unknown as Me['carEntryPose']; me.carEntryPose = null }],
+  ['jetpack', me => { assert.ok(me.ignite()); me.cut() }],
+]
+for (const [name, interrupt] of interruptions) {
+  test(`240 Hz • a ${name} before the solver steps ends the takeoff and its height`, () => {
+    for (const again of [false, true]) {
+      const { me, release, rise } = rig(240)
+      if (release()) { for (let i = 0; i < 1200; i++) rise(1); assert.equal(release(1), 0, 'no solver step on release') }
+      interrupt(me)
+      let fired = 0
+      if (again) ask(me, () => { fired++ })
+      // The core already has the jump, as after ordinary Space: it makes an ordinary one.
+      const rose = rise(480)
+      assert.ok(rose < 8, `rose ${rose}`)
+      assert.equal(fired, again ? 1 : 0)
+    }
+  })
+}
+
+test('60 Hz • Space during takeoff is spent, not kept for later', () => {
+  const { put, frame, release, rise } = rig(60), roof = [[-60, 18, -60, 60, 20, 200]]
+  put(roof, 8)
+  release()
+  frame(false, ['Space'])
+  put(roof, 0)
+  assert.ok(rise(60) < 1.5)
+})
+
+test('60 Hz • upstairs under a ceiling a stopped launch holds nothing back for longer than a quarter second', () => {
+  const blocks: number[][] = []
+  for (let s = 0; s < 40; s++) blocks.push([-40, 0, 15 + s * 4, 40, s + 1, 19 + s * 4], [-40, s + 18, 15 + s * 4, 40, s + 22, 19 + s * 4])
+  const { me, frame, launches } = rig(60, { blocks }), walk = ['KeyW']
+  for (let i = 0; i < 60; i++) frame(i >= 45, walk)
+  frame(false, walk)
+  assert.equal(launches(), 1)
+  for (let i = 0; i < 20; i++) {
+    const y = me.feet!.at[1]
+    frame(false, walk)
+    assert.ok(!me.aloft && me.feet!.at[1] > y, 'neither leaves the stairs nor stops rising')
+  }
+  frame(true, walk)
+  frame(false, walk)
+  assert.equal(launches(), 2)
+})
+
+test('a request is refused without a place, out, dead, tilted, getting up and in shared play', () => {
+  let dead = false, fired = 0
+  const { me, pad } = rig(60, { dead: () => dead })
+  const request = () => { ask(me, () => { fired++ }); pad.frame() }
+  me.out = true
+  request()
+  me.out = false
+  dead = true
+  request()
+  dead = false
+  me.down(10)
+  for (let i = 0; i < 30; i++) pad.frame()
+  me.down(0)
+  request()
+  assert.ok(me.isDown, 'still getting up')
+  for (let i = 0; i < 60; i++) pad.frame()
+  // (Only one who is awake is told of.)
+  pad.frame(['KeyW'], told => { assert.ok(told.live.length); for (const body of told.live) body.frame = [0, 0, 0.6, 0.8]; return told })
+  request()
+  me.walk(false)
+  me.walk(true)
+  pad.physics(told => ({ ...told, moves: [] }))
+  assert.ok(me.id && !me.feet)
+  request()
+  assert.equal(fired, 0)
+  for (let i = 0; i < 30; i++) pad.frame()
+  request()
+  assert.equal(fired, 1, 'the same person standing')
+
+  const shared = rig(60, { own: true })
+  ask(shared.me, () => { fired++ })
+  assert.ok(shared.rise(60) < 0.5)
+  assert.equal(fired, 1)
+})
+
+test('a launch from a seat gets up first, as ordinary Space does', () => {
+  for (const jump of ['Space', 'request']) {
+    const { me, rise } = rig(60)
+    assert.ok(me.sit(me.feet!.at, 0))
+    if (jump === 'request') ask(me, () => {})
+    const first = rise(1, jump === 'Space' ? ['Space'] : [])
+    assert.equal(me.emoting, null, jump)
+    const rose = first + rise(60)
+    assert.ok(rose > 7 && rose < 8, `${jump} rose ${rose}`)
+  }
+})
+
+test('60 Hz • while the page walks the body through a stall, landing ends the takeoff', () => {
+  const { me, pad, put } = rig(60)
+  put([[-60, 18, -60, 60, 20, 200]], 8)
+  pad.late = 600
+  for (let i = 0; i < 12; i++) pad.frame()
+  let fired = 0
+  ask(me, () => { fired++ })
+  pad.frame()
+  assert.ok(me.aloft)
+  let frames = 1
+  while (me.aloft) { pad.frame(); frames++ }
+  assert.ok(frames < 12, `down after ${frames} frames`)
+  ask(me, () => { fired++ })
+  pad.frame()
+  assert.equal(fired, 2)
+})
+
+test('60 Hz • a quarter second up in a stall the takeoff is over, and Space opens a canopy as after any jump', () => {
+  const { me, pad, frame, release } = rig(60)
+  pad.late = 600
+  release()
+  for (let i = 0; i < 30; i++) frame()
+  assert.ok(me.aloft && !me.canopy)
+  frame(false, ['Space'])
+  assert.ok(me.canopy)
+})
+
+// Where in the wait for an answer the release falls decides who has the body then.
+for (const [fps, late, phases] of [[60, 2, [0]], [240, 4, [0]], [144, 12, [0, 3, 6, 9]], [240, 24, [0, 6, 12, 18]], [240, 36, [0]]] as const) {
+  test(`${fps} Hz • answers ${late} frames late: one launch, and Space on the way up never adds to it`, () => {
+    // (Later than this it is high enough for Space to open a canopy, as after any jump.)
+    for (const phase of phases) for (const ms of [0, 8, 35, 70, 100, 140, 210, 280]) {
+      const { pad, frame, rise, release, launches } = rig(fps), from = pad.me.feet!.at[1], after = Math.round(ms * fps / 1000)
+      pad.late = late
+      for (let i = 0; i < fps / 4; i++) frame(false, ['KeyW'])
+      release(phase, ['KeyW'])
+      let apex = 0
+      for (let i = 1; i < after; i++) { frame(false, ['KeyW']); apex = Math.max(apex, pad.me.feet!.at[1] - from) }
+      const was = pad.me.feet!.at[1] - from
+      apex = Math.max(apex, was + rise(fps * 2, after ? ['KeyW', 'Space'] : ['KeyW']))
+      // (Taken over by the page and put back, any jump loses a few cells.)
+      assert.ok(apex > (late / fps > 0.05 ? 50 : 59) && apex < 61, `phase ${phase}, Space ${ms} ms on: rose ${apex}`)
+      assert.equal(launches(), 1)
+    }
+  })
+}

@@ -1,10 +1,11 @@
 // Moving, local person on the Wasm course (#2970). Same approach and
 // release frame for every hold. Distances in cells, time since release.
 import assert from 'node:assert/strict'
-import { BODY } from '../../../engine/page/person.ts'
+import { BODY, person } from '../../../engine/page/person.ts'
 import type { FootSound } from '../../../engine/page/sound/environment.ts'
-import { read } from '../../../engine/page/told.ts'
+import { read, type Told } from '../../../engine/page/told.ts'
 import { MATERIALS } from '../../../engine/rules/blows.ts'
+import { createSimClock, setActiveSimClock } from '../../../engine/runtime/sim-clock.ts'
 import { createChargedJump } from '../../characters/charged-jump.ts'
 import { course, FLOOR, START } from './course.mjs'
 
@@ -21,10 +22,7 @@ export function jumpCourse(shot: Shot, fps: Rate, ceiling = false, offsetFrames 
   const action = createChargedJump(me)
   if (ceiling) scene.put([[-20, ROOF, 0, 20, ROOF + 5, 220]], steel)
   let presses = 0
-  const advance = (jump = false) => {
-    scene.step(jump ? ['KeyW', 'Space'] : ['KeyW'])
-    return core.bodies_last_steps()
-  }
+  const advance = (jump = false) => { scene.step(jump ? ['KeyW', 'Space'] : ['KeyW']) }
   const frame = (held: boolean) => {
     if (shot === 'normal') {
       advance(held)
@@ -80,6 +78,68 @@ export function jumpCourse(shot: Shot, fps: Rate, ceiling = false, offsetFrames 
     endY: me.feet!.at[1] - FLOOR, recoveredDistance: beforeEnd - me.feet!.at[2],
     approach: START[1] - start[2],
   }
+}
+
+type Page = Parameters<typeof person>[0]
+
+/** The same pad with physics as the page's worker runs it: one step out at a
+ * time, answered `late` frames after it was asked. Bodies come and go as the
+ * person asks. `physics` alone is an answer that comes before the next frame.
+ * The play clock goes by the frames, not by how fast the test runs. */
+export function workerPad({ fps, blocks = [], ...page }: { fps: number; blocks?: number[][] } & Pick<Partial<Page>, 'own' | 'dead'>) {
+  const { core, put, me: { id: first } } = course({ fps, blocks: blocks as never[] })
+  core.living_vanish(first)
+  const keys = new Set<string>()
+  let sent: Parameters<Page['send']>[0][] = [], press: ((code: string) => boolean) | undefined
+  let reply: (() => void) | null = null, due = 0, frames = 0, owed = 0
+  setActiveSimClock(createSimClock({ nowWallMs: () => 1000 + frames * 1000 / fps }))
+  const me = person({
+    send(ask) { sent.push(ask) }, wake() {}, own: false, seed: 1, hud: {} as Page['hud'], folk: { from: [] } as unknown as Page['folk'],
+    kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
+    pose: { x: START[0] / 10, y: FLOOR / 10 + 1.7, z: START[1] / 10, yaw: 0, pitch: 0 },
+    input: { push(layer: { key?: typeof press }) { press = layer.key; return () => {} }, turn: () => [0, 0], held: (code: string) => keys.has(code), stick: [0, 0], thumb: null } as unknown as Page['input'],
+    ...page,
+  })
+  const motor = (id: number, numbers: ArrayLike<number>) => {
+    new Float32Array(core.memory.buffer, core.edits_room(numbers.length), numbers.length).set(numbers)
+    core.living_motor(id, numbers.length)
+  }
+  const pad = {
+    me, put, late: 0,
+    /** Returns the solver steps run now. */
+    physics(change: (told: Told) => Told = told => told): number {
+      if (reply && frames >= due) { reply(); reply = null }
+      if (reply) return 0
+      me.asked(0)
+      let figure = 0
+      for (const { vanish, figure: body, motor: to, place, kick, walk } of sent) {
+        if (vanish) core.living_vanish(vanish)
+        if (body) { core.living_figure(...body.low, ...body.size); figure = core.living_last(); motor(figure, body.motor) }
+        if (to?.numbers) motor(to.id, to.numbers)
+        if (place) core.living_place(place.id, ...place.at, ...place.rot)
+        if (kick) core.living_kick(kick.id, ...kick.speed)
+        if (walk) core.living_walk(walk.id, walk.heading, walk.go, walk.side, walk.rise, walk.jump ? 1 : 0)
+      }
+      sent = []
+      const words = core.bodies_advance(Math.min(owed, 0.1)), steps: number = core.bodies_last_steps()
+      owed = 0
+      const told = change(structuredClone(read(new Uint32Array(core.memory.buffer, core.bodies_words(), words))))
+      reply = () => me.heard({ step: true, steps, bodies: 1, ...(figure ? { figure, spawned: figure } : {}) } as Parameters<typeof me.heard>[0], told)
+      due = frames + pad.late
+      if (!pad.late) { reply(); reply = null }
+      return steps
+    },
+    frame(held: string[] = [], change?: Parameters<typeof pad.physics>[0]): number {
+      for (const code of held) if (!keys.has(code)) { keys.add(code); press?.(code) }
+      for (const code of [...keys]) if (!held.includes(code)) keys.delete(code)
+      me.frame(1 / fps)
+      frames++
+      owed += 1 / fps
+      return pad.physics(change)
+    },
+  }
+  me.walk(true)
+  return pad
 }
 
 if (import.meta.main) {
