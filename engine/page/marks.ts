@@ -350,13 +350,6 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   if (first == last) { return vec4f(col, 0.0); }
   let flat = length(rd.xz);
   let v = select(vec2f(1.0, 0.0), rd.xz / flat, flat > 1e-4);
-  let white = looks.palette[2].rgb;
-  let yellow = looks.palette[59].rgb;
-  // Paint is worn the same at this spot whichever line it belongs to (rails are steel and are not).
-  // Min keeps line coverage, beads, rail crossings and reflectors. Use mean wear
-  // without sampling chips, ruts, cracks and tar in the lighting pass.
-  var wear = 0.93;
-  if (!FAST_SHADE) { wear = markWear(at, p - floor(p), across); }
   let reach = ${REACH}.0 + 0.5 * along;
   // What each layer covers: red and green coating (and how much of it wheels run over), white, yellow and rainbow paint.
   var red = 0.0;
@@ -365,7 +358,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   var inkWhite = 0.0;
   var inkYellow = 0.0;
   var inkBow = 0.0;
-  var bowPaint = vec3f(0.0);
+  var bowBar = 0u;
   // The nearest lane's middle (how far off, to which side, its condition), the deepest a point is inside a repair, and iron.
   var laneOff = 1e9;
   var laneSide = 0.0;
@@ -455,7 +448,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
         cover = markBoth(side, 0.0, 15.0, wq) * markBand(tt, 2.0, l - 2.0, wu) * markPeriodic(tt - 2.0, 12.0, 6.0, wu);
         if (colour == 2u) {
           let bar = min(u32(max(floor(((tt - 2.0) / max(l - 4.0, 12.0)) * 6.0), 0.0)), 5u);
-          bowPaint = select(bowPaint, markBow(bar), cover > inkBow);
+          bowBar = select(bowBar, bar, cover > inkBow);
         }
       }
       // Two lines either side of the crossing.
@@ -551,9 +544,17 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       else if (dist < cross.z) { cross.z = dist; crossWide.z = cw; }
     }
   }
+  let fr = p - floor(p);
+  let white = looks.palette[2].rgb;
+  let yellow = looks.palette[59].rgb;
+  // (Read after the walks over the lines, whose own state fills the registers, #2855.)
+  // Paint is worn the same at this spot whichever line it belongs to (rails are steel and are not).
+  // Min keeps line coverage, beads, rail crossings and reflectors. Use mean wear
+  // without sampling chips, ruts, cracks and tar in the lighting pass.
+  var wear = 0.93;
+  if (!FAST_SHADE) { wear = markWear(at, fr, across); }
   // The road itself: old binder goes pale and stony, new stays black; tyres polish two paths a lane, which wear, dip and
   // at last craze, and oil drips between them. A mark's own rut stands in where no lane says where its wheels run.
-  let fr = p - floor(p);
   let coated = min(red, 1.0) + min(green, 1.0) > 0.0;
   let lane = laneOff < 1e8 && cutIn < 1.0;
   var blot = 0.5;
@@ -640,7 +641,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let hard = repaint * (1.0 - abrasion) * (1.0 - clamp(rut, 0.0, 1.0) * (0.06 + 0.24 * blot * age));
   let beaded = 1.0 - 0.4 * clamp(rut, 0.0, 1.0);
   c = mix(c, markBeaded(yellow, beaded), min(inkYellow, 1.0) * hard);
-  c = mix(c, markBeaded(bowPaint, 0.4 * beaded), inkBow * hard);
+  c = mix(c, markBeaded(markBow(bowBar), 0.4 * beaded), inkBow * hard);
   c = mix(c, markBeaded(white, beaded), min(inkWhite, 1.0) * hard);
   skin = mix(skin, vec3f(0.66, 1.0, 0.0), clamp(inkYellow + inkBow + inkWhite, 0.0, 1.0) * hard);
   var ml = markLines(c, skin, 0u, near.x, wide.x, repaint);

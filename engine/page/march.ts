@@ -534,6 +534,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         requestedKey: st.requestedShadeKey, requestedState: st.shadePipelines.status(st.requestedShadeKey),
         localLights: drawn?.night ?? false, mirrors: drawn?.mirrors ?? false,
         tiled: st.lastShadeTiled,
+        lampSplit: st.lastLampSplit,
       }
     },
     get giRan() { return st.lastGiRan },

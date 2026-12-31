@@ -57,6 +57,7 @@ function extractWgslFn(wgsl, name) {
 }
 
 function makeStubDevice({ holdTiledPipelines = false, compileDelayMs = 0 } = {}) {
+  const computeDispatches = []
   const buffers = []
   const bindGroupLayouts = []
   const bindGroups = []
@@ -155,11 +156,12 @@ function makeStubDevice({ holdTiledPipelines = false, compileDelayMs = 0 } = {})
     createCommandEncoder(desc) {
       return {
         label: desc?.label ?? '',
-        beginComputePass() {
+        beginComputePass(cdesc) {
+          let computePipe = null
           return {
-            setPipeline() {},
+            setPipeline(p) { computePipe = p },
             setBindGroup() {},
-            dispatchWorkgroups() {},
+            dispatchWorkgroups(x, y = 1, z = 1) { computeDispatches.push({ pass: cdesc?.label ?? '', pipeline: computePipe?.label ?? '', size: [x, y, z] }) },
             dispatchWorkgroupsIndirect() {},
             end() {},
           }
@@ -201,7 +203,7 @@ function makeStubDevice({ holdTiledPipelines = false, compileDelayMs = 0 } = {})
       onSubmittedWorkDone: async () => {},
     },
   }
-  return { device, buffers, bindGroupLayouts, bindGroups, renderCreates, heldTiled, renderDraws, writtenBuffers }
+  return { device, buffers, bindGroupLayouts, bindGroups, renderCreates, heldTiled, renderDraws, writtenBuffers, computeDispatches }
 }
 
 function makeFakeWorld(device) {
@@ -719,6 +721,59 @@ test('governor shed steps giOff and restirOff keep the active shade pipeline key
   const litPrimarySrc = readFileSync(new URL('../page/march-shade/lit-primary.ts', import.meta.url), 'utf8')
   assert.match(litPrimarySrc, /if\s*\(USE_RESTIR\s*&&\s*shadeExtra\.moonshotInfo\.w\s*>\s*0\.5\s*&&\s*!bwSmooth\)/, 'litPrimary falls through to evalClusteredLocalLights when restirOff zeroes moonshotInfo.w')
 
+  m.destroy()
+})
+
+// ── 4b. By day a shop's lamps put only the tiles they reach on the night set (#2855) ──
+test('daytime lamps: the day set draws the unlit tiles, the night set the lit ones, and every other frame is as it was', async () => {
+  const stub = makeStubDevice()
+  initPipelineRegistry(stub.device, { activeTier: 'high', mode: 'play', upgrades: true, maxConcurrentCompiles: 16, maxHeavyCompiles: 16 })
+  const m = await marcher(stub.device, 'rg11b10ufloat', makeFakeWorld(stub.device), false, true, [320, 180], {
+    deferNonCritical: true, bootMirrors: true, clusterExpected: true, restirExpected: false,
+    gtao: true, gi: false, sparseVis: true, splitRefl: true, tileLists: true, fastShade: false, phone: false,
+  })
+  await m.localLights.initClustered()
+  m.warmSecondary()
+  await m.whenWarm()
+  await m.warmClusterShade()
+  const target = makeTarget(stub.device)
+  let t = 0
+  const frame = (day, dark, lamps, ablate = null, screenUp = 0) => {
+    m.light(day > 0.5 ? [0.3, 0.9, 0.3] : [0, -0.3, 0.95], day, dark)
+    m.ablate = ablate && new Set([ablate])
+    m.screen.up = screenUp
+    m.localLights.clear()
+    m.localLights.beginFrame(sampleView, 0, 0, 0, 'high', 1.0, 0.0)
+    if (lamps) m.localLights.addStreetLamps(new Float32Array([120, 42, 100]), undefined, 1, false)
+    m.localLights.finishFrame()
+    m.localLights.dispatchCluster(stub.device.createCommandEncoder(), sampleView, 320 / 180)
+    stub.renderDraws.length = 0
+    stub.computeDispatches.length = 0
+    m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, ++t, undefined, undefined, undefined, { clusterActive: true })
+    return {
+      surface: stub.computeDispatches.filter((d) => d.pass === 'march-refl-classify').map((d) => `${d.pipeline} ${d.size.join('x')}`).slice(1),
+      draws: stub.renderDraws.filter((d) => d.label === 'march-shade').map((d) => [/ night/.test(d.pipeline) ? 'night' : 'day', d.kind === 'draw' ? 'all' : d.offset / SHADE_TILE_ARGS_STRIDE_BYTES]),
+    }
+  }
+  const settle = async (...args) => {
+    for (let i = 0; i < 4; i++) { frame(...args); await m.whenWarm(); await new Promise((r) => setTimeout(r, 5)) }
+    return frame(...args)
+  }
+  const every = [0, 1, 2, 3, 4, 5]
+  const whole = (set) => every.map((b) => [set, b])
+
+  const lit = await settle(1, 0, true)
+  assert.equal(m.shadeDrawn.localLights, true, 'the lamps still ask for the night variant')
+  assert.deepEqual(lit.surface, ['march-lamp-tiles 20x12x1', 'march-lamp-spans 1x1x1'], 'one workgroup a tile, then its rows, in place of cs_shade_tile_spans')
+  assert.deepEqual(lit.draws, [...whole('day'), ...every.filter((b) => b !== CLASS_SKY).map((b) => ['night', b])])
+  assert.equal(m.shadeDrawn.tiled && m.shadeDrawn.lampSplit, true)
+
+  const asItWas = { surface: ['march-shade-tile-spans 1x1x1'] }
+  assert.deepEqual(frame(1, 0, true, 'lampTiles'), { ...asItWas, draws: whole('night') }, "engine.off 'lampTiles' is the old frame")
+  assert.equal(m.shadeDrawn.lampSplit, false)
+  assert.deepEqual(frame(1, 0, true, null, 1), { ...asItWas, draws: whole('night') }, 'a picture on the windows lights any tile')
+  assert.deepEqual(await settle(1, 0, false), { ...asItWas, draws: whole('day') }, 'no lamp: the day set alone')
+  assert.deepEqual(await settle(0, 0, true), { ...asItWas, draws: whole('night') }, "at night the city's own lamps light any tile")
   m.destroy()
 })
 

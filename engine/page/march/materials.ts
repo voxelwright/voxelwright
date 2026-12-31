@@ -412,16 +412,21 @@ fn tileStone(kind: u32, block: f32) -> vec3f {
   let lum = dot(own, vec3f(0.3, 0.55, 0.15));
   return vec3f(mix(lum, 0.3, 0.55)) * vec3f(0.97, 0.94, 0.88) * (0.93 + 0.14 * hash3i(vec3i(i32(floor(block)), 0, 0), 70u));
 }
-fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3f, sharp: f32) -> vec3f {
+// What a face's neighbours say of its trim, all but the paint. The walks down the tree ask for it first, while the pixel
+// holds little else, and \`autotilePaint\` lays it once the wall's own colour is known (#2855). \`tint\`: the kind whose
+// hue stains the wall.
+struct TileTrim { stone: f32, block: f32, shade: f32, creep: f32, tint: u32 }
+fn autotileAsk(kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3f, sharp: f32) -> TileTrim {
+  let none = TileTrim(0.0, 0.0, 1.0, 0.0, 0u);
   let fade = clamp((sharp - 2.5) / 4.0, 0.0, 1.0);
-  if (fade <= 0.0 || (kind & 80u) != 0u) { return albedo; }
+  if (fade <= 0.0 || (kind & 80u) != 0u) { return none; }
   let stuff = kind & 15u;
   let structural = stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u;
   let paved = stuff == 6u || stuff == 7u || stuff == 8u || stuff == 9u;
-  if (!structural && !paved) { return albedo; }
+  if (!structural && !paved) { return none; }
   let c = cell - g.level[level].cells;
   // Past the edge of the level's box every cell reads as air: a cell next to it would take false trim, so it takes none.
-  if (any(c < vec3i(1)) || any(c >= vec3i(g.level[level].boxSize) - vec3i(1))) { return albedo; }
+  if (any(c < vec3i(1)) || any(c >= vec3i(g.level[level].boxSize) - vec3i(1))) { return none; }
   let px = 1.0 / max(sharp, 1.0);
   let w = max(px * 0.7, 0.015);
   let crisp = clamp((sharp - 6.0) / 6.0, 0.0, 1.0) * fade;
@@ -430,7 +435,7 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
   var v = 1.0;
   var stone = 0.0;
   var block = 0.0;
-  var stain = vec3f(1.0);
+  var tint = 0u;
   var creep = 0.0;
   if (abs(n.y) < 0.5) {
     let out = vec3i(round(n));
@@ -483,12 +488,12 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
       if (lowTerr) {
         let reach = 0.35 + 0.7 * rough;
         creep = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fu)) * mottle;
-        stain = tileStain(low);
+        tint = low;
       }
       if (besideTerr) {
         let reach = 0.25 + 0.6 * rough;
         let edge = (1.0 - smoothstep(reach - max(w, 0.12), reach + max(w, 0.12), fs)) * mottle;
-        if (edge > creep) { creep = edge; stain = tileStain(beside); }
+        if (edge > creep) { creep = edge; tint = beside; }
       }
     }
   } else if (n.y > 0.5 && paved) {
@@ -509,16 +514,20 @@ fn autotile(albedo: vec3f, kind: u32, cell: vec3i, level: u32, n: vec3f, q: vec3
       let mottle = 0.55 + 0.45 * soft(at * 4.0, 66u);
       let reach = 0.3 + 0.6 * rough;
       let fw = max(w, 0.12);
-      if (kxTerr) { creep = (1.0 - smoothstep(reach - fw, reach + fw, dx)) * mottle; stain = tileStain(kx); }
+      if (kxTerr) { creep = (1.0 - smoothstep(reach - fw, reach + fw, dx)) * mottle; tint = kx; }
       if (kzTerr) {
         let edge = (1.0 - smoothstep(reach - fw, reach + fw, dz)) * mottle;
-        if (edge > creep) { creep = edge; stain = tileStain(kz); }
+        if (edge > creep) { creep = edge; tint = kz; }
       }
     }
   }
+  return TileTrim(stone * fade, block, mix(1.0, v, fade), creep * 0.85 * fade, tint);
+}
+fn autotilePaint(albedo: vec3f, kind: u32, trim: TileTrim) -> vec3f {
   var col = albedo;
-  if (stone > 0.0) { col = mix(albedo, tileStone(kind, block), stone * fade); }
-  col *= mix(1.0, v, fade);
-  return col * mix(vec3f(1.0), stain, creep * 0.85 * fade);
+  if (trim.stone > 0.0) { col = mix(col, tileStone(kind, trim.block), trim.stone); }
+  col *= trim.shade;
+  if (trim.creep > 0.0) { col *= mix(vec3f(1.0), tileStain(trim.tint), trim.creep); }
+  return col;
 }
 `

@@ -66,15 +66,31 @@ export function shadeTileGrid(width: number, height: number): [number, number] {
  * Packs one horizontal tile span `[tx0 .. tx0 + spanLen)` on tile row `ty` into one u32 word:
  *   bits  0..9  : `tx0` (`0..1023`, up to 16,384 px wide)
  *   bits 10..19 : `spanLen - 1` (`0..1023`, span length `1..1024` tiles)
- *   bits 20..31 : `ty` (`0..4095`, up to 65,536 px tall)
+ *   bits 20..29 : `ty` (`0..1023`; `cs_shade_tile_spans` takes no more than `SHADE_TILE_SPAN_MAX_ROWS`)
+ *   bits 30..31 : which pipeline set draws it (`SHADE_TILE_LAMP_*`, 0 from this function)
  */
 export function packShadeTileSpan(tx0: number, spanLen: number, ty: number): number {
-  return ((tx0 & 0x3ff) | (((Math.max(1, spanLen) - 1) & 0x3ff) << 10) | ((ty & 0xfff) << 20)) >>> 0
+  return ((tx0 & 0x3ff) | (((Math.max(1, spanLen) - 1) & 0x3ff) << 10) | ((ty & 0x3ff) << 20)) >>> 0
 }
 
 /** Unpacks one packed horizontal tile span word back into `[tx0, spanLen, ty]`. */
 export function unpackShadeTileSpan(packed: number): [number, number, number] {
-  return [packed & 0x3ff, ((packed >>> 10) & 0x3ff) + 1, (packed >>> 20) & 0xfff]
+  return [packed & 0x3ff, ((packed >>> 10) & 0x3ff) + 1, (packed >>> 20) & 0x3ff]
+}
+
+/**
+ * Bits 30..31 of a span (#2855). By day, with only a shop's lamps to need the night set, `lamp-tiles.ts` sends each span to
+ * one of the two sets, and `vsTile` of the other puts it off the screen. On every other frame a span is marked for neither.
+ */
+export const SHADE_TILE_LAMP_SHIFT = 30
+export const SHADE_TILE_LAMP_ANY = 0
+export const SHADE_TILE_LAMP_UNLIT = 1
+export const SHADE_TILE_LAMP_LIT = 2
+
+/** Whether the class pipelines of the day (`night` false) or the night set draw a packed span: `vsTile`'s own test. */
+export function shadeTileSpanDrawnBy(packed: number, night: boolean): boolean {
+  const set = packed >>> SHADE_TILE_LAMP_SHIFT
+  return set === SHADE_TILE_LAMP_ANY || set === (night ? SHADE_TILE_LAMP_LIT : SHADE_TILE_LAMP_UNLIT)
 }
 
 export interface ShadeTileNdcQuad {
@@ -203,7 +219,7 @@ fn shadeTileBucketOfMask(tileMask: u32) -> u32 {
   return bucket;
 }
 fn packShadeTileSpan(tx0: u32, spanLen: u32, ty: u32) -> u32 {
-  return (tx0 & 1023u) | (((spanLen - 1u) & 1023u) << 10u) | ((ty & 4095u) << 20u);
+  return (tx0 & 1023u) | (((spanLen - 1u) & 1023u) << 10u) | ((ty & 1023u) << 20u);
 }
 `
 

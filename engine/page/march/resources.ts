@@ -736,6 +736,28 @@ export function resolveShadeBind2(st: MarchState) {
   return st.cachedClusterBg
 }
 
+/** The bind group of `march-shade/lamp-tiles.ts`, made again when what it reads or writes was. */
+export function resolveLampTilesBind(st: MarchState, layout: GPUBindGroupLayout): GPUBindGroup {
+  const of = [layout, st.globals, st.shadeExtra, st.vis0View, st.vis1View, st.tileGridBuf, st.tileListsBuf, st.tileArgsBuf]
+  const had = st.lampTilesBind
+  if (had && of.every((part, i) => part === had.of[i])) return had.group
+  const group = st.device.createBindGroup({
+    label: 'march-lamp-tiles-bg',
+    layout,
+    entries: [
+      { binding: 0, resource: { buffer: st.globals } },
+      { binding: 1, resource: { buffer: st.shadeExtra } },
+      { binding: 2, resource: st.vis0View },
+      { binding: 3, resource: st.vis1View },
+      { binding: 4, resource: { buffer: st.tileGridBuf! } },
+      { binding: 5, resource: { buffer: st.tileListsBuf! } },
+      { binding: 6, resource: { buffer: st.tileArgsBuf! } },
+    ],
+  })
+  st.lampTilesBind = { group, of }
+  return group
+}
+
 export function makeBeamBind0(st: MarchState) {
   return st.device.createBindGroup({
   layout: st.beamLayout0,

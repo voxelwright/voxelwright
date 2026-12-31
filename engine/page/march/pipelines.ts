@@ -4,6 +4,7 @@ import { type EnvProbeSize, createEnvProbe, ENV_PROBE_PARAMS_BYTES, type EnvProb
 import { type ShadeCodeDeps, shadeCode } from '../march-shade.ts'
 import { shadeTiledClassConstants } from '../march-shade/shade-class.ts'
 import { SHADE_TILE_BUCKET_NAMES, SHADE_TILE_BUCKETS } from '../march-shade/tile-lists.ts'
+import { makeLampTiles } from '../march-shade/lamp-tiles.ts'
 import type { ShadeClassCompileMs, ShadeClassCompileRecord, TiledShadePipelines } from './types.ts'
 import { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } from './wgsl-lib.ts'
 import { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, materials } from './materials.ts'
@@ -411,7 +412,7 @@ export function tiledShadeDesc(st: MarchState, mod: GPUShaderModule, s: ShadeVar
   return {
     label: `${shadeLabel(st, s)} tile:${bucketName}`,
     layout: st.shadeLayout,
-    vertex: { module: mod, entryPoint: 'vsTile', constants: { TILE_BUCKET: bucket } },
+    vertex: { module: mod, entryPoint: 'vsTile', constants: { TILE_BUCKET: bucket, NIGHT: +s.night } },
     fragment: {
       module: mod,
       entryPoint: 'fs',
@@ -536,9 +537,30 @@ export function warmClassPipelines(st: MarchState, active: ShadeVariant, include
   const mod = st.shadeModNow
   st.shadeClassPipelines.warm(activeKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, active), true)
   prioritizeUpgradeCompiles(st.device, `${shadeLabel(st, active)} tile:`)
+  warmLampTiles(st)
   if (includeNeighbour && neighbourKey !== activeKey && canWarmTiledClass(st, neighbour) && !isTransientClassVariant(st, neighbour) && st.shadeClassPipelines.size < MAX_LIVE_CLASS_VARIANTS) {
     st.shadeClassPipelines.warm(neighbourKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, neighbour), true)
   }
+}
+
+/** Queues the two dispatches that share a day's tiles between the day and the night class set (#2855), once. */
+function warmLampTiles(st: MarchState): void {
+  if (st.lampTiles || st.lampTilesAsked || !st.tileListsOn) return
+  st.lampTilesAsked = true
+  makeLampTiles(st.device, st.shadeLayout2).then(
+    (made) => { if (!st.marchDestroyed) st.lampTiles = made },
+    // Without them such a day is drawn by the night set, as it was.
+    (error: unknown) => { console.error('The march-lamp-tiles pipelines could not be compiled', error) },
+  )
+}
+
+/**
+ * The day class set for a frame whose night variant `s` is asked for by its lamps alone, when all that takes is ready:
+ * both sets, and the dispatches that tell the tiles apart. Null leaves the frame to the night set.
+ */
+export function lampSplitReady(st: MarchState, s: CompiledShade): TiledShadePipelines | null {
+  if (!s.night || !s.useCluster || !st.lampTiles || !classPipelinesReady(st, s.key)) return null
+  return classPipelinesReady(st, shadeKeyOf(dayNightNeighbour(st, s)))
 }
 
 /**

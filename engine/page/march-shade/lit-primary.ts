@@ -169,12 +169,6 @@ export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: b
   let bwAo = surface.ao;
   let bwEmit = surface.bwEmit;
   let retro = surface.retro;
-  let flags = surface.flags;
-  let dirSggxRough = surface.dirSggxRough;
-  let dirRecess = surface.dirRecess;
-  let dirEmissive = surface.dirEmissive;
-  let dirEmissiveTint = surface.dirEmissiveTint;
-  let dirMipUsed = surface.dirMipUsed;
   let wide = surface.wide;
   let brickPacked = surface.brickPacked;
   let archRoughDelta = surface.archRoughDelta;
@@ -245,6 +239,7 @@ export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: b
     sunVisOut = sunVis;
     direct *= sunVis;
   }
+  nearForget();
   // (The map of the sun holds the pane as it holds a wall, so by the map a curtain is always in its shade.)
   if (hungAtGlass > 0.0) {
     direct = mix(direct, max(dot(n, g.sun), 0.0) * paneSun, hungAtGlass);
@@ -339,11 +334,13 @@ export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: b
   let baseRoughAsph = select(baseRoughRaw, asphRough, asphRough >= 0.0);
   let baseRough = select(baseRoughAsph, trailRough, trailRough >= 0.0);
   var surfRough = clamp(max(baseRough, mix(baseRough, 0.94, grimeRough)) + archRoughDelta, 0.045, 1.0);
-  var surfMet = select(surface.metallic, max(surface.metallic, 0.65), !flags.paged && stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-  var surfGlow = max(select(surface.emissive, 0.0, sign), bwEmit);
+  let matter = surfaceMatter(surface.attr, stuff);
+  var surfMet = select(matter.metallic, max(matter.metallic, 0.65), !matter.valid && stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
+  var surfGlow = max(select(matter.emissive, 0.0, sign), bwEmit);
   var pagedEmiColor = vec3f(0.0);
   var authoredEmi = false;
-  if (flags.paged && !bwSmooth) {
+  if (matter.valid && !bwSmooth) {
+    let mip = surfaceMip(matter, surface.dirMipUsed, surface.dirWord, surface.dirEmissive);
     // Evaluate compiled .vxshader Pass 2 deferred surface layers only when at least one layer's
     // guard can activate on this pixel; skips hash3i/mortarM/struct setup on ~85% of pixels (#1797).
     let dp0 = shadeExtra.deferredParams0;
@@ -353,16 +350,16 @@ export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: b
       clamp((1.0 / (max(hit.t, 1.0) * g.pixel) - 1.5) / 4.5, 0.0, 1.0),
       !FAST_SHADE && hit.level == 0u && faced && !onWall && !fittedCurb && !refinedRoad(v0Center.w, roadMeta),
     );
-    let needMicro = !FAST_SHADE && dp0.x > 0.0 && detFade > 0.01 && !flags.rubble
+    let needMicro = !FAST_SHADE && dp0.x > 0.0 && detFade > 0.01 && !matter.rubble
       && (stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u);
     let dsWet = select(0.0, surface.wet, !FAST_SHADE && stuff == 6u && n.y > 0.5${world.options.surveyedWalls ? ' && !(USE_LAYERED_ASPHALT && !FAST_SHADE)' : ''});
     let roadMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), !FAST_SHADE && stuff == 6u && hit.out >= 0.0)' : '0.0'};
     let needWetAsph = HAS_ROAD && !FAST_SHADE && dp0.z > 0.0 && stuff == 6u && n.y > 0.5 && dsWet > 0.03 && roadMark < 0.5;
-    let needGlass = dp0.w > 0.0 && (flags.translucent || stuff == 11u);
+    let needGlass = dp0.w > 0.0 && (matter.translucent || stuff == 11u);
     // (No rain runs down a wall that is seen in a room, through its window.)
-    let needWeather = !FAST_SHADE && dp0.y > 0.0 && !flags.translucent && USE_BRICK_SURFACE && brickPacked.x != 0u && skyLit > 0.9;
-    let needRecess = !FAST_SHADE && dp1.x > 0.0 && dirRecess > 0.01;
-    let needEmi = dirEmissive > 0.001;
+    let needWeather = !FAST_SHADE && dp0.y > 0.0 && !matter.translucent && USE_BRICK_SURFACE && brickPacked.x != 0u && skyLit > 0.9;
+    let needRecess = !FAST_SHADE && dp1.x > 0.0 && mip.recess > 0.01;
+    let needEmi = mip.emissive > 0.001;
     if (needMicro || needWetAsph || needGlass || needWeather || needRecess || needEmi) {
       var gA = 0.0;
       var gB = 0.0;
@@ -393,12 +390,12 @@ export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: b
       }
       let dsIn = DeferredSurfaceIn(
         albedo,
-        clamp(max(surfRough, dirSggxRough), 0.045, 1.0),
+        clamp(max(surfRough, mip.sggxRough), 0.045, 1.0),
         clamp(surfMet, 0.0, 1.0),
-        dirEmissive,
-        f32(surface.cls),
-        select(0.0, 1.0, flags.rubble),
-        select(0.0, 1.0, flags.translucent),
+        mip.emissive,
+        f32(matter.materialClass),
+        select(0.0, 1.0, matter.rubble),
+        select(0.0, 1.0, matter.translucent),
         clamp(dot(n, -rd), 0.0, 1.0),
         clamp(n.y, 0.0, 1.0),
         detFade,
@@ -410,8 +407,8 @@ export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: b
         wRain,
         wDamp,
         wSun,
-        dirRecess,
-        dirEmissiveTint,
+        mip.recess,
+        mip.tint,
       );
       let dp2 = shadeExtra.deferredParams2;
       let dsParams = DeferredSurfaceParams(
@@ -421,16 +418,16 @@ export function litPrimaryWgsl(world: ShaderWorldSpec, useF16: boolean, probe: b
       );
       let dsOut = deferred_surface_eval(dsIn, dsParams);
       albedo = dsOut.albedo;
-      surfRough = clamp(max(dsOut.roughness, dirSggxRough), 0.045, 1.0);
+      surfRough = clamp(max(dsOut.roughness, mip.sggxRough), 0.045, 1.0);
       surfMet = dsOut.metallic;
-      authoredEmi = !(stuff == 15u && ci == 46u) && select(surface.emissive > 0.005, dirEmissive > 0.005, dirMipUsed);
+      authoredEmi = !(stuff == 15u && ci == 46u) && select(matter.emissive > 0.005, mip.emissive > 0.005, surface.dirMipUsed);
       surfGlow = max(select(dsOut.emissive, 0.0, sign && !authoredEmi), bwEmit);
       pagedEmiColor = dsOut.emissive_color;
     } else {
-      surfRough = clamp(max(surfRough, dirSggxRough), 0.045, 1.0);
+      surfRough = clamp(max(surfRough, mip.sggxRough), 0.045, 1.0);
       surfMet = clamp(surfMet, 0.0, 1.0);
       authoredEmi = false;
-      surfGlow = max(select(dirEmissive, 0.0, sign), bwEmit);
+      surfGlow = max(select(mip.emissive, 0.0, sign), bwEmit);
     }
   } else if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth && skyLit > 0.9) {
     let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
@@ -781,6 +778,12 @@ fn primaryDirectionalMip(hit: Hit, n: vec3f, v0Center: vec4u, roadMeta: f32, val
     dm = sampleDirectionalMip(hit.cell, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y, shadeExtra.pagedMipInfo.w);
   }
   return dm;
+}
+// The record's word of tint, roughness and recess, for \`surfaceMip\`. Ask only where the mip was valid.
+fn primaryDirectionalMipWord(hit: Hit) -> u32 {
+  let sector = hit.cell >> vec3u(6u);
+  let slot = dirMipSlot(sector.x, sector.y, sector.z, dirMipBrickIdFromCell(hit.cell), hit.level, shadeExtra.pagedMipInfo.y);
+  return pool[shadeExtra.pagedMipInfo.x + slot * DIR_MIP_STRIDE + 8u];
 }
 
 `

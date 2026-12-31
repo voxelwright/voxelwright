@@ -13,17 +13,12 @@ struct SurfaceGeometry {
   faced: bool, onWall: bool, kerbFace: bool, tread: bool, lvCells: vec3i,
 }
 
-struct SurfaceFlags { paged: bool, rubble: bool, translucent: bool }
-
 struct Surface {
   albedo: vec3f, n: vec3f, geoN: vec3f,
-  rough: f32, metallic: f32, f0: vec3f, ao: f32, emissive: f32,
-  wet: f32, puddle: f32, cls: u32, stuff: u32, flags: SurfaceFlags,
-
-  panePaint: u32,
-  // Keep the authored surface separate from the directional mip for deferred layers.
-  dirMipUsed: bool, dirSggxRough: f32, dirRecess: f32,
-  dirEmissive: f32, dirEmissiveTint: vec3f,
+  // The authored surface's own word (0: none) and the directional mip's, kept packed: \`surfaceMatter\` and
+  // \`surfaceMip\` unpack them where they are read, so two words live across the marks and the sun and not sixteen (#2855).
+  attr: u32, dirMipUsed: bool, dirWord: u32, dirEmissive: f32,
+  rough: f32, ao: f32, wet: f32, panePaint: u32,
   at: vec3f, slope: bool, farHillW: f32, wide: f32,
   bwSmooth: bool, bwRough: f32, bwEmit: f32, retro: f32,
   brickSurfOn: bool, brickPacked: vec2u, archRoughDelta: f32, leafDapple: f32,
@@ -36,6 +31,30 @@ struct Surface {
   // Dry upright-wall paint luminance before rain splash / base weathering, or -1 off upright walls (#2648).
   dryLuma: f32,
 }
+
+// The material of a cell from its packed surface, or from its stuff's own where it has none.
+fn surfaceMatter(attr: u32, stuff: u32) -> PagedSurface {
+  let m = looks.material[stuff];
+  if (attr == 0u) { return PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false); }
+  return pagedUnpackSurface(attr);
+}
+
+// What the deferred layers take of the directional mip, laid over the authored surface.
+struct SurfaceMip { sggxRough: f32, recess: f32, emissive: f32, tint: vec3f }
+fn surfaceMip(matter: PagedSurface, used: bool, word: u32, emissive: f32) -> SurfaceMip {
+  var mip = SurfaceMip(0.045, 0.0, matter.emissive, matter.albedo);
+  if (used) {
+    if (shadeExtra.pagedMipInfo.z >= 2u) { mip.sggxRough = clamp(0.045 + f32((word >> 16u) & 255u) * (0.955 / 255.0), 0.045, 1.0); }
+    if (shadeExtra.pagedMipInfo.z >= 3u) { mip.recess = f32((word >> 28u) & 15u) * (1.0 / 15.0); }
+    if (emissive > 0.005) {
+      mip.emissive = max(matter.emissive, emissive);
+      mip.tint = dirMipDecodeRgb565(word & 65535u);
+    }
+  }
+  return mip;
+}
+
+fn hillFoldAt(wq: vec2f) -> f32 { return noise2(wq) * 0.7 + noise2(wq * 2.3 + vec2f(5.1, 2.7)) * 0.3; }
 
 // One exit keeps Metal's inlined struct return cheap to compile.
 fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta: f32,
@@ -51,6 +70,23 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   let tread = geo.tread;
   let lvCells = geo.lvCells;
   let m = looks.material[stuff];
+  // The walks down the tree come first, while the pixel holds only its place: the trim's neighbours, then the sky over a
+  // wet face. Asked further down, each kept the whole surface waiting in registers or spilled it (#2855).
+  // (test/autotile.mjs switches the trims off by this line's first words: keep them.)
+  var tileTrim = TileTrim(0.0, 0.0, 1.0, 0.0, 0u);
+  if (AUTOTILE && !slope && (SHADE_CUT & 4u) == 0u && faced && hit.level == 0u) { tileTrim = autotileAsk(paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
+  nearForget();
+  // The binder, beads, local lights and mirror share one exposure.
+  // Compute rainSkyVisibility at this single site for all wettable top faces so fs() never inlines a second verticalSkyColumn (#1597).
+  primaryWater = vec2f(g.weather.y, 0.0);
+  // Ground risers can shade as treads. Other materials use the original hit normal.
+  // (The far hills' folds below turn earth, grass and leaves only, so a paved face's normal is already its own.)
+  let paving = stuff == 6u || stuff == 7u;
+  let wetTop = select(hit.n.y, n.y, paving) > 0.5;
+  if (g.weather.y > 0.01 && canWet(stuff, select(0u, 3u, wetTop))
+      && (paving || (USE_LAYERED_ASPHALT && !FAST_SHADE && shadeExtra.skyReflect.w >= 0.0))) {
+    primaryWater = surfaceWater(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, true);
+  }
   // A moulding, a sash or a shelf cut in quarter cells: no courses, laps or planks are laid over it (#2580).
   let quarterCell = (hit.kind & 64u) != 0u;
   let quarterTrim = quarterCell && (stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u);
@@ -67,13 +103,13 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // colour instead of the underlying voxel cell's AttrPool albedo or directional brick mip.
   let bridgeDeck = ${world.options.surveyedWalls ? 'refinedRoad(v0Center.w, roadMeta) && stuff == 7u && (paintKind & 0xff1fu) != 0x0607u && (v0Center.w & GROUND_BIT) == 0u' : 'false'};
   let bridgeWall = ${world.options.surveyedWalls ? 'onWall && (wallPlain(roadMeta) || wallDown(roadMeta)) && stuff == 7u' : 'false'};
-  var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
+  var attr = 0u;
   var panePaint = 0u;
   if ((hit.kind & 64u) == 0u && !seawallWater && !bridgeDeck && !bridgeWall) {
     let pagedHit = pagedSurfaceHitAt(hit.cell - lvCells, hit.level);
     let unpacked = pagedUnpackSurface(pagedHit.x);
     if (unpacked.valid && unpacked.materialClass == stuff) {
-      pagedSurf = unpacked;
+      attr = pagedHit.x;
       if (stuff == 11u && paneHasColour((paintKind >> 8u) & 255u, pagedHit.x)) {
         panePaint = pagedHit.x;
       }
@@ -83,22 +119,17 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     let coat = pagedSurfaceAt(hit.cell - lvCells, hit.level);
     if (paneHasCoat(paintKind, coat)) { panePaint = coat; }
   }
+  let pagedSurf = surfaceMatter(attr, stuff);
   var albedo = vec3f(0.0);
-  var dirSggxRough = 0.045;
-  var dirRecess = 0.0;
-  var dirEmissive = pagedSurf.emissive;
-  var dirEmissiveTint = pagedSurf.albedo;
+  var dirWord = 0u;
+  var dirEmissive = 0.0;
   var dirMipUsed = false;
   let dm = primaryDirectionalMip(hit, n, v0Center, roadMeta, pagedSurf.valid);
   if (dm.valid) {
     dirMipUsed = true;
     albedo = dm.albedo;
-    if (shadeExtra.pagedMipInfo.z >= 2u) { dirSggxRough = dm.sggxRough; }
-    if (shadeExtra.pagedMipInfo.z >= 3u) { dirRecess = dm.recessContrast; }
-    if (dm.emissive > 0.005) {
-      dirEmissive = max(dirEmissive, dm.emissive);
-      dirEmissiveTint = dm.emissiveTint;
-    }
+    dirWord = primaryDirectionalMipWord(hit);
+    dirEmissive = dm.emissive;
   }
   ${world.options.surveyedWalls ? `if (onWall && roadMeta > 0.0 && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
@@ -150,17 +181,11 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   let hillDetail = HAS_SOFT && !FAST_SHADE && shadeExtra.skyReflect.z > 0.001;
   var farHillW = 0.0;
   var hillFold = 0.5;
-  var hillFoldN = vec3f(0.0, 1.0, 0.0);
   if (hillDetail && hit.t > ${wgslF32(HILL_FOLDS.midFrom)} && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
     let dayHillW = smoothstep(32000.0, 48000.0, hit.t) * smoothstep(0.25, 0.65, g.day);
     let midHillW = smoothstep(${wgslF32(HILL_FOLDS.midFrom)}, ${wgslF32(HILL_FOLDS.midTo)}, hit.t);
     farHillW = max(dayHillW, midHillW) * shadeExtra.skyReflect.z;
-    let wq = (p.xz + shadeExtra.anchorInfo.xz) * 0.00042;
-    let fold0 = noise2(wq) * 0.7 + noise2(wq * 2.3 + vec2f(5.1, 2.7)) * 0.3;
-    let foldX = noise2(wq + vec2f(0.3, 0.0)) * 0.7 + noise2((wq + vec2f(0.3, 0.0)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
-    let foldZ = noise2(wq + vec2f(0.0, 0.3)) * 0.7 + noise2((wq + vec2f(0.0, 0.3)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
-    hillFold = smoothstep(0.30, 0.70, fold0);
-    hillFoldN = normalize(vec3f(-(foldX - fold0) * 2.2, 1.0, -(foldZ - fold0) * 2.2));
+    hillFold = smoothstep(0.30, 0.70, hillFoldAt((p.xz + shadeExtra.anchorInfo.xz) * 0.00042));
   }
   if (stuff == 3u && hillDetail) {
     // Style C (#1159): smooth hillside lawn with stationary irregular sunlit olive patches (no per-cell stippling, matching C-03).
@@ -208,8 +233,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), 0.98 * farHillE));
     }
   }
-  // (test/autotile.mjs switches the trims off by this line's first words: keep them.)
-  if (AUTOTILE && !slope && (SHADE_CUT & 4u) == 0u && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
+  if (AUTOTILE) { albedo = autotilePaint(albedo, paintKind, tileTrim); }
   if (seawallWater) { albedo *= 0.84; }
   if ((hit.kind & 16u) != 0u) { albedo = max(albedo, vec3f(0.16)); }
   var walkRough = -1.0;
@@ -217,16 +241,6 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var bwSmooth = false;
   var bwAo = 1.0;
   var bwEmit = 0.0;
-  // The binder, beads, local lights and mirror share one exposure.
-  // Compute rainSkyVisibility at this single site for all wettable top faces so fs() never inlines a second verticalSkyColumn (#1597).
-  primaryWater = vec2f(g.weather.y, 0.0);
-  // Ground risers can shade as treads. Other materials use the original hit normal.
-  let paving = stuff == 6u || stuff == 7u;
-  let wetTop = select(hit.n.y, n.y, paving) > 0.5;
-  if (g.weather.y > 0.01 && canWet(stuff, select(0u, 3u, wetTop))
-      && (paving || (USE_LAYERED_ASPHALT && !FAST_SHADE && shadeExtra.skyReflect.w >= 0.0))) {
-    primaryWater = surfaceWater(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, true);
-  }
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 32u) == 0u) {
@@ -274,23 +288,15 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   result.geoN = face;
   result.rough = select(pagedSurf.roughness, classRough, classRough >= 0.0 && !bwSmooth);
   if (walkRough >= 0.0) { result.rough = walkRough; }
-  result.metallic = pagedSurf.metallic;
-  result.f0 = mix(vec3f(0.04), albedo, pagedSurf.metallic);
   result.ao = bwAo;
-  result.emissive = pagedSurf.emissive;
   // The finish pass still calls surfaceWet with the final normal and roughness.
   // primaryWater.y carries parking cover, not puddle coverage.
   result.wet = primaryWater.x;
-  result.puddle = 0.0;
-  result.cls = pagedSurf.materialClass;
-  result.stuff = stuff;
-  result.flags = SurfaceFlags(pagedSurf.valid, pagedSurf.rubble, pagedSurf.translucent);
+  result.attr = attr;
   result.panePaint = panePaint;
   result.dirMipUsed = dirMipUsed;
-  result.dirSggxRough = dirSggxRough;
-  result.dirRecess = dirRecess;
+  result.dirWord = dirWord;
   result.dirEmissive = dirEmissive;
-  result.dirEmissiveTint = dirEmissiveTint;
   result.at = at;
   result.slope = slope;
   result.farHillW = farHillW;
@@ -397,6 +403,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       n = evalAwningWindNormal(hit.cell, qc, n, rd, hit.t, shadeExtra.windInfo, shadeExtra.windState);
     }
   }
+  nearForget();
   var asphRough = -1.0;
   var stoneGlint = 0.0;
   ${world.options.surveyedWalls ? `if (HAS_ROAD && stuff == 6u && !bwSmooth && n.y > 0.5) {
@@ -419,7 +426,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
         leanAlbedo = exposedCourse(leanAlbedo, -roadMeta, lCell, lq);
         leanRough = 0.94;
       }
-      let deferWet = !FAST_SHADE && result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
+      let deferWet = !FAST_SHADE && attr != 0u && shadeExtra.deferredParams0.z > 0.001;
       if (!deferWet && result.wet > 0.01) {
         let markKeep = select(max(markProtected, markFinish.beads), 0.0, hit.out < 0.0);
         let wDamp = fn_wet_damp(result.wet) * (1.0 - markKeep);
@@ -449,7 +456,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     albedo = fn_wet_albedo(albedo, wetPorosity(stuff), wDamp, 0.0, wFilm);
     asphRough = fn_wet_roughness(result.rough, wDamp, wFilm, 0.0, 0.0);
   }` : `if (HAS_ROAD && stuff == 6u && n.y > 0.5) {
-    let deferWet = !FAST_SHADE && result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
+    let deferWet = !FAST_SHADE && attr != 0u && shadeExtra.deferredParams0.z > 0.001;
     if (!deferWet && result.wet > 0.01) {
       let wDamp = fn_wet_damp(result.wet);
       let wFilm = fn_wet_film(result.wet);
@@ -462,10 +469,6 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     albedo = fn_wet_albedo(albedo, wetPorosity(stuff), wDamp, 0.0, wFilm);
     asphRough = fn_wet_roughness(result.rough, wDamp, wFilm, 0.0, 0.0);
   }`}
-  if (wetTop && n.y > 0.5 && canWet(stuff, 3u) && result.wet > 0.01) {
-    let f0Wet = fn_wet_f0(0.04, fn_wet_film(result.wet), result.metallic);
-    result.f0 = mix(vec3f(f0Wet), albedo, result.metallic);
-  }
   // Dry upright-wall paint luminance before rain splash & brick base weathering so nightLift/nightGlow stay calibrated to the dry wall (#2648).
   let dryLuma = select(-1.0, dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)), abs(geomN.y) < 0.5 && faced && !bwSmooth && wallTakesRain(stuff));
   // Rain on an upright face (#2648): a splash band at its foot, water running down it, and a thin damp over the rest. It
@@ -497,7 +500,6 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       let dryRough = select(select(result.rough, min(result.rough, bwRough), bwRough > 0.0), min(result.rough, 0.22), (hit.kind & 128u) != 0u && !cloth);
       albedo = fn_wet_albedo(albedo, rainPorosity, wDamp, 0.0, wFilm);
       asphRough = fn_wet_roughness(dryRough, wDamp, wFilm, 0.0, 0.0);
-      result.f0 = mix(vec3f(fn_wet_f0(0.04, wFilm, result.metallic)), albedo, result.metallic);
     }
   }
   var trailAo = 1.0;
@@ -518,6 +520,10 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     trailWet = gt.wet;
   }` : ''}
   if (farHillW > 0.0) {
+    // (Worked out here and not with the fold's colour above: a far hill's normal waited out the road's marks, #2855.)
+    let wq = (p.xz + shadeExtra.anchorInfo.xz) * 0.00042;
+    let fold0 = hillFoldAt(wq);
+    let hillFoldN = normalize(vec3f(-(hillFoldAt(wq + vec2f(0.3, 0.0)) - fold0) * 2.2, 1.0, -(hillFoldAt(wq + vec2f(0.0, 0.3)) - fold0) * 2.2));
     let blendedN = mix(n, hillFoldN, farHillW);
     n = select(hillFoldN, normalize(blendedN), dot(blendedN, blendedN) > 1e-4);
   }

@@ -2,6 +2,7 @@
 import type { QualityTier } from '../perf-mode.ts'
 import type { CompiledShade, CompiledTiledShade } from './pipelines.ts'
 import { PipelineVariants } from './variants.ts'
+import type { LampTiles, LampTilesBind } from '../march-shade/lamp-tiles.ts'
 import type { World } from '../world.ts'
 import type { TraceCodeDeps, ReflCodeDeps } from '../march-trace.ts'
 import type { EnvProbeSize, EnvProbe } from '../env-probe.ts'
@@ -230,6 +231,12 @@ export class MarchState {
   coldShadeToken!: number
   lastDrawnShade: CompiledShade | null = null
   lastShadeTiled = false
+  /** Tells the tiles a lamp reaches from the rest, for a day that would otherwise be all night set (march-shade/lamp-tiles.ts). */
+  lampTiles: LampTiles | null = null
+  lampTilesAsked = false
+  lampTilesBind: LampTilesBind | null = null
+  /** Whether the last tiled shade pass shared its tiles between the day and the night set. */
+  lastLampSplit = false
   probeShadeMod!: GPUShaderModule | null
   probeShadeLayout1!: GPUBindGroupLayout | null
   probeShadeLayout3!: GPUBindGroupLayout | null

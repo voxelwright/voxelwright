@@ -3,7 +3,7 @@ import { LIT_PANE_SURFACE } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
-import { SHADE_TILE_BUCKETS, SHADE_TILE_SIZE } from './tile-lists.ts'
+import { SHADE_TILE_BUCKETS, SHADE_TILE_LAMP_ANY, SHADE_TILE_LAMP_LIT, SHADE_TILE_LAMP_SHIFT, SHADE_TILE_LAMP_UNLIT, SHADE_TILE_SIZE } from './tile-lists.ts'
 import type { ShaderWorldSpec } from '../march-trace/common.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
@@ -226,12 +226,15 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
     let packed = shadeTileLists[idx];
     let tx0 = packed & 1023u;
     let spanLen = ((packed >> 10u) & 1023u) + 1u;
-    let ty = packed >> 20u;
+    let ty = (packed >> 20u) & 1023u;
+    // By day the lit tiles are the night set's and the others the day set's (lamp-tiles.ts); otherwise 0, and all are drawn.
+    let drawnBy = packed >> ${SHADE_TILE_LAMP_SHIFT}u;
+    let ours = drawnBy == ${SHADE_TILE_LAMP_ANY}u || drawnBy == select(${SHADE_TILE_LAMP_UNLIT}u, ${SHADE_TILE_LAMP_LIT}u, NIGHT);
     let x0 = f32(tx0 * ${SHADE_TILE_SIZE}u);
     let x1 = min(f32((tx0 + spanLen) * ${SHADE_TILE_SIZE}u), g.res.x);
     let y0 = f32(ty * ${SHADE_TILE_SIZE}u);
     let y1 = min(y0 + ${SHADE_TILE_SIZE}.0, g.res.y);
-    if (x1 > x0 && y1 > y0) {
+    if (ours && x1 > x0 && y1 > y0) {
       let ndcX0 = (x0 / g.res.x) * 2.0 - 1.0;
       let ndcX1 = (x1 / g.res.x) * 2.0 - 1.0;
       let ndcY0 = 1.0 - (y0 / g.res.y) * 2.0;
@@ -383,7 +386,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var col = vec3f(0.0);
   var outAlpha = 1.0;
   var keep = vec3f(1.0);
-  var seenThrough = vec4f(0.0);
+  // Whether the pane is seen through, and whether out again through the room's far one: \`keep\` is the first pane's share
+  // until the surface behind is lit, so that the panes target's copy of it need not wait beside it (#2855).
+  var paneSeen = false;
+  var paneOut = false;
   var first = hit.t;
   var visT = hit.t;
   var demodAlbedo = vec3f(1.0);
@@ -496,7 +502,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     keep = through1;
     reactive = max(reactive, clamp(mir1 * 0.55 + 0.25, 0.20, 0.65));
     if (fade1 > 0.0 && max(keep.r, max(keep.g, keep.b)) >= 0.02) {
-      seenThrough = vec4f(keep, pane1T);
+      paneSeen = true;
       lights = shadows * 2u;
       roomLit = 0.0;
       // What hangs in the window itself, a blind or a curtain, has the sky in front of it and the sun that falls on the
@@ -508,7 +514,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (paneOutAgain(pMeta)) {
         // Through the far side of the room, and its pane, into the street behind.
         hungAtGlass = 0.0;
-        keep *= 0.8;
+        paneOut = true;
         lights = shadows;
         skyLit = 1.0;
         roomLit = 1.0;
@@ -520,10 +526,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     }
   }
 
+  // What the room's far pane keeps of what lies beyond it.
+  let paneFar = select(1.0, 0.8, paneOut);
   // Primary opaque surface (or surface behind the first transparent glass pane).
   if (shadeBehind) {
     if (HAS_CLEAR && hit.t < 0.0) {
-      col += keep * sky(rd, select(1.0, 0.35, shadeExtra.atmoInfo.y > 0.5));
+      col += keep * paneFar * sky(rd, select(1.0, 0.35, shadeExtra.atmoInfo.y > 0.5));
       visT = -1.0;
     } else {
       let p = g.eye + rd * hit.t;
@@ -533,9 +541,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
       let glass = HAS_GLASS && windowGlass(hit.kind) && MIRRORS;
+      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
+      // (Read here, not before the lighting, which would hold them in registers all the way.)
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
-      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
       probeAlbedoOut = lp.albedo;
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);
@@ -590,7 +599,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         mirror *= select(1.0 - lamp, 1.0, upperParallax);
         own *= mix(0.1, 1.0, select(lamp, 0.0, upperParallax));
         effRough = 0.045;
-        ask = across >= PANE_ASK && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
+        ask = across >= PANE_ASK && mirror * max(keep.r, max(keep.g, keep.b)) * paneFar > 0.12;
       } else {
         if (onPodiumFloor) { mirror = 0.0; }
         else {
@@ -678,7 +687,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           // Gentle horizon paling (applied after aerial perspective below): stays active even when mirrors are disabled (C-02/DR-03).
           let farDistW = smoothstep(2400.0, 11000.0, hit.t);
           let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
-          waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
+          waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep * paneFar, vec3f(0.3333)));
         }
         ask = (isWater && hit.t < select(6000.0, ${wgslF32(BAY_WATER_REFL.askEnd)}, waterStyle > 0.001))
           || (!isWater && wp.localWet > 0.01 && across >= 1.2 && hit.t < 3200.0)
@@ -863,7 +872,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (hasPane) {
         add = mix(add, hazeColour(rd), 1.0 - (1.0 - haze(rd, hit.t)) / max(1.0 - haze(rd, first), 0.0001));
       }
-      col += keep * add;
+      col += keep * paneFar * add;
       visT = hit.t;
 
       // Voxel property-driven reactive weight + demodulation albedo for TSR (Pillar C/D).
@@ -940,6 +949,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   let vel = motionVectorSway(rd, velT, jitUV, swayDelta);
   if (isSwayLeaf) { reactive = max(reactive, clamp(length(swayDelta) * 1.25, 0.0, 0.22)); }
   let surfAux = vec4f(demodAlbedo, clamp(reactive, 0.0, 0.90));
+  // (\`first\` is where the ray met the pane.)
+  let seenThrough = select(vec4f(0.0), vec4f(keep, first), paneSeen);
 
   if ((g.flags & 4u) != 0u) {
     let h = f32(work) / 128.0;
