@@ -22,9 +22,11 @@ export interface Plugins {
 export type Pass = (encoder: GPUCommandEncoder, to: Target, view: View, time: number) => void;
 
 export interface Passes {
-    add(name: string, draw: Pass): void;
+    add(name: string, draw: Pass, options?: {
+        world: Pass;
+    }): void;
     remove(name: string): void;
-    draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number): void;
+    draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, phase?: 'world' | 'late'): void;
     readonly names: string[];
 }
 ```

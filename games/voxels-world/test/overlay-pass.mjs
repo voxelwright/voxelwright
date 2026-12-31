@@ -14,6 +14,7 @@
 import { readFileSync } from 'node:fs'
 import { createOverlayPass } from '../places/sf/main/overlay-pass.ts'
 import { createFroxelFogStage } from '../places/sf/main/frame-froxel.ts'
+import { passes } from '../../../engine/page/plugins.ts'
 import { readSource } from '../../../engine/test/lib/page-source.ts'
 
 const failures = []
@@ -148,7 +149,10 @@ console.log('wire fog and native TSR')
     queue: { writeTexture() {} },
   }
   const events = [], none = () => null
+  const pluginDraws = passes()
+  pluginDraws.add('first', () => events.push('plugins'))
   const fog = { veil() {}, prepareApply: () => true, recordApply() { events.push('fog') } }
+  let volume = fog
   const wires = {
     count: 1,
     prepare() { events.push('prepare'); return true },
@@ -159,9 +163,9 @@ console.log('wire fog and native TSR')
   let pieces = null
   const renderer = createOverlayRenderer({
     device, sceneFormat: 'rgba16float', canvas: { width: 640, height: 360 }, farModel: {},
-    query: new URLSearchParams(), off, pluginDraws: { draw() { events.push('plugins') } },
+    query: new URLSearchParams(), off, pluginDraws,
     getClock: none, getFroxelFogNeedsReset: () => false, setFroxelFogNeedsReset() {},
-    shedding: (step) => step === 'fogHalfRate', getFroxelFog: () => fog, getCatenaryWires: () => wires,
+    shedding: (step) => step === 'fogHalfRate', getFroxelFog: () => volume, getCatenaryWires: () => wires,
     getTaaPass: () => ({ stats: () => ({ depthHistory: true }), reactiveTarget: () => 'reactive', setFrameReactive() {} }),
     getCarWheels: none, getFalling: () => pieces, getShade: none, getRoadTracks: none, getFolk: none, getDebris: none,
     getSmoke: none, getCombat: none, getStaff: none, getPodiumRefl: none, getSkyLut: none, getNeighborhood: none,
@@ -203,6 +207,44 @@ console.log('wire fog and native TSR')
   frame.froxelFogActive = false
   run()
   check(events.join() === 'prepare,inline,plugins' && frame.encoder.passes.length === 1, 'dry wires stay in the shared overlay')
+  // Board screens write scene depth. The letter halos and neighbouring plugins keep their late slots.
+  const boards = readFileSync(new URL('../../../engine/page/boards.ts', import.meta.url), 'utf8')
+  check(/const drawScreens: Pass =.*?drawn\.draw\(/s.test(boards) && boards.match(/drawn\.draw\(/g)?.length === 1
+    && /o\.passes\.add\('signs',.*?glow\.draw\(.*?world: drawScreens/s.test(boards),
+    'the signs plugin opts its single screen draw into the world phase and keeps halos late')
+  pluginDraws.add('signs', () => events.push('halo'), {
+    world: (encoder, to) => events.push(encoder === frame.encoder && to === frame.to ? 'screens' : 'wrong-target'),
+  })
+  pluginDraws.add('last', () => events.push('last'))
+  events.length = 0
+  pluginDraws.draw(frame.encoder, frame.to, frame.view, frame.seconds)
+  check(events.join() === 'plugins,screens,halo,last', 'landing draws both parts once in the original plugin slot')
+  frame.catenaryWanted = false
+  run()
+  check(events.join() === 'plugins,screens,halo,last' && !frame.encoder.passes.length,
+    'dry signs without pieces preserve plugin order and need no extra overlay pass')
+  frame.froxelFogActive = true
+  volume = null
+  run()
+  check(events.join() === 'plugins,screens,halo,last', 'while the fog pass loads, screens and halos still draw together')
+  volume = fog
+  const prepareApply = fog.prepareApply
+  fog.prepareApply = (encoder, params) => { events.push(params.depth === frame.to.depth ? 'depth' : 'wrong-depth'); return true }
+  frame.taaReset = true
+  frame.jitter = [0.375, 0.05556]
+  check(run().froxelFogRan && events.join() === 'screens,refresh,depth,fog,plugins,halo,last' && frame.encoder.passes.length === 1,
+    'without pieces or wires, screens draw once before fresh fog reads depth')
+  frame.taaReset = false
+  check(run().fogCarried && events.join() === 'screens,depth,fog,plugins,halo,last',
+    'carried fog still reads the current screens before compositing')
+  frame.jitter = [0, 0]
+  check(run().deferredFroxelSkyWeight === 1 && events.join() === 'screens,refresh,plugins,halo,last',
+    'native TSR keeps one screen draw and leaves the fog composite deferred')
+  frame.podiumActive = frame.taaReset = true
+  run()
+  check(events.join() === 'refresh', 'the podium skips both plugin phases')
+  frame.podiumActive = false
+  frame.catenaryWanted = true
   // Use the real instance tally and batch selection, including a second model with the same instance index.
   const { createColorPass } = await import('../../../engine/page/sculpted-car-runtime/draw.ts')
   const slots = []
@@ -241,6 +283,29 @@ console.log('wire fog and native TSR')
     },
   })
   try {
+    check(run().glassWroteReactive && events.join() === 'prepare,snapshot,-42,voxel,screens,refresh,depth,fog,fogged,snapshot,77,plugins,halo,last',
+      'fog sees screens before the wire and cockpit snapshot, while halos and other plugins follow the cockpit')
+    pluginDraws.remove('signs')
+    pluginDraws.remove('last')
+    // Open the actual ad pass on the stand-in device. Each screen draw reads faced() once,
+    // even with no pictures loaded, so we can trace its slot without spawning boards.
+    const { adBoardsFeature } = await import('../places/sf/features/ad-boards.ts')
+    try {
+      adBoardsFeature.init({
+        device, format: frame.to.format, passes: pluginDraws, media: null,
+        day: () => 1, dull: () => 0, faced() { events.push('ads'); return null },
+      })
+      await new Promise(resolve => setImmediate(resolve)) // Let the stub pipelines resolve and register the pass.
+      frame.froxelFogActive = false
+      run()
+      check(events.join() === 'prepare,inline,snapshot,-42,77,voxel,plugins,ads',
+        'dry ad screens draw once in their original plugin slot')
+      frame.froxelFogActive = true
+      check(run().froxelFogRan && events.join() === 'prepare,snapshot,-42,voxel,ads,refresh,depth,fog,fogged,snapshot,77,plugins',
+        'ad screens draw once before fog reads depth and the cockpit takes its snapshot')
+    } finally { adBoardsFeature.destroy() }
+    fog.prepareApply = prepareApply
+    frame.froxelFogActive = false
     check(run().glassWroteReactive && events.join() === 'prepare,inline,snapshot,-42,77,voxel,plugins',
       'dry cockpit keeps all glass on the early path with one snapshot')
     frame.froxelFogActive = frame.taaReset = true

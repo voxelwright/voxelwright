@@ -191,6 +191,45 @@ await ok('lightsBudget: the fog takes the 8 most important lights, the street\'s
   assert.ok(lamps >= 3, `street lamps in the fog: ${lamps} of ${fogged.length}`)
 })
 
+await ok('SF froxels add daylight stratus only for commanded fog above the independent marine bank', async () => {
+  const { createFroxelFogStage } = await import('../places/sf/main/frame-froxel.ts')
+  const { createFroxelFog } = await import('../../../engine/page/froxel-fog.ts')
+  const volume = await createFroxelFog(device)
+  let marine = 0
+  const march = {
+    front: 1e9, fog: 1, rain: 0, cloud: 0, day: 1, moon: { light: 0 }, sun: { s: [0, 1, 0] },
+    localLights: { feedFroxel() {} }, updateFroxelFog: (enc, params) => volume.update(enc, params),
+  }
+  const stage = createFroxelFogStage({
+    march, getMarineStrength: () => marine, getClock: () => null, farModel: {},
+    getFroxelFogNeedsReset: () => true, setFroxelFogNeedsReset() {},
+  })
+  const sample = ({ fog = 1, bank = 0, rain = 0, sunY = 1, sun = [0, sunY, 0], twilight = 1 } = {}) => {
+    writes.length = 0
+    marine = bank
+    march.fog = fog; march.rain = rain; march.sun.s = sun; march.day = twilight
+    stage.prepare({
+      encoder, view, to: { size: [640, 360] }, aspect: 16 / 9, fogLvl: Math.max(fog, bank), froxelFogActive: true,
+      twilight, goldenHaze: 0, shownDirect: 1, shownLow: 0, dt: 1 / 60, seconds: 1,
+    }, volume, null, null, {})
+    return new Float32Array(last(/^froxel-inject-u$/).bytes)[123] // InjectUniforms.cloudShadowMeta.w
+  }
+  assert.equal(sample(), 1, 'settled noon fog')
+  assert.equal(sample({ fog: 0.75, bank: 0.25 }), 0.5, 'only the excess above marine fog')
+  assert.equal(sample({ fog: 0.25, bank: 0.5 }), 0, 'stronger marine bank')
+  assert.equal(sample({ fog: 0, bank: 0.5 }), 0, 'marine alone')
+  assert.equal(sample({ fog: 0, rain: 1 }), 0, 'pure rain')
+  assert.equal(sample({ fog: 0 }), 0, 'clear air')
+  assert.equal(sample({ sunY: 0.225 }), 0.5, 'partial daylight')
+  assert.equal(sample({ sunY: 0.08, twilight: 0.4 }), 0, 'dawn')
+  assert.equal(sample({ sunY: -0.5, twilight: 0 }), 0, 'night')
+  // sunlight() replaces the below-horizon sun with a high light at full night.
+  const nightLight = [0.45, 0.7, -0.55]
+  assert.equal(sample({ fog: 1, sun: nightLight, twilight: 1 }), 1, 'same high light by day')
+  assert.equal(sample({ fog: 1, sun: nightLight, twilight: 0 }), 0, 'full night with the replacement light')
+  volume.destroy()
+})
+
 // ── The ranking and the order on their own ────────────────────────────────────────────────────────────────────────
 await ok('importance: a lamp over the road ahead outranks an equal one off to the side and one behind', () => {
   const imp = (x, z) => lightImportance(10, x, 0, z, Math.hypot(x, z), 215, 0, 0, 1)

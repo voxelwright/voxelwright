@@ -1064,6 +1064,52 @@ try {
     const localAhead = await evalNightLocal(brakeLight, { baseDensity: 0.004, rainCurtains: 0.9, weatherFrontX: -8000 })
     const localError = Math.max(...localAhead.px.map((v, i) => Math.abs(v - localOnly.px[i])))
 
+    // Test 7: isolate daylight extinction. Read the horizon row through the
+    // integrated volume, with the same foreground clearance as dense SF fog.
+    fog.clearWakes()
+    const probeLayer = async (heightM, { x = 516000, z = 664000, time = 0, riseM = 0, ...weather } = {}) => {
+      const y = heightM * 10
+      const view = camera([x, y, z], [x, y + riseM * 10, z + 6000])
+      const enc = device.createCommandEncoder()
+      fog.update(enc, {
+        view, aspect, time, wind: [18, 0, 5], nearDist: 24, ambientNearDist: 125, maxDist: 6000,
+        baseDensity: 0, heightDensity: 0, dayLayer: 1, localLights: [], temporalJitter: false, reset: true, ...weather,
+      })
+      enc.copyTextureToBuffer(
+        { texture: fog.integratedTexture, origin: [0, H >> 1, 0] },
+        { buffer: readBuf, bytesPerRow, rowsPerImage: 1 }, [W, 1, D],
+      )
+      device.queue.submit([enc.finish()])
+      await readBuf.mapAsync(GPUMapMode.READ, 0, bytesPerRow * D)
+      const row = new Uint16Array(readBuf.getMappedRange(0, bytesPerRow * D))
+      const transmission = (metres, column = W >> 1) => {
+        const slice = Math.round(depthToSlice(metres * 10, D, 24, 6000)) - 1
+        return f16ToF32(row[slice * (bytesPerRow >> 1) + column * 4 + 3])
+      }
+      const sample = {
+        near: transmission(8), mid: transmission(150), far: transmission(600),
+        across: Array.from({ length: W }, (_, i) => transmission(150, i)),
+      }
+      readBuf.unmap()
+      return sample
+    }
+    const clear = await probeLayer(115, { dayLayer: 0 })
+    const ahead = await probeLayer(115, { weatherFrontX: 508000 })
+    const arrived = await probeLayer(115, { weatherFrontX: 518000, reset: false })
+    const inside = await probeLayer(115, { weatherFrontX: 1e9, reset: false })
+    const below = await probeLayer(60)
+    const above = await probeLayer(200)
+    const climbing = await probeLayer(60, { riseM: 190 })
+
+    // Straddle a would-be wrap in the wind origin by one cell, then follow
+    // the wind for 100 s. The crest should move with the air across the row.
+    const edge = 2048 * 1800
+    const crest = await probeLayer(140, { x: edge - 0.5 })
+    const delta = (sample) => Math.max(...sample.across.map((t, i) => Math.abs(t - crest.across[i])))
+    const step = delta(await probeLayer(140, { x: edge + 0.5 }))
+    const drift = delta(await probeLayer(140, { x: edge - 0.5, time: 100 }))
+    const tracked = delta(await probeLayer(140, { x: edge - 0.5 + 1800, z: 664500, time: 100 }))
+
     const stats = fog.stats()
     const faults = [...gpu.faults]
     readBuf.destroy()
@@ -1129,6 +1175,7 @@ try {
       test5: { injectMs, integrateMs, combinedGpuMs, pacedMs },
       frontChecks,
       localError, localRed: localAhead.px[0],
+      layer: { clear, ahead, arrived, inside, below, above, climbing, step, drift, tracked },
     }
   })
 
@@ -1194,6 +1241,19 @@ try {
   }
   check(result.localRed > 0 && result.localError < 0.001,
     `Test 6 lit smoke and rain ahead of the bank match the local control (max error ${result.localError.toExponential(2)})`)
+  const { clear, ahead, arrived, inside, below, above, climbing, step, drift, tracked } = result.layer
+  check(clear.far === 1 && ahead.far === 1 && inside.near === 1,
+    `Test 7 no daylight veil in clear air, ahead of the front or within 8 m (T=${clear.far}, ${ahead.far}, ${inside.near})`)
+  check(below.mid > 0.5 && below.mid < 0.85 && below.far > 0.07 && below.far < 0.4,
+    `Test 7 mist at 60 m keeps nearby detail and softens distant blocks (T at 150/600 m=${below.mid}, ${below.far})`)
+  check(arrived.mid < 0.04 && Math.abs(arrived.mid - inside.mid) < 0.002,
+    `Test 7 a passing front replaces clear history immediately (T at 150 m=${arrived.mid}, settled=${inside.mid})`)
+  check(inside.mid < 0.04 && inside.far < 0.001 && climbing.far < 0.05,
+    `Test 7 the bank obscures distant objects even when the ray emerges above it (T at 115 m=${inside.mid}, ${inside.far}, climbing=${climbing.far})`)
+  check(above.far > 0.7 && above.far < 0.95,
+    `Test 7 distant roofs above the bank retain contrast through thin haze (T at 200 m=${above.far})`)
+  check(step < 0.01 && drift > 0.03 && tracked < 0.002,
+    `Test 7 crest follows wind without a seam (max change over one cell=${step}, stationary=${drift}, following wind=${tracked})`)
 } catch (e) {
   failures.push(String(e?.stack ?? e))
 }
