@@ -523,6 +523,120 @@ test('offline frame-lab inspect handles ablate/raw-frame and single-row bench JS
   }
 })
 
+test('frame-lab pixel, stats, and heatmap validate CLI arguments offline with exit code 2 without launching Chrome/GPU', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-frame-debug-cli-'))
+  try {
+    const run = args => {
+      const start = performance.now()
+      const res = spawnSync(process.execPath, [FRAME_LAB_CLI, ...args], { encoding: 'utf8', timeout: 5_000 })
+      return { ...res, elapsedMs: performance.now() - start }
+    }
+
+    // --help documents pixel, stats, and heatmap cleanly
+    const help = run(['--help'])
+    assert.equal(help.status, 0, help.stderr)
+    assert.match(help.stdout, /\bpixel\b/)
+    assert.match(help.stdout, /\bstats\b/)
+    assert.match(help.stdout, /\bheatmap\b/)
+    assert.match(help.stdout, /--at-px X,Y/)
+    assert.match(help.stdout, /--worst-diff/)
+    assert.match(help.stdout, /--kind bucket\|steps\|overdraw\|diff/)
+
+    // pixel bad flags -> exit 2 in < 1s
+    const pixelCases = [
+      [['pixel'], /exactly one of --at-px X,Y or --worst-diff/],
+      [['pixel', '--at-px', '10,10', '--worst-diff', '--const', 'MIRRORS=0'], /exactly one of --at-px X,Y or --worst-diff/],
+      [['pixel', '--at-px=-1,5'], /Invalid --at-px/],
+      [['pixel', '--at-px', '-1,5'], /ambiguous|Invalid --at-px/],
+      [['pixel', '--at-px', '1.5,5'], /Invalid --at-px/],
+      [['pixel', '--at-px', '1920,0', '--view', 'clay-calm'], /out of bounds/],
+      [['pixel', '--at-px', '0,1080', '--view', 'clay-calm'], /out of bounds/],
+      [['pixel', '--at-px', '960,540', '--view', 'clay-calm', '--scale', '0.5'], /out of bounds/],
+      [['pixel', '--worst-diff'], /--worst-diff requires a candidate edit/],
+      [['pixel', '--worst-diff', '--const', 'MIRRORS=notanumber'], /numeric/],
+      [['pixel', '--at-px', '0,0', '--view', 'no-such-view'], /Unknown view/],
+      [['pixel', '--at-px', '0,0', '--preset', 'shade-flags'], /pixel only accepts/],
+      [['pixel', '--at-px', '0,0', '--bogus-flag'], /Unknown option/],
+      [['pixel', 'extra', '--at-px', '0,0'], /no extra positional/],
+    ]
+    for (const [args, pattern] of pixelCases) {
+      const res = run(args)
+      assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+      assert.match(res.stderr, pattern)
+      assert.ok(res.elapsedMs < 3000, `${args.join(' ')} took ${res.elapsedMs.toFixed(0)}ms`)
+    }
+
+    // stats bad flags -> exit 2 in < 1s
+    const statsCases = [
+      [['stats', '--view', 'no-such-view'], /Unknown view/],
+      [['stats', '--preset', 'shade-flags'], /stats only accepts/],
+      [['stats', '--pass', 'march-shade'], /stats only accepts/],
+      [['stats', '--kind', 'bucket'], /stats only accepts/],
+      [['stats', '--out', dir], /got a directory/],
+      [['stats', 'extra'], /no extra positional/],
+      [['stats', '--bogus-flag'], /Unknown option/],
+    ]
+    for (const [args, pattern] of statsCases) {
+      const res = run(args)
+      assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+      assert.match(res.stderr, pattern)
+      assert.ok(res.elapsedMs < 3000, `${args.join(' ')} took ${res.elapsedMs.toFixed(0)}ms`)
+    }
+
+    // heatmap bad flags -> exit 2 in < 1s
+    const outPng = join(dir, 'out.png')
+    const heatmapCases = [
+      [['heatmap'], /Provide --kind/],
+      [['heatmap', '--kind', 'invalid', '--out', outPng], /Provide --kind/],
+      [['heatmap', '--kind', 'bucket'], /Provide --out/],
+      [['heatmap', '--kind', 'bucket', '--out', dir], /got a directory/],
+      [['heatmap', '--kind', 'diff', '--out', outPng], /requires a candidate edit/],
+      [['heatmap', '--kind', 'bucket', '--out', outPng, '--const', 'MIRRORS=0'], /only valid with heatmap --kind diff/],
+      [['heatmap', '--kind', 'steps', '--out', outPng, '--max', '0'], /positive finite number/],
+      [['heatmap', '--kind', 'overdraw', '--out', outPng, '--view', 'nope'], /Unknown view/],
+      [['heatmap', '--kind', 'bucket', '--out', outPng, '--bogus-flag'], /Unknown option/],
+    ]
+    for (const [args, pattern] of heatmapCases) {
+      const res = run(args)
+      assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+      assert.match(res.stderr, pattern)
+      assert.ok(res.elapsedMs < 3000, `${args.join(' ')} took ${res.elapsedMs.toFixed(0)}ms`)
+    }
+
+    // Offline isolation: rejecting pixel/stats/heatmap args must NEVER import kit.mjs, sf-overlay.mjs, or player/serve.ts
+    const isolationProbe = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `
+        import assert from 'node:assert/strict'
+        import { registerHooks } from 'node:module'
+        import { pathToFileURL } from 'node:url'
+        const loaded = []
+        registerHooks({
+          resolve(specifier, context, nextResolve) {
+            const res = nextResolve(specifier, context)
+            loaded.push(res.url)
+            return res
+          },
+        })
+        const beforeExit = process.listeners('exit').length
+        const mod = await import(pathToFileURL(process.argv[1]).href)
+        for (const bad of [['pixel', '--at-px=-1,0'], ['stats', '--view', 'nope'], ['heatmap', '--kind', 'bogus', '--out', '/tmp/a.png']]) {
+          await assert.rejects(mod.main(bad), err => err.exitCode === 2)
+        }
+        assert.equal(process.listeners('exit').length, beforeExit)
+        for (const forbidden of ['/test/kit.mjs', '/test/sf-overlay.mjs', '/player/serve.ts']) {
+          assert.equal(loaded.some(u => u.includes(forbidden)), false, 'debug arg validation must not import ' + forbidden)
+        }
+      `,
+      FRAME_LAB_CLI,
+    ], { encoding: 'utf8' })
+    assert.equal(isolationProbe.status, 0, isolationProbe.stderr)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 if (!process.argv.includes('--unit')) test('SF GPU timestamps and oracle on a single frozen march-shade pass', async () => {
   await withFrame({ pass: 'march-shade', size: '640x360' }, async (frame, measure) => {
     assert.equal(frame.upgradesPending, 0)

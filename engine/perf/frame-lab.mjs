@@ -6,6 +6,23 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { abba, clockDriftWarning, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
+import {
+  computeOverdrawGrid,
+  computeRgbDiffGrid,
+  decodeVisPixel,
+  encodeRgbaPng,
+  findWorstDiffPixel,
+  formatHeatmapSummary,
+  formatPixelReport,
+  HEATMAP_KINDS,
+  isHeatmapKind,
+  parsePixelCoord,
+  renderHeatmapRgba,
+  summarizeWorklistStats,
+  unpackTriptychRgba,
+  upscaleTileGrid,
+} from './frame-debug.ts'
+import { classifyShadeTiles16 } from '../page/march-shade/tile-lists.ts'
 
 const ENGINE_DIR = fileURLToPath(new URL('..', import.meta.url))
 
@@ -112,7 +129,7 @@ function tuple(value, n) {
   return list
 }
 
-export async function withFrame({ pass, view = 'clay-calm', at, look, size, scale = 1, dist }, run) {
+export async function withFrame({ pass, view = 'clay-calm', at, look, size, scale = 1, dist, beforeFreeze }, run) {
   const preset = VIEWS[view]
   if (!preset) throw Error('Unknown view ' + view)
   const [width, height] = tuple(size ?? preset.size, 2)
@@ -156,6 +173,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
         e.rain = 0
       }, { x, y, z, yaw, pitch, above: preset.above, scale: Number(scale) })
       await page.waitForFunction(() => window.frameLab.ready(), null, { timeout: 120000 })
+      const preCapture = beforeFreeze ? await beforeFreeze(page, { width, height, scale: Number(scale) }) : null
       const frame = await page.evaluate(async label => {
         const e = globalThis.engine, info = e.gpu.device.adapterInfo
         if (!window.frameLab.ready()) throw Error('Frame became unstable before capture')
@@ -181,7 +199,17 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
           allOutputsBitExact: diffs.every(d => d.bitExact), bitExact: targets.every(d => d.bitExact), differingPixels: sum('differingPixels'),
           totalPixels: sum('totalPixels'), outputs: diffs }
       }
-      return await run({ ...frame, view, width, height, staleDistWarning, staleCoreWarning }, measure)
+      const benchPreview = async (variant, iters = 2) => {
+        const res = await page.evaluate(args => window.frameLab.bench(args), { variant, order: abba(iters), preview: true })
+        if (!res.image) throw Error('Selected pass produced no texture preview')
+        return {
+          ...res,
+          rgb: Buffer.from(res.image.data, 'base64'),
+          imageWidth: Math.floor(res.image.width / 3),
+          imageHeight: res.image.height,
+        }
+      }
+      return await run({ ...frame, view, width, height, staleDistWarning, staleCoreWarning }, measure, { page, preCapture, benchPreview })
     } catch (err) {
       throw Error([err.message, ...errors.slice(-4)].join('\n'), { cause: err })
     }
@@ -191,7 +219,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
   }
 }
 
-const usage = `node engine/perf/frame-lab.mjs list | bench | ablate | inspect <report.json> [options]
+const usage = `node engine/perf/frame-lab.mjs list | bench | ablate | inspect <report.json> | pixel | stats | heatmap [options]
   --view clay-calm|clay-wide|tower   --at x,y,z (metres) --look yaw,pitch (degrees)
   --size WxH (defaults: clay-wide 3384x1289, clay-calm/tower 1920x1080) --scale 1 --dist engine/dist-sf --json
   --pass march-vis|march-shade|LABEL|PREFIX* --iters 32 (even ABBA pair count) --passes
@@ -204,6 +232,15 @@ ablate
 inspect <report.json>
   Offline inspection of a saved frame-lab JSON report (ablate, bench, or raw-frame-*.json; no browser/GPU).
   --passes appends per-variant per-subpass timing tables; --json emits normalized JSON with markdown.
+pixel
+  --at-px X,Y | --worst-diff (--wgsl/--replace/--const/--patch) [--pass march-shade] [--view <view>] [--dist <dir>] [--json] [--out <file>]
+  Inspects the G-buffer (vis0/vis1), shade class, 16x16 tile bucket, and optional base-vs-candidate pixel diff.
+stats
+  [--view <view>] [--dist <dir>] [--json] [--out <file>]
+  Reads live indirect worklists (edge/refl) and 16x16 shade-tile bucket census.
+heatmap
+  --kind bucket|steps|overdraw|diff --out <file.png> [--view <view>] [--dist <dir>] [--max <n>] [--wgsl/--replace/--const/--patch] [--json]
+  Renders a false-color RGBA PNG spatial heatmap and prints summary stats + legend.
 A patch is {"replace":[["old","new"]],"constants":{"KEY":0}}. A matrix is an
 array of named patches, e.g. [{"name":"base"},{"name":"off","constants":{"MIRRORS":0}}].
 Both also accept .mjs default exports. WGSL replacements are literal and global.
@@ -331,14 +368,407 @@ export async function inspectReport(filePath, { passes = false, json = false } =
   }
   return table
 }
-const INSPECT_DISALLOWED_OPTS = ['view', 'at', 'look', 'size', 'scale', 'dist', 'pass', 'iters', 'preset', 'matrix', 'patch', 'wgsl', 'diff-png']
+const INSPECT_DISALLOWED_OPTS = ['view', 'at', 'look', 'size', 'scale', 'dist', 'pass', 'iters', 'preset', 'matrix', 'patch', 'wgsl', 'diff-png', 'at-px', 'worst-diff', 'kind', 'out', 'max']
+const DEBUG_COMMANDS = new Set(['pixel', 'stats', 'heatmap'])
+
+function usageError(message) {
+  const err = Error(message)
+  err.exitCode = 2
+  return err
+}
+
+function validateViewOptions(opts) {
+  const view = opts.view ?? 'clay-calm'
+  const preset = VIEWS[view]
+  if (!preset) throw usageError('Unknown view ' + view + ' (expected ' + Object.keys(VIEWS).join('|') + ')')
+  let width, height
+  try {
+    ;[width, height] = tuple(opts.size ?? preset.size, 2)
+  } catch (err) {
+    throw usageError('Invalid --size: ' + err.message)
+  }
+  if (![width, height].every(v => Number.isInteger(v) && v > 0)) {
+    throw usageError('Expected positive integer --size WxH')
+  }
+  if (opts.at !== undefined) {
+    try { tuple(opts.at, 3) } catch (err) { throw usageError('Invalid --at: ' + err.message) }
+  }
+  if (opts.look !== undefined) {
+    try { tuple(opts.look, 2) } catch (err) { throw usageError('Invalid --look: ' + err.message) }
+  }
+  const scale = opts.scale === undefined ? 1 : Number(opts.scale)
+  if (!Number.isFinite(scale) || !(scale > 0 && scale <= 1)) {
+    throw usageError('Expected --scale in (0, 1]')
+  }
+  const renderW = Math.max(1, Math.round(width * scale))
+  const renderH = Math.max(1, Math.round(height * scale))
+  return { view, width, height, scale, renderW, renderH }
+}
+
+function hasCandidateEdits(opts) {
+  return Boolean(opts.patch || opts.wgsl || opts.replace.length || opts.const.length)
+}
+
+async function buildCandidateVariant(opts, asUsageError = false) {
+  const fail = msg => { throw (asUsageError ? usageError(msg) : Error(msg)) }
+  let patch = {}
+  if (opts.patch) {
+    try { patch = await load(opts.patch) } catch (err) { fail('Cannot load --patch: ' + err.message) }
+  }
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) fail('Expected a patch object')
+  const variant = { ...patch }
+  if (opts.wgsl) {
+    try { variant.wgsl = await readFile(opts.wgsl, 'utf8') } catch (err) { fail('Cannot read --wgsl: ' + err.message) }
+  }
+  if (opts.replace.length) {
+    try { variant.replace = [...(variant.replace ?? []), ...opts.replace.map(assignment)] }
+    catch (err) { fail('Invalid --replace: ' + err.message) }
+  }
+  if (opts.const.length) {
+    try {
+      variant.constants = { ...variant.constants, ...Object.fromEntries(opts.const.map(arg => {
+        const [k, v] = assignment(arg)
+        return [k, v.trim() ? Number(v) : NaN]
+      })) }
+    } catch (err) { fail('Invalid --const: ' + err.message) }
+  }
+  try {
+    return validateMatrix([{ name: Object.keys(variant).length ? 'candidate' : 'unchanged', ...variant }])[0]
+  } catch (err) {
+    fail(err.message)
+  }
+}
+
+function validateOutFile(outPath, { required = false } = {}) {
+  if (outPath === undefined) {
+    if (required) throw usageError('Provide --out <file>')
+    return null
+  }
+  if (typeof outPath !== 'string' || !outPath.trim()) {
+    throw usageError('Expected a non-empty file path for --out')
+  }
+  const abs = resolve(outPath)
+  try {
+    if (statSync(abs).isDirectory()) throw usageError(`Expected a file path for --out, got a directory: ${abs}`)
+  } catch (err) {
+    if (err?.exitCode === 2) throw err
+  }
+  return abs
+}
+
+async function readLiveWorklistStats(page) {
+  return page.evaluate(async () => {
+    const e = globalThis.engine
+    const m = e.march
+    const tiles = typeof m.readShadeTileStats === 'function' ? await m.readShadeTileStats() : null
+    const edges = typeof m.readEdgeWorklistStats === 'function' ? await m.readEdgeWorklistStats() : null
+    const refl = typeof m.readReflWorklistStats === 'function' ? await m.readReflWorklistStats() : null
+    const shadeDrawn = m.shadeDrawn
+      ? {
+          key: String(m.shadeDrawn.key ?? ''),
+          tiled: Boolean(m.shadeDrawn.tiled),
+          wanted: Boolean(m.shadeDrawn.wanted),
+          mirrors: Boolean(m.shadeDrawn.mirrors),
+          localLights: Boolean(m.shadeDrawn.localLights),
+        }
+      : null
+    return {
+      tiles,
+      edges,
+      refl,
+      shadeDrawn,
+      visW: m.vis0Texture?.width ?? null,
+      visH: m.vis0Texture?.height ?? null,
+      sparseVis: Boolean(m.sparseVis),
+      splitRefl: Boolean(m.splitRefl),
+      reflRan: Boolean(m.reflRan),
+      tileListsRan: Boolean(m.tileListsRan),
+    }
+  })
+}
+
+async function readLiveVisPixel(page, x, y, { readColor = false } = {}) {
+  return page.evaluate(async ({ x, y, readColor }) => {
+    const e = globalThis.engine
+    const m = e.march
+    const device = e.gpu.device
+    const vis0 = m.vis0Texture
+    const vis1 = m.vis1Texture
+    if (!vis0 || !vis1) throw Error('Live visibility textures (vis0/vis1) are unavailable')
+    const visW = vis0.width, visH = vis0.height
+    if (x < 0 || y < 0 || x >= visW || y >= visH) {
+      throw Error(`Pixel (${x}, ${y}) is out of bounds for live visibility target ${visW}x${visH}`)
+    }
+    const readBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const tileGrid = Array.isArray(m.tileGrid) ? [m.tileGrid[0] ?? 0, m.tileGrid[1] ?? 0] : [0, 0]
+    const tileIdx = Math.floor(y / 16) * tileGrid[0] + Math.floor(x / 16)
+    const canTile = Boolean(m.tileGridBuf && tileGrid[0] > 0 && tileGrid[1] > 0 && tileIdx >= 0 && (tileIdx + 1) * 4 <= m.tileGridBuf.size)
+    const tileBuf = canTile ? device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) : null
+    try {
+      const enc = device.createCommandEncoder({ label: 'frame-lab-pixel-read' })
+      enc.copyTextureToBuffer({ texture: vis0, origin: [x, y] }, { buffer: readBuf, offset: 0 }, [1, 1])
+      enc.copyTextureToBuffer({ texture: vis1, origin: [x, y] }, { buffer: readBuf, offset: 16 }, [1, 1])
+      if (tileBuf) enc.copyBufferToBuffer(m.tileGridBuf, tileIdx * 4, tileBuf, 0, 4)
+      device.queue.submit([enc.finish()])
+      await readBuf.mapAsync(GPUMapMode.READ)
+      const raw = readBuf.getMappedRange().slice(0)
+      readBuf.unmap()
+      const vis0Words = [...new Uint32Array(raw, 0, 4)]
+      const vis1Floats = [...new Float32Array(raw, 16, 4)]
+      let tileBucket = null
+      if (tileBuf) {
+        await tileBuf.mapAsync(GPUMapMode.READ)
+        tileBucket = new Uint32Array(tileBuf.getMappedRange().slice(0))[0]
+        tileBuf.unmap()
+      }
+      let baseColor = null
+      if (readColor && typeof e.marchShot === 'function') {
+        const shot = await e.marchShot()
+        if (shot?.bytes && shot.bytes.length >= (y * visW + x + 1) * 4) {
+          const off = (y * visW + x) * 4
+          baseColor = [shot.bytes[off], shot.bytes[off + 1], shot.bytes[off + 2], shot.bytes[off + 3]]
+        }
+      }
+      const shadeDrawn = m.shadeDrawn
+        ? {
+            key: String(m.shadeDrawn.key ?? ''),
+            tiled: Boolean(m.shadeDrawn.tiled),
+            wanted: Boolean(m.shadeDrawn.wanted),
+            mirrors: Boolean(m.shadeDrawn.mirrors),
+            localLights: Boolean(m.shadeDrawn.localLights),
+          }
+        : null
+      return { vis0Words, vis1Floats, tileBucket, visW, visH, shadeDrawn, baseColor }
+    } finally {
+      readBuf.destroy()
+      tileBuf?.destroy()
+    }
+  }, { x, y, readColor })
+}
+
+async function readLiveVisFull(page) {
+  const raw = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const m = e.march
+    const device = e.gpu.device
+    const vis0 = m.vis0Texture
+    const vis1 = m.vis1Texture
+    if (!vis0 || !vis1) throw Error('Live visibility textures (vis0/vis1) are unavailable')
+    const visW = vis0.width, visH = vis0.height
+    const row = visW * 16
+    const bytesPerRow = Math.ceil(row / 256) * 256
+    const buf0 = device.createBuffer({ size: bytesPerRow * visH, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const buf1 = device.createBuffer({ size: bytesPerRow * visH, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const tileGrid = Array.isArray(m.tileGrid) ? [m.tileGrid[0] ?? 0, m.tileGrid[1] ?? 0] : [0, 0]
+    const tileBytes = m.tileGridBuf && tileGrid[0] > 0 && tileGrid[1] > 0 ? Math.min(tileGrid[0] * tileGrid[1] * 4, m.tileGridBuf.size) : 0
+    const tileBuf = tileBytes > 0 ? device.createBuffer({ size: tileBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) : null
+    const strip = (bytes) => {
+      for (let y = 1; y < visH && row !== bytesPerRow; y++) {
+        bytes.copyWithin(y * row, y * bytesPerRow, y * bytesPerRow + row)
+      }
+      return bytes.subarray(0, visH * row)
+    }
+    try {
+      const enc = device.createCommandEncoder({ label: 'frame-lab-vis-full-read' })
+      enc.copyTextureToBuffer({ texture: vis0 }, { buffer: buf0, bytesPerRow }, [visW, visH])
+      enc.copyTextureToBuffer({ texture: vis1 }, { buffer: buf1, bytesPerRow }, [visW, visH])
+      if (tileBuf) enc.copyBufferToBuffer(m.tileGridBuf, 0, tileBuf, 0, tileBytes)
+      device.queue.submit([enc.finish()])
+      await Promise.all([buf0.mapAsync(GPUMapMode.READ), buf1.mapAsync(GPUMapMode.READ), ...(tileBuf ? [tileBuf.mapAsync(GPUMapMode.READ)] : [])])
+      const b0 = strip(new Uint8Array(buf0.getMappedRange().slice(0)))
+      const b1 = strip(new Uint8Array(buf1.getMappedRange().slice(0)))
+      buf0.unmap()
+      buf1.unmap()
+      let tileGridB64 = null
+      if (tileBuf) {
+        tileGridB64 = new Uint8Array(tileBuf.getMappedRange().slice(0)).toBase64()
+        tileBuf.unmap()
+      }
+      const shadeDrawn = m.shadeDrawn
+        ? {
+            key: String(m.shadeDrawn.key ?? ''),
+            tiled: Boolean(m.shadeDrawn.tiled),
+            wanted: Boolean(m.shadeDrawn.wanted),
+            mirrors: Boolean(m.shadeDrawn.mirrors),
+            localLights: Boolean(m.shadeDrawn.localLights),
+          }
+        : null
+      return { visW, visH, tilesX: tileGrid[0], tilesY: tileGrid[1], vis0B64: b0.toBase64(), vis1B64: b1.toBase64(), tileGridB64, shadeDrawn }
+    } finally {
+      buf0.destroy()
+      buf1.destroy()
+      tileBuf?.destroy()
+    }
+  })
+  const b0 = Buffer.from(raw.vis0B64, 'base64')
+  const b1 = Buffer.from(raw.vis1B64, 'base64')
+  const vis0 = new Uint32Array(b0.buffer, b0.byteOffset, b0.byteLength / 4)
+  const vis1 = new Float32Array(b1.buffer, b1.byteOffset, b1.byteLength / 4)
+  let tileGrid = null
+  if (raw.tileGridB64) {
+    const bt = Buffer.from(raw.tileGridB64, 'base64')
+    tileGrid = new Uint32Array(bt.buffer, bt.byteOffset, bt.byteLength / 4)
+  }
+  return { visW: raw.visW, visH: raw.visH, tilesX: raw.tilesX, tilesY: raw.tilesY, vis0, vis1, tileGrid, shadeDrawn: raw.shadeDrawn }
+}
+
+async function readLiveBucketGrid(page) {
+  const fast = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const m = e.march
+    const device = e.gpu.device
+    const visW = m.vis0Texture?.width ?? 0
+    const visH = m.vis0Texture?.height ?? 0
+    const tilesX = m.tileGrid?.[0] ?? 0
+    const tilesY = m.tileGrid?.[1] ?? 0
+    if (!m.tileGridBuf || !(tilesX > 0 && tilesY > 0)) return null
+    const bytes = tilesX * tilesY * 4
+    if (m.tileGridBuf.size < bytes) return null
+    const readBuf = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    try {
+      const enc = device.createCommandEncoder({ label: 'frame-lab-tile-grid-read' })
+      enc.copyBufferToBuffer(m.tileGridBuf, 0, readBuf, 0, bytes)
+      device.queue.submit([enc.finish()])
+      await readBuf.mapAsync(GPUMapMode.READ)
+      const data = new Uint8Array(readBuf.getMappedRange().slice(0)).toBase64()
+      readBuf.unmap()
+      return { tilesX, tilesY, visW, visH, data }
+    } finally {
+      readBuf.destroy()
+    }
+  })
+  if (fast) {
+    const buf = Buffer.from(fast.data, 'base64')
+    return {
+      tilesX: fast.tilesX,
+      tilesY: fast.tilesY,
+      visW: fast.visW || fast.tilesX * 16,
+      visH: fast.visH || fast.tilesY * 16,
+      tileGrid: new Uint32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4),
+      source: 'tileGridBuf',
+    }
+  }
+  const full = await readLiveVisFull(page)
+  const vis0W = new Uint32Array(full.visW * full.visH)
+  for (let i = 0; i < vis0W.length; i++) vis0W[i] = full.vis0[i * 4 + 3]
+  const cls = classifyShadeTiles16(vis0W, full.vis1, full.visW, full.visH, Boolean(full.shadeDrawn?.mirrors ?? true))
+  return {
+    tilesX: cls.grid[0],
+    tilesY: cls.grid[1],
+    visW: full.visW,
+    visH: full.visH,
+    tileGrid: cls.tileGrid,
+    source: 'vis0-classified',
+  }
+}
+
+async function readLiveStepsGrid(page) {
+  const raw = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const m = e.march
+    const device = e.gpu.device
+    const vis1 = m.vis1Texture
+    const visW = vis1?.width ?? 0
+    const visH = vis1?.height ?? 0
+    if (!(visW > 0 && visH > 0)) throw Error('Live visibility texture is unavailable for steps heatmap')
+    if (typeof m.draw === 'function' && typeof e.view === 'function') {
+      const targetTex = device.createTexture({
+        label: 'frame-lab-steps-target',
+        size: [visW, visH],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      })
+      const depthTex = device.createTexture({
+        label: 'frame-lab-steps-depth',
+        size: [visW, visH],
+        format: 'depth32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      })
+      const row = visW * 4
+      const bytesPerRow = Math.ceil(row / 256) * 256
+      const readBuf = device.createBuffer({ size: bytesPerRow * visH, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const prevCount = m.countAsDrawn
+      try {
+        m.countAsDrawn = true
+        const enc = device.createCommandEncoder({ label: 'frame-lab-steps-pass' })
+        const target = {
+          texture: targetTex,
+          view: targetTex.createView(),
+          depth: depthTex,
+          depthView: depthTex.createView(),
+          size: [visW, visH],
+          allocSize: [visW, visH],
+          format: 'rgba8unorm',
+        }
+        const flags = ((e.flags ?? 0) & ~(4 | 16)) | 8
+        m.draw(enc, target, e.view(), flags, 0)
+        enc.copyTextureToBuffer({ texture: targetTex }, { buffer: readBuf, bytesPerRow }, [visW, visH])
+        device.queue.submit([enc.finish()])
+        await readBuf.mapAsync(GPUMapMode.READ)
+        const bytes = new Uint8Array(readBuf.getMappedRange().slice(0))
+        readBuf.unmap()
+        const steps = new Uint16Array(visW * visH)
+        for (let y = 0; y < visH; y++) {
+          const rowStart = y * bytesPerRow
+          const dstRow = y * visW
+          for (let x = 0; x < visW; x++) {
+            const o = rowStart + x * 4
+            steps[dstRow + x] = bytes[o] + bytes[o + 1] * 256
+          }
+        }
+        return { width: visW, height: visH, source: 'march-count', stepsB64: new Uint8Array(steps.buffer).toBase64() }
+      } finally {
+        m.countAsDrawn = prevCount
+        readBuf.destroy()
+        targetTex.destroy()
+        depthTex.destroy()
+      }
+    }
+    // Fallback: extract vis1.w directly when direct COUNT draw is unavailable.
+    const row = visW * 16
+    const bytesPerRow = Math.ceil(row / 256) * 256
+    const readBuf = device.createBuffer({ size: bytesPerRow * visH, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    try {
+      const enc = device.createCommandEncoder({ label: 'frame-lab-vis1-w-read' })
+      enc.copyTextureToBuffer({ texture: vis1 }, { buffer: readBuf, bytesPerRow }, [visW, visH])
+      device.queue.submit([enc.finish()])
+      await readBuf.mapAsync(GPUMapMode.READ)
+      const bytes = new Uint8Array(readBuf.getMappedRange().slice(0))
+      readBuf.unmap()
+      const floats = new Float32Array(visW * visH)
+      for (let y = 0; y < visH; y++) {
+        const frow = new Float32Array(bytes.buffer, bytes.byteOffset + y * bytesPerRow, visW * 4)
+        for (let x = 0; x < visW; x++) floats[y * visW + x] = frow[x * 4 + 3]
+      }
+      return { width: visW, height: visH, source: 'vis1.w', floatsB64: new Uint8Array(floats.buffer).toBase64() }
+    } finally {
+      readBuf.destroy()
+    }
+  })
+  if (raw.stepsB64) {
+    const buf = Buffer.from(raw.stepsB64, 'base64')
+    return { width: raw.width, height: raw.height, source: raw.source, grid: new Uint16Array(buf.buffer, buf.byteOffset, buf.byteLength / 2) }
+  }
+  const buf = Buffer.from(raw.floatsB64, 'base64')
+  return { width: raw.width, height: raw.height, source: raw.source, grid: new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4) }
+}
+
 export async function main(args) {
   const string = { type: 'string' }, repeated = { ...string, multiple: true, default: [] }
-  const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    view: string, at: string, look: string, size: string, scale: string, dist: string, pass: string, iters: string,
-    matrix: string, preset: string, patch: string, wgsl: string, replace: repeated, const: repeated, 'diff-png': string,
-    passes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
-  } })
+  let parsed
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, options: {
+      view: string, at: string, look: string, size: string, scale: string, dist: string, pass: string, iters: string,
+      matrix: string, preset: string, patch: string, wgsl: string, replace: repeated, const: repeated, 'diff-png': string,
+      'at-px': string, 'worst-diff': { type: 'boolean' }, kind: string, out: string, max: string,
+      passes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
+    } })
+  } catch (err) {
+    const first = args.find(a => !a.startsWith('-'))
+    if (DEBUG_COMMANDS.has(first)) throw usageError(err.message)
+    throw err
+  }
+  const { values: opts, positionals } = parsed
   if (opts.help) return usage
   const [command] = positionals
   if (command === 'inspect') {
@@ -350,7 +780,216 @@ export async function main(args) {
     }
     return inspectReport(positionals[1], { passes: Boolean(opts.passes), json: Boolean(opts.json) })
   }
+  if (command === 'pixel') {
+    if (positionals.length !== 1) throw usageError('pixel takes no extra positional arguments')
+    if (opts.preset || opts.matrix || opts['diff-png'] || opts.iters !== undefined || opts.passes || opts.kind !== undefined || opts.max !== undefined) {
+      throw usageError('pixel only accepts view options, --at-px X,Y or --worst-diff, optional candidate edits, --pass, --json, and --out')
+    }
+    const viewInfo = validateViewOptions(opts)
+    const outPath = validateOutFile(opts.out)
+    const hasAtPx = opts['at-px'] !== undefined
+    const worstDiffMode = Boolean(opts['worst-diff'])
+    if (hasAtPx === worstDiffMode) {
+      throw usageError('pixel requires exactly one of --at-px X,Y or --worst-diff')
+    }
+    let atPx = null
+    if (hasAtPx) {
+      try { atPx = parsePixelCoord(opts['at-px'], viewInfo.renderW, viewInfo.renderH) }
+      catch (err) { throw usageError(err.message) }
+    }
+    const withEdits = hasCandidateEdits(opts)
+    if (worstDiffMode && !withEdits) {
+      throw usageError('--worst-diff requires a candidate edit (--wgsl, --replace, --const, or --patch)')
+    }
+    const variant = withEdits ? await buildCandidateVariant(opts, true) : null
+    const pass = withEdits ? (opts.pass ?? 'march-shade') : undefined
+    return withFrame({
+      ...opts,
+      pass,
+      beforeFreeze: async page => (worstDiffMode ? readLiveVisFull(page) : readLiveVisPixel(page, atPx.x, atPx.y, { readColor: !withEdits })),
+    }, async (frame, _measure, debug) => {
+      let decoded
+      let shadeDrawn = debug.preCapture?.shadeDrawn ?? null
+      let color = null
+      let worstDiff = null
+      let passOutputs = null
+      if (withEdits) {
+        const preview = await debug.benchPreview(variant, 2)
+        const { baseRgba, candRgba } = unpackTriptychRgba(preview.rgb, preview.imageWidth, preview.imageHeight)
+        passOutputs = preview.diffs
+        if (worstDiffMode) {
+          worstDiff = findWorstDiffPixel(baseRgba, candRgba, preview.imageWidth, preview.imageHeight)
+          const targetX = worstDiff.worst ? worstDiff.worst.x : Math.floor(preview.imageWidth / 2)
+          const targetY = worstDiff.worst ? worstDiff.worst.y : Math.floor(preview.imageHeight / 2)
+          const full = debug.preCapture
+          const vx = Math.min(full.visW - 1, Math.floor((targetX * full.visW) / preview.imageWidth))
+          const vy = Math.min(full.visH - 1, Math.floor((targetY * full.visH) / preview.imageHeight))
+          const pOff = (vy * full.visW + vx) * 4
+          const vis0 = full.vis0.subarray(pOff, pOff + 4)
+          const vis1 = full.vis1.subarray(pOff, pOff + 4)
+          const tileBucket = full.tileGrid && full.tilesX > 0
+            ? full.tileGrid[Math.floor(vy / 16) * full.tilesX + Math.floor(vx / 16)]
+            : null
+          decoded = decodeVisPixel(vis0, vis1, { x: targetX, y: targetY, mirrors: shadeDrawn?.mirrors ?? true, tileBucket })
+          if (worstDiff.worst) {
+            color = { base: worstDiff.worst.base, cand: worstDiff.worst.cand, delta: worstDiff.worst.delta, l1: worstDiff.worst.l1, linf: worstDiff.worst.linf }
+          } else {
+            const cOff = (targetY * preview.imageWidth + targetX) * 4
+            const base = [baseRgba[cOff], baseRgba[cOff + 1], baseRgba[cOff + 2], baseRgba[cOff + 3]]
+            const cand = [candRgba[cOff], candRgba[cOff + 1], candRgba[cOff + 2], candRgba[cOff + 3]]
+            color = { base, cand, delta: [0, 0, 0, 0], l1: 0, linf: 0 }
+          }
+        } else {
+          const pre = debug.preCapture
+          decoded = decodeVisPixel(pre.vis0Words, pre.vis1Floats, { x: atPx.x, y: atPx.y, mirrors: shadeDrawn?.mirrors ?? true, tileBucket: pre.tileBucket })
+          const cx = Math.min(preview.imageWidth - 1, Math.floor((atPx.x * preview.imageWidth) / pre.visW))
+          const cy = Math.min(preview.imageHeight - 1, Math.floor((atPx.y * preview.imageHeight) / pre.visH))
+          const cOff = (cy * preview.imageWidth + cx) * 4
+          const base = [baseRgba[cOff], baseRgba[cOff + 1], baseRgba[cOff + 2], baseRgba[cOff + 3]]
+          const cand = [candRgba[cOff], candRgba[cOff + 1], candRgba[cOff + 2], candRgba[cOff + 3]]
+          const delta = [cand[0] - base[0], cand[1] - base[1], cand[2] - base[2], cand[3] - base[3]]
+          const linf = Math.max(Math.abs(delta[0]), Math.abs(delta[1]), Math.abs(delta[2]))
+          const l1 = Math.abs(delta[0]) + Math.abs(delta[1]) + Math.abs(delta[2])
+          color = { base, cand, delta, l1, linf }
+        }
+      } else {
+        const pre = debug.preCapture
+        decoded = decodeVisPixel(pre.vis0Words, pre.vis1Floats, { x: atPx.x, y: atPx.y, mirrors: shadeDrawn?.mirrors ?? true, tileBucket: pre.tileBucket })
+        if (pre.baseColor) color = { base: pre.baseColor }
+      }
+      const md = formatPixelReport({ view: frame.view, width: frame.width, height: frame.height, decoded, shadeDrawn, color, worstDiff })
+      const payload = {
+        command: 'pixel',
+        mode: worstDiffMode ? 'worst-diff' : 'at-px',
+        frame,
+        shadeDrawn,
+        decoded,
+        color,
+        worstDiff,
+        passOutputs,
+        markdown: md,
+      }
+      const output = opts.json ? JSON.stringify(payload, null, 2) : md
+      if (outPath) await writeFile(outPath, output + '\n', 'utf8')
+      return output
+    })
+  }
+  if (command === 'stats') {
+    if (positionals.length !== 1) throw usageError('stats takes no extra positional arguments')
+    if (opts.pass || opts.iters !== undefined || opts.passes || opts.preset || opts.matrix || hasCandidateEdits(opts)
+      || opts['diff-png'] || opts['at-px'] !== undefined || opts['worst-diff'] || opts.kind !== undefined || opts.max !== undefined) {
+      throw usageError('stats only accepts view options (--view, --at, --look, --size, --scale, --dist), --json, and --out')
+    }
+    validateViewOptions(opts)
+    const outPath = validateOutFile(opts.out)
+    return withFrame({
+      ...opts,
+      pass: undefined,
+      beforeFreeze: page => readLiveWorklistStats(page),
+    }, async (frame, _measure, debug) => {
+      const live = debug.preCapture
+      const summary = summarizeWorklistStats({
+        tiles: live.tiles,
+        edges: live.edges,
+        refl: live.refl,
+        shadeDrawn: live.shadeDrawn,
+        width: live.visW ?? frame.width,
+        height: live.visH ?? frame.height,
+      })
+      const payload = {
+        command: 'stats',
+        frame,
+        flags: { sparseVis: live.sparseVis, splitRefl: live.splitRefl, reflRan: live.reflRan, tileListsRan: live.tileListsRan },
+        ...summary,
+      }
+      const output = opts.json ? JSON.stringify(payload, null, 2) : summary.markdown
+      if (outPath) await writeFile(outPath, output + '\n', 'utf8')
+      return output
+    })
+  }
+  if (command === 'heatmap') {
+    if (positionals.length !== 1) throw usageError('heatmap takes no extra positional arguments')
+    if (opts.iters !== undefined || opts.passes || opts.preset || opts.matrix || opts['diff-png'] || opts['at-px'] !== undefined || opts['worst-diff']) {
+      throw usageError('heatmap only accepts --kind, --out, view options, optional --max, and (for --kind diff) candidate edits + --pass')
+    }
+    if (!opts.kind || !isHeatmapKind(opts.kind)) {
+      throw usageError(`Provide --kind ${HEATMAP_KINDS.join('|')}`)
+    }
+    const outPath = validateOutFile(opts.out, { required: true })
+    validateViewOptions(opts)
+    let maxVal
+    if (opts.max !== undefined) {
+      maxVal = Number(opts.max)
+      if (!Number.isFinite(maxVal) || maxVal <= 0) throw usageError('Expected --max to be a positive finite number')
+    }
+    const withEdits = hasCandidateEdits(opts)
+    if (opts.kind === 'diff' && !withEdits) {
+      throw usageError('heatmap --kind diff requires a candidate edit (--wgsl, --replace, --const, or --patch)')
+    }
+    if (opts.kind !== 'diff' && (withEdits || opts.pass !== undefined)) {
+      throw usageError(`Shader edits and --pass are only valid with heatmap --kind diff (got --kind ${opts.kind})`)
+    }
+    const variant = opts.kind === 'diff' ? await buildCandidateVariant(opts, true) : null
+    const pass = opts.kind === 'diff' ? (opts.pass ?? 'march-shade') : undefined
+    return withFrame({
+      ...opts,
+      pass,
+      beforeFreeze: async page => {
+        if (opts.kind === 'bucket') return readLiveBucketGrid(page)
+        if (opts.kind === 'steps') return readLiveStepsGrid(page)
+        if (opts.kind === 'overdraw') return readLiveVisFull(page)
+        return null
+      },
+    }, async (frame, _measure, debug) => {
+      let rendered
+      let source = ''
+      let worstDiff = null
+      if (opts.kind === 'bucket') {
+        const raw = debug.preCapture
+        source = raw.source
+        const fullGrid = upscaleTileGrid(raw.tileGrid, raw.tilesX, raw.tilesY, raw.visW, raw.visH)
+        rendered = renderHeatmapRgba(fullGrid, raw.visW, raw.visH, { kind: 'bucket' })
+      } else if (opts.kind === 'steps') {
+        const raw = debug.preCapture
+        source = raw.source
+        rendered = renderHeatmapRgba(raw.grid, raw.width, raw.height, { kind: 'steps', ...(maxVal !== undefined ? { maxVal } : {}) })
+      } else if (opts.kind === 'overdraw') {
+        const full = debug.preCapture
+        source = full.tileGrid ? 'vis+tileGrid' : 'vis'
+        const grid = computeOverdrawGrid(full.vis0, full.vis1, full.tileGrid, full.visW, full.visH, full.tilesX || undefined, full.tilesY || undefined)
+        rendered = renderHeatmapRgba(grid, full.visW, full.visH, { kind: 'overdraw', ...(maxVal !== undefined ? { maxVal } : {}) })
+      } else {
+        const preview = await debug.benchPreview(variant, 2)
+        source = pass
+        const { baseRgba, candRgba } = unpackTriptychRgba(preview.rgb, preview.imageWidth, preview.imageHeight)
+        worstDiff = findWorstDiffPixel(baseRgba, candRgba, preview.imageWidth, preview.imageHeight)
+        const diffGrid = computeRgbDiffGrid(baseRgba, candRgba, preview.imageWidth, preview.imageHeight)
+        rendered = renderHeatmapRgba(diffGrid, preview.imageWidth, preview.imageHeight, { kind: 'diff', ...(maxVal !== undefined ? { maxVal } : {}) })
+      }
+      await writeFile(outPath, encodeRgbaPng(rendered.rgba, rendered.width, rendered.height))
+      const md = formatHeatmapSummary(rendered, outPath, { view: frame.view, source, worstDiff })
+      if (opts.json) {
+        return JSON.stringify({
+          command: 'heatmap',
+          kind: rendered.kind,
+          out: outPath,
+          source,
+          width: rendered.width,
+          height: rendered.height,
+          frame,
+          stats: rendered.stats,
+          legend: rendered.legend,
+          worstDiff,
+          markdown: md,
+        }, null, 2)
+      }
+      return md
+    })
+  }
   if (positionals.length !== 1 || !['list', 'bench', 'ablate'].includes(command)) throw Error(usage)
+  if (opts['at-px'] !== undefined || opts['worst-diff'] || opts.kind !== undefined || opts.out !== undefined || opts.max !== undefined) {
+    throw Error('--at-px, --worst-diff, --kind, --out, and --max are only valid for pixel, stats, or heatmap')
+  }
   if (command !== 'list' && !opts.pass) throw Error('Provide --pass (try list)')
   if (command === 'list' && (opts.pass || opts.iters || opts.passes)) throw Error('list takes view options only')
   if (command !== 'bench' && (opts.patch || opts.wgsl || opts.replace.length || opts.const.length || opts['diff-png'])) throw Error('Shader edits and --diff-png require bench')
@@ -359,16 +998,7 @@ export async function main(args) {
   abba(iters)
   let variants
   if (command === 'bench') {
-    const patch = opts.patch ? await load(opts.patch) : {}
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('Expected a patch object')
-    const variant = { ...patch }
-    if (opts.wgsl) variant.wgsl = await readFile(opts.wgsl, 'utf8')
-    if (opts.replace.length) variant.replace = [...(variant.replace ?? []), ...opts.replace.map(assignment)]
-    if (opts.const.length) variant.constants = { ...variant.constants, ...Object.fromEntries(opts.const.map(arg => {
-      const [k, v] = assignment(arg)
-      return [k, v.trim() ? Number(v) : NaN]
-    })) }
-    variants = validateMatrix([{ name: Object.keys(variant).length ? 'candidate' : 'unchanged', ...variant }])
+    variants = [await buildCandidateVariant(opts)]
   }
   if (command === 'ablate') {
     if (!!opts.preset === !!opts.matrix) throw Error('Choose --preset or --matrix')
@@ -391,5 +1021,5 @@ if (import.meta.main) {
   // The shared kit sends lock-wait notices to console.log. Keep stdout machine readable.
   if (process.argv.includes('--json')) console.log = console.error
   try { process.stdout.write(await main(process.argv.slice(2)) + '\n') }
-  catch (err) { console.error(err.message); process.exitCode = 1 }
+  catch (err) { console.error(err.message); process.exitCode = Number.isInteger(err?.exitCode) ? err.exitCode : 1 }
 }
