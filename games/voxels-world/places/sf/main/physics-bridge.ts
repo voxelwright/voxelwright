@@ -40,6 +40,7 @@ import {
 } from './physics-bridge-contract.ts'
 import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import type { StrikePort } from './local-strike.ts'
 import { impactFloor, impactReveal } from './impact-reveal.ts'
 import { createBlastLatencyTracker, type PendingBlastLatency } from '../../../../../engine/page/spells.ts'
 import { noteCoreDropped } from '../../../../../engine/page/core-dropped.ts'
@@ -319,6 +320,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let moverLosses = 0
   const loseMover = (w: Worker | null, failure?: MoverFailure): void => {
     if (!w || w !== moverWorker) return
+    mover.localStrike?.reset()
     if (failure) lastMoverFailure = failure
     moverWasmBytes = 0
     settleBayReadyWaiters(false)
@@ -381,13 +383,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Only edit messages wait for their room-before-cut result. Drive,
   // walk, pose, step and drawAhead continue on the mover's existing clock.
   const pendingMoverEdit = new WeakMap<Int32Array, Ask[]>()
-  const mover: MoverProxy = far ? (far as never) : {
+  const mover: MoverProxy & StrikePort = far ? (far as never) : {
     shopWindows,
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
     // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
     postMessage: (ask: Ask) => {
       const queued = ask.edit && pendingMoverEdit.get(ask.edit)
       if (queued) { queued.push(ask); return }
+      if (mover.localStrike && (ask.forget || ((ask.vanish ?? ask.place?.id) === getMe().id))) mover.localStrike.reset()
       if (ask.forget) {
         // Both a local reset and Workbench stage clearing restart the
         // edit sequence. Reject old replies even during rehire backoff.
@@ -1267,6 +1270,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           paceProbe.noteMoverStep(steps, answer.ms, answer.steppedSeconds, answer.simDt)
         }
       }
+      // With every body asleep the world clock still advances, with zero rigid substeps.
+      if (step) mover.localStrike?.step(answer.bodies ? stepDt : Math.min(tickWorldDt, answer.steppedSeconds ?? stepDt), told.live)
     } finally {
       const end = performance.now()
       const elapsed = end - t0
@@ -1316,7 +1321,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     const cars = thrown.length ? getStreetLife()?.drawnCars(afoot ? [...thrown, afoot] : thrown) : afoot ? getStreetLife()?.drawnCars([afoot], UNDERFOOT) : undefined
     // Somebody asleep on one of them is no body on the move. Without a step for it they hung in the air as it drove off.
     const carsMoved = cars !== undefined && !(carsTold.age === moverAge && sameWords(cars, carsTold.words))
-    if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0 || carsMoved) && !getTicking()) {
+    if (!far && timeRuns && (mover.localStrike?.wantsStep() || getBodies() > 0 || burning > 0 || running || hangOwed > 0 || carsMoved) && !getTicking()) {
       const rider = getAlive().riding
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
@@ -1524,14 +1529,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     set moverHanging(n: number) { moverHanging = n },
     get asleepUnsupported() { return asleepUnsupported },
     set asleepUnsupported(v) { asleepUnsupported = v },
-    fell,
-    stale,
+    fell, stale,
     get invisibleHit() { return invisibleHitCount },
-    wheelsOff,
-    ragdollMade,
-    cleftWaiters,
-    streaks,
-    hue,
+    wheelsOff, ragdollMade, cleftWaiters,
+    streaks, hue,
     change,
     clearPutting,
     put,
@@ -1540,9 +1541,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     wake,
     fallOn,
     blockIfShielded,
-    blast,
-    strike,
-    struck,
+    blast, strike, struck,
     breachUpperWindow,
     upperWindows,
     registerRegion: (regionRegister) => {

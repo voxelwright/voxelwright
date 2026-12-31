@@ -49,6 +49,7 @@ import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { CHEST, type Arms } from '../../../../../engine/page/figure-told.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
+import type { StrikePort } from './local-strike.ts'
 import type { Ask, Combat } from '../../../../../engine/page/mover.ts'
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { createWeaponAnimTracker, type Person } from '../../../../../engine/page/people.ts'
@@ -143,7 +144,7 @@ export interface CombatSpellsDeps {
   readonly firstPicture: Promise<void>
   readonly report: Report
   readonly off: Set<string>
-  readonly mover: { postMessage(ask: Ask): void }
+  readonly mover: StrikePort & { postMessage(ask: Ask): void }
   readonly folkClock: { now(): number }
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly view: () => View
@@ -1342,6 +1343,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     setSpellFov(0)
     setSpellJolt([0, 0, 0])
     stepShooter(dt)
+    if (mover.localStrike && (deps.isPlayerDead?.() || getVisiting() > 0 || (rewind && rewind.state !== 'live'))) mover.localStrike.cancel()
     if (cleave) {
       // On a trip (the way in's dive or still, a plain visit): the mover's world has gone ahead to where it ends, and
       // the eye has not, so nothing is struck or cut until it is there (#332).
@@ -1362,6 +1364,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       if (!actions.held(controls, 'rewind')) timeKey = false
       const was = rewind.state, r = rewind.step(dt, timeKey, view())
       rate *= r.rate
+      if (r.state !== 'live') mover.localStrike?.cancel()
       // (time stopped: what moves stands where it is drawn, and is not drawn on ahead of the last step)
       if (was === 'live' && r.state !== 'live') for (const p of moving.values()) went.delete(p)
       // (time let go after rewind: drop blasts, flame sites, and puffs born after the rewind point so they never replay,
