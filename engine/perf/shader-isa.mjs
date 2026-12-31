@@ -2597,11 +2597,14 @@ export function parseCli(argv) {
   return opts
 }
 
-/** Whether two paths name one file: the same path once `..` is resolved, or the same file through a link. */
+/**
+ * Whether two paths name one file: the same path once `..` is resolved, or the same file through a link. Each path is
+ * looked up as written and resolved, as readers do either: `absent/../a.wgsl` is a file only once it is resolved.
+ */
 function isSameFile(a, b) {
   if (resolve(a) === resolve(b)) return true
-  const [x, y] = [a, b].map((path) => statSync(path, { throwIfNoEntry: false }))
-  return !!x && !!y && x.dev === y.dev && x.ino === y.ino
+  const [x, y] = [a, b].map((path) => [path, resolve(path)].map((p) => statSync(p, { throwIfNoEntry: false })).filter(Boolean))
+  return x.some((i) => y.some((j) => i.dev === j.dev && i.ino === j.ino))
 }
 
 /**
@@ -2653,7 +2656,7 @@ export function writeOutPayload(out, payload, inputs = []) {
 function inputFiles(opts) {
   const named = [opts.wgsl, opts.vxshader, opts.spv, ...(opts.diff ?? []), opts.fromFrame, opts.matrix, opts.layoutPath].filter(Boolean)
   return named.flatMap((path) => {
-    if (extname(path) !== '.vxshader' || !statSync(path, { throwIfNoEntry: false })?.isFile()) return [path]
+    if (extname(path) !== '.vxshader' || !statSync(resolve(path), { throwIfNoEntry: false })?.isFile()) return [path]
     return [path, ...[...loadVxBundleFiles(path).files.keys()].map((rel) => join(dirname(resolve(path)), rel))]
   })
 }

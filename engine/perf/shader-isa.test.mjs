@@ -1934,6 +1934,9 @@ await test('--out never replaces an input file, however either path is written',
     ['--wgsl', wgsl, ...compare, hard], ['--wgsl', wgsl, '--entry', 'cs_main', '--out', wgsl], ['--diff', hard, wgsl, '--entry', 'cs_main', '--out', wgsl],
     ['--wgsl', wgsl, '--entry', 'cs_main', '--matrix', matrix, '--out', matrix], ['--from-frame', matrix, '--out', matrix], ['--spv', wgsl, '--out', wgsl],
     ['--wgsl', wgsl, '--entry', 'cs_main', '--layout', matrix, '--out', matrix], ['--vxshader', main, '--out', lib],
+    // The input is read with its `..` resolved, though no folder `absent` is there, and --out is a link to it.
+    ['--wgsl', `${dir}/absent/../copy.wgsl`, ...compare, hard], ['--wgsl', `${dir}/absent/../copy.wgsl`, ...compare, link],
+    ['--vxshader', `${dir}/absent/../main.vxshader`, '--out', lib],
   ]) {
     const res = runCli(dir, args, { naga, tint })
     assert.equal(res.status, 2, `${args.join(' ')}: ${res.status} ${res.stderr}`)

@@ -1,7 +1,7 @@
 // Offline only: no browser, no GPU. `node shader-audit.test.ts --unit` and `node --test shader-audit.test.ts` run the same suite.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -289,8 +289,11 @@ test('--out is written after stdout, as JSON or with --md as Markdown, in a new 
 
 test('--out never replaces a report that is read, however the path is written', async () => {
   const ready = save('ready.json', readiness), trace = save('trace.json', []), link = join(dir, 'ready-link.json')
+  const hard = join(dir, 'ready-hard.json')
   symlinkSync(ready, link)
+  linkSync(ready, hard)
   for (const [args, out] of [
+    [['--readiness', ready], hard], [['--readiness', `${dir}/absent/../ready.json`], hard], [['--readiness', `${dir}/absent/../ready.json`], link],
     [['--readiness', ready], `${dir}/absent/../ready.json`], [['--readiness', ready], link], [['--readiness', link], ready],
     [['--readiness', ready, '--chrome-trace', trace], `${dir}/absent/../trace.json`],
   ] satisfies [string[], string][]) {
