@@ -35,6 +35,7 @@ import type { Flowing } from '../../../../../engine/page/water.ts'
 import type { rehireDelay as rehireDelayFn } from '../../../../../engine/page/worker-recovery.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Report } from '../../../../../engine/probe/tell.ts'
+import type { Strike } from './local-strike.ts'
 import type { PoliceFeature } from '../features/police.ts'
 
 export type V3 = [number, number, number]
@@ -247,7 +248,7 @@ export interface MoverBridge {
   fallOn(dt: number): void
   blockIfShielded(): boolean
   blast(radius?: number, spark?: boolean): Promise<{ at: [number, number, number]; t: number; material: number; colour: number } | null>
-  strike(at: readonly [number, number, number], radius?: number, spark?: boolean): void
+  strike: Strike
   struck(at: readonly [number, number, number], radius: number, seen?: boolean): void
   breachUpperWindow(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>
   readonly upperWindows: {

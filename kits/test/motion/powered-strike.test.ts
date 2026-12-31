@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
+import { ball, type Edit } from '../../../engine/page/edits.ts'
+import type { EditHooks } from '../../../engine/page/paged-bricks.ts'
+import type { Ask } from '../../../engine/page/worker-messages.ts'
+import type { MoverBridgeDeps } from '../../../games/voxels-world/places/sf/main/physics-bridge.ts'
+import { PlayerHealth } from '../../combat/player-health.ts'
 import { bindUseButton, input } from '../../../engine/page/input.ts'
 import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
-import { read } from '../../../engine/page/told.ts'
-import { localStrike, strikeEnabled } from '../../../games/voxels-world/places/sf/main/local-strike.ts'
+import { createToldScratch, read } from '../../../engine/page/told.ts'
+import { localStrike, POWERED_STRIKE, strikeEnabled } from '../../../games/voxels-world/places/sf/main/local-strike.ts'
 import { MAT } from '../../../engine/page/ray-hit.ts'
 import { poweredStrike, type Striker, type StrikeResult } from '../../combat/powered-strike.ts'
 import { course, START } from './course.mjs'
@@ -216,7 +221,7 @@ test('SF tap between replies and charge after the real walker sleeps', t => {
   assert.ok(me.feet)
   const [x, y] = me.feet.at
   const cell = [Math.floor(x), Math.floor(y + 11), START[1] - 7]
-  assert.deepEqual(edits, [[cell, 1, false], [cell, 5, false]])
+  assert.deepEqual(edits, [[cell, 1, false, POWERED_STRIKE], [cell, 5, false, POWERED_STRIKE]])
   assert.equal(core.world_kind(...cell), MAT.GLASS, 'only the bridge may edit')
   // The use button translates both a release and a cancelled touch into
   // press(false). The interrupted gesture must never reach the wall.
@@ -257,7 +262,7 @@ test('SF uses the matching live speed and current feet, cancellation survives re
   assert.equal(edits.length, 0)
   feet.at = [2, 1, 7]
   reply()
-  assert.deepEqual(edits, [[[2, 12, 0], 5, false]])
+  assert.deepEqual(edits, [[[2, 12, 0], 5, false, POWERED_STRIKE]])
   for (const stop of ['switch', 'air', 'blocked', 'reset', 'blur', 'gamepaddisconnected', 'wheel']) {
     controls.press(true)
     reply()
@@ -287,5 +292,102 @@ test('SF uses the matching live speed and current feet, cancellation survives re
   controls.press(true)
   controls.press(false)
   reply()
-  assert.deepEqual(edits, [[[2, 12, 0], 5, false], [[2, 12, 0], 1, false]])
+  assert.deepEqual(edits, [[[2, 12, 0], 5, false, POWERED_STRIKE], [[2, 12, 0], 1, false, POWERED_STRIKE]])
 })
+
+// Keep the real SF bridge, tool, and health rules. Hold world replies so
+// two indistinguishable craters can be in flight at the same time.
+for (const path of ['immediate', 'paged', 'paged timeout']) for (const radius of [1, 5]) {
+  test(`SF impact source, ${path}, radius ${radius}`, async t => {
+    const { createMoverBridge } = await import('../../../games/voxels-world/places/sf/main/physics-bridge.ts')
+    const { controls } = controlsFor(t)
+    const { me, core, put, step } = course({ fps: 60 })
+    const pane = () => put([[-15, 0, 6, 15, 32, 10]], MAT.GLASS)
+    pane()
+    step([])
+    assert.ok(me.feet)
+    const [x, y, z] = me.feet.at
+    const cell: [number, number, number] = [Math.floor(x), Math.floor(y + 11), START[1] - 7]
+    const noop = () => {}
+    const health = new PlayerHealth(noop, () => false)
+    const blasts: Ask[] = [], pending: EditHooks[] = [], shocks: MoverBridgeDeps['shocks'] = []
+    const impacts: number[] = [], sounds: number[] = [], fireballs: number[] = []
+    const saved = globalThis.Worker
+    t.after(() => { globalThis.Worker = saved })
+    Object.assign(globalThis, { Worker: class extends EventTarget {
+      postMessage(ask: Ask) { if (ask.blast) blasts.push(ask) }
+      terminate() {}
+    } })
+    const paged = path !== 'immediate'
+    const bridge = await createMoverBridge({
+      query: new URLSearchParams(), moverBudget: { tier: 0 }, getPodiumActive: () => false,
+      core, getInner: () => core, getMe: () => me, getResetInProgress: () => false,
+      getTelemetry: () => null, getRubble: () => null, createToldScratch, ball, shots: noop,
+      world: {
+        paged: paged ? { farSeeded: true } : undefined,
+        edit(_edit: Edit, hooks?: EditHooks) { if (hooks) pending.push(hooks) },
+      },
+      spoiled: [], markGiEditPending: noop, trackLampEdit: noop, staff: { changed: noop },
+      farModel: { edited: noop }, stuff: new Float32Array(128), colours: new Float32Array(1024),
+      shocks, folkClock: { now: () => 0 },
+      smoke: { blastRegion: noop, blast: (_at: unknown, r: number) => fireballs.push(r) },
+      getEars: () => ({ blast: (_at: unknown, r: number) => sounds.push(r) }),
+      blasted: (_at: unknown, r: number) => impacts.push(r),
+      onBlast(at: readonly number[], r: number) {
+        const distance = Math.hypot(x - at[0], y + 9 - at[1], z - at[2])
+        health.damage({ kind: 'explosion', radius: r, distance }, { x, z })
+      },
+    } as unknown as MoverBridgeDeps)
+    t.after(() => bridge.moverWorker?.terminate())
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const tool = localStrike(controls, me, core, bridge.strike, () => false)
+    tool.pick(true)
+    assert.ok(controls.press)
+    const reply = () => tool.step(1 / 60, [{ id: me.id, feet: 1, speed: 0, aloft: false }])
+    controls.press(true)
+    if (radius === 5) for (let i = 0; i < 36; i++) reply()
+    controls.press(false)
+    reply()
+    tool.pick(false)
+    if (!paged) {
+      assert.equal(health.health, 100, 'powered contact')
+      assert.deepEqual(fireballs, [])
+      assert.equal(core.world_kind(...cell), 0, 'contact still cuts the pane')
+      pane()
+    }
+    bridge.strike(cell, radius, false)
+    const accept = (index: number) => pending[index].receive({
+      intent: index + 1, rooms: [], far: [], impact: { kind: MAT.GLASS, leaves: 0, ground: 0 },
+    })
+    if (paged) {
+      assert.equal(pending.length, 2)
+      assert.equal(blasts.length, 0)
+      assert.equal(health.health, 100)
+      await Promise.resolve()
+      if (path === 'paged timeout') {
+        accept(1) // The ordinary blast lands while the strike is still pending.
+        const afterBlast = health.health
+        t.mock.timers.tick(101)
+        assert.equal(impacts.length, 2, 'the late strike is visible before acceptance')
+        assert.equal(health.health, afterBlast)
+        accept(0)
+        assert.equal(health.health, afterBlast)
+      } else {
+        accept(0)
+        assert.equal(health.health, 100, 'powered contact')
+        assert.deepEqual(fireballs, [])
+        accept(1)
+      }
+    }
+    assert.ok(health.health < 100, 'the ordinary blast still costs HP')
+    assert.deepEqual(fireballs, radius === 5 ? [5] : [], 'only the ordinary blast can make a fireball')
+    assert.deepEqual(impacts, [radius, radius])
+    assert.deepEqual(sounds, impacts)
+    assert.deepEqual(shocks.map(s => s.radius), impacts)
+    assert.equal(blasts.length, 2)
+    assert.deepEqual(blasts[0], blasts[1])
+    assert.deepEqual(blasts[0].blast, cell)
+    assert.equal(blasts[0].radius, radius)
+    assert.equal(blasts[0].spark, false)
+  })
+}

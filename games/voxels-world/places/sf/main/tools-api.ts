@@ -76,7 +76,7 @@ import { governorBudgetMs } from './frame-loop.ts'
 import type { EngineGraphicsApi } from './graphics-settings.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { film } from './film.ts'
-import { localStrike, strikeEnabled, type StrikePort } from './local-strike.ts'
+import { localStrike, strikeEnabled, type Strike, type StrikePort } from './local-strike.ts'
 import type { ToolsSurface } from './tools-surface.ts'
 
 
@@ -279,7 +279,7 @@ export interface ToolsApiDeps {
   readonly setTimeKey: (v: boolean) => void
   readonly blast: (radius?: number, spark?: boolean) => Promise<unknown>
   readonly ignite: (radius?: number) => Promise<unknown>
-  readonly strike: (at: readonly [number, number, number], radius?: number, spark?: boolean) => void
+  readonly strike: Strike
   readonly make: (edit: Edit, at: [number, number, number]) => void
   readonly put: () => void
   readonly change: (edit: Edit, farToo?: boolean) => void | Promise<boolean>
