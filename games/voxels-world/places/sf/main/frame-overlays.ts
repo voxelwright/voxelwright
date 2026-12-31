@@ -1112,6 +1112,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         census.piecesVisible = drawPieces ? ps.visible : 0
         census.pieceFaces = drawPieces ? ps.faces : 0
       }
+      // Screens write colour and depth before fog prepares its depth edges, even on a carried volume.
+      const splitPlugins = frameInput.froxelFogActive && froxelFog && !frameInput.studioDarkBackdrop
+      if (!podiumActive && splitPlugins) pluginDraws.draw(encoder, to, v, seconds, 'world')
       // Froxel fog, contact grounding and the effects that only read depth follow the shared overlay pass.
       resultScratch.glassWroteReactive = glassWroteReactive
       resultScratch.lastCatenaryActive = lastCatenaryActive
@@ -1134,8 +1137,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
       pass?.end()
 
-      // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
-      if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)
+      // Ordinary plugin draws and halos stay after the cockpit and before the wand's marker.
+      if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds, splitPlugins ? 'late' : undefined)
       staff?.draw(encoder, to, v, seconds)
       if (activeProbe && shaderProbeGpu) { shaderProbeGpu.captureHdr(encoder, to.color); shaderProbeGpu.copyForReadback(encoder) }
       resultScratch.drewPieces = drewPieces
