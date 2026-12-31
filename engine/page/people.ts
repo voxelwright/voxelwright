@@ -261,6 +261,27 @@ export interface PersonCarEntryAnim {
   readonly seatBlend?: number
 }
 
+// A runner can lose motor contact for a few ticks descending steps. Check
+// for ground within 20 cm under the body or a trailing foot (60 cm back,
+// up to two steps higher). An echoed reference is no evidence of ground.
+function nearRunningGround(p: Person): boolean {
+  if (!p.running || !p.footGround) return false
+  const [x, y, z] = p.at
+  const gap = y - p.footGround(x, z, y)
+  if (!(gap > 0 && gap <= 4)) return false
+  if (gap <= 2) return true
+  const behind = y - p.footGround(x - 6 * Math.sin(p.yaw), z + 6 * Math.cos(p.yaw), y)
+  return behind > 0 && behind <= 2 && gap - behind <= 2
+}
+
+/** World cells. Only full ambient strength denotes a supporting tread. */
+export interface ShoeContact { x: number; y: number; z: number; radius: number; ambient: number }
+export interface ShoeContacts {
+  known: boolean; left: ShoeContact; right: ShoeContact
+  /** Ground under the displayed root. A finite y permits a grounded strip. */
+  sun: boolean; grounded: boolean; x: number; y: number; z: number; offMap: boolean
+}
+
 export interface Person {
   /** How far they are gone into passive mode, 0 to 1 (ghost-look.ts): they and what is in their hand are drawn see-through. */
   ghost?: number
@@ -383,6 +404,8 @@ export interface Person {
   carEntry?: PersonCarEntryAnim
   /** How far what it stands on has carried it so far, a car's roof say (decks.ts, #2498): its own going is what is left. */
   carried?: Readonly<Carried>
+  /** Scratch output borrowed only during the local character claim, when the fallback shadow is needed. */
+  shoeContacts?: ShoeContacts
   /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */
   footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** Optional explicit ground elevation (world cells) under the left and right feet (#1078). */
@@ -748,14 +771,17 @@ struct Shade {
   @location(1) at: vec3f,
   @location(2) @interpolate(flat) long: f32,
   @location(3) @interpolate(flat) ghost: f32,
+  @location(4) @interpolate(flat) ambient: f32,
 }
 @vertex fn shadowVs(@builtin(vertex_index) v: u32, @location(0) feet: vec4f, @location(1) lie: vec4f) -> Shade {
   let corner = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1))[v % 6u];
   // Along: from a little behind the feet to the shadow's end. Across: the body's width.
   let along = lie.xy;
   let across = vec2f(-along.y, along.x);
-  let reach = lie.z;
-  let wide = feet.w;
+  // Negative width is a strip alone. With no strip the reach slot can
+  // carry a fading round's negative strength. Ordinary figures keep both.
+  let reach = max(0.0, lie.z);
+  let wide = abs(feet.w);
   let a = mix(-wide, reach + wide, corner.x);
   let b = (corner.y * 2.0 - 1.0) * wide;
   let lay = along * a + across * b;
@@ -767,12 +793,13 @@ struct Shade {
   out.at = world + u.eye;
   out.long = reach / wide;
   out.ghost = lie.w;
+  out.ambient = select(select(1.0, -lie.z, lie.z < 0.0), 0.0, feet.w < 0.0);
   return out;
 }
 struct ShadowVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 fn evalShadow(in: Shade) -> vec4f {
   // The round under the feet.
-  let near = 1.0 - smoothstep(0.3, 1.0, length(in.uv));
+  let near = in.ambient * (1.0 - smoothstep(0.3, 1.0, length(in.uv)));
   // The long one: a strip with round ends, soft at its edges and softer the further from the feet.
   let x = clamp(in.uv.x, 0.0, in.long);
   let off = length(in.uv - vec2f(x, 0.0));
@@ -2330,6 +2357,13 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     return lit.group
   }
   const packed = new Float32Array(MOST * EACH), shade = new Float32Array(1024 * 8)
+  const contacts: ShoeContacts = {
+    known: false, sun: false, grounded: false, x: 0, y: NaN, z: 0, offMap: false,
+    left: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 }, right: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 },
+  }
+  const bodyShade: ShoeContact = { x: 0, y: 0, z: 0, radius: 2.6, ambient: 0.5 }
+  // Last grounded draw or confirmed descending step of the local player.
+  const runner = { seed: NaN, tick: -1, x: 0, y: 0, z: 0, aloft: false }
   const boxPersonData = new Uint32Array(MOST)
   const personPrevData = new Float32Array(MAX_PEOPLE_TEMPORAL * 8)
   const boxPrevData = new Float32Array(MOST * BOX_PREV_FLOATS)
@@ -2572,7 +2606,22 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         // at all, shadow, name and all: never as the voxel figure (#1097).
         const hadFootGround = p.footGround !== undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = self.footGround
+        // Ghosts do not cast into the dynamic map. Keep their existing exception.
+        const decal = lies < 1024 && off < 1500 && (!skipGroundDecal || ((p.ghost ?? 0) > 0.5 && !p.aloft && !p.inCar))
+        const shoes = p.own && chars && decal && !p.frame && !p.ragdollPose && !p.down && !p.inCar && !p.carEntry &&
+          !p.climbing && !p.vaulting && !p.gettingUp && !p.canopy && p.jet === undefined ? contacts : null
+        const nearStep = shoes && p.aloft && nearRunningGround(p)
+        if (shoes) {
+          shoes.known = Boolean(p.aloft)
+          shoes.grounded = p.aloft === false
+          shoes.sun = reach > 0 && march.day > 0 && march.direct > 0
+          shoes.offMap = false
+          shoes.y = NaN
+          shoes.left.radius = shoes.right.radius = 0
+          if (!p.aloft || nearStep) p.shoeContacts = shoes
+        }
         const placed = chars ? chars.claim(p, off) : 'figure'
+        if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }
         const claimedBySkinned = placed === 'skinned'
@@ -2673,11 +2722,63 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             board[o + 8] = (sx + (SLOT[0] - w.wide) / 2) / W; board[o + 9] = (sy + SLOT[1] - w.tall) / H; board[o + 10] = (sx + (SLOT[0] + w.wide) / 2) / W; board[o + 11] = (sy + SLOT[1]) / H
           }
         }
-        // (A ghost casts nothing into the sun's map: this is all the shadow it has, and only where it stands on something: in the air or at a wheel there is no ground at its feet.)
-        if ((!skipGroundDecal || ((p.ghost ?? 0) > 0.5 && !p.aloft && !p.inCar)) && lies < 1024 && off < 1500) {
+        const local = claimedBySkinned && shoes?.known ? shoes : null
+        const upperFloor = local?.offMap && local.grounded
+        // A jump on stairs can pass the same ground probes at both ends.
+        // Follow a descent from support, breaking the chain on ascent, lost
+        // ground or a fall steeper than the shoe sampler's maximum grade.
+        let runningStep = false
+        if (local && nearStep && !local.offMap && runner.seed === p.seed && runner.tick === personSeenTick - 1) {
+          const drop = runner.y - at[1]
+          runningStep = (drop > 0 || (drop === 0 && runner.aloft)) &&
+            drop <= 0.45 * Math.hypot(at[0] - runner.x, at[2] - runner.z)
+        }
+        if (local?.grounded || runningStep) {
+          runner.seed = p.seed; runner.tick = personSeenTick; runner.aloft = runningStep
+          runner.x = at[0]; runner.y = at[1]; runner.z = at[2]
+        }
+        const strip = local?.sun && (p.aloft ? runningStep : upperFloor || Number.isFinite(local.y))
+        if (decal && (!local || strip)) {
           const o = lies++ * 8, lying = p.down ?? 0
-          shade[o] = at[0] - anchor[0]; shade[o + 1] = at[1] - anchor[1]; shade[o + 2] = at[2] - anchor[2]; shade[o + 3] = (p.umbrella ? 5 : 2.6) + lying * 2
-          shade[o + 4] = -sun[0] / flat; shade[o + 5] = -sun[2] / flat; shade[o + 6] = reach * (1 - lying * 0.8); shade[o + 7] = p.ghost ?? 0
+          // The sun strip follows the actor. Only ambient rounds move to the shoes.
+          shade[o] = at[0] - anchor[0]; shade[o+1] = at[1] - anchor[1]; shade[o+2] = at[2] - anchor[2]
+          const width = (p.umbrella ? 5 : 2.6) + lying * 2
+          shade[o+3] = local ? -width : width
+          shade[o+4] = -sun[0] / flat; shade[o+5] = -sun[2] / flat
+          shade[o+6] = reach * (1 - lying * 0.8); shade[o+7] = p.ghost ?? 0
+        }
+        if (local) {
+          let first = local.left, second = local.right
+          // On an upper floor only the motor can vouch for the ground at
+          // the actor. Never turn an echoed height into a shoe contact.
+          if (upperFloor) {
+            first = bodyShade
+            first.x = at[0]; first.y = at[1]; first.z = at[2]
+          } else if (second.ambient > first.ambient || (second.ambient === first.ambient && second.radius > first.radius)) {
+            // Prefer a planted tread over a fading round, then the larger round.
+            first = local.right; second = local.left
+          }
+          // Don't double-darken close shoes or let a faint swing shadow
+          // suddenly cut into a planted tread.
+          if (second.radius) {
+            const apart = Math.hypot(first.x - second.x, first.z - second.z)
+            if (apart <= first.radius * 0.65) second.radius = 0
+            else {
+              first.radius -= second.ambient * Math.max(0, first.radius - apart * 0.72)
+              second.radius = Math.min(second.radius, apart * 0.72)
+            }
+          }
+          for (let i = 0; i < 2 && lies < 1024; i++) {
+            const q = i ? second : first
+            if (!q.radius) break
+            const o = lies++ * 8
+            // shadowVs lifts the quad by 0.12. Keep 0.08 cell of depth bias.
+            shade[o] = q.x - anchor[0]; shade[o+1] = q.y - anchor[1] - 0.04; shade[o+2] = q.z - anchor[2]
+            shade[o+3] = q.radius
+            shade[o+4] = 1; shade[o+5] = 0
+            shade[o+6] = q.ambient === 1 ? 0 : -q.ambient
+            shade[o+7] = p.ghost ?? 0
+          }
         }
         // A skinned body casts itself into the dynamic map (characters.ts, #1066); only voxel figures cast boxes.
         if (shadowPeopleCount < MAX_SHADOW_PEOPLE && off < 1400 && !(claimedBySkinned && chars?.castsOwnShadows)) {
