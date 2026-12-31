@@ -124,7 +124,7 @@ Variant and matrix flags match `frame-lab.mjs`:
 - If it holds only labels, entry points and constants, the source comes from this checkout's engine pass with that label and entry point. The report says so. It also names the captured constants that this source does not declare, which it ignores: they mean the capture came from another version of the shader, so check out that version for its exact numbers. Constants of all stages are saved in one map, so for a vertex stage a constant that both stages set has the fragment's value.
 - A selected pipeline that has no source in either place exits with 2 and lists the frame passes that do have it. A whole-city frame has several, such as the cars and trees, so name a pass with `--pipeline`.
 
-`--analyze-ir` reads the driver's internal representation of every shader the command compiles. For NVIDIA assembly it counts loads and stores of local memory, separates fixed stack slots (spills) from arrays indexed at run time, sorts the instructions by kind, and names the blocks where the spills gather. From the WGSL it estimates which functions grow most by inlining and which variables are likely to spill. The counts are of instructions in the binary, not of instructions executed. If the driver returns no text, or only GLASM (`!!NVfp5.0`, written before registers are allocated), the analysis says it is not available and why; that does not mean there are no spills. The same analysis runs offline on saved text, or on the JSON of `--dump-ir --json`:
+`--analyze-ir` reads the driver's internal representation of every shader the command compiles. For NVIDIA assembly it counts loads and stores of local memory, separates fixed stack slots (spills) from arrays indexed at run time, sorts the instructions by kind, and names the blocks where the spills gather. From the WGSL it estimates which functions grow most by inlining and which variables are likely to spill. The counts are of instructions in the binary, not of instructions executed. If the driver returns no text, or only GLASM (`!!NVfp5.0`, written before registers are allocated), the analysis says it is not available and why; that does not mean there are no spills. NVIDIA's own Vulkan driver (such as `620.85.02`) can return 0 texts, neither SASS nor GLASM; `isa --analyze-ir` then still reports what the driver measured (`VGPRs`, `Lmem`, `Binary Size` and `Occupancy`) beside the `wgslRisk` it reads from the source. The same analysis runs offline on saved text, or on the JSON of `--dump-ir --json`:
 
 ```sh
 node engine/perf/sass-analyze.ts dump-ir.json --wgsl shader.wgsl --entry fs
@@ -439,7 +439,27 @@ node engine/perf/look-dev.ts compare --base <dir>/base --cand <dir>/cand --conta
 node engine/perf/look-dev.ts reference --renders <dir>/cand --photos <photos> --out <dir>/reference.png
 ```
 
-`list` prints the seven shots: Clay St at noon, golden hour, night, in rain and with headlights, the bay under water, and the tower's rubble. `compare` fails a shot when 5% of its pixels differ by more than 2.3 in Lab colour (ΔE76, about the smallest difference an eye sees), or when its structural similarity (SSIM) is under 0.99. `--max-err` and `--min-ssim` change that. Exit 0 is a pass, 1 a change, 2 an error.
+`list` prints the seven shots and their limits: Clay St at noon, golden hour, night, in rain and with headlights, the bay under water, and a downtown corner that a blast has just brought down.
+
+`capture` lets go of one frame at a time and waits for the GPU and the physics worker before the next, so every picture is the same frame of the same moment. If a frame, the GPU or the worker does not answer in 10 to 20 seconds, the shot fails. It takes under four minutes for all seven on an RTX 4090. For the rubble it waits until nothing moves, no shadow map is out of date and the count of loose pieces stands still. That count does not go back to zero, because pieces that sleep on the heap stay in it. A shot that fails is named in the message, with the step it was in and the engine's counters:
+
+```text
+look-dev: tower-rubble: waiting for the rubble to rest: Timeout 90000ms exceeded (engine {"settling":0,"dropping":14,"bodies":3,…})
+```
+
+Two captures of one build still differ a little: leaves blow about, stones come to lie elsewhere, and thin edges keep some noise. `compare` fails a shot when 5% of its pixels differ by more than its limit in Lab colour (ΔE76, where about 2.3 is the smallest difference an eye sees), or when its structural similarity (SSIM) is under its limit. Each limit is about 1.3 times the worst difference between eight captures of one build on an RTX 4090:
+
+| Shot | Worst p95 ΔE | Limit | Worst SSIM | Limit |
+| --- | --- | --- | --- | --- |
+| `clay-noon` | 1.69 | 2.2 | 0.984 | 0.979 |
+| `clay-golden` | 2.04 | 2.6 | 0.985 | 0.98 |
+| `clay-night` | 2.11 | 2.7 | 0.989 | 0.986 |
+| `clay-rain` | 3.06 | 4 | 0.982 | 0.976 |
+| `clay-headlights` | 2.26 | 2.9 | 0.987 | 0.983 |
+| `bay-underwater` | 0 | 0.5 | 1 | 0.999 |
+| `tower-rubble` | 3.34 | 4.3 | 0.971 | 0.962 |
+
+`--max-err` and `--min-ssim` replace the limits of every shot, and `--max-delta-e` also caps the worst pixel. A PNG with any other name is held to 2.3 and 0.99. Exit 0 is a pass, 1 a change, 2 an error. A change smaller than the noise, or one that touches less than 5% of the picture, can pass: the sheet shows where the two differ most.
 
 A pass means that nothing changed, not that it looks good. For that, open the sheet at full size beside a photo. `reference` puts renders next to photos, and `compare --reference` does the same with both builds and adds their brightness and tone. Match a photo to a shot by its name, such as `clay-noon.png`. Keep photos out of the repository.
 

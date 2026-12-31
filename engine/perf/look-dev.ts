@@ -19,16 +19,34 @@ interface Shot {
 }
 
 const defaults = { maxDeltaEP95: 2.3, minSsim: 0.99 }
-function clay(name: string, hour: number, weather: Shot['weather'] = 'clear', headlights = false): Shot {
+
+// Two captures of one build are never quite equal. Leaves blow about, stones settle on
+// a heap, and thin window frames, bounced light and ambient occlusion keep some noise.
+// Each limit is about 1.3 times the worst difference that eight captures of one build
+// showed on an RTX 4090 (2026-12-30, 1920x1080, Ultra; 12 pairs of runs):
+//
+//                     worst p95 ΔE   worst SSIM
+//   clay-noon              1.69        0.9839
+//   clay-golden            2.04        0.9847
+//   clay-night             2.11        0.9893
+//   clay-rain              3.06        0.9816    drops and wet ground
+//   clay-headlights        2.26        0.9869
+//   bay-underwater         0.00        1.0000    the same bytes every time
+//   tower-rubble           3.34        0.9709    loose stones lie elsewhere
+//
+// Measure again before widening one. A pair far outside this table is a fault in the
+// capture or the page, not noise: one golden hour at 5.2 had the HUD's plates in it, and
+// is left out here.
+function clay(name: string, hour: number, maxDeltaEP95: number, minSsim: number, weather: Shot['weather'] = 'clear', headlights = false): Shot {
   return { name, route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour, weather, headlights,
-    size: '1920x1080', threshold: { ...defaults } }
+    size: '1920x1080', threshold: { maxDeltaEP95, minSsim } }
 }
 
 export const LOOK_DEV_SHOTS: readonly Shot[] = [
-  clay('clay-noon', 12), clay('clay-golden', 18), clay('clay-night', 23),
-  clay('clay-rain', 13, 'rain'), clay('clay-headlights', 23, 'clear', true),
-  { ...clay('bay-underwater', 12), route: 'bay', at: [53017.06, -1.01, 69453.84], look: [170, 0] },
-  { ...clay('tower-rubble', 15.6), route: 'tower', at: [53046, null, 67395], look: [43, 6] },
+  clay('clay-noon', 12, 2.2, .979), clay('clay-golden', 18, 2.6, .98), clay('clay-night', 23, 2.7, .986),
+  clay('clay-rain', 13, 4, .976, 'rain'), clay('clay-headlights', 23, 2.9, .983, 'clear', true),
+  { ...clay('bay-underwater', 12, .5, .999), route: 'bay', at: [53017.06, -1.01, 69453.84], look: [170, 0] },
+  { ...clay('tower-rubble', 15.6, 4.3, .962), route: 'tower', at: [53047, null, 67336], look: [178, 2] },
 ]
 
 function pixels(width: number, height: number) {
@@ -443,30 +461,99 @@ export function buildReferenceContactSheet(rows: readonly ReferenceRow[], opts: 
 }
 
 declare global {
-  var pinLookDevClock: (minute: number) => void
+  var pinLookDevClock: (minute: number) => Promise<void>
+  /** Draw exactly this many frames, each one finished on the GPU before the next begins. With `rest`, stop on the last. */
+  var stepLookDev: (frames: number, rest?: boolean) => Promise<void>
 }
 
 // Like the postcard rig, use real time for loading, then a fixed step per
 // presented frame. All callbacks for the same animation frame see one time.
+// Once `stepLookDev` is called, animation frames run only when it lets one go.
 function installClock() {
   const now = performance.now.bind(performance)
   const request = requestAnimationFrame.bind(globalThis)
-  const frame = 1000 / 60
+  const cancel = cancelAnimationFrame.bind(globalThis)
+  const later = setTimeout.bind(globalThis), forget = clearTimeout.bind(globalThis)
+  const held = new Map<number, FrameRequestCallback>()
+  let stepping = false, ticket = 0
+  const frame = 1000 / 60 // while stepping, 40 ms: no lock of the frame pacer skips a frame that long
   let base = 0, last = -1, began = 0, seed = 2883
   performance.now = () => base ? base + Math.min(now() - began, frame * .98) : now()
-  globalThis.requestAnimationFrame = callback => request(timestamp => {
+  function tick(timestamp: number) {
     if (base && last !== timestamp) {
       last = timestamp
       began = now()
-      base += frame
+      base += stepping ? 40 : frame
     }
-    callback(base || timestamp)
+    return base || timestamp
+  }
+  globalThis.requestAnimationFrame = callback => {
+    if (!stepping) return request(timestamp => callback(tick(timestamp)))
+    held.set(--ticket, callback)
+    return ticket
+  }
+  globalThis.cancelAnimationFrame = id => { if (!held.delete(id)) cancel(id) }
+  // Nothing below waits for ever. 20 s of real time is twice what the page gives its physics worker.
+  const within = <T>(work: Promise<T>, missing: string) => new Promise<T>((resolve, reject) => {
+    const timer = later(() => reject(Error(missing + ' in 20 s')), 20000)
+    work.then(resolve, reject).finally(() => forget(timer))
   })
+  const nextFrame = (draw: (timestamp: number) => void) => within(new Promise<void>((resolve, reject) => request(timestamp => {
+    try { draw(timestamp); resolve() } catch (error) { reject(error) }
+  })), 'No animation frame came')
+  const release = () => nextFrame(timestamp => {
+    const callbacks = [...held.values()], at = tick(timestamp)
+    held.clear()
+    for (const callback of callbacks) callback(at)
+  })
+  // The physics worker answers in its own time. A step waits for that answer, so
+  // the same blow brings down the same rubble in every run.
+  const movers = new Map<Worker, boolean>()
+  let answered = () => {}
+  Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, { apply(post, worker: Worker, args: [message: unknown]) {
+    const [message] = args
+    if (message && typeof message === 'object' && 'tick' in message) {
+      if (!movers.has(worker)) worker.addEventListener('message', ({ data }) => {
+        if (!data?.step) return
+        movers.set(worker, false)
+        answered()
+      })
+      movers.set(worker, true)
+    }
+    Reflect.apply(post, worker, args)
+  } })
+  const settled = async () => {
+    while ([...movers.values()].some(Boolean)) await new Promise<void>(resolve => { answered = resolve })
+  }
+  const physics = () => within(settled(), 'The physics worker did not answer')
+  globalThis.stepLookDev = async (frames, rest = false) => {
+    const e = globalThis.engine
+    // Frames asked for before stepping began still run by themselves.
+    if (!stepping) { stepping = true; await nextFrame(() => {}) }
+    for (let i = 0; i < frames; i++) {
+      const painted = globalThis.__vwMirrorFlush(10000), before = e.drawnFrames()
+      // The frame pacer can let a refresh go by without drawing.
+      for (let tries = 0; e.drawnFrames() === before; tries++) {
+        if (tries === 30) throw Error('The page stopped drawing')
+        await release()
+      }
+      await physics()
+      if (!await painted) throw Error('The GPU did not finish a frame in 10 s')
+    }
+    if (!rest) return
+    e.resting = true
+    stepping = false
+    const callbacks = [...held.values()]
+    held.clear()
+    for (const callback of callbacks) requestAnimationFrame(callback)
+  }
   Math.random = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
     return seed / 4294967296
   }
-  globalThis.pinLookDevClock = minute => {
+  globalThis.pinLookDevClock = async minute => {
+    // The page would take a step asked for before the clock jumps for one that stalled.
+    await physics()
     const { clock, services } = globalThis.engine.runtime
     const target = services.env.started + minute * 60000
     if (target < performance.now()) throw Error('Shot exceeded its clock budget')
@@ -489,6 +576,35 @@ async function stageHeadlights() {
   return { id: car.id, cx, cz }
 }
 
+// Blow a hole and step until the rubble rests. `bodies` counts what still moves.
+// `dropping` also counts the pieces asleep on the heap, which never return to the
+// town: it stops changing, but never reaches zero. The blow lights no fire. One
+// in the shops burns for minutes and has the sun's maps redrawn all that time.
+async function blastTower() {
+  const e = globalThis.engine, began = Date.now()
+  let hit: unknown, answered = false, calm = 0, dropping = -1
+  const blast = e.blast(32, false).then(at => { hit = at; answered = true })
+  await globalThis.stepLookDev(1)
+  while (calm < 25) {
+    if (Date.now() - began > 90000) throw Error('Timeout 90000ms exceeded')
+    await globalThis.stepLookDev(1)
+    if (answered && !hit) throw Error('Tower blast missed')
+    const { wanted, stale } = e.world?.stats ?? {}, sun = e.march?.sun
+    const still = answered && !e.settling && e.bodies === 0 && !e.burning && e.dropping === dropping && !wanted && !stale && !sun?.undrawn && !sun?.spoiled && e.march?.shadeDrawn.wanted
+    calm = still ? calm + 1 : 0
+    dropping = e.dropping
+  }
+  await blast
+}
+
+function engineState() {
+  const e = globalThis.engine
+  if (!e) return null
+  const stats = e.world?.stats, sun = e.march?.sun
+  return { settling: e.settling, dropping: e.dropping, bodies: e.bodies, burning: e.burning, wanted: stats?.wanted, stale: stats?.stale,
+    undrawn: sun?.undrawn, spoiled: sun?.spoiled, frames: e.drawnFrames?.(), resting: e.resting }
+}
+
 // The fine skin can replace the initial pieces while it loads.
 function lightCar(id: number) {
   const e = globalThis.engine, car = e.alive.things.find(c => c.id === id)
@@ -499,6 +615,29 @@ function lightCar(id: number) {
   for (const piece of [body, ...worn]) if (piece) {
     Object.defineProperty(piece, 'lamps', { configurable: true, get: () => lamps, set() {} })
   }
+}
+
+// Everything that moves with time or with the number of frames drawn starts from
+// the same place in every run, as far as the page lets it: rain falls by the
+// world's own time, and the noise of ambient occlusion repeats every 64 frames.
+// Leaves in the wind and the small stones on a heap still lie elsewhere each time.
+async function drawPicture() {
+  const e = globalThis.engine, { clock } = e.runtime
+  await globalThis.pinLookDevClock(15)
+  e.tempo.rate = 0
+  await globalThis.stepLookDev(4)
+  // The rain has fallen for as long as the city took to load. Run it on to a round
+  // time, over ten seconds in which wires and banners come to hang in one wind.
+  const left = Math.ceil(clock.simTime / 300 + .01) * 300 - clock.simTime
+  e.tempo.rate = left / 10
+  await globalThis.stepLookDev(250)
+  e.tempo.rate = 0
+  await globalThis.stepLookDev(64 - e.drawnFrames() % 64)
+  await globalThis.pinLookDevClock(20)
+  e.taa?.reset()
+  e.gi?.reset()
+  e.restir?.reset()
+  await globalThis.stepLookDev(64, true)
 }
 
 function captureCommit(dist: string, overlay: boolean) {
@@ -526,17 +665,19 @@ async function capture(dist: string, shots: readonly Shot[], out: string, overla
   async function takeShot(browser: import('playwright').Browser, url: string, shot: Shot) {
     const [width, height] = shot.size.split('x').map(Number)
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const page = await context.newPage()
+    const errors: string[] = []
+    let stage = 'loading the city'
     try {
       await mirrorPage(context)
-      const page = await context.newPage()
-      const errors: string[] = []
       page.on('pageerror', error => errors.push(error.message))
       const [x, y, z] = shot.at
+      // hwui=0: the HUD's plates are drawn on the canvas, where the style below cannot hide them.
       // The underwater pipeline bypasses the normal shade-selection readiness
       // flags. Settle above water first, then wait for a real submerged draw.
       const startY = shot.route === 'bay' ? 5 : y ?? 120
       const query = new URLSearchParams({ at: [x, startY, z].join(','), look: shot.look.join(','), walk: '0',
-        first: '0', arrival: '0', intro: '0', street: '0', boards: '0', people: '0', rest: '0',
+        first: '0', arrival: '0', intro: '0', street: '0', boards: '0', people: '0', rest: '0', hwui: '0',
         hour: String(shot.hour), rain: shot.weather === 'rain' ? '1' : '0', scale: '1', sound: '0' })
       await page.addInitScript(installClock)
       await page.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
@@ -558,14 +699,15 @@ async function capture(dist: string, shots: readonly Shot[], out: string, overla
         e.fog = 0
       }, shot)
       await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important }' })
+      stage = 'settling the street'
       await settleStreet(page)
       await page.evaluate(() => globalThis.pinLookDevClock(10))
       if (shot.route === 'tower') {
-        if (!await page.evaluate(async () => Boolean(await globalThis.engine.blast(32)))) throw Error('Tower blast missed')
-        await page.waitForFunction(() => !globalThis.engine.settling && globalThis.engine.dropping === 0 && globalThis.engine.bodies === 0, null, { timeout: 90000 })
-        await settleStreet(page)
+        stage = 'waiting for the rubble to rest'
+        await page.evaluate(blastTower)
       }
       if (shot.headlights) {
+        stage = 'staging the headlights'
         const mark = await page.evaluate(stageHeadlights)
         await page.waitForFunction(id => {
           const { alive } = globalThis.engine, car = alive.things.find(c => c.id === id)
@@ -580,24 +722,24 @@ async function capture(dist: string, shots: readonly Shot[], out: string, overla
         mark, { timeout: 30000 })
       }
       if (shot.route === 'bay' && y !== null) {
+        stage = 'going under water'
         const before = await page.evaluate(depth => {
           globalThis.engine.pose.y = depth
           return globalThis.engine.drawnFrames()
         }, y)
         await page.waitForFunction(frame => globalThis.engine.march?.under && globalThis.engine.drawnFrames() >= frame + 8, before)
       }
-      await page.evaluate(async () => {
-        const e = globalThis.engine
-        e.tempo.rate = 0
-        globalThis.pinLookDevClock(20)
-        e.taa?.reset()
-        e.gi?.reset()
-        e.restir?.reset()
-        for (let i = 0; i < 60; i++) await new Promise(resolve => requestAnimationFrame(resolve))
-      })
-      const png = await shotBuffer(page, { requireCanvas: true })
-      if (errors.length) throw Error(shot.name + ': ' + errors.join(', '))
+      stage = 'drawing the picture'
+      await page.evaluate(drawPicture)
+      // The page rests on the last frame it drew, so no newer one can come.
+      const png = await shotBuffer(page, { requireCanvas: true, within: 1000 })
+      if (errors.length) throw Error(errors.join(', '))
       return png
+    } catch (error) {
+      // A page that hangs cannot answer either.
+      const state = await Promise.race([page.evaluate(engineState).catch(() => null), new Promise(resolve => { setTimeout(resolve, 5000, null).unref() })])
+      const thrown = errors.length ? ', page errors: ' + errors.join(', ') : ''
+      throw Error(`${shot.name}: ${stage}: ${error instanceof Error ? error.message : String(error)} (engine ${JSON.stringify(state)}${thrown})`)
     } finally { await context.close() }
   }
 
@@ -872,7 +1014,9 @@ const usage = `node engine/perf/look-dev.ts list [--shots <csv>] [--json]
           [--max-err N] [--max-delta-e N] [--min-ssim N] [--json] [--out <report.json>]
   reference --renders <dir-or-png> --photos <dir-or-png> --out <contact.png> [--shots <csv>] [--panel <WxH>] [--json]
   capture --dist <dir> --out <shots-dir> [--overlay] [--shots <csv>] [--json]
-Compare gates p95 Lab ΔE76 (--max-err, default 2.3) and mean 8x8 SSIM (default 0.99).
+Compare gates p95 Lab ΔE76 (--max-err) and mean 8x8 SSIM (--min-ssim). Each shot has its own
+limits, set from the noise between captures of one build ("list" prints them); other PNGs
+get 2.3 and 0.99.
 --max-delta-e also caps the worst pixel. PSNR is null in JSON for exact RGB.
 --reference adds luminance/tone summaries against real PNG photos; --reference-sheet writes the
 aspect-preserving [Base | Cand | Reference] contact sheet without replacing --contact-sheet.
