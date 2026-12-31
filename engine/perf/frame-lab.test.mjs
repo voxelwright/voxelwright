@@ -1395,12 +1395,73 @@ test('frame bench --cand-overlay and --cand-dist validate CLI args offline (exit
     assert.equal(candDistRes.pipelineStages[0].stages[1].code, '// cand fs')
     assert.deepEqual(candDistRes.constants, { MIRRORS: 0 })
 
-    // flattenCapturedPasses deduplicates identical pipeline entries
+    // flattenCapturedPasses deduplicates identical pipeline entries (even with reordered constants keys)
+    // while keeping distinct pipelines that share label/entryPoint but differ in constants (e.g. FAST_SHADE 0 vs 1) or WGSL!
     const flat = flattenCapturedPasses([
-      { label: 'p1', pipelines: [{ label: 'dup', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'main', code: 'x', constants: {} }] }] },
-      { label: 'p2', pipelines: [{ label: 'dup', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'main', code: 'x', constants: {} }] }] },
+      { label: 'p1', pipelines: [{ label: 'dup', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'main', code: 'x', constants: { A: 1, B: 2 } }] }] },
+      { label: 'p2', pipelines: [{ label: 'dup', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'main', code: 'x', constants: { B: 2, A: 1 } }] }] },
     ])
     assert.equal(flat.length, 1)
+
+    // Regression: two tiledShadeDesc pipelines with identical label & entryPoint but distinct FAST_SHADE (0 vs 1)
+    // (or distinct WGSL) must BOTH survive resolveCandidateBenchVariant() and match their corresponding base pipeline!
+    const sharedTileLabel = 'march-shade day tile:wall'
+    const baseFast0 = {
+      label: sharedTileLabel,
+      shaders: ['march-shade'],
+      stages: [
+        { stage: 'vertex', entryPoint: 'vsTile', code: '// base vs', constants: { TILE_BUCKET: 3 } },
+        { stage: 'fragment', entryPoint: 'fs', code: '// base fs', constants: { CLASS: 3, FAST_SHADE: 0 } },
+      ],
+    }
+    const baseFast1 = {
+      label: sharedTileLabel,
+      shaders: ['march-shade'],
+      stages: [
+        { stage: 'vertex', entryPoint: 'vsTile', code: '// base vs', constants: { TILE_BUCKET: 3 } },
+        { stage: 'fragment', entryPoint: 'fs', code: '// base fs', constants: { CLASS: 3, FAST_SHADE: 1 } },
+      ],
+    }
+    const fastShadeVariant = await resolveCandidateBenchVariant({
+      mode: 'cand-dist',
+      baseDist,
+      candDist,
+      basePasses: [{ label: 'march-shade', pipelines: [baseFast0, baseFast1] }],
+      runtime: norm,
+      captureCandidatePasses: async () => [{
+        label: 'march-shade',
+        pipelines: [
+          {
+            label: sharedTileLabel,
+            shaders: ['march-shade'],
+            stages: [
+              { stage: 'vertex', entryPoint: 'vsTile', code: '// cand vs', constants: { TILE_BUCKET: 3 } },
+              { stage: 'fragment', entryPoint: 'fs', code: '// cand fs fast0', constants: { CLASS: 3, FAST_SHADE: 0 } },
+            ],
+          },
+          {
+            label: sharedTileLabel,
+            shaders: ['march-shade'],
+            stages: [
+              { stage: 'vertex', entryPoint: 'vsTile', code: '// cand vs', constants: { TILE_BUCKET: 3 } },
+              { stage: 'fragment', entryPoint: 'fs', code: '// cand fs fast1', constants: { CLASS: 3, FAST_SHADE: 1 } },
+            ],
+          },
+        ],
+      }],
+    })
+    assert.equal(fastShadeVariant.pipelineStages.length, 2, 'FAST_SHADE 0 and 1 variants must not collapse during deduplication')
+    assert.equal(matchCandidatePipeline(baseFast0, fastShadeVariant.pipelineStages)?.stages[1].code, '// cand fs fast0')
+    assert.equal(matchCandidatePipeline(baseFast1, fastShadeVariant.pipelineStages)?.stages[1].code, '// cand fs fast1')
+    // Same label, entryPoint, and constants but distinct WGSL must also stay distinct
+    const distinctWgslFlat = flattenCapturedPasses([{
+      label: 'p',
+      pipelines: [
+        { label: 'same', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'cs', code: '// v1', constants: { K: 1 } }] },
+        { label: 'same', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'cs', code: '// v2', constants: { K: 1 } }] },
+      ],
+    }])
+    assert.equal(distinctWgslFlat.length, 2)
 
     // extractWorktreeCandidate reports uncovered shaders accurately, including TAA (which depends on live viewport/config)
     const partial = await extractWorktreeCandidate({

@@ -2,6 +2,7 @@
 // Extracts live worktree WGSL directly from `engine/page/*` for core march/puffs passes (capturing both vertex
 // and fragment stages on render pipelines) and normalizes captured `stages[]` from `frame-lab-lib.mjs` `summary()`
 // for cross-dist or `sf-overlay` capture fallback on one frozen frame.
+import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
@@ -238,7 +239,15 @@ export function flattenCapturedPasses(passes: readonly CapturedPassSummary[]): C
       if (!stages.length) continue
       const label = typeof pipe.label === 'string' ? pipe.label : ''
       const shaders = Array.isArray(pipe.shaders) ? pipe.shaders.filter((sh): sh is string => typeof sh === 'string') : []
-      const key = `${label}|${stages.map((s) => `${s.stage}:${s.entryPoint ?? ''}`).join('+')}`
+      const stageSig = stages.map((s) => {
+        const consts = Object.entries(s.constants)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${Object.is(v, -0) ? '-0' : String(v)}`)
+          .join(',')
+        const codeId = s.code === null ? 'null' : createHash('sha256').update(s.code).digest('hex')
+        return `${s.stage}:${s.entryPoint ?? ''}:{${consts}}:${codeId}`
+      }).join('+')
+      const key = `${label}|${stageSig}`
       if (seen.has(key)) continue
       seen.add(key)
       out.push({ label, passLabel: pass.label, shaders, stages })
