@@ -5,29 +5,73 @@ use super::*;
 fn a_blast_cannot_heap_the_bricks_it_also_throws() {
     use crate::kinds::{ROCK, rubble};
     let y = 513;
-    for (tier, overlap) in [(Tier::Desktop, false), (Tier::Desktop, true), (Tier::Phone, false)] {
+    for (tier, overlap, depth, radius) in [
+        (Tier::Desktop, false, 3, 12),
+        (Tier::Desktop, true, 3, 12),
+        (Tier::Phone, false, 3, 12),
+        (Tier::Desktop, false, 6, 12),
+        (Tier::Desktop, false, 12, 16),
+        (Tier::Desktop, false, 24, 12),
+        (Tier::Desktop, false, 24, 16),
+    ] {
         let mut b = Bodies::new();
         b.tier = tier;
         b.ground.push(Edit::Boxes(vec![
             BoxRun { x0: X - 64, x1: X + 64, y0: y - 60, y1: y, z0: Z - 64, z1: Z + 64, kind: kind(ROCK, OWN) },
-            BoxRun { x0: X - 32, x1: X + 32, y0: y, y1: y + 35, z0: Z - 3, z1: Z, kind: kind(BRICK, OWN) },
+            BoxRun { x0: X - 32, x1: X + 32, y0: y, y1: y + 35, z0: Z - depth, z1: Z, kind: kind(BRICK, OWN) },
         ]), false, None);
         // A later solver edit in the blast box but outside the wall takes the overlap path.
         if overlap {
             b.ground.push(Edit::Runs(vec![Run { x0: X, x1: X + 1, y: y + 10, z: Z + 4, kind: 0 }]), true, None);
         }
         let at = [X, y + 10, Z - 1];
-        b.blast(at, 12, overlap.then_some(0), false);
-        let area = b.ground.region([X - 32, y, Z - 24], [64, 35, 48]);
+        b.blast(at, radius, overlap.then_some(0), false);
+        let area = b.ground.region([X - 40, y, Z - 40], [80, 40, 80]);
+        assert!(area.cells[80 * 80 * 35..].iter().all(|&k| !rubble(k)), "rubble crossed the lintel of a {depth}-cell wall");
         let standing = area.cells.iter().filter(|&&k| material(k) == BRICK && !rubble(k)).count();
         let heaped = area.cells.iter().filter(|&&k| material(k) == BRICK && rubble(k)).count();
-        let thrown: usize = b.list.iter().filter(|body| body.lump).map(|body| body.count).sum();
+        let thrown: usize = b.list.iter().filter(|body| body.lump)
+            .map(|body| body.cells.iter().filter(|&&k| material(k) == BRICK).count()).sum();
         let dust: usize = streaming::collect_dust(&b.out).into_iter()
             .filter(|&(k, _)| material(k) == BRICK).map(|(_, count)| count as usize).sum();
-        let removed = 64 * 35 * 3 - standing;
+        let removed = 64 * 35 * depth as usize - standing;
         assert!(thrown > heaped && heaped > 0, "more bricks should fly than land immediately");
-        assert_eq!(dust > 0, tier == Tier::Phone, "only the phone runs out of room for chunks on this wall");
+        if depth == 3 {
+            assert_eq!(dust > 0, tier == Tier::Phone, "only the phone runs out of room for chunks on this wall");
+        }
         assert_eq!(thrown + heaped + dust, removed, "overlap={overlap}: {removed} bricks removed, {thrown} thrown, {heaped} heaped, {dust} dust");
+        // Even with the right total, loose rubble can land inside an outgoing chunk
+        // before its first step. Check occupied cells, including the chunk's interior.
+        let mut buried = 0;
+        for body in b.list.iter().filter(|body| body.lump) {
+            let block = b.ground.region(body.born, body.size);
+            buried += body.cells.iter().zip(&block.cells).filter(|(cell, ground)| **cell != 0 && rubble(**ground)).count();
+        }
+        assert_eq!(buried, 0, "fresh rubble inside thrown bricks before the first step, overlap={overlap}");
+    }
+}
+
+#[test]
+fn a_surface_blast_accounts_for_the_rubble_trapped_in_the_crater() {
+    use crate::kinds::rubble;
+    for r in [12, 16] {
+        let mut b = Bodies::new();
+        let y = 513;
+        b.ground.push(Edit::Boxes(vec![
+            BoxRun { x0: X - 48, x1: X + 48, y0: y - 48, y1: y, z0: Z - 48, z1: Z + 48, kind: kind(BRICK, OWN) },
+        ]), false, None);
+        b.blast([X, y - 1, Z - 1], r, None, false);
+        let area = b.ground.region([X - 48, y - 48, Z - 48], [96, 60, 96]);
+        let left = area.cells.iter().filter(|&&k| material(k) == BRICK).count();
+        let piled = area.cells.iter().filter(|&&k| rubble(k)).count();
+        let thrown: usize = b.list.iter().filter(|body| body.lump).map(|body| body.count).sum();
+        let dust: usize = streaming::collect_dust(&b.out).into_iter().map(|(_, count)| count as usize).sum();
+        assert_eq!(left + thrown + dust, 96 * 48 * 96, "lost material in a radius-{r} ground hit");
+        assert!(piled > 0, "the crater should leave some rubble");
+        for body in b.list.iter().filter(|body| body.lump) {
+            let block = b.ground.region(body.born, body.size);
+            assert!(body.cells.iter().zip(&block.cells).all(|(&cell, &ground)| cell == 0 || !rubble(ground)));
+        }
     }
 }
 
