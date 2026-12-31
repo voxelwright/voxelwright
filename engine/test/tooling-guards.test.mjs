@@ -8,8 +8,10 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
+import { walkPlayerModules } from '../player/build.ts'
 import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
+import { SF_REQUIRED_MODULES, walkSfModules } from '../sf/build.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
@@ -310,6 +312,99 @@ test('the static player strips a module of the kit renamed to .ts (#2877)', (t) 
   assert.equal(r.status, 0, r.stderr)
   assert.ok(existsSync(join(dir, 'engine/out/kit/src/typed.js')) && !existsSync(join(dir, 'engine/out/kit/src/typed.ts')))
   assert.doesNotMatch(readFileSync(join(dir, 'engine/out/kit/src/typed.js'), 'utf8'), /number/)
+})
+
+function assertNoMissingImports(label, missing) {
+  assert.deepEqual(
+    missing,
+    [],
+    `${label} scanned broken relative module reference(s):\n${missing.map((m) => `  ${m.from} -> ${m.specifier} (missing ${m.target})`).join('\n')}`,
+  )
+}
+
+const strippedModuleCache = new Map()
+
+test('player/build.ts walks the real module tree and catches broken relative references (#3004)', (t) => {
+  const engineRoot = join(ROOT, 'engine')
+  const player = walkPlayerModules(engineRoot, { cache: strippedModuleCache })
+  assertNoMissingImports('player/build.ts', player.missing)
+  assert.ok(player.modules.size > 50, `expected real player module graph, got ${player.modules.size}`)
+  for (const expected of ['blocks/renderer.ts', 'kit/src/index.ts', 'page/build-skew.ts']) {
+    assert.ok(player.modules.has(expected), `player graph should reach ${expected}`)
+  }
+
+  // Negative proof: a comment quoting `import('../nope.ts')` in real page/build-skew.ts is caught.
+  const brokenSkew = `${read('engine/page/build-skew.ts')}\n// comment quoting \`import('../nope.ts')\`\n`
+  const broken = walkPlayerModules(engineRoot, {
+    cache: strippedModuleCache,
+    read: (relPath) => (relPath === 'page/build-skew.ts' ? brokenSkew : undefined),
+  })
+  assert.ok(
+    broken.missing.some((m) => m.from === 'page/build-skew.ts' && m.specifier === '../nope.ts' && m.target === 'nope.ts'),
+    'player/build.ts should report broken comment import in page/build-skew.ts',
+  )
+  assert.throws(
+    () => assertNoMissingImports('player/build.ts', broken.missing),
+    /page\/build-skew\.ts -> \.\.\/nope\.ts \(missing nope\.ts\)/,
+  )
+
+  // Negative proof on disk (no read override): tiny temp tree with a broken comment in a player entry module.
+  const dir = scratch(t)
+  const fakeEngine = join(dir, 'engine')
+  put(dir, 'engine/player/index.html', "<script type=\"module\">import './entry.ts'</script>")
+  put(dir, 'engine/player/host.html', '')
+  put(dir, 'engine/player/entry.ts', "// `import('../nope.ts')`\nexport const ok: number = 1\n")
+  put(dir, 'engine/blocks/renderer.ts', 'export {}\n')
+  mkdirSync(join(fakeEngine, 'kit/src'), { recursive: true })
+  const disk = walkPlayerModules(fakeEngine)
+  assert.deepEqual(disk.missing, [{ from: 'player/entry.ts', specifier: '../nope.ts', target: 'nope.ts' }])
+  assert.throws(
+    () => assertNoMissingImports('player/build.ts', disk.missing),
+    /player\/entry\.ts -> \.\.\/nope\.ts \(missing nope\.ts\)/,
+  )
+})
+
+test('sf/build.ts --no-bundle walks the real module tree, reaches required controls and catches broken relative references (#3004)', (t) => {
+  const engineRoot = join(ROOT, 'engine')
+  const sf = walkSfModules(engineRoot, { cache: strippedModuleCache })
+  assertNoMissingImports('sf/build.ts --no-bundle', sf.missing)
+  assert.deepEqual(sf.outsideEngine, [], 'sf/build.ts --no-bundle must not reach modules outside engine/, kits/, or games/')
+  assert.deepEqual(sf.nodeImports, [], 'sf/build.ts --no-bundle must not reach node: imports')
+  assert.ok(sf.pageModules.size > 100, `expected real SF page module graph, got ${sf.pageModules.size}`)
+  for (const control of ['page/realm-ui.ts', 'page/weather.ts', 'page/typeface.ts', 'page/build-skew.ts']) {
+    assert.ok(sf.pageModules.has(control), `sf --no-bundle graph should reach ${control}`)
+  }
+  for (const need of SF_REQUIRED_MODULES) {
+    assert.ok(sf.emitted.has(need), `sf --no-bundle graph should emit ${need}`)
+  }
+
+  // Negative proof: a comment quoting `import('../nope.ts')` in real page/build-skew.ts is caught.
+  const brokenSkew = `${read('engine/page/build-skew.ts')}\n// comment quoting \`import('../nope.ts')\`\n`
+  const broken = walkSfModules(engineRoot, {
+    cache: strippedModuleCache,
+    read: (relPath) => (relPath === 'page/build-skew.ts' ? brokenSkew : undefined),
+  })
+  assert.ok(
+    broken.missing.some((m) => m.from === 'page/build-skew.ts' && m.specifier === '../nope.ts' && m.target === 'nope.ts'),
+    'sf/build.ts --no-bundle should report broken comment import in page/build-skew.ts',
+  )
+  assert.throws(
+    () => assertNoMissingImports('sf/build.ts --no-bundle', broken.missing),
+    /page\/build-skew\.ts -> \.\.\/nope\.ts \(missing nope\.ts\)/,
+  )
+
+  // Negative proof on disk (no read override): tiny temp tree with a broken comment in page/build-skew.ts.
+  const dir = scratch(t)
+  const fakeEngine = join(dir, 'engine')
+  mkdirSync(join(fakeEngine, 'kit/src'), { recursive: true })
+  put(dir, 'games/voxels-world/places/sf/client.ts', "import '../../../../engine/page/build-skew.ts'\n")
+  put(dir, 'engine/page/build-skew.ts', "// comment quoting `import('../nope.ts')`\nexport const skew: number = 1\n")
+  const disk = walkSfModules(fakeEngine)
+  assert.deepEqual(disk.missing, [{ from: 'page/build-skew.ts', specifier: '../nope.ts', target: 'nope.ts' }])
+  assert.throws(
+    () => assertNoMissingImports('sf/build.ts --no-bundle', disk.missing),
+    /page\/build-skew\.ts -> \.\.\/nope\.ts \(missing nope\.ts\)/,
+  )
 })
 
 test('the page server serves a renamed module and nothing it did not before (#2877)', () => {

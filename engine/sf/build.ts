@@ -28,7 +28,7 @@
 // Modules are written as player/build.ts writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { stripTypeScriptTypes } from 'node:module'
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { availableParallelism, homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
@@ -42,7 +42,6 @@ import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from '
 import { cityGraphs, said as kerbsSaid } from './kerbs.ts'
 import { bridgesBin, said as bridgesSaid } from './bridges.ts'
 import { landmarksBin } from './landmarks.ts'
-import { ownFar } from './far/own.ts'
 import { tunnelsBin } from './tunnels.ts'
 import { placeRulesBin, readBuildingTraits, releaseRules, reviewedLots, rulesFile } from './place-rules.ts'
 import { checkPlacedInRelease, loadPlacedThings } from './placed-things.ts'
@@ -64,10 +63,8 @@ import { createFreshSfOutput } from './build-output.ts'
 import { aside } from './build-aside.ts'
 import { WAYS, releaseFiles, sumFiles, writeApart } from './release-files.ts'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.ts'
-import { writeLanding } from './landing.ts'
 import { copyGameAudioBank } from '../sound/packs/game-bank.ts'
-import { factoryAssets, localSculptedAssets, prepareSculptedAssets, resolveSculptedPackage, sculptedAssets } from './factory-car.ts'
-import { inspectWheelPackFile } from './wheel-pack.ts'
+import type { factoryAssets } from './factory-car.ts'
 import { findMissingValetPortraits } from './valet-podium.ts'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
@@ -111,6 +108,133 @@ type SculptedEntry = NonNullable<Local['sculpted']>[number]
 type Json = { [key: string]: Json } | Json[] | string | number | boolean | null | undefined
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
+
+// A module the page reaches is TypeScript (stripped) and so is what it shares with Node (make/*.ts: the
+// maker, page/maker.ts), beside a little JavaScript: both are written `.js`, which every host sends as a script.
+export const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
+const js = (text: string) => text.replace(NAMED, '$1$2$3.js')
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+const NODE_IMPORT = /\bfrom\s*['"]node:|\bimport\s*['"]node:/
+const SF_ENTRY = '../games/voxels-world/places/sf/client.ts'
+export const SF_REQUIRED_MODULES = [
+  'page/realm-ui.js', 'page/weather.js', 'page/typeface.js',
+  'kit/src/index.js', 'kit/src/engine.js', 'kit/src/core/fonts/block.js', 'kit/src/core/fonts/zakon.js',
+  'blocks/renderer.js', 'blocks/stage.js',
+] as const
+
+export interface SfMissingImport {
+  from: string
+  specifier: string
+  target: string
+}
+
+export interface WalkSfOptions {
+  /** Override file reading for engine-root-relative paths (returning `undefined` falls back to disk). */
+  read?: (relPath: string) => string | undefined
+  /** Called for each emitted module file during a `--no-bundle` build. */
+  emit?: (relPath: string, body: string) => void
+  /** Optional cache of stripped TypeScript text keyed by absolute file path (bypassed for `read` overrides). */
+  cache?: Map<string, string>
+}
+
+export interface SfModuleGraph {
+  pageModules: Set<string>
+  modules: Set<string>
+  emitted: Set<string>
+  missing: SfMissingImport[]
+  outsideEngine: string[]
+  nodeImports: string[]
+}
+
+/**
+ * Walks the `--no-bundle` SF module graph from `games/voxels-world/places/sf/client.ts` plus `kit/src/`,
+ * scanning stripped TypeScript with `NAMED` exactly as `sf/build.ts --no-bundle` does.
+ */
+export function walkSfModules(engineRoot = root, options: WalkSfOptions = {}): SfModuleGraph {
+  const { read, emit, cache } = options
+  const readModule = (relPath: string): string | null => {
+    const custom = read?.(relPath)
+    if (custom !== undefined) return relPath.endsWith('.ts') ? stripTypeScriptTypes(custom) : custom
+    const key = resolve(engineRoot, relPath)
+    const hit = cache?.get(key)
+    if (hit !== undefined) return hit
+    if (!existsSync(key)) return null
+    const source = readFileSync(key, 'utf8')
+    const text = relPath.endsWith('.ts') ? stripTypeScriptTypes(source) : source
+    cache?.set(key, text)
+    return text
+  }
+  const modules = new Set<string>(), emitted = new Set<string>(), todo: string[] = []
+  const origin = new Map<string, { from: string; specifier: string }>()
+  const missing: SfMissingImport[] = [], outsideEngine: string[] = [], nodeImports: string[] = []
+  const reachOf = (from: string, text: string, queue: string[]) => {
+    const fromDir = resolve(engineRoot, dirname(from))
+    for (const [, , , path, ext] of text.matchAll(NAMED)) {
+      const to = relative(engineRoot, resolve(fromDir, `${path}.${ext}`))
+      if (!modules.has(to)) {
+        modules.add(to)
+        origin.set(to, { from, specifier: `${path}.${ext}` })
+        queue.push(to)
+      }
+    }
+  }
+  modules.add(SF_ENTRY); todo.push(SF_ENTRY)
+  while (todo.length) {
+    const path = todo.pop()
+    if (path === undefined) break
+    const text = readModule(path)
+    if (text === null) {
+      const via = origin.get(path)
+      missing.push({ from: via?.from ?? '<entry>', specifier: via?.specifier ?? path, target: path })
+      continue
+    }
+    reachOf(path, text, todo)
+    // Never write an engine-relative ../kits or ../games source outside the output tree.
+    const repoModule = path.startsWith('..' + sep)
+    const target = repoModule ? relative(dirname(engineRoot), join(engineRoot, path)) : path
+    if (repoModule && !/^(kits|games)[/\\]/.test(target)) { outsideEngine.push(path); continue }
+    // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
+    if (/\.(mjs|ts)$/.test(path) && text.includes('node:') && NODE_IMPORT.test(text)) nodeImports.push(path)
+    const outPath = target.replace(/\.(ts|mjs)$/, '.js')
+    emitted.add(outPath)
+    emit?.(outPath, js(repoModule ? pageImports(text) : text))
+  }
+  const pageModules = new Set(modules)
+  // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
+  // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
+  // they are, with .ts addresses written .js), the engine's renderer they draw with (blocks/renderer.ts and what it
+  // reaches), its stylesheet, and every font it names: IBM Plex for text, and the kit's own faces (page/typeface.ts picks
+  // which of them sets the legends on the keys and the lettering on the boards).
+  const kitFiles = files(join(engineRoot, 'kit/src')).map((f) => relative(engineRoot, f)).filter((file) => /(?<!\.d)\.(js|ts)$/.test(file))
+  for (const file of kitFiles) modules.add(file)
+  const kitTodo: string[] = []
+  for (const file of kitFiles) {
+    // (A module of the kit renamed to TypeScript, #2877, is stripped and written .js like the rest.)
+    const text = readModule(file)
+    if (text === null) continue
+    reachOf(file, text, kitTodo)
+    const outPath = file.replace(/\.ts$/, '.js')
+    emitted.add(outPath)
+    emit?.(outPath, js(text))
+  }
+  while (kitTodo.length) {
+    const path = kitTodo.pop()
+    if (path === undefined) break
+    const text = readModule(path)
+    if (text === null) {
+      const via = origin.get(path)
+      missing.push({ from: via?.from ?? '<kit>', specifier: via?.specifier ?? path, target: path })
+      continue
+    }
+    reachOf(path, text, kitTodo)
+    const outPath = path.replace(/\.(ts|mjs)$/, '.js')
+    emitted.add(outPath)
+    emit?.(outPath, js(text))
+  }
+  return { pageModules, modules, emitted, missing, outsideEngine, nodeImports }
+}
+
+async function main(): Promise<void> {
 const arg = <F extends string | null | undefined = undefined>(name: string, fallback?: F): string | F => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback as F }
 // (A relative --out is taken from where the command is run, as --reuse and --from are.)
 const out = arg('out', null) ? resolve(arg('out')!) : join(root, 'dist-sf')
@@ -134,17 +258,20 @@ const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process
 if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
 const sculptedDirs = process.argv.flatMap((a, i) => (a === '--sculpted-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const localSculptedPackages = []
-for (const dir of sculptedDirs) {
-  // @ts-expect-error -- `fail` is made further down: a folder that is not there ends the build with that error, not with this line
-  if (!existsSync(dir)) fail(`--sculpted-dir ${dir} does not exist`)
-  const seenLocal = new Set<string>()
-  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const id = entry.isDirectory() ? entry.name : entry.name.match(/^([a-z0-9_-]{1,64})_(?:base\.vlod|(?:hi|traffic|L[234])\.glb)$/i)?.[1]
-    if (!id || seenLocal.has(id)) continue
-    const pkg = resolveSculptedPackage(dir, id)
-    if (!pkg) continue
-    seenLocal.add(id)
-    localSculptedPackages.push(localSculptedAssets(id, pkg))
+if (sculptedDirs.length) {
+  const { localSculptedAssets, resolveSculptedPackage } = await import('./factory-car.ts')
+  for (const dir of sculptedDirs) {
+    // @ts-expect-error -- `fail` is made further down: a folder that is not there ends the build with that error, not with this line
+    if (!existsSync(dir)) fail(`--sculpted-dir ${dir} does not exist`)
+    const seenLocal = new Set<string>()
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const id = entry.isDirectory() ? entry.name : entry.name.match(/^([a-z0-9_-]{1,64})_(?:base\.vlod|(?:hi|traffic|L[234])\.glb)$/i)?.[1]
+      if (!id || seenLocal.has(id)) continue
+      const pkg = resolveSculptedPackage(dir, id)
+      if (!pkg) continue
+      seenLocal.add(id)
+      localSculptedPackages.push(localSculptedAssets(id, pkg))
+    }
   }
 }
 const pinnedSculptedPackages = []
@@ -182,11 +309,6 @@ realm.proto = PROTO
 // Its billboards and banner (sf/boards.json, edited with sf/boards.ts): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
 
-// A module the page reaches is TypeScript (stripped) and so is what it shares with Node (make/*.ts: the
-// maker, page/maker.ts), beside a little JavaScript: both are written `.js`, which every host sends as a script.
-const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
-const js = (text: string) => text.replace(NAMED, '$1$2$3.js')
-const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 const put = (path: string, body: string | Uint8Array) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
 const fail: Fail = (why) => { console.error(why); process.exit(1) }
 // Where the build's time goes (#2423): each stage named as it ends, and one line of them at the end.
@@ -362,43 +484,17 @@ if (esbuild) {
   }
   coreAssetHref = `../assets/${coreAsset}`
 } else {
-  const modules = new Set<string>(), todo: string[] = []
-  const reachOf = (from: string, text: string) => { for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
-  const entry = '../games/voxels-world/places/sf/client.ts'
-  modules.add(entry); todo.push(entry)
-  while (todo.length) {
-    const path = todo.pop()!, source = readFileSync(join(root, path), 'utf8'), text = path.endsWith('.ts') ? stripTypeScriptTypes(source) : source
-    reachOf(path, text)
-    // Never write an engine-relative ../kits or ../games source outside the output tree.
-    const repoModule = path.startsWith('..' + sep)
-    const target = repoModule ? relative(dirname(root), join(root, path)) : path
-    if (repoModule && !/^(kits|games)[/\\]/.test(target)) fail('Unexpected module outside engine: ' + path)
-    put(target.replace(/\.(ts|mjs)$/, '.js'), js(repoModule ? pageImports(text) : text))
+  const graph = walkSfModules(root, { emit: put })
+  if (graph.missing.length) {
+    const first = graph.missing[0]
+    fail(`Missing module ${first.target} referenced by ${first.from} (${first.specifier})`)
   }
-  // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
-  for (const path of modules) if (/\.(mjs|ts)$/.test(path) && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(path.endsWith('.ts') ? stripTypeScriptTypes(readFileSync(join(root, path), 'utf8')) : readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
-  moduleCount = modules.size
+  if (graph.outsideEngine.length) fail('Unexpected module outside engine: ' + graph.outsideEngine[0])
+  if (graph.nodeImports.length) fail(`${graph.nodeImports[0]} imports Node at its top, and the page reaches it`)
+  moduleCount = graph.pageModules.size
   put('page/core.wasm', coreWasmBytes)
   cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
   cpSync(join(root, 'page/engine-sound.wasm'), join(out, 'page/engine-sound.wasm'))
-  // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
-  // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
-  // they are, with .ts addresses written .js), the engine's renderer they draw with (blocks/renderer.ts and what it
-  // reaches), its stylesheet, and every font it names: IBM Plex for text, and the kit's own faces (page/typeface.ts picks
-  // which of them sets the legends on the keys and the lettering on the boards).
-  const kitTodo: string[] = []
-  for (const file of files(join(root, 'kit/src')).map((f) => relative(root, f))) {
-    // (A module of the kit renamed to TypeScript, #2877, is stripped and written .js like the rest.)
-    if (!/(?<!\.d)\.(js|ts)$/.test(file)) continue
-    const source = readFileSync(join(root, file), 'utf8'), text = file.endsWith('.ts') ? stripTypeScriptTypes(source) : source
-    for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(file), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); kitTodo.push(to) } }
-    put(file.replace(/\.ts$/, '.js'), js(text))
-  }
-  while (kitTodo.length) {
-    const path = kitTodo.pop()!, text = stripTypeScriptTypes(readFileSync(join(root, path), 'utf8'))
-    for (const [, , , to, ext] of text.matchAll(NAMED)) { const next = relative(root, resolve(root, dirname(path), `${to}.${ext}`)); if (!modules.has(next)) { modules.add(next); kitTodo.push(next) } }
-    put(path.replace(/\.ts$/, '.js'), js(text))
-  }
   put('kit/voxelmorphism.css', sheet)
   for (const relCss of ['page/minimap/minimap.css', 'page/play-hud/play-hud.css', 'page/realm-ui/realm-ui.css']) {
     if (existsSync(join(root, relCss))) put(relCss, readFileSync(join(root, relCss), 'utf8'))
@@ -411,7 +507,7 @@ if (esbuild) {
     if (existsSync(join(root, ofl))) copyFileSync(join(root, ofl), join(out, ofl))
   }
   // What the controls and the faces need is there.
-  for (const need of ['page/realm-ui.js', 'page/weather.js', 'page/typeface.js', 'kit/src/index.js', 'kit/src/engine.js', 'kit/src/core/fonts/block.js', 'kit/src/core/fonts/zakon.js', 'blocks/renderer.js', 'blocks/stage.js', 'kit/voxelmorphism.css', 'kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2', 'kit/fonts/vox-text/vox-text-400-normal.woff2', 'kit/fonts/vox-zakon/vox-zakon-text-400-normal.woff2']) {
+  for (const need of [...SF_REQUIRED_MODULES, 'kit/voxelmorphism.css', 'kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2', 'kit/fonts/vox-text/vox-text-400-normal.woff2', 'kit/fonts/vox-zakon/vox-zakon-text-400-normal.woff2']) {
     if (!existsSync(join(out, need))) { restoreCore(); console.error(`${need} is not in ${relative(root, out)}: the realm's controls would not work`); process.exit(1) }
   }
 }
@@ -577,6 +673,7 @@ writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
 writeFileSync(join(out, 'bay/landmarks.bin'), landmarksPack)
 // The landmarks whose far model ships with the page and not in the release (#2325, page/far-own.ts).
+const { ownFar } = await import('./far/own.ts')
 const own = ownFar(landmarksPack)
 for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), bytes)
 realm.bay.far = own.map((o) => o.entry)
@@ -732,6 +829,7 @@ const preloads = [
 ].join('')
 // The pin carries the wheel packs and sculpted packages with their core. Leave the large streams out of cars.pack.
 if (manifest.cars?.index && !streetManifest) {
+  const { factoryAssets, sculptedAssets } = await import('./factory-car.ts')
   const lib = join(out, 'sf', dirname(pointer.manifest), 'cars')
   for (const { id, path } of (JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')) as CarIndex).cars) {
     const record = JSON.parse(readFileSync(join(lib, path), 'utf8'))
@@ -750,6 +848,7 @@ if (manifest.cars?.index && !streetManifest) {
 }
 // ── Reusable WHL1 bespoke wheel asset library (#1094): copied to `sf/wheels/<id>.bin` and recorded in `realm.wheels` ──
 if (wheelPacks.length) {
+  const { inspectWheelPackFile } = await import('./wheel-pack.ts')
   const seenWheels = new Map<string, WheelPackInfo>()
   mkdirSync(join(out, 'sf', 'wheels'), { recursive: true })
   for (const input of wheelPacks) {
@@ -771,6 +870,7 @@ if (wheelPacks.length) {
 // while conflicting duplicates across multiple `--sculpted-dir` flags fail loudly.
 const sculptedPackages = [...pinnedSculptedPackages, ...localSculptedPackages]
 if (sculptedPackages.length) {
+  const { prepareSculptedAssets } = await import('./factory-car.ts')
   const shippedSculpted = new Map<string, { entry: SculptedEntry; names: string[]; localFile: string | null }>()
   const dir = join(out, 'sf', 'sculpted')
   mkdirSync(dir, { recursive: true })
@@ -927,6 +1027,7 @@ stage('cars and page record')
 // releases/ and bay/ files with their stored Brotli copies itself (from the same cache as the realm's below, #2288), so
 // the Brotli pass below leaves landing/ alone, and a --fast build's landing has them too.
 if (landingScript) {
+  const { writeLanding } = await import('./landing.ts')
   const made = writeLanding({ out, realm, scripts: landingScript, pointer, manifest, graphs: GRAPHS, brCache: join(VILLAGE, 'sf', 'br'), quality })
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before Brotli), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
@@ -1103,3 +1204,11 @@ const spoiled = placed.changed()
 if (spoiled.length) fail(`${spoiled.length} hard-linked original(s) were written during the build: ${spoiled.slice(0, 5).join(', ')}. Restore them (services/deploy/data.ts fetch --force) and write that output with writeApart (sf/release-files.ts)`)
 stage('sizes')
 console.log(saidStages())
+}
+
+const isMain = () => {
+  if (!process.argv[1]) return false
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) }
+  catch { return resolve(process.argv[1]) === fileURLToPath(import.meta.url) }
+}
+if (isMain()) await main()
