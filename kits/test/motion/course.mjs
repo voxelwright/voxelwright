@@ -48,6 +48,7 @@ export const onCar = (at, { at: [x, y, z], heading: h = 0 }) => {
 /**
  * `blocks`: boxes `[x0, y0, z0, x1, y1, z1]` over the floor (y 0 its top, z how far ahead of the start, both ends of each
  * from low to high), `floor`: how far ahead the floor itself goes, `own`: whether the body is this page's (a shared world).
+ * `slope`: rise per cell along -Z for the drawn road only, as in street(). The motor stays on the pad.
  * `world`: a core that holds a place of its own, instead of the blocks, and the body's start in it: `{ core, at: [x, z], yaw }`.
  * `cars`: what drives there at a time, `(t) => [{ rows, at, heading, vel, turning }]` (decks.ts): `at` as a block's corner is told, the
  * middle of it on its road, `heading` clockwise from the way the body starts out, `vel` along z, `turning` radians a second.
@@ -55,9 +56,10 @@ export const onCar = (at, { at: [x, y, z], heading: h = 0 }) => {
  * whose world is in a worker, with the keys held.
  * Returns `step(keys, stick)`: one frame with those keys held, and `put(blocks, kind)`: more blocks, or with a kind of 0 none there.
  */
-export function course({ fps = 60, blocks = [], floor = 700, own = false, asset = player, takes = true, world = null, late = 0, cars = null } = {}) {
+export function course({ fps = 60, blocks = [], floor = 700, slope = null, own = false, asset = player, takes = true, world = null, late = 0, cars = null } = {}) {
   const dt = 1 / fps, core = world?.core ?? new WebAssembly.Instance(wasm, {}).exports, [sx, sz] = world?.at ?? START, yaw = world?.yaw ?? 0
   const FLOOR = world ? core.ground_at(sx, sz) : PAD
+  const road = (x, z) => FLOOR + slope * (sz - z)
   /** Fills blocks with a kind, or empties them (0). */
   const put = (list, kind = 8) => {
     const all = list.flatMap(([x0, y0, z0, x1, y1, z1]) => [sx + x0, sx + x1, FLOOR + y0, FLOOR + y1, sz - z1, sz - z0, kind])
@@ -152,6 +154,10 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     // (Nobody is drawn while the eye is too near: the last one stands.)
     const seen = from[0](null, t)[0], anchor = [sx, FLOOR, sz]
     p = seen ?? p
+    if (seen && slope !== null) {
+      const [x, y, z] = seen.at
+      p = { ...seen, at: [x, road(x, z) + (y - FLOOR), z], footGround: road }
+    }
     const pose = stepCharacterAnim(inst, p, anchor, t)
     return { t, p, hidden: !seen, pose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
   }

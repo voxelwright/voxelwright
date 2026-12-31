@@ -168,6 +168,50 @@ for (const asset of [fitted, shopkeeper.asset]) for (const fps of [30, 60, 120])
   assert.ok(c.me.handR?.[4] > 0.65, 'barrel hangs down at rest')
 }
 
+// On Clay's 15% descent the last planted leg could run out of reach. Read
+// both skinned soles above the slope, including a different release phase.
+for (const fps of [30, 60, 120]) for (const seconds of [2, 2.1]) {
+  const step = street(fps, { asset: fitted, slope: -0.15, carry: true })
+  const release = Math.round(seconds * fps)
+  let atRest = 0
+  for (let i = 0; i < release + 2 * fps; i++) {
+    const { speed, soles } = step(i < release ? 1 : 0)
+    if (i < release || speed >= 1) continue
+    const contact = Math.min(...soles)
+    assert.ok(Math.abs(contact) <= 0.15, `downhill at ${fps} Hz frame ${i}, nearest sole ${(contact * 10).toFixed(2)} cm above road`)
+    atRest++
+  }
+  assert.ok(atRest >= fps, 'held the stop for at least a second')
+}
+
+// Restart on a steeper descent. At 60 Hz one pause cuts to a new take
+// immediately, the other keeps braking for three frames before the cut.
+// Limit the rise or fall over the road to 90 cm/s for the first 100 ms.
+for (const fps of [30, 60, 120]) for (const pause of [0.68, 0.84]) {
+  const slope = -0.22, c = course({ asset: fitted, fps, slope })
+  c.me.weapon = sidearm
+  c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
+  const release = Math.round(2.2 * fps), resume = release + Math.round(pause * fps)
+  const hips = limbRigFor(fitted).hips
+  let lastHeight
+  for (let i = 0; i < resume + 0.1 * fps; i++) {
+    const { inst, p } = c.step(i < release || i >= resume ? ['KeyW', 'ShiftLeft'] : [])
+    const m = inst.outModel
+    const height = m[13] + m[5] * inst.worldMats[16 * hips + 13] + slope * m[14]
+    if (i >= release && i < resume && p.footMotion.measured < 1) {
+      const road = (x, z) => (-slope * (m[14] + m[2] * x + m[10] * z) - m[13]) / m[5]
+      const contact = Math.min(...shoes.map(v => lowest(fitted, inst.currJoints, v, road).y)) * m[5]
+      assert.ok(Math.abs(contact) <= 0.15, `sprint stop at ${fps} Hz frame ${i}, nearest sole ${(contact * 10).toFixed(2)} cm above road`)
+    }
+    if (i >= resume) {
+      assert.ok(p.footMotion.requested > 0 && inst.matched, 'resume the matched sprint immediately')
+      const delta = (height - lastHeight) * 10
+      assert.ok(Math.abs(delta) <= 90 / fps, `downhill restart at ${fps} Hz after ${pause}s, frame +${i - resume}, hips moved ${delta.toFixed(2)} cm`)
+    }
+    lastHeight = height
+  }
+}
+
 // Full-body weapon actions still take priority when standing. Lowering the
 // weapon should return to the motion set without waiting for a new stride.
 const armed = course({ asset: fitted })
