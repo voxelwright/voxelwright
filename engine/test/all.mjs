@@ -70,10 +70,9 @@ const ALL_CHECKS = [
   ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
   ['types', 'node', ['../scripts/typescript/check.ts'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
-  // Perf Lab (#2862): CPU only. --unit leaves out the live SF, GPU timestamp and Vulkan device proofs.
-  // Keep the static pass compiler-free. Once #2883 lands the warning baseline, add
-  // '--baseline', 'perf/shader-lint-baseline.json', '--strict' here for local checks and CI.
-  ['perf-shader-lint', 'node', ['perf/shader-lint.ts', '--all'], false, here, { noCore: true }],
+  // Perf Lab (#2862, #2883): CPU only. --unit leaves out the live SF, GPU timestamp and Vulkan device proofs.
+  // Keep the static pass compiler-free and strictly gated against the committed warning count baseline.
+  ['perf-shader-lint', 'node', ['perf/shader-lint.ts', '--all', '--baseline', 'perf/shader-lint-baseline.json', '--strict'], false, here, { noCore: true }],
   ['perf-shader-audit', 'node', ['perf/shader-audit.ts', '--pass', 'all', '--strict'], false, here, { noCore: true }],
   // Native sim-lab builds itself. The core check already runs the Rust unit tests.
   ['perf-sim-gate', 'node', ['perf/sim-gate.ts', '--skip-rust'], false, here, { noCore: true }],

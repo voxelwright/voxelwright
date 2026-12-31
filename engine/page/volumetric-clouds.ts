@@ -1442,8 +1442,9 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
       let peakRgb = max(max(fresh.r, max(fresh.g, fresh.b)), max(histVal.r, max(histVal.g, histVal.b)));
       let diffRgb = max(abs(fresh.r - histVal.r), max(abs(fresh.g - histVal.g), abs(fresh.b - histVal.b))) / (1.0 + peakRgb);
       let diff = max(diffA, diffRgb * 0.45);
-      let baseW = clamp(u.camDeltaScaleX.w, 0.35, 0.96);
-      let freshW = mix(baseW, 0.96, smoothstep(0.14, 0.42, diff));
+      let steady = u.counts.w != 0u;
+      let baseW = clamp(u.camDeltaScaleX.w, select(0.35, 0.06, steady), 0.96);
+      let freshW = select(mix(baseW, 0.96, smoothstep(0.14, 0.42, diff)), baseW, steady);
       outVal = mix(histVal, fresh, freshW);
     } else {
       outVal = fresh;
@@ -2008,6 +2009,18 @@ export async function createVolumetricClouds(
   let prevTanHalf = Math.tan(Math.PI / 6)
   let prevAspect = 16 / 9
   let prevTime = 0
+  let prevCoverage = -1
+  let prevDensityScale = -1
+  let prevCloudType = -1
+  let prevDetailErosion = -1
+  let prevG1 = -1
+  let prevG2 = 1
+  const prevSunDir: [number, number, number] = [0, 1, 0]
+  const prevSunCol: [number, number, number] = [-1, -1, -1]
+  const prevAmbSky: [number, number, number] = [-1, -1, -1]
+  const prevAmbGnd: [number, number, number] = [-1, -1, -1]
+  const prevWind: [number, number, number] = [0, 0, 0]
+  let steadyFrames = 0
   let prevCloudW = maxCloudW
   let prevCloudH = maxCloudH
   let lastRenderW = maxW
@@ -2252,12 +2265,39 @@ export async function createVolumetricClouds(
       uf[54] = 1 / DEFAULT_CLOUD_SHELL.detailTileKm
       uf[55] = detailErosion
       // 14: camDeltaScaleX (xyz = camDelta + wind * dt, w = rate-independent base fresh weight)
-      const baseFreshW = useHistory ? clamp(1 - Math.exp(-(16 * Math.abs(dtSec)) / 0.5), 0.38, 0.85) : 1.0
+      // When camera, clock, lighting, and cloud weather are completely steady, let the 4x4 Bayer
+      // golden-ratio sequence converge smoothly instead of bouncing 38-96% on each 16-frame visit (#2883).
+      const camRotSteady =
+        Math.abs(right[0] - prevRight[0]) + Math.abs(right[1] - prevRight[1]) + Math.abs(right[2] - prevRight[2])
+        + Math.abs(up[0] - prevUp[0]) + Math.abs(up[1] - prevUp[1]) + Math.abs(up[2] - prevUp[2])
+        + Math.abs(fwd[0] - prevForward[0]) + Math.abs(fwd[1] - prevForward[1]) + Math.abs(fwd[2] - prevForward[2])
+        + Math.abs(tanHalf - prevTanHalf) + Math.abs(aspect - prevAspect) < 1e-6
+      const sceneSteadyNow =
+        useHistory && Math.abs(dtSec) < 1e-6 && camJumpKm < 1e-6 && camRotSteady
+        && cloudW === prevCloudW && cloudH === prevCloudH
+        && Math.abs(coverage - prevCoverage) < 1e-5
+        && Math.abs(densityScale - prevDensityScale) < 1e-5
+        && Math.abs(cloudType - prevCloudType) < 1e-5
+        && Math.abs(detailErosion - prevDetailErosion) < 1e-5
+        && Math.abs(g1 - prevG1) < 1e-5
+        && Math.abs(g2 - prevG2) < 1e-5
+        && Math.abs(sunDir[0] - prevSunDir[0]) + Math.abs(sunDir[1] - prevSunDir[1]) + Math.abs(sunDir[2] - prevSunDir[2]) < 1e-5
+        && Math.abs(effSunR - prevSunCol[0]) + Math.abs(effSunG - prevSunCol[1]) + Math.abs(effSunB - prevSunCol[2]) < 1e-4
+        && Math.abs(ambSkyR - prevAmbSky[0]) + Math.abs(ambSkyG - prevAmbSky[1]) + Math.abs(ambSkyB - prevAmbSky[2]) < 1e-4
+        && Math.abs(ambGndR - prevAmbGnd[0]) + Math.abs(ambGndG - prevAmbGnd[1]) + Math.abs(ambGndB - prevAmbGnd[2]) < 1e-4
+        && Math.abs(wind[0] - prevWind[0]) + Math.abs(wind[1] - prevWind[1]) + Math.abs(wind[2] - prevWind[2]) < 1e-6
+      steadyFrames = sceneSteadyNow ? steadyFrames + 1 : 0
+      // Require 2 full 4x4 Bayer cycles (32 frames) of identical camera/weather/sun before lowering
+      // freshW so a coverage or lighting step still updates all 16 sub-pixels within one cycle.
+      const sceneSteady = steadyFrames >= 32
+      const baseFreshW = useHistory
+        ? (sceneSteady ? 0.08 : clamp(1 - Math.exp(-(16 * Math.abs(dtSec)) / 0.5), 0.38, 0.85))
+        : 1.0
       uf[56] = deltaX; uf[57] = deltaY; uf[58] = deltaZ; uf[59] = baseFreshW
       // 15: sched (vec4u)
       uu[60] = bayer[0]; uu[61] = bayer[1]; uu[62] = fullFrame ? 1 : 0; uu[63] = useHistory ? 1 : 0
-      // 16: counts (vec4u)
-      uu[64] = frames >>> 0; uu[65] = blockW >>> 0; uu[66] = blockH >>> 0; uu[67] = 0
+      // 16: counts (vec4u: w = sceneSteady flag)
+      uu[64] = frames >>> 0; uu[65] = blockW >>> 0; uu[66] = blockH >>> 0; uu[67] = sceneSteady ? 1 : 0
       // 17: prevScaleInvMax
       uf[68] = prevCloudW / maxCloudW; uf[69] = prevCloudH / maxCloudH; uf[70] = 1 / maxCloudW; uf[71] = 1 / maxCloudH
       // 18..21: prevViewProj (16 floats, offsets 72..87)
@@ -2365,6 +2405,17 @@ export async function createVolumetricClouds(
       prevTanHalf = tanHalf
       prevAspect = aspect
       prevTime = time
+      prevCoverage = coverage
+      prevDensityScale = densityScale
+      prevCloudType = cloudType
+      prevDetailErosion = detailErosion
+      prevG1 = g1
+      prevG2 = g2
+      prevSunDir[0] = sunDir[0]; prevSunDir[1] = sunDir[1]; prevSunDir[2] = sunDir[2]
+      prevSunCol[0] = effSunR; prevSunCol[1] = effSunG; prevSunCol[2] = effSunB
+      prevAmbSky[0] = ambSkyR; prevAmbSky[1] = ambSkyG; prevAmbSky[2] = ambSkyB
+      prevAmbGnd[0] = ambGndR; prevAmbGnd[1] = ambGndG; prevAmbGnd[2] = ambGndB
+      prevWind[0] = wind[0]; prevWind[1] = wind[1]; prevWind[2] = wind[2]
       prevCloudW = cloudW
       prevCloudH = cloudH
       lastRenderW = renderW
