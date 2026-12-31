@@ -1502,6 +1502,7 @@ export class GameSessionHub {
     let ownedServer: EngineServer | null = null
     let ownedSite: OwnedSite | null = null
     let browser: Browser | null = null
+    let regTimer: NodeJS.Timeout | null = null
 
     try {
       const { chromium, CHROME, acquireGpuTurn, launchChrome } = await this.#loadRuntime()
@@ -1628,7 +1629,6 @@ export class GameSessionHub {
       record.lastUsedAt = this.#now()
       this.#watchIdle()
 
-      let regTimer: NodeJS.Timeout | null = null
       let failRegistered: (reason: string) => void = () => {}
       const registered = new Promise<SessionRecord>((res, rej) => {
         regTimer = setTimeout(() => rej(new Error(`Headless game did not connect to Studio Bridge within ${budgetMs} ms`)), budgetMs)
@@ -1740,6 +1740,8 @@ export class GameSessionHub {
         diagnostics: this.diagnosticsOf(record),
       }
     } catch (err) {
+      // Launch or context creation can fail before page.goto and its registration cleanup.
+      if (regTimer) clearTimeout(regTimer)
       const record = this.#sessions.get(sessionId)
       if (record?.headless) record.headless.turnState = 'closed'
       this.#sessions.delete(sessionId)

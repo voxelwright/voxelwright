@@ -1,13 +1,14 @@
 // Unit and CLI regression tests for engine check runners (#374, #319).
 // Run with: node --test engine/test/runners.test.mjs
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { test } from 'node:test'
+import { after, suite, test } from 'node:test'
+import { setImmediate as nextTask } from 'node:timers/promises'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.ts'
@@ -17,13 +18,20 @@ import { createMcpHandler } from '../studio/mcp.ts'
 import './tooling-guards.test.mjs'
 const { coreRerunPassed, coreTimingFailures, here } = kit
 
-const runNode = (script, args, extraEnv = {}) =>
-  spawnSync(process.execPath, [script, ...args], {
+// Reuse compiled modules across the real CLI invocations in this file.
+const compileCache = mkdtempSync(join(tmpdir(), 'runners-cache-'))
+after(() => rmSync(compileCache, { recursive: true, force: true }))
+
+const runNode = (script, args, extraEnv = {}) => new Promise((resolve, reject) => {
+  execFile(process.execPath, [script, ...args], {
     cwd: here,
-    env: { ...process.env, ...extraEnv },
-    encoding: 'utf8',
+    env: { ...process.env, NODE_COMPILE_CACHE: compileCache, ...extraEnv },
     timeout: 30_000,
+  }, (error, stdout, stderr) => {
+    if (error && !Number.isInteger(error.code)) reject(error)
+    else resolve({ status: error?.code ?? 0, stdout, stderr })
   })
+})
 
 test('the paged sector browser route serves importable JavaScript', async () => {
   let handler
@@ -39,297 +47,325 @@ test('the paged sector browser route serves importable JavaScript', async () => 
   assert.equal(typeof pagedSectors, 'function')
 })
 
-test('all.mjs rejects unknown --only names and empty --only with exit 2', () => {
-  for (const args of [
-    ['--only', 'blsat'],
-    ['--only', 'types,blsat'],
-    ['--only=blsat'],
-    ['--only'],
-    ['--only='],
-    ['--only', '--list'],
-  ]) {
-    const r = runNode('test/all.mjs', args)
-    assert.equal(r.status, 2, `expected exit 2 for ${args.join(' ')}, got ${r.status}\n${r.stdout}\n${r.stderr}`)
-    assert.match(r.stderr, /unknown check|--only requires/i)
-  }
-})
-
-test('all.mjs supports --only=value with --list without launching Chrome', () => {
-  const r = runNode('test/all.mjs', ['--only=types,runners', '--list'])
-  assert.equal(r.status, 0, r.stdout + r.stderr)
-  assert.equal(r.stdout.trim(), 'all 2: types, runners')
-})
-
-test('all.mjs rejects unknown flags (such as --chnaged) with exit 2 and supports --help', () => {
-  const bad = runNode('test/all.mjs', ['--only', 'types', '--chnaged', '--list'])
-  assert.equal(bad.status, 2, `expected exit 2 on unknown flag, got ${bad.status}\n${bad.stdout}\n${bad.stderr}`)
-  assert.match(bad.stderr, /unknown option: --chnaged/)
-
-  const help = runNode('test/all.mjs', ['--help'])
-  assert.equal(help.status, 0, help.stdout + help.stderr)
-  assert.match(help.stdout, /Usage:/)
-})
-
-test('all.mjs exits non-zero when --changed selects 0 checks, and --list still exits 0', () => {
-  const list = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: 'README.md' })
-  assert.equal(list.status, 0, list.stdout + list.stderr)
-  assert.match(list.stdout, /\bnothing\b/)
-
-  const run = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'README.md' })
-  assert.equal(run.status, 1, `expected exit 1 on empty run, got ${run.status}\n${run.stdout}\n${run.stderr}`)
-  assert.match(run.stderr, /nothing to run/i)
-})
-
-test('all.mjs --changed picks up formerly orphaned suites and flags standalone checks', () => {
-  for (const name of ['server-security', 'feedback-anomalies', 'network-opt', 'ragdoll-live', 'almanac']) {
-    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: `engine/test/${name}.mjs` })
-    assert.equal(r.status, 0, r.stdout + r.stderr)
-    assert.ok(r.stdout.includes(name), `expected ${name} in:\n${r.stdout}`)
-  }
-
-  const standalone = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.mjs' })
-  assert.equal(standalone.status, 1, `expected exit 1 when only standalone check changed\n${standalone.stdout}\n${standalone.stderr}`)
-  assert.match(standalone.stdout, /node engine\/test\/player\.mjs/)
-})
-
-test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)', () => {
-  const listed = (file) => {
-    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
-    assert.equal(r.status, 0, r.stdout + r.stderr)
-    return r.stdout.trim().split('\n').at(-1).split(', ').sort()
-  }
-  const lab = (...names) => ['types', ...names.map((n) => 'perf-' + n)].sort()
-  assert.deepEqual(listed('engine/perf/ab-lib.mjs'), lab(
-    'ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'sim-gate-unit', 'sim-lab-unit', 'tape',
-    'timeline-unit', 'gpu-counters-unit', 'look-dev-unit', 'shader-audit-unit', 'mobile-telemetry-unit', 'shader-lint-unit', 'roofline-unit', 'shader-qa-unit',
-    'shader-hotswap-unit', 'sass-analyze-unit', 'frame-debug-unit', 'liveness-unit'))
-  assert.deepEqual(listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
-  // A tool the others do not read runs its own check and the one of the command line (#2883).
-  for (const tool of ['timeline', 'gpu-counters', 'mobile-telemetry', 'shader-audit', 'shader-lint', 'roofline', 'shader-qa']) {
-    const gate = ['shader-lint', 'shader-audit'].includes(tool) ? [tool] : []
-    assert.deepEqual(listed(`engine/perf/${tool}.ts`), lab(tool + '-unit', 'ceilings-unit', ...gate), tool)
-  }
-  assert.deepEqual(listed('engine/perf/look-dev.ts'), lab('look-dev-unit', 'shader-qa-unit', 'ceilings-unit'))
-  assert.deepEqual(listed('engine/perf/frame-debug.ts'), lab('frame-debug-unit', 'frame-unit'))
-  assert.deepEqual(listed('engine/perf/sass-analyze.ts'), lab('sass-analyze-unit', 'isa-unit', 'shader-audit-unit', 'shader-lint-unit', 'mcp'))
-  assert.deepEqual(listed('engine/perf/spirv-liveness.ts'), lab('liveness-unit', 'ceilings-unit'))
-  assert.deepEqual(listed('engine/perf/spirv-liveness.test.ts'), lab('liveness-unit'))
-  assert.deepEqual(listed('engine/perf/shader-qa.test.ts'), lab('shader-qa-unit'))
-  // mobile-telemetry.ts imports it. The other scripts still select nothing.
-  assert.deepEqual(listed('scripts/report-triage.ts'), lab('mobile-telemetry-unit'))
-  assert.deepEqual([...covering(['scripts/docs.ts']).names], [])
-  for (const file of ['engine/page/shader-hotswap.ts', 'engine/page/shader-hotswap-classify.ts', 'engine/serve/shader-hotswap.ts']) {
-    const gates = file.startsWith('engine/page/') ? ['shader-audit', 'shader-lint'] : []
-    assert.deepEqual(listed(file), [...lab('shader-hotswap-unit', ...gates), 'studio'].sort(), file)
-  }
-})
-
-test('--changed adds the offline shader and simulation gates to the checks for their inputs (#2883)', () => {
-  const shaders = ['perf-shader-audit', 'perf-shader-lint']
-  const sim = ['perf-sim-gate']
-  for (const [files, expected] of [
-    [['engine/page/taa.ts', 'engine/shader/compile.ts', 'kits/weather/rain.vxshader', 'engine/perf/shader-isa.mjs', 'kits/weather/example.wgsl'], shaders],
-    [['engine/core/src/bodies/mod.rs', 'engine/core/src/bodies/sim_scenarios.rs', 'engine/core/src/bin/sim_lab.rs', 'engine/perf/sim-gate.ts'], sim],
-    [['README.md', 'engine/perf/ab-lib.mjs'], []],
-  ]) {
-    for (const file of files) {
-      const r = runNode('test/all.mjs', ['--changed', '--only', [...shaders, ...sim].join(','), '--no-draw', '--list'], { ENGINE_CHANGED_FILES: file })
-      assert.equal(r.status, 0, r.stdout + r.stderr)
-      const last = r.stdout.trim().split('\n').at(-1)
-      const listed = last === 'nothing' ? [] : last.split(', ')
-      assert.deepEqual(listed.sort(), expected, file)
+// Each CLI has its own process and scratch space. Keep the timer and global mocks below serial.
+suite('runner CLIs', { concurrency: 4 }, () => {
+  test('all.mjs rejects unknown --only names and empty --only with exit 2', async () => {
+    for (const args of [
+      ['--only', 'blsat'],
+      ['--only', 'types,blsat'],
+      ['--only=blsat'],
+      ['--only'],
+      ['--only='],
+      ['--only', '--list'],
+    ]) {
+      const r = await runNode('test/all.mjs', args)
+      assert.equal(r.status, 2, `expected exit 2 for ${args.join(' ')}, got ${r.status}\n${r.stdout}\n${r.stderr}`)
+      assert.match(r.stderr, /unknown check|--only requires/i)
     }
-  }
-})
+  })
 
-test('every Perf Lab test file is a check of all.mjs that needs no GPU and no core (#2883)', () => {
-  const src = readFileSync(join(here, 'test/all.mjs'), 'utf8')
-  const files = readdirSync(join(here, 'perf')).filter((f) => /\.test\.(mjs|ts)$/.test(f))
-  assert.ok(files.length >= 24)
-  for (const f of files) {
-    const line = src.split('\n').find((l) => l.includes(`'perf/${f}'`))
-    assert.ok(line, `engine/perf/${f} has no check in test/all.mjs`)
-    assert.match(line, /^  \['perf-[\w-]+', 'node', \['perf\/[^\]]+\], false\b/, `${f} must be a check that does not draw`)
-    // Only the tape's own check replays the core.
-    if (f !== 'tape.test.mjs') assert.match(line, /noCore: true/, f)
-    if (f.endsWith('.ts')) assert.match(line, /'--unit'/, f)
-  }
-})
+  test('all.mjs supports --only=value with --list without launching Chrome', async () => {
+    const r = await runNode('test/all.mjs', ['--only=types,runners', '--list'])
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.equal(r.stdout.trim(), 'all 2: types, runners')
+  })
 
-test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', () => {
-  for (const bad of [['--timeout', '0'], ['--timeout', 'abc'], ['--timeout']]) {
-    const r = runNode('test/all.mjs', [...bad, '--list'])
-    assert.equal(r.status, 2, `expected exit 2 for ${bad.join(' ')}, got ${r.status}`)
-    assert.match(r.stderr, /--timeout/i)
-  }
+  test('all.mjs rejects unknown flags (such as --chnaged) with exit 2 and supports --help', async () => {
+    const bad = await runNode('test/all.mjs', ['--only', 'types', '--chnaged', '--list'])
+    assert.equal(bad.status, 2, `expected exit 2 on unknown flag, got ${bad.status}\n${bad.stdout}\n${bad.stderr}`)
+    assert.match(bad.stderr, /unknown option: --chnaged/)
 
-  const bin = mkdtempSync(join(tmpdir(), 'all-timeout-'))
-  try {
-    const shim = join(bin, 'npx')
-    writeFileSync(shim, '#!/bin/sh\nexec sleep 30\n')
-    chmodSync(shim, 0o755)
-    const began = Date.now()
-    const r = runNode('test/all.mjs', ['--only', 'types', '--timeout', '1'], { PATH: `${bin}:${process.env.PATH ?? ''}` })
-    const elapsed = (Date.now() - began) / 1000
-    assert.equal(r.status, 1, `expected exit 1 on timeout\n${r.stdout}\n${r.stderr}`)
-    assert.match(r.stdout, /timed out after 1 s/i)
-    assert.ok(elapsed < 10, `timed-out check took too long (${elapsed.toFixed(1)} s)`)
-  } finally {
-    rmSync(bin, { recursive: true, force: true })
-  }
-})
+    const help = await runNode('test/all.mjs', ['--help'])
+    assert.equal(help.status, 0, help.stdout + help.stderr)
+    assert.match(help.stdout, /Usage:/)
+    for (const flags of ['--list --verbose', '--no-draw --list', '--ci --list']) assert.ok(help.stdout.includes(flags), flags)
+  })
 
-test('sf.mjs opens the supplied absolute build directory before starting the browser', () => {
-  const dist = mkdtempSync(join(tmpdir(), 'sf-absolute-dist-'))
-  try {
-    mkdirSync(join(dist, 'sf'))
-    writeFileSync(join(dist, 'sf', 'current.json'), 'absolute-build-probe')
-    const result = runNode('test/sf.mjs', ['--no-build', '--dist', dist, '--shots', dist])
-    assert.equal(result.status, 1)
-    assert.match(result.stderr, /absolute-build-probe/)
-    const look = runNode('test/sf-look.mjs', ['--no-build', '--dist', dist, '--shots', dist, '--only', 'look'])
-    assert.equal(look.status, 1)
-    assert.equal(look.stderr.trim(), `No SF build at ${dist}. Build it first or omit --no-build.`)
-  } finally {
-    rmSync(dist, { recursive: true, force: true })
-  }
-})
+  test('all.mjs exits non-zero when --changed selects 0 checks, and --list still exits 0', async () => {
+    const list = await runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: 'README.md' })
+    assert.equal(list.status, 0, list.stdout + list.stderr)
+    assert.match(list.stdout, /\bnothing\b/)
 
-test('SF runners preserve existing directories when building to --dist', () => {
-  const dist = mkdtempSync(join(tmpdir(), 'sf-keep-dist-'))
-  try {
-    const marker = join(dist, 'keep.txt')
-    writeFileSync(marker, 'keep the existing output')
-    for (const runner of ['sf', 'sf-look', 'sf-loader']) {
-      const result = runNode(runner === "sf-loader" ? "../games/voxels-world/test/sf-loader.mjs" : `test/${runner}.mjs`, ['--dist', dist, '--shots', dist])
+    const run = await runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'README.md' })
+    assert.equal(run.status, 1, `expected exit 1 on empty run, got ${run.status}\n${run.stdout}\n${run.stderr}`)
+    assert.match(run.stderr, /nothing to run/i)
+  })
+
+  test('all.mjs --changed picks up formerly orphaned suites and flags standalone checks', async () => {
+    for (const name of ['server-security', 'feedback-anomalies', 'network-opt', 'ragdoll-live', 'almanac']) {
+      const r = await runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: `engine/test/${name}.mjs` })
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      assert.ok(r.stdout.includes(name), `expected ${name} in:\n${r.stdout}`)
+    }
+
+    const standalone = await runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.mjs' })
+    assert.equal(standalone.status, 1, `expected exit 1 when only standalone check changed\n${standalone.stdout}\n${standalone.stderr}`)
+    assert.match(standalone.stdout, /node engine\/test\/player\.mjs/)
+  })
+
+  test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)', async () => {
+    const listed = async (file) => {
+      const r = await runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      return r.stdout.trim().split('\n').at(-1).split(', ').sort()
+    }
+    const lab = (...names) => ['types', ...names.map((n) => 'perf-' + n)].sort()
+    assert.deepEqual(await listed('engine/perf/ab-lib.mjs'), lab(
+      'ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'sim-gate-unit', 'sim-lab-unit', 'tape',
+      'timeline-unit', 'gpu-counters-unit', 'look-dev-unit', 'shader-audit-unit', 'mobile-telemetry-unit', 'shader-lint-unit', 'roofline-unit', 'shader-qa-unit',
+      'shader-hotswap-unit', 'sass-analyze-unit', 'frame-debug-unit', 'liveness-unit'))
+    assert.deepEqual(await listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
+    // A tool the others do not read runs its own check and the one of the command line (#2883).
+    for (const tool of ['timeline', 'gpu-counters', 'mobile-telemetry', 'shader-audit', 'shader-lint', 'roofline', 'shader-qa']) {
+      const gate = ['shader-lint', 'shader-audit'].includes(tool) ? [tool] : []
+      assert.deepEqual(await listed(`engine/perf/${tool}.ts`), lab(tool + '-unit', 'ceilings-unit', ...gate), tool)
+    }
+    assert.deepEqual(await listed('engine/perf/look-dev.ts'), lab('look-dev-unit', 'shader-qa-unit', 'ceilings-unit'))
+    assert.deepEqual(await listed('engine/perf/frame-debug.ts'), lab('frame-debug-unit', 'frame-unit'))
+    assert.deepEqual(await listed('engine/perf/sass-analyze.ts'), lab('sass-analyze-unit', 'isa-unit', 'shader-audit-unit', 'shader-lint-unit', 'mcp'))
+    assert.deepEqual(await listed('engine/perf/spirv-liveness.ts'), lab('liveness-unit', 'ceilings-unit'))
+    assert.deepEqual(await listed('engine/perf/spirv-liveness.test.ts'), lab('liveness-unit'))
+    assert.deepEqual(await listed('engine/perf/shader-qa.test.ts'), lab('shader-qa-unit'))
+    // mobile-telemetry.ts imports it. The other scripts still select nothing.
+    assert.deepEqual(await listed('scripts/report-triage.ts'), lab('mobile-telemetry-unit'))
+    assert.deepEqual([...covering(['scripts/docs.ts']).names], [])
+    for (const file of ['engine/page/shader-hotswap.ts', 'engine/page/shader-hotswap-classify.ts', 'engine/serve/shader-hotswap.ts']) {
+      const gates = file.startsWith('engine/page/') ? ['shader-audit', 'shader-lint'] : []
+      assert.deepEqual(await listed(file), [...lab('shader-hotswap-unit', ...gates), 'studio'].sort(), file)
+    }
+  })
+
+  test('--changed adds the offline shader and simulation gates to the checks for their inputs (#2883)', async () => {
+    const shaders = ['perf-shader-audit', 'perf-shader-lint']
+    const sim = ['perf-sim-gate']
+    for (const [files, expected] of [
+      [['engine/page/taa.ts', 'engine/shader/compile.ts', 'kits/weather/rain.vxshader', 'engine/perf/shader-isa.mjs', 'kits/weather/example.wgsl'], shaders],
+      [['engine/core/src/bodies/mod.rs', 'engine/core/src/bodies/sim_scenarios.rs', 'engine/core/src/bin/sim_lab.rs', 'engine/perf/sim-gate.ts'], sim],
+      [['README.md', 'engine/perf/ab-lib.mjs'], []],
+    ]) {
+      for (const file of files) {
+        const r = await runNode('test/all.mjs', ['--changed', '--only', [...shaders, ...sim].join(','), '--no-draw', '--list'], { ENGINE_CHANGED_FILES: file })
+        assert.equal(r.status, 0, r.stdout + r.stderr)
+        const last = r.stdout.trim().split('\n').at(-1)
+        const listed = last === 'nothing' ? [] : last.split(', ')
+        assert.deepEqual(listed.sort(), expected, file)
+      }
+    }
+  })
+
+  test('every Perf Lab test file is a check of all.mjs that needs no GPU and no core (#2883)', () => {
+    const src = readFileSync(join(here, 'test/all.mjs'), 'utf8')
+    const files = readdirSync(join(here, 'perf')).filter((f) => /\.test\.(mjs|ts)$/.test(f))
+    assert.ok(files.length >= 24)
+    for (const f of files) {
+      const line = src.split('\n').find((l) => l.includes(`'perf/${f}'`))
+      assert.ok(line, `engine/perf/${f} has no check in test/all.mjs`)
+      assert.match(line, /^  \['perf-[\w-]+', 'node', \['perf\/[^\]]+\], false\b/, `${f} must be a check that does not draw`)
+      // Only the tape's own check replays the core.
+      if (f !== 'tape.test.mjs') assert.match(line, /noCore: true/, f)
+      if (f.endsWith('.ts')) assert.match(line, /'--unit'/, f)
+    }
+  })
+
+  test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', async () => {
+    for (const bad of [['--timeout', '0'], ['--timeout', 'abc'], ['--timeout']]) {
+      const r = await runNode('test/all.mjs', [...bad, '--list'])
+      assert.equal(r.status, 2, `expected exit 2 for ${bad.join(' ')}, got ${r.status}`)
+      assert.match(r.stderr, /--timeout/i)
+    }
+
+    const bin = mkdtempSync(join(tmpdir(), 'all-timeout-'))
+    try {
+      const shim = join(bin, 'cargo')
+      writeFileSync(shim, '#!/bin/sh\nexec sleep 30\n')
+      chmodSync(shim, 0o755)
+      const began = Date.now()
+      const r = await runNode('test/all.mjs', ['--only', 'core', '--timeout', '1'], { PATH: `${bin}:${process.env.PATH ?? ''}` })
+      const elapsed = (Date.now() - began) / 1000
+      assert.equal(r.status, 1, `expected exit 1 on timeout\n${r.stdout}\n${r.stderr}`)
+      assert.match(r.stdout, /timed out after 1 s/i)
+      assert.ok(elapsed < 10, `timed-out check took too long (${elapsed.toFixed(1)} s)`)
+    } finally {
+      rmSync(bin, { recursive: true, force: true })
+    }
+  })
+
+  test('sf.mjs opens the supplied absolute build directory before starting the browser', async () => {
+    const dist = mkdtempSync(join(tmpdir(), 'sf-absolute-dist-'))
+    try {
+      mkdirSync(join(dist, 'sf'))
+      writeFileSync(join(dist, 'sf', 'current.json'), 'absolute-build-probe')
+      const result = await runNode('test/sf.mjs', ['--no-build', '--dist', dist, '--shots', dist])
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /absolute-build-probe/)
+      const look = await runNode('test/sf-look.mjs', ['--no-build', '--dist', dist, '--shots', dist, '--only', 'look'])
+      assert.equal(look.status, 1)
+      assert.equal(look.stderr.trim(), `No SF build at ${dist}. Build it first or omit --no-build.`)
+    } finally {
+      rmSync(dist, { recursive: true, force: true })
+    }
+  })
+
+  for (const runner of ['sf', 'sf-look', 'sf-loader']) {
+    test(`${runner} preserves existing directories when building to --dist`, async (t) => {
+      const dist = mkdtempSync(join(tmpdir(), 'sf-keep-dist-'))
+      t.after(() => rmSync(dist, { recursive: true, force: true }))
+      const marker = join(dist, 'keep.txt')
+      writeFileSync(marker, 'keep the existing output')
+      const script = runner === 'sf-loader' ? '../games/voxels-world/test/sf-loader.mjs' : `test/${runner}.mjs`
+      const result = await runNode(script, ['--dist', dist, '--shots', dist])
       assert.equal(result.status, 1, `${runner}: ${result.stderr}`)
       assert.ok(result.stderr.includes(`Output already exists at ${dist}`), result.stderr)
       assert.equal(readFileSync(marker, 'utf8'), 'keep the existing output')
-    }
-  } finally {
-    rmSync(dist, { recursive: true, force: true })
+    })
   }
-})
 
-test('a failed SF build can retry the same fresh output directory', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'sf-retry-dist-'))
-  try {
-    const dist = join(dir, 'output')
-    const missing = join(dir, 'missing-street-manifest.json')
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = runNode('sf/build.ts', ['--out', dist, '--fresh-out', '--street-manifest', missing])
-      assert.equal(result.status, 1)
-      assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
-      assert.equal(existsSync(dist), false)
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('interrupting a fresh SF build leaves its output path available for retry', { timeout: 8000, skip: process.platform === 'win32' }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'sf-signal-dist-'))
-  const out = join(dir, 'output')
-  const builder = pathToFileURL(join(here, 'sf/build-output.ts')).href
-  const script = `
-    import { createFreshSfOutput } from ${JSON.stringify(builder)}
-    if (!createFreshSfOutput(process.argv[1])) process.exit(2)
-    console.log('ready')
-    setInterval(() => {}, 500)
-  `
-  try {
-    for (const [signal, expected] of [['SIGINT', 130], ['SIGTERM', 143]]) {
-      const child = spawn(process.execPath, ['--input-type=module', '--eval', script, out], { stdio: ['ignore', 'pipe', 'inherit'] })
-      const stopped = once(child, 'close')
-      try {
-        const ready = await Promise.race([once(child.stdout, 'data').then(([data]) => data.toString().trim()), stopped])
-        assert.equal(ready, 'ready')
-        assert.ok(existsSync(out))
-        assert.ok(child.kill(signal))
-        assert.deepEqual(await stopped, [expected, null])
-        assert.equal(existsSync(out), false)
-      } finally {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+  test('a failed SF build can retry the same fresh output directory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sf-retry-dist-'))
+    try {
+      const dist = join(dir, 'output')
+      const missing = join(dir, 'missing-street-manifest.json')
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await runNode('sf/build.ts', ['--out', dist, '--fresh-out', '--street-manifest', missing])
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
+        assert.equal(existsSync(dist), false)
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  })
 
-test('standalone SF recovery builds a fresh distribution and reuses one with --no-build', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'sf-recovery-dist-'))
-  try {
-    const dist = join(dir, 'output'), preload = join(dir, 'preload.mjs')
-    writeFileSync(preload, `
-      import { createRequire, syncBuiltinESMExports } from 'node:module'
-      const { mkdirSync } = createRequire(import.meta.url)('node:fs')
-      const child = createRequire(import.meta.url)('node:child_process')
-      child.spawnSync = (_bin, args) => {
-        console.log(JSON.stringify(args))
-        if (args[0] === 'sf/build.ts') mkdirSync(args[2])
-        return { status: 0 }
+  test('interrupting a fresh SF build leaves its output path available for retry', { timeout: 8000, skip: process.platform === 'win32' }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sf-signal-dist-'))
+    const out = join(dir, 'output')
+    const builder = pathToFileURL(join(here, 'sf/build-output.ts')).href
+    const script = `
+      import { createFreshSfOutput } from ${JSON.stringify(builder)}
+      if (!createFreshSfOutput(process.argv[1])) process.exit(2)
+      console.log('ready')
+      setInterval(() => {}, 500)
+    `
+    try {
+      for (const [signal, expected] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+        const child = spawn(process.execPath, ['--input-type=module', '--eval', script, out], { stdio: ['ignore', 'pipe', 'inherit'] })
+        const stopped = once(child, 'close')
+        try {
+          const ready = await Promise.race([once(child.stdout, 'data').then(([data]) => data.toString().trim()), stopped])
+          assert.equal(ready, 'ready')
+          assert.ok(existsSync(out))
+          assert.ok(child.kill(signal))
+          assert.deepEqual(await stopped, [expected, null])
+          assert.equal(existsSync(out), false)
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+        }
       }
-      syncBuiltinESMExports()
-    `)
-    const args = ['--only', 'sf-recovery', '--dist', dist]
-    const env = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }
-    const run = (...opts) => {
-      const result = runNode('test/sf-suite.mjs', [...args, ...opts], env)
-      assert.equal(result.status, 0, result.stderr)
-      return result.stdout.trim().split('\n').map((line) => JSON.parse(line))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
-    const check = ['../games/voxels-world/test/sf-recovery.mjs', '--dist', dist]
-    assert.deepEqual(run('--no-build'), [check])
-    assert.deepEqual(run(), [['sf/build.ts', '--out', dist, '--fresh-out'], check])
-    assert.deepEqual(run('--no-build'), [check])
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  })
 
-test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --changed, and picks changed soaks', () => {
-  for (const args of [['--only', 'bogus'], ['--only', 'sf-drive,bogus'], ['--only=bogus'], ['--only']]) {
-    const r = runNode('test/sf-suite.mjs', args)
-    assert.equal(r.status, 2, `expected exit 2 for sf-suite ${args.join(' ')}, got ${r.status}`)
-    assert.match(r.stderr, /unknown check|--only requires/i)
-  }
+  test('standalone SF recovery builds a fresh distribution and reuses one with --no-build', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sf-recovery-dist-'))
+    try {
+      const dist = join(dir, 'output'), preload = join(dir, 'preload.mjs')
+      writeFileSync(preload, `
+        import { createRequire, syncBuiltinESMExports } from 'node:module'
+        const { mkdirSync } = createRequire(import.meta.url)('node:fs')
+        const child = createRequire(import.meta.url)('node:child_process')
+        child.spawnSync = (_bin, args) => {
+          console.log(JSON.stringify(args))
+          if (args[0] === 'sf/build.ts') mkdirSync(args[2])
+          return { status: 0 }
+        }
+        syncBuiltinESMExports()
+      `)
+      const args = ['--only', 'sf-recovery', '--dist', dist]
+      const env = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }
+      const run = async (...opts) => {
+        const result = await runNode('test/sf-suite.mjs', [...args, ...opts], env)
+        assert.equal(result.status, 0, result.stderr)
+        return result.stdout.trim().split('\n').map((line) => JSON.parse(line))
+      }
+      const check = ['../games/voxels-world/test/sf-recovery.mjs', '--dist', dist]
+      assert.deepEqual(await run('--no-build'), [check])
+      assert.deepEqual(await run(), [['sf/build.ts', '--out', dist, '--fresh-out'], check])
+      assert.deepEqual(await run('--no-build'), [check])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 
-  const eq = runNode('test/sf-suite.mjs', ['--only=sf-drive', '--list'])
-  assert.equal(eq.status, 0, eq.stdout + eq.stderr)
-  assert.equal(eq.stdout.trim(), 'all: sf-drive')
+  test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --changed, and picks changed soaks', async () => {
+    for (const args of [['--only', 'bogus'], ['--only', 'sf-drive,bogus'], ['--only=bogus'], ['--only']]) {
+      const r = await runNode('test/sf-suite.mjs', args)
+      assert.equal(r.status, 2, `expected exit 2 for sf-suite ${args.join(' ')}, got ${r.status}`)
+      assert.match(r.stderr, /unknown check|--only requires/i)
+    }
 
-  const empty = runNode('test/sf-suite.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'README.md' })
-  assert.equal(empty.status, 1, `expected exit 1 on empty sf-suite run\n${empty.stdout}\n${empty.stderr}`)
-  assert.match(empty.stderr, /nothing to run/i)
+    const eq = await runNode('test/sf-suite.mjs', ['--only=sf-drive', '--list'])
+    assert.equal(eq.status, 0, eq.stdout + eq.stderr)
+    assert.equal(eq.stdout.trim(), 'all: sf-drive')
 
-  const soaks = [
-    ['engine/test/drive-soak.mjs', 'sf-drive'],
-    ['engine/test/chaos-soak.mjs', 'sf-chaos'],
-    ['engine/test/stress-memory.mjs', 'sf-memory'],
-    ['engine/test/scenarios.mjs', 'sf-scenarios'],
-    ['engine/test/play-gate.mjs', 'sf-play'],
-    ['engine/test/webkit-footprint.mjs', 'sf-webkit'],
-  ]
-  for (const [file, step] of soaks) {
-    const r = runNode('test/sf-suite.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
-    assert.equal(r.status, 0, r.stdout + r.stderr)
-    const listed = r.stdout.trim().split('\n').at(-1).split(',').map((s) => s.trim())
-    assert.ok(listed.includes(step), `expected ${file} to include ${step}, got ${listed.join(', ')}\n${r.stdout}`)
-  }
+    const empty = await runNode('test/sf-suite.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'README.md' })
+    assert.equal(empty.status, 1, `expected exit 1 on empty sf-suite run\n${empty.stdout}\n${empty.stderr}`)
+    assert.match(empty.stderr, /nothing to run/i)
+
+    const soaks = [
+      ['engine/test/drive-soak.mjs', 'sf-drive'],
+      ['engine/test/chaos-soak.mjs', 'sf-chaos'],
+      ['engine/test/stress-memory.mjs', 'sf-memory'],
+      ['engine/test/scenarios.mjs', 'sf-scenarios'],
+      ['engine/test/play-gate.mjs', 'sf-play'],
+      ['engine/test/webkit-footprint.mjs', 'sf-webkit'],
+    ]
+    for (const [file, step] of soaks) {
+      const r = await runNode('test/sf-suite.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      const listed = r.stdout.trim().split('\n').at(-1).split(',').map((s) => s.trim())
+      assert.ok(listed.includes(step), `expected ${file} to include ${step}, got ${listed.join(', ')}\n${r.stdout}`)
+    }
+  })
 })
 
 /** A test/ file that is a check or has to say why not: fixtures, declarations and libraries below the folder are not. */
 const isScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures/') && (!f.includes('/') || f.startsWith('unit/') || /\.test\.(mjs|ts)$/.test(f))
 
-test('a check renamed to TypeScript is still found, mapped and listed as it was (#2877)', () => {
+test('a check renamed to TypeScript is still found, mapped and listed as it was (#2877)', async () => {
   for (const f of ['falls.ts', 'unit/a.ts', 'feature-cuts/compatibility.test.ts']) assert.ok(isScript(f), f)
   for (const f of ['fixtures/a.ts', 'kit.d.ts', 'lib/a.ts']) assert.ok(!isScript(f), f)
   for (const file of ['engine/sf/landing.ts', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.ts']) {
     assert.deepEqual([...covering([file.replace(/mjs$/, 'ts')]).names], [...covering([file]).names], file)
   }
-  const player = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.ts' })
+  const player = await runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.ts' })
   assert.match(player.stdout, /node engine\/test\/player\.mjs/, 'the script on disk is the one named')
+})
+
+function assertRegistered(files, referenced) {
+  const validKinds = new Set(['runner', 'helper', 'sf-closer', 'gpu-standalone', 'tool'])
+  const missing = []
+  for (const [f, path] of files) {
+    if (referenced.has(path)) continue
+    // The list's key stays as it was when a script is renamed to TypeScript (#2877).
+    const entry = OUTSIDE_RUNNERS[f] ?? OUTSIDE_RUNNERS[f.replace(/ts$/, 'mjs')]
+    if (!entry || !validKinds.has(entry.kind) || !entry.reason?.trim()) missing.push(path)
+  }
+  assert.deepEqual(missing, [], [
+    'Unregistered test scripts:',
+    ...missing.map((path) => '  ' + (path.startsWith('../') ? path.slice(3) : 'engine/' + path)),
+    'Register each check in engine/test/all.mjs and map its inputs in engine/test/changed.mjs.',
+    'For intentional exceptions, add a kind and reason to OUTSIDE_RUNNERS in engine/test/changed.mjs.',
+  ].join('\n'))
+}
+
+test('registration errors name each missing file and both places to register a check', () => {
+  const files = [['unit/missing.ts', 'test/unit/missing.ts'], ['motion/missing.test.ts', '../kits/test/motion/missing.test.ts']]
+  assert.throws(() => assertRegistered(files, new Set()), (error) => {
+    for (const text of ['engine/test/unit/missing.ts', 'kits/test/motion/missing.test.ts',
+      'engine/test/all.mjs', 'engine/test/changed.mjs', 'OUTSIDE_RUNNERS']) assert.ok(error.message.includes(text), text)
+    return true
+  })
 })
 
 test('every engine/test/ script and kit or game test, including nested units, has a runner or a reason', () => {
@@ -351,15 +387,7 @@ test('every engine/test/ script and kit or game test, including nested units, ha
     }
   }
 
-  const validKinds = new Set(['runner', 'helper', 'sf-closer', 'gpu-standalone', 'tool'])
-  const missing = []
-  for (const [f, path] of files) {
-    if (referenced.has(path)) continue
-    // The list's key stays as it was when a script is renamed to TypeScript (#2877).
-    const entry = OUTSIDE_RUNNERS[f] ?? OUTSIDE_RUNNERS[f.replace(/ts$/, 'mjs')]
-    if (!entry || !validKinds.has(entry.kind) || !entry.reason?.trim()) missing.push(path)
-  }
-  assert.deepEqual(missing, [], `orphan scripts not in any runner or OUTSIDE_RUNNERS: ${missing.join(', ')}`)
+  assertRegistered(files, referenced)
 
   const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.some(([name, path]) => (name === f || name.replace(/ts$/, 'mjs') === f) && !referenced.has(path)))
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
@@ -378,14 +406,14 @@ test('sculpted car runtime modules select the same checks as the entry point', (
   assert.deepEqual(covering([base + '/poses.ts']).names, names)
 })
 
-test('lighting edits select the CPU regression and leave Phase 6 GPU available by name', () => {
+test('lighting edits select the CPU regression and leave Phase 6 GPU available by name', async () => {
   for (const file of ['restir', 'restir-lights', 'restir-wgsl', 'restir-spatial-wgsl', 'march/draw-lighting', 'phase6-gi']) {
     const { names } = covering(['engine/page/' + file + '.ts'])
     assert.ok(names.has('phase6-restir-march'), file)
     assert.ok(!names.has('phase6-gi-rays-gpu') && !names.has(EVERY), file)
     assert.ok(names.has('restir-reprojection') && names.has('wgsl-dawn-check'), file)
   }
-  const gpu = runNode('test/all.mjs', ['--only', 'phase6-gi-rays-gpu', '--list'])
+  const gpu = await runNode('test/all.mjs', ['--only', 'phase6-gi-rays-gpu', '--list'])
   assert.equal(gpu.status, 0, gpu.stderr)
   assert.equal(gpu.stdout.trim(), 'all 1: phase6-gi-rays-gpu')
 })
@@ -402,13 +430,13 @@ test('whatever puts a thing in the city at a height of its own asks what stands 
   for (const file of ['engine/sf/build.ts', 'engine/sf/placed-things.ts', 'engine/test/placed-things.mjs']) assert.ok(covering([file]).names.has('placed-things'), file)
 })
 
-test('nested test edits select just their registered check', () => {
+test('nested test edits select just their registered check', async () => {
   for (const [file, check] of [
     ['unit/1875-phase6-restir-march.test.mjs', 'phase6-restir-march'],
     ['unit/play-gate-crash.mjs', 'play-gate-crash'],
     ['feature-cuts/compatibility.test.mjs', 'feature-cuts-compatibility'],
   ]) {
-    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: 'games/voxels-world/test/' + file })
+    const r = await runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: 'games/voxels-world/test/' + file })
     assert.equal(r.status, 0, r.stderr)
     assert.equal(r.stdout.trim().split('\n').at(-1), check, file)
   }
@@ -443,37 +471,40 @@ test('changed.mjs narrows server/rules/make files and covers car checks on engin
   assert.ok(picked.run.includes('sf-drive') && picked.run.includes('sf-chaos'))
 })
 
-test('kit.mjs launches Chrome under a 120-char TMPDIR without mutating process.env.TMPDIR (#431)', () => {
-  const longTmp = join('/tmp', `vw-long-tmp-${'a'.repeat(103)}`)
+test('kit.mjs shortens the launch environment under a 120-char TMPDIR without mutating process.env.TMPDIR (#431)', async () => {
+  const longTmp = mkdtempSync(join('/tmp', `vw-long-tmp-${'a'.repeat(97)}`))
   assert.equal(Buffer.byteLength(longTmp, 'utf8'), 120)
-  mkdirSync(longTmp, { recursive: true })
   try {
-    // End-to-end launch first so old code fails on the real Chrome SingletonSocket SIGABRT.
-    // Skipped only in browser-free CI where PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1.
-    if (process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD !== '1') {
-      const r = spawnSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '-e',
-          `import { browsers } from './test/kit.mjs'
-const before = process.env.TMPDIR
-const browser = await browsers.chrome()
-try {
-  const page = await browser.newPage()
-  const ok = await page.evaluate(() => 2 + 2)
-  console.log(JSON.stringify({ ok, sameTmp: process.env.TMPDIR === before }))
-} finally {
-  await browser.close()
-}`,
-        ],
-        { cwd: here, env: { ...process.env, TMPDIR: longTmp }, encoding: 'utf8', timeout: 30_000 },
-      )
-      assert.equal(r.status, 0, `expected Chrome to start under 120-char TMPDIR:\nstdout: ${r.stdout}\nstderr: ${r.stderr}`)
-      const out = JSON.parse(r.stdout.trim().split('\n').at(-1))
-      assert.equal(out.ok, 4)
-      assert.equal(out.sameTmp, true)
-    }
+    // Keep the real browsers.chrome() path and isolate TMPDIR in a child. Stub the
+    // Playwright boundary before calling it, with an unusable executable as a backstop.
+    const r = await runNode('--input-type=module', ['-e', `
+      import { EventEmitter } from 'node:events'
+      import { existsSync } from 'node:fs'
+      import { browsers, loadPlaywright } from './test/kit.mjs'
+      const before = process.env.TMPDIR
+      const { chromium } = await loadPlaywright()
+      let dir, exists, unchangedAtLaunch
+      chromium.launch = async ({ env }) => {
+        dir = env.TMPDIR
+        exists = existsSync(dir)
+        unchangedAtLaunch = process.env.TMPDIR === before
+        const browser = new EventEmitter()
+        browser.newPage = async () => ({ goto: async () => {}, evaluate: async (fn, arg) => arg ? 1 : fn(), close: async () => {} })
+        browser.close = async () => browser.emit('disconnected')
+        return browser
+      }
+      const browser = await browsers.chrome()
+      const page = await browser.newPage()
+      const ok = await page.evaluate(() => 2 + 2)
+      await browser.close()
+      console.log(JSON.stringify({ ok, dir, exists, removed: !existsSync(dir), sameTmp: unchangedAtLaunch && process.env.TMPDIR === before }))
+    `], { TMPDIR: longTmp, CHROME_EXECUTABLE_PATH: join(longTmp, 'no-browser') })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    const out = JSON.parse(r.stdout.trim().split('\n').at(-1))
+    assert.equal(out.ok, 4)
+    assert.equal(out.sameTmp, true)
+    assert.ok(out.exists && Buffer.byteLength(out.dir) <= kit.MAX_CHROME_TMPDIR_BYTES)
+    assert.ok(out.removed, 'disconnect must remove the private launch directory')
 
     // Unit check for chromeLaunchEnv: short TMPDIR stays untouched; long TMPDIR gets a short private dir cleaned up.
     assert.equal(typeof kit.chromeLaunchEnv, 'function', 'kit.mjs should export chromeLaunchEnv')
@@ -495,8 +526,8 @@ try {
   }
 })
 
-test('all.mjs --no-draw and --ci select the GPU-free / pure-Node CI set and reject excluded --only names', () => {
-  const noDraw = runNode('test/all.mjs', ['--no-draw', '--list'])
+test('all.mjs lists drawing and CI modes, flags browser launches and rejects excluded --only names', async () => {
+  const noDraw = await runNode('test/all.mjs', ['--no-draw', '--list'])
   assert.equal(noDraw.status, 0, noDraw.stdout + noDraw.stderr)
   const noDrawNames = noDraw.stdout.trim().replace(/^all \d+:\s*/, '').split(',').map((s) => s.trim())
   assert.ok(noDrawNames.includes('core') && noDrawNames.includes('types') && noDrawNames.includes('pwa') && noDrawNames.includes('city-glass'))
@@ -504,7 +535,7 @@ test('all.mjs --no-draw and --ci select the GPU-free / pure-Node CI set and reje
     assert.ok(!noDrawNames.includes(drawing), `--no-draw must exclude drawing check ${drawing}`)
   }
 
-  const ci = runNode('test/all.mjs', ['--no-draw', '--ci', '--list'])
+  const ci = await runNode('test/all.mjs', ['--no-draw', '--ci', '--list'])
   assert.equal(ci.status, 0, ci.stdout + ci.stderr)
   const ciNames = ci.stdout.trim().replace(/^all \d+:\s*/, '').split(',').map((s) => s.trim())
   for (const want of ['runners', 'phase6-restir-march', 'play-gate-crash', 'almanac', 'pwa', 'city-glass', 'social-ui', 'traffic-dead-end', 'server-security']) {
@@ -514,11 +545,25 @@ test('all.mjs --no-draw and --ci select the GPU-free / pure-Node CI set and reje
     assert.ok(!ciNames.includes(skip), `--no-draw --ci must exclude ${skip}`)
   }
 
-  const badDraw = runNode('test/all.mjs', ['--no-draw', '--only', 'falls', '--list'])
+  const verbose = await runNode('test/all.mjs', ['--list', '--verbose'])
+  assert.equal(verbose.status, 0, verbose.stderr)
+  const rows = verbose.stdout.trim().split('\n').map((row) => row.split('\t'))
+  assert.deepEqual(rows.filter(([, mode]) => mode === 'ci').map(([name]) => name), ciNames)
+  assert.deepEqual(rows.filter(([, mode]) => mode !== 'gpu').map(([name]) => name), noDrawNames)
+  assert.match(verbose.stdout, /^falls\tgpu$/m)
+  assert.match(verbose.stdout, /^types\tno-draw\t/m)
+  assert.match(verbose.stdout, /^hud-ui\tno-draw\t.*Chromium/m)
+  assert.match(verbose.stdout, /^page-zoom\tci\tlaunches Chromium$/m)
+  assert.match(verbose.stdout, /^runners\tci$/m)
+  const unsafe = await runNode('test/all.mjs', ['--verbose', '--changed'], { ENGINE_CHANGED_FILES: 'README.md' })
+  assert.equal(unsafe.status, 2)
+  assert.match(unsafe.stderr, /--verbose requires --list/)
+
+  const badDraw = await runNode('test/all.mjs', ['--no-draw', '--only', 'falls', '--list'])
   assert.equal(badDraw.status, 2, `expected exit 2 when --only names a drawing check with --no-draw\n${badDraw.stdout}\n${badDraw.stderr}`)
   assert.match(badDraw.stderr, /excluded by --no-draw: falls/)
 
-  const badCi = runNode('test/all.mjs', ['--no-draw', '--ci', '--only', 'doorsmash-ui', '--list'])
+  const badCi = await runNode('test/all.mjs', ['--no-draw', '--ci', '--only', 'doorsmash-ui', '--list'])
   assert.equal(badCi.status, 2, `expected exit 2 when --only names a ciSkip check with --ci\n${badCi.stdout}\n${badCi.stderr}`)
   assert.match(badCi.stderr, /skipped in --ci: doorsmash-ui/)
 })
@@ -585,15 +630,15 @@ error: test failed, to rerun pass \`--lib\`
   assert.equal(coreRerunPassed('test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 564 filtered out; finished in 0.1s\n', 1), false)
 })
 
-test('all.mjs --only core reruns timing-only --lib failures once alone, runs integration/doc targets, and keeps real failures red', () => {
-  const withFakeCargo = (scriptBody) => {
+test('all.mjs --only core reruns timing-only --lib failures once alone, runs integration/doc targets, and keeps real failures red', async () => {
+  const withFakeCargo = async (scriptBody) => {
     const bin = mkdtempSync(join(tmpdir(), 'all-core-shim-'))
     const logFile = join(bin, 'calls.log')
     try {
       const shim = join(bin, 'cargo')
       writeFileSync(shim, `#!/bin/sh\necho "$*" >> "${logFile}"\n${scriptBody}\n`)
       chmodSync(shim, 0o755)
-      const r = runNode('test/all.mjs', ['--only', 'core'], { PATH: `${bin}:${process.env.PATH ?? ''}` })
+      const r = await runNode('test/all.mjs', ['--only', 'core'], { PATH: `${bin}:${process.env.PATH ?? ''}` })
       const calls = readFileSync(logFile, 'utf8').trim().split('\n')
       return { r, calls }
     } finally {
@@ -623,7 +668,7 @@ exit 101`
 
   // 1. Timing-only flake passes single-threaded rerun + integration + doc -> exits 0 and reports flake.
   {
-    const { r, calls } = withFakeCargo(`
+    const { r, calls } = await withFakeCargo(`
 case "$*" in
   *"--test-threads=1"*)
     echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 565 filtered out; finished in 0.1s"
@@ -647,7 +692,7 @@ esac`)
 
   // 2. Non-timing test failing beside timing test -> never retried, exits 1.
   {
-    const { r, calls } = withFakeCargo(`
+    const { r, calls } = await withFakeCargo(`
 cat <<'EOF'
 running 566 tests
 failures:
@@ -676,7 +721,7 @@ exit 101`)
 
   // 3. Integration test failing after timing rerun passes -> stays red (exits 1).
   {
-    const { r, calls } = withFakeCargo(`
+    const { r, calls } = await withFakeCargo(`
 case "$*" in
   *"--test-threads=1"*)
     echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 565 filtered out; finished in 0.1s"
@@ -693,7 +738,7 @@ esac`)
 
   // 4. Real slowdown: timing rerun also fails -> stays red (exits 1).
   {
-    const { r, calls } = withFakeCargo(`
+    const { r, calls } = await withFakeCargo(`
 case "$*" in
   *"--test-threads=1"*)
     ${timingFailBlock} ;;
@@ -705,13 +750,13 @@ esac`)
   }
 })
 
-test('all.mjs --changed --no-draw and --changed --ci report excluded checks', () => {
-  const r = runNode('test/all.mjs', ['--changed', '--no-draw', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/falls.mjs' })
+test('all.mjs --changed --no-draw and --changed --ci report excluded checks', async () => {
+  const r = await runNode('test/all.mjs', ['--changed', '--no-draw', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/falls.mjs' })
   assert.equal(r.status, 0, r.stdout + r.stderr)
   assert.match(r.stdout, /--no-draw: skipped 1 drawing check: falls/)
   assert.match(r.stdout, /\bnothing\b/)
 
-  const rCi = runNode('test/all.mjs', ['--changed', '--no-draw', '--ci', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/doorsmash-ui.mjs' })
+  const rCi = await runNode('test/all.mjs', ['--changed', '--no-draw', '--ci', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/doorsmash-ui.mjs' })
   assert.equal(rCi.status, 0, rCi.stdout + rCi.stderr)
   assert.match(rCi.stdout, /--ci: skipped 1 check: doorsmash-ui/)
   assert.match(rCi.stdout, /\bnothing\b/)
@@ -758,17 +803,16 @@ test('kit.mjs Linux Vulkan flags omit --disable-vulkan-surface so canvas readbac
   }
 })
 
-test('all.mjs passes a shortened TMPDIR to child checks and cleans it up on exit, and drive-smooth uses launchChrome (#431)', () => {
-  const longTmp = join('/tmp', `vw-all-long-tmp-${'x'.repeat(99)}`)
+test('all.mjs passes a shortened TMPDIR to child checks and cleans it up on exit, and drive-smooth uses launchChrome (#431)', async () => {
+  const longTmp = mkdtempSync(join('/tmp', `vw-all-long-tmp-${'x'.repeat(93)}`))
   assert.equal(Buffer.byteLength(longTmp, 'utf8'), 120)
   const bin = mkdtempSync(join(tmpdir(), 'all-tmpdir-shim-'))
   const outFile = join(bin, 'child-tmpdir.txt')
-  mkdirSync(longTmp, { recursive: true })
   try {
     const shim = join(bin, 'cargo') // what the `core` check runs
     writeFileSync(shim, `#!/bin/sh\nprintf '%s' "$TMPDIR" > "${outFile}"\nexit 0\n`)
     chmodSync(shim, 0o755)
-    const r = runNode('test/all.mjs', ['--only', 'core'], {
+    const r = await runNode('test/all.mjs', ['--only', 'core'], {
       PATH: `${bin}:${process.env.PATH ?? ''}`,
       TMPDIR: longTmp,
     })
@@ -1107,21 +1151,29 @@ test('GameSessionHub pauses idle headless sessions to release GPU turns and resu
   }
 })
 
-/** Resolves `promise`, or fails after `ms` rather than hang where the code under test never settles. */
+// Keep the watchdog on real time even when the test advances the hub's clock.
+const realTimeout = setTimeout, cancelTimeout = clearTimeout
 const soon = async (promise, ms = 8_000) => {
   let timer = null
   try {
-    return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`still pending after ${ms} ms`)), ms) })])
-  } finally { clearTimeout(timer) }
+    return await Promise.race([promise, new Promise((_, reject) => { timer = realTimeout(() => reject(new Error(`still pending after ${ms} ms`)), ms) })])
+  } finally { cancelTimeout(timer) }
 }
 const gate = () => {
   let open
   const closed = new Promise((r) => { open = r })
   return { closed, open }
 }
-const nextTask = () => new Promise((r) => setTimeout(r, 10))
+// The page runs in this process. Let its promise handlers settle, then advance only the
+// setTimeout clock to the real production deadline. The harness owns the session idle clock.
+async function atDeadline(t, promise, ms) {
+  await nextTask()
+  t.mock.timers.tick(ms)
+  return soon(promise)
+}
 
-test('idle turn review 1: a call that never returns, and a resume, are still hard-closed (#1867)', async () => {
+test('idle turn review 1: a call that never returns, and a resume, are still hard-closed (#1867)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const h = makeMockSessionHarness({ idleMs: 20_000 })
   const sid = await h.spawn()
   void h.mcp.callTool('game_eval', { sessionId: sid, expression: 'new Promise(() => {})' })
@@ -1131,7 +1183,7 @@ test('idle turn review 1: a call that never returns, and a resume, are still har
   assert.equal(h.getTurnsHeld(), 1, 'a running call keeps its turn past the 90 s pause')
   assert.equal(h.engine.resting, false)
   h.advanceClock(15_000)
-  await h.hub.checkIdle()
+  await atDeadline(t, h.hub.checkIdle(), 2000)
   assert.equal(h.hub.getSession(sid), null)
   assert.equal(h.getTurnsHeld(), 0)
   await h.hub.closeAll()
@@ -1147,7 +1199,8 @@ test('idle turn review 1: a call that never returns, and a resume, are still har
   await r.hub.closeAll()
 })
 
-test('idle turn review 2: a GPU drain that fails or never ends closes the session (#1867)', async () => {
+test('idle turn review 2: a GPU drain that fails or never ends closes the session (#1867)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   for (const [drain, reason] of [
     [() => Promise.reject(new Error('device lost')), /failed to drain: device lost/],
     [() => new Promise(() => {}), /did not drain within 4 s/],
@@ -1156,7 +1209,7 @@ test('idle turn review 2: a GPU drain that fails or never ends closes the sessio
     h.engine.gpu = { device: { queue: { onSubmittedWorkDone: drain } } }
     const sid = await h.spawn()
     h.advanceClock(6_000)
-    await h.hub.checkIdle()
+    await atDeadline(t, h.hub.checkIdle(), 4000)
     assert.equal(h.hub.getSession(sid), null)
     assert.equal(h.getTurnsHeld(), 0)
     assert.match((await h.mcp.callTool('game_status', { sessionId: sid })).content[0].text, reason)
@@ -1189,7 +1242,7 @@ test('idle turn review 3: a recording session is not paused until recordStop ret
   await h.hub.closeAll()
 })
 
-test('idle turn re-check: a stop that never reached the page leaves the recording exempt, and a session closed while Chrome starts opens no page (#1867)', async () => {
+test('idle turn re-check: a stop that never reached the page leaves the recording exempt, and a session closed while Chrome starts opens no page (#1867)', async (t) => {
   {
     const h = makeMockSessionHarness()
     const sid = await h.spawn()
@@ -1205,16 +1258,21 @@ test('idle turn re-check: a stop that never reached the page leaves the recordin
     await h.hub.closeAll()
   }
   {
+    const scheduled = t.mock.method(globalThis, 'setTimeout')
+    const cancelled = t.mock.method(globalThis, 'clearTimeout')
     const launching = gate()
     const h = makeMockSessionHarness({ idleMs: 20_000, launching: launching.closed })
     const spawning = h.mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false }).then((r) => JSON.stringify(r), (e) => e.message)
-    await new Promise((r) => setTimeout(r, 20))
+    await nextTask()
     assert.equal(h.getTurnsHeld(), 1)
     h.advanceClock(21_000)
     await h.hub.checkIdle()
     assert.equal(h.getTurnsHeld(), 0, 'the hard close gave the turn back')
     launching.open()
     assert.match(await spawning, /closed while Chrome was starting/)
+    const registration = scheduled.mock.calls.find(({ arguments: args }) => args[1] === 45_000)
+    assert.ok(registration && cancelled.mock.calls.some(({ arguments: args }) => args[0] === registration.result),
+      'a failed launch must cancel the Studio Bridge registration timer')
     assert.equal(h.getBrowser().closed, true, 'the late browser is closed')
     assert.equal(h.commands.length, 0)
     assert.equal(h.hub.listSessions().length, 0, 'no page registered a session without a turn')
@@ -1223,7 +1281,8 @@ test('idle turn re-check: a stop that never reached the page leaves the recordin
   }
 })
 
-test('idle turn review 4: an unpause that is not confirmed closes the session, its turn kept until then (#1867)', async () => {
+test('idle turn review 4: an unpause that is not confirmed closes the session, its turn kept until then (#1867)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   // (a) A call arrives while the pause runs and the page does not unpause again.
   {
     const pausing = gate()
@@ -1255,7 +1314,7 @@ test('idle turn review 4: an unpause that is not confirmed closes the session, i
     const h = makeMockSessionHarness({ evaluate: async (kind, run) => { const res = await run(); return kind === 'unpause' ? answer() : res } })
     const sid = await h.spawnPaused()
     h.getBrowser().close = async () => { heldAtClose = h.getTurnsHeld() }
-    const res = await soon(h.mcp.callTool('game_status', { sessionId: sid }))
+    const res = await atDeadline(t, h.mcp.callTool('game_status', { sessionId: sid }), 5000)
     assert.equal(res.isError, true)
     assert.match(res.content[0].text, /could not confirm that the page resumed/)
     assert.equal(h.hub.getSession(sid), null)
@@ -1310,7 +1369,8 @@ test('idle turn review 5: death or close while resuming ends in a closed session
   }
 })
 
-test('idle turn review 6: a resume waits a bounded time for a turn, and closing ends the wait (#1867)', async () => {
+test('idle turn review 6: a resume waits a bounded time for a turn, and closing ends the wait (#1867)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   // Stands for a kit that ignores `waitMs` and `signal`: the grant comes when the test says.
   const lateGrants = []
   const asked = []
@@ -1322,7 +1382,7 @@ test('idle turn review 6: a resume waits a bounded time for a turn, and closing 
   {
     const h = makeMockSessionHarness({ resumeWaitMs: 100, acquire })
     const sid = await h.spawnPaused()
-    const res = await soon(h.mcp.callTool('game_status', { sessionId: sid }))
+    const res = await atDeadline(t, h.mcp.callTool('game_status', { sessionId: sid }), 100 + 2000)
     assert.equal(res.isError, true)
     assert.match(res.content[0].text, /did not run and the session stays paused/)
     assert.equal(asked[0].waitMs, 100)
@@ -1353,7 +1413,7 @@ test('idle turn review 6: a resume waits a bounded time for a turn, and closing 
   }
 })
 
-test('changed.mjs selects targeted all.mjs, sf-suite, and standalone checks for froxel-fog, road-runoff, and volumetric-clouds (#2883)', () => {
+test('changed.mjs selects targeted all.mjs, sf-suite, and standalone checks for froxel-fog, road-runoff, and volumetric-clouds (#2883)', async () => {
   const allChecks = new Set([...readFileSync(join(here, 'test', 'all.mjs'), 'utf8').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
   const sfChecks = new Set([...readFileSync(join(here, 'test', 'sf-suite.mjs'), 'utf8').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
   const cases = [
@@ -1387,7 +1447,7 @@ test('changed.mjs selects targeted all.mjs, sf-suite, and standalone checks for 
     assert.deepEqual(unknown, [], `${file} selected unknown checks: ${unknown.join(', ')}`)
 
     const expectedAll = [...names].filter((name) => allChecks.has(name)).sort()
-    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+    const r = await runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
     assert.equal(r.status, 0, r.stdout + r.stderr)
     const listed = r.stdout.trim().split('\n').at(-1).split(', ').sort()
     assert.deepEqual(listed, expectedAll, `${file} all.mjs --changed --list matches registered all.mjs subset`)
@@ -1396,7 +1456,7 @@ test('changed.mjs selects targeted all.mjs, sf-suite, and standalone checks for 
     }
     if (expectedSf.length) {
       assert.match(r.stdout, /npm --prefix engine run sf -- --changed/, `${file} hints SF suite`)
-      const sfRun = runNode('test/sf-suite.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+      const sfRun = await runNode('test/sf-suite.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
       assert.equal(sfRun.status, 0, sfRun.stdout + sfRun.stderr)
       const sfListed = sfRun.stdout.trim().split('\n').at(-1).split(', ').sort()
       assert.deepEqual(sfListed, [...expectedSf].sort(), `${file} sf-suite.mjs --changed --list includes live city smoke checks`)

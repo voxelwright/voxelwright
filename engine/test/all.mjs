@@ -5,7 +5,7 @@
 // origin/main, uncommitted files too (test/changed.mjs says which and why; `--list` only says): for iterating. Run
 // everything once on the head you report.
 //
-//   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--no-draw] [--ci] [--jobs 2] [--timeout 600]
+//   node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--list [--verbose]] [--no-draw] [--ci] [--jobs 2] [--timeout 600]
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -540,7 +540,7 @@ const ALL_CHECKS = [
   ['style-c-anchors', 'node', ['test/style-c-anchors.mjs', '--self-check'], false, here, { noCore: true }],
   ['style-c-city', 'node', ['test/style-c-city.mjs'], false, here, { noCore: true }],
   ['style-c-walls', 'node', ['test/style-c-walls.mjs'], false],
-  ['style-c-finish', 'node', ['test/style-c-finish.mjs'], false, here, { noCore: true }],
+  ['style-c-finish', 'node', ['test/style-c-finish.mjs'], false, here, { noCore: true, browser: true }],
   ['surface-class', 'node', ['--test', 'test/surface-class.mjs'], false, here, { noCore: true }],
   ['plaster-chrome', 'node', ['--test', 'test/plaster-chrome.mjs'], false, here, { noCore: true }],
   ['contrast-tuning', 'node', ['--test', 'test/contrast-tuning.mjs'], false, here, { noCore: true }],
@@ -672,7 +672,7 @@ const ALL_CHECKS = [
   ['together-evening', 'node', ['test/together-evening.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   ['together-doors', 'node', ['test/together-doors.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
-  ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
+  ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false, here, { browser: true }],
   ['world-packs', 'node', ['test/world-packs.mjs'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
@@ -699,9 +699,9 @@ const ALL_CHECKS = [
   ['wrecker-worker', 'node', ['test/wrecker-worker.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['../kits/test/phone-budget-node.mjs'], false],
-  ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false],
-  ['phone-input-overlay', 'node', ['test/phone-input-overlay.mjs'], false],
-  ['page-zoom', 'node', ['test/page-zoom.mjs'], false],
+  ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false, here, { browser: true }],
+  ['phone-input-overlay', 'node', ['test/phone-input-overlay.mjs'], false, here, { browser: true }],
+  ['page-zoom', 'node', ['test/page-zoom.mjs'], false, here, { browser: true }],
   ['tiers-streaming', 'node', ['test/tiers-streaming.mjs'], false],
   ['canvas-readback', 'node', ['test/canvas-readback.mjs'], false],
   ['night-racing-shade', 'node', ['test/night-racing-shade.mjs'], true],
@@ -797,7 +797,7 @@ const ALL_CHECKS = [
   ['shop-props', 'node', ['test/shop-props.mjs'], false],
   ['shopfront-ends', 'node', ['test/shopfront-ends.mjs'], false],
   // On Chrome's software adapter: it takes no GPU turn.
-  ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
+  ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true, browser: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
   ['placed-things', 'node', ['--test', 'test/placed-things.mjs'], false],
   ['sf-placed-things', 'node', ['--test', '../games/voxels-world/test/sf-placed-things.mjs'], false, here, { noCore: true }],
@@ -860,7 +860,7 @@ const ALL_CHECKS = [
   ['sound-audit', 'node', ['../games/voxels-world/test/sound-audit.mjs'], false, here, { noCore: true }],
   ['race-mix', 'node', ['ears/race-mix.ts'], false],
   ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
-  ['engine-live', 'node', ['test/engine-live.mjs'], false],
+  ['engine-live', 'node', ['test/engine-live.mjs'], false, here, { browser: true }],
   ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
@@ -911,8 +911,15 @@ const ALL_CHECKS = [
 
 async function main() {
 const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
-const BOOL_FLAGS = new Set(['--changed', '--list', '--headed', '--no-draw', '--ci'])
-const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
+const BOOL_FLAGS = new Set(['--changed', '--list', '--verbose', '--headed', '--no-draw', '--ci'])
+const USAGE = `Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list [--verbose]] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]
+
+  --list --verbose       Show mode and any CI exclusion or separate Chromium launch.
+  --no-draw --list       Exclude GPU checks. Some remaining checks launch Chromium.
+  --ci --list            Exclude CI skips. This alone can include GPU checks.
+  --no-draw --ci --list  Intersect both filters. Add --verbose to see browser warnings.
+
+Modes are gpu for drawing checks, ci for non-drawing CI checks and no-draw for other non-drawing checks.`
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i]
   if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
@@ -924,6 +931,11 @@ for (let i = 2; i < process.argv.length; i++) {
     continue
   }
   console.error(`unknown option: ${a}\n${USAGE}`)
+  process.exit(2)
+}
+
+if (has('verbose') && !has('list')) {
+  console.error('--verbose requires --list')
   process.exit(2)
 }
 
@@ -985,7 +997,16 @@ if (has('ci')) {
   }
   checks = checks.filter((c) => !c[5]?.ciSkip)
 }
-if (has('list')) { console.log(`${has('changed') ? '' : `all ${checks.length}: `}${checks.map((c) => c[0]).join(', ') || 'nothing'}`); process.exit(0) }
+if (has('list')) {
+  if (has('verbose')) {
+    const rows = checks.map(([name, , , draws, , opts]) =>
+      [name, draws ? 'gpu' : opts?.ciSkip ? 'no-draw' : 'ci', opts?.browser ? 'launches Chromium' : opts?.ciSkip].filter(Boolean).join('\t'))
+    console.log(rows.join('\n') || 'nothing')
+  } else {
+    console.log(`${has('changed') ? '' : `all ${checks.length}: `}${checks.map((c) => c[0]).join(', ') || 'nothing'}`)
+  }
+  process.exit(0)
+}
 if (!checks.length) {
   console.error('FAILED: nothing to run (0 checks selected; a run that ran nothing is not a pass). Use --list to inspect --changed or run checks by name with --only.')
   process.exit(1)

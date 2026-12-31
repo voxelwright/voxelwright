@@ -298,13 +298,13 @@ test('a bundler keeps the looks and fonts the kit imports only for what they reg
 
 test('the static player strips a module of the kit renamed to .ts (#2877)', (t) => {
   const dir = scratch(t)
-  // Copies of what is written to; the rest of engine/ as it is, by link.
-  const copied = ['player', 'page', 'kit']
-  for (const name of copied) copy(`engine/${name}`, dir)
-  for (const name of readdirSync(join(ROOT, 'engine'))) if (!copied.includes(name)) symlinkSync(join(ROOT, 'engine', name), join(dir, 'engine', name))
-  put(dir, 'engine/page/core.wasm', 'not read')
-  // main today: build-skew.ts quotes an import in a comment, which the player's walk follows to a file there is not.
-  put(dir, 'engine/page/build-skew.ts', read('engine/page/build-skew.ts').replace("`import('../gtao.ts')`", 'a chunk asked for late'))
+  // Build the real player against a tiny page. It compresses every output file even
+  // when all we need to inspect is the unreferenced TypeScript module in kit/src.
+  copy('engine/player/build.ts', dir)
+  for (const file of ['player/index.html', 'player/host.html', 'blocks/renderer.ts', 'kit/voxelmorphism.css', 'page/core.wasm']) {
+    put(dir, 'engine/' + file, '')
+  }
+  for (const folder of ['player/scenes', 'page/valet']) mkdirSync(join(dir, 'engine', folder), { recursive: true })
   put(dir, 'engine/kit/src/typed.ts', 'export const typed: number = 1\n')
   const r = node(['player/build.ts', '--out', 'out'], { cwd: join(dir, 'engine') })
   assert.equal(r.status, 0, r.stderr)
@@ -470,7 +470,11 @@ test('canReuseReleaseCore keeps a fresh full release core.wasm and refuses slim,
 test('sf/build.ts --fast warns on stderr when bundling a non-release page/core.wasm and stays quiet for release (#2883)', (t) => {
   const dir = scratch(t)
   // Lightweight symlinked repo mirror with real engine/sf/build.ts + isolated engine/page/ holding synthetic stamped core.wasm.
-  for (const top of ['services', 'kits', 'games']) symlinkSync(join(ROOT, top), join(dir, top))
+  // Reach the controls required by --no-bundle without walking the whole city.
+  const controls = ['realm-ui.ts', 'weather.ts', 'typeface.ts']
+  put(dir, 'games/voxels-world/places/sf/client.ts', controls
+    .map((name) => `import '../../../../engine/page/${name}'`).join('\n'))
+  for (const top of ['services', 'kits']) symlinkSync(join(ROOT, top), join(dir, top))
   mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
   mkdirSync(join(dir, 'engine', 'sf'), { recursive: true })
   for (const name of readdirSync(join(ROOT, 'engine'))) {
@@ -481,12 +485,12 @@ test('sf/build.ts --fast warns on stderr when bundling a non-release page/core.w
     if (name === 'build.ts') copyFileSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
     else symlinkSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
   }
-  const wasmNames = new Set(['core.wasm', 'brotli.wasm', 'engine-sound.wasm', 'build-skew.ts'])
+  const synthetic = new Set(['core.wasm', 'brotli.wasm', 'engine-sound.wasm', ...controls])
   for (const name of readdirSync(join(ROOT, 'engine', 'page'))) {
-    if (wasmNames.has(name)) continue
+    if (synthetic.has(name)) continue
     symlinkSync(join(ROOT, 'engine', 'page', name), join(dir, 'engine', 'page', name))
   }
-  put(dir, 'engine/page/build-skew.ts', read('engine/page/build-skew.ts').replace("`import('../gtao.ts')`", 'a chunk asked for late'))
+  for (const name of controls) put(dir, `engine/page/${name}`, 'export {}')
   writeFileSync(join(dir, 'engine', 'page', 'brotli.wasm'), EMPTY)
   writeFileSync(join(dir, 'engine', 'page', 'engine-sound.wasm'), EMPTY)
 
