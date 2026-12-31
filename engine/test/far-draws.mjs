@@ -13,9 +13,9 @@ import { packFaces } from '../sf/far/codec.ts'
 // A page with one standalone landmark. Load its realm before importing the renderer.
 const landmark = { id: 42, tile: [0, -3], lo: [100, 0, -12500], hi: [500, 1500, -12100], file: 'standalone', bytes: 300 }
 globalThis.document = { getElementById: id => id === 'realm' ? { textContent: JSON.stringify({ bay: { far: [landmark] } }) } : null }
-await import('../page/local.ts')
+const { LOCAL } = await import('../page/local.ts')
 delete globalThis.document
-globalThis.location = new URL('https://example.invalid/?farcull=0')
+globalThis.location = new URL('https://example.invalid/?farcull=0&farfaces=100000')
 const { FarDraws, farCutReach, touchesChanged, far } = await import('../page/far.ts')
 
 const failures = []
@@ -436,11 +436,14 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
 // #3114. Run the actual planner, uploads and draws against a tiny FAR1 listing. Only the
 // network and GPU are doubles. The old hero has a different id, so it must match by bounds.
 {
-  const tile = (layer, id, count, { lo, hi } = landmark) => {
-    const words = new Uint32Array(count * 5)
+  const tile = (layer, id, count, box = landmark, ...extra) => {
+    const boxes = [box, ...extra]
+    const words = new Uint32Array(count * 5 * boxes.length)
     for (let i = 4; i < words.length; i += 5) words[i] = id
-    const sections = [{ layer, start: 0, count, lo, hi, pos: lo, cell: 1, c0: [1, 0, 0], c2: [0, 0, 1],
-      runs: [{ way: 5, start: 0, count, lods: [count] }] }]
+    const sections = boxes.map(({ lo, hi, way = 5 }, i) => ({
+      layer, start: i * count, count, lo, hi, pos: lo, cell: 1, c0: [1, 0, 0], c2: [0, 0, 1],
+      runs: [{ way, start: i * count, count, lods: [count] }],
+    }))
     return packFaces({ grouped: true, sections }, new Uint8Array(words.buffer), false)
   }
   const files = { city: tile('hero', 7, 3), detail: tile('hero-coated', 42, 4), cut: tile('hero', 7, 5), standalone: tile('hero-coated', 42, 6) }
@@ -476,11 +479,11 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   }
   const encoder = { beginRenderPass: () => ({ setViewport: noop, setScissorRect: noop, setBindGroup: noop,
     setVertexBuffer: noop, setPipeline: noop, draw: noop, end: noop }) }
-  const open = () => far(device, 'rgba8unorm', { screen: {}, sun: { s: [0, 1, 0] }, farCover: noop }, '/city/', listing)
+  const open = (city = listing) => far(device, 'rgba8unorm', { screen: {}, sun: { s: [0, 1, 0] }, farCover: noop }, '/city/', city)
   let scene = await open()
-  const draw = (y = 0) => {
+  const draw = (y = 0, yaw = 0) => {
     scene.draw(encoder, { size: [1280, 720], depth: {} },
-      { eye: [0, y, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.25 })
+      { eye: [0, y, 0], forward: [Math.sin(yaw), 0, -Math.cos(yaw)], right: [Math.cos(yaw), 0, Math.sin(yaw)], up: [0, 1, 0], tanHalf: 0.25 })
     return scene.stats.faces
   }
   draw()
@@ -505,6 +508,11 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   assert.equal(draw(), 6, 'stationary reuse keeps the replacement')
   assert.equal(requests.length, 4, 'no extra cut or band fetch on a complete return')
 
+  scene.cutAlone = true
+  check(draw() === 0, 'cutAlone excludes the resident replacement with a fixed camera and unchanged bands')
+  scene.cutAlone = false
+  check(draw() === 6, 'restoring eligibility invalidates the cached draw list at the same eye')
+
   scene.releaseHeld()
   await leave()
   assert.equal(draw(), 0, 'both sources absent while the replacement loads')
@@ -526,7 +534,7 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   await deliver('cut')
   assert.equal(draw(), 5, 'the loaded cut takes over, exactly once')
   assert.ok(scene.whole)
-  assert.equal(draw(12), 5, 'non-exact view still drawing the cut while detail loads')
+  check(draw(12) === 6 && draw(0, 0.1) === 6, 'moving or turning off the exact view uses the full replacement while detail loads')
   await deliver('detail')
   assert.equal(draw(), 5, 'exact view keeps the cut when detail arrives')
   assert.equal(draw(12), 6, 'non-exact view with full detail drops the cut')
@@ -537,12 +545,17 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   await flush()
   await deliver('city')
   draw()
-  files.cut = tile('hero', 8, 2, { lo: [800, 0, -12500], hi: [900, 500, -12100] })
+  // The exact cut kept only a neighbour. Its omitted landmark was occluded in the
+  // baked view, even though a regular band of this same tile would show it.
+  const originalCut = files.cut
+  const neighbour = { lo: [800, 0, -12500], hi: [900, 500, -12100] }
+  files.cut = tile('hero', 8, 2, neighbour)
   await deliver('cut', 'detail')
   assert.equal(draw(), 2)
-  assert.equal(scene.whole, false, 'a neighboring landmark cannot complete a stripped landmark')
+  check(scene.whole, 'an exact cut is complete without waiting for an intentionally omitted landmark')
   await deliver('standalone')
-  assert.equal(draw(), 8, 'a cut with only another landmark in the same tile cannot take ownership')
+  check(draw() === 2, 'a late standalone cannot add an occluded landmark to the exact cut')
+  files.cut = originalCut
 
   await partialReturn()
   pending.get('cut').reject(new Error('test cut failure'))
@@ -570,6 +583,78 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   await deliver('standalone')
   assert.equal(draw(), 6)
   assert.ok(scene.whole)
+  scene.destroy()
+
+  // After leaving once the planner can prefetch regular bands. Even when those
+  // bands are stripped, the held exact cut needs no extra standalone fetch.
+  const originalCity = files.city
+  files.city = tile('hero', 7, 3, landmark, neighbour)
+  files.cut = tile('hero', 7, 5, landmark, neighbour)
+  scene = await open()
+  draw()
+  await deliver('cut')
+  scene.left()
+  draw()
+  await deliver('city', 'detail')
+  check(draw() === 10 && scene.whole && !pending.has('standalone'), 'an exact cut needs no standalone fetch after leaving')
+  check(draw(12) === 8 && !scene.whole, 'complete city bands draw their neighbour and retain only the cut landmark until replaced')
+  check(draw() === 10 && scene.whole, 'returning while the model loads restores the whole exact cut')
+  await deliver('standalone')
+  check(draw(12) === 9 && scene.held().length === 3, 'the full model releases the last cut faces')
+  scene.destroy()
+  files.city = originalCity
+
+  // A detail band larger than the entire face budget will never arrive. The cut
+  // stays resident after a turn, but it only shows part of the landmark.
+  const costly = { ...listing, tiles: { '0_-3': [rec('city'), { ...rec('detail'), bytes: 1_000_000 }] } }
+  scene = await open(costly)
+  draw()
+  await deliver('cut')
+  scene.shown()
+  assert.equal(draw(0, 0.1), 10, 'keep cut faces until a standalone is drawable')
+  await deliver('city')
+  assert.equal(draw(0, 0.1), 10)
+  await deliver('standalone')
+  check(draw(0, 0.1) === 11 && scene.whole && !pending.size, 'over budget, the full model replaces only its own cut sections')
+  assert.equal(draw(), 10, 'the exact cut still owns its tile')
+  scene.destroy()
+
+  // A resident model with no facing runs cannot replace the cut.
+  files.cut = originalCut
+  files.standalone = tile('hero-coated', 42, 6, { ...landmark, way: 4 })
+  scene = await open(costly)
+  draw()
+  await deliver('cut')
+  scene.shown()
+  draw(12)
+  await deliver('city', 'standalone')
+  check(draw(12) === 5, 'a culled replacement leaves the cut drawable')
+  scene.destroy()
+
+  // A landmark crosses two city tiles. Its west half has a complete stripped
+  // band, its east half a cut. A third tile has a different model and no cut.
+  const west = { lo: [-300, 0, -12500], hi: [-100, 1500, -12100] }
+  const other = { ...landmark, id: 43, file: 'other', tile: [0, -4], lo: [100, 0, -16500], hi: [500, 1500, -16100] }
+  LOCAL.bay.far = [{ ...landmark, lo: west.lo }, other]
+  files.west = tile('hero', 42, 3, west)
+  files.westCut = tile('hero', 42, 2, west)
+  files.standalone = tile('hero-coated', 42, 6, west, landmark)
+  files.unlisted = tile('hero', 43, 3, other)
+  files.other = tile('hero', 43, 17, other)
+  scene = await open({ ...listing,
+    tiles: { ...listing.tiles, '-1_-3': [rec('west'), null], '0_-4': [rec('unlisted'), null] },
+    landing: { ...landing, tiles: { ...landing.tiles, '-1_-3': rec('westCut') } },
+  })
+  scene.left()
+  draw(300)
+  await deliver('city', 'west', 'unlisted', 'standalone', 'other')
+  assert.equal(draw(300), 29, 'both standalones are resident and in view')
+  check(draw() === 12, 'the exact return excludes the unrelated resident model in a tile without a cut')
+  await deliver('cut')
+  check(draw() === 12, 'a partial cut cannot hide the stripped half of a split landmark or double its other half')
+  check(draw(12) === 29, 'a non-exact turn keeps both ends and the unrelated model exactly once')
+  await deliver('detail')
+  assert.equal(pending.size, 0, 'no redundant west cut request')
   scene.destroy()
   globalThis.fetch = fetch
   check(pending.size === 0, 'warm landmark return, missing source, pending, loaded, unrelated and failed cuts, non-exact handoff')

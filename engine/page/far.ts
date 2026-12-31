@@ -1466,7 +1466,7 @@ interface Head { sections: Section[]; styles: { storey: number; bay: number; wid
  *  `counts[r * (L + 1)]` its count, then its count at each of the L detail levels (0 where it has none). */
 export interface FarFlat { secs: number; box: Float64Array; axes: Float64Array; slot: Int32Array; hero: Uint8Array; runFrom: Int32Array; way: Int32Array; start: Int32Array; counts: Int32Array; L: number }
 export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number; cutOwner?: string }
-export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat; born?: number; /** Its first face's place in `buffer`, where that is a page of many bands (far-cull.ts). */ first?: number }
+export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; landmarkOnly?: FarDrawHeld; flat?: FarFlat; born?: number; /** Its first face's place in `buffer`, where that is a page of many bands (far-cull.ts). */ first?: number }
 export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; owned?: boolean; own?: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
 /** What a frame's draw loop reads besides the tiles. `planes`: the view's four side planes (`setPlanes`). */
 /** How near the landing's eye the eye must be for its cut and its wedge to be used, cells. */
@@ -1485,9 +1485,14 @@ export const looksFromWedge = (wedge: { at: readonly number[] }, x: number, z: n
 /** Inner CPU culling reach in cells matching the shader's full `ditherReach` cross-fade band (#1657). */
 export const farCutReach = (rawCutReach: number): number => Math.max(0, rawCutReach - farHandoverHalfBand(rawCutReach))
 
-export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; minFaceMetres?: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; changedTurn?: number; tileSize?: number; landmarkReach?: number; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
+export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; minFaceMetres?: number; exact: boolean; neededOwn?: ReadonlySet<string>; furthCells: number; changed: ReadonlySet<string>; changedTurn?: number; tileSize?: number; landmarkReach?: number; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
 /** The calls the loop makes on a render pass. */
 export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
+
+// A standalone is part of the exact view only when a visible regular band
+// replaces an absent cut and had that landmark stripped at upload.
+const hiddenAtLanding = (t: FarDrawTile, C: number, neededOwn?: ReadonlySet<string>): boolean =>
+  t.own ? !neededOwn?.has(t.key) : !t.listed[C]
 
 export function flattenBand(sections: readonly FarDrawSection[], L: number, first = 0): FarFlat {
   const secs = sections.length
@@ -1556,7 +1561,7 @@ export class FarDraws {
   private bandTile = new Int32Array(64)
   private bandOpaque = new Uint8Array(64)
   private bandBox = new Float64Array(64 * 6)
-  private readonly cutOwners = new Set<string>()
+  private readonly drawnOwn = new Set<string>()
   private bandN = 0
   private offset = new Uint32Array(1)
   /** Whether a box (lo xyz hi xyz at `o`) meets any of the neon lights' boxes (`hitsNeon`). */
@@ -1600,7 +1605,7 @@ export class FarDraws {
     const nowSec = v.nowSec ?? 0
     const cutReach2 = cutReach * cutReach
     // The tiles drawn, and their bands (per tile: a few comparisons, no section read).
-    let same = this.made, bandN = 0, drawn = 0
+    let same = this.made, bandN = 0, drawn = 0, hasCut = false
     for (let ti = 0; ti < tiles.length; ti++) {
       const t = tiles[ti]
       if (!t.anyHeld || t.lastSeen <= 0 || t.lastD > furthCells || changed.has(t.key)) continue
@@ -1608,13 +1613,16 @@ export class FarDraws {
       const fdy = Math.max(Math.abs(t.lo[1] - ey), Math.abs(t.hi[1] - ey))
       const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
       if (fdx * fdx + fdy * fdy + fdz * fdz < cutReach2) continue
-      const cut = t.held[C]
-      if (exact && !t.listed[C] && !t.own) continue
+      // Filter before comparing the cached bands, even at a stationary eye.
+      if (exact && hiddenAtLanding(t, C, v.neededOwn)) continue
       drawn++
-      const useCut = (!t.full || exact) && cut && cut !== 'coming'
-      const kFrom = useCut ? C : 0, kTo = useCut ? C + 1 : C
+      const cut = t.held[C] === 'coming' ? null : t.held[C]
+      const useCut = cut && (!t.full || exact)
+      const cutBand = useCut ? cut : cut?.landmarkOnly
+      if (cutBand) hasCut = true
+      const kFrom = useCut ? C : 0, kTo = cutBand ? C + 1 : C
       for (let bk = kFrom; bk < kTo; bk++) {
-        const h = t.held[bk]
+        const h = bk === C ? cutBand : t.held[bk]
         if (!h || h === 'coming') continue
         if (bandN >= this.bandTile.length) {
           const b = new Int32Array(this.bandTile.length * 2); b.set(this.bandTile); this.bandTile = b
@@ -1623,7 +1631,7 @@ export class FarDraws {
         }
         // Only surveyed `far.ground`-owned full tiles (where the march hands off ground/buildings via farCover) use
         // zero-discard fsOpaque; landmark-only or non-grounded tiles keep `fs` (`ours()`) over marched sea/hills (#1181).
-        const canOp = opaqueReach < Infinity && t.full && t.owned !== false && !(h.born && h.born > 0 && nowSec > 0 && nowSec - h.born < 0.36) ? 1 : 0
+        const canOp = opaqueReach < Infinity && bk < C && t.full && t.owned !== false && !(h.born && h.born > 0 && nowSec > 0 && nowSec - h.born < 0.36) ? 1 : 0
         if (this.bands[bandN] !== h || this.bandTile[bandN] !== ti || this.bandOpaque[bandN] !== canOp) {
           same = false; this.bands[bandN] = h; this.bandTile[bandN] = ti; this.bandOpaque[bandN] = canOp
         }
@@ -1656,7 +1664,7 @@ export class FarDraws {
     if (editLen > 0 && v.editBoxes) {
       for (let i = 0; i < editLen; i++) if (this.keyEdits[i] !== v.editBoxes[i]) { same = false; this.keyEdits[i] = v.editBoxes[i] }
     }
-    if (!same) this.choose(v, tiles)
+    if (!same) this.choose(v, tiles, hasCut)
   }
   /** The lists as they stand, for the GPU to test face by face (far-cull.ts). */
   lists(): { name: ListName; list: AskedList }[] {
@@ -1710,7 +1718,7 @@ export class FarDraws {
   }
 
   /** The tests, as `pass` ran them before #974, on the flat sections, into the list. */
-  private choose(v: FarDrawView, tiles: readonly FarDrawTile[]) {
+  private choose(v: FarDrawView, tiles: readonly FarDrawTile[], hasCut: boolean) {
     this.rebuilds++
     this.made = true
     const { ex, ey, ez, planes, cutReach, inv10Focal, neonBoxes, neonCount } = v, lods = this.lods, L = lods.length
@@ -1721,13 +1729,16 @@ export class FarDraws {
     const editBoxes = v.editBoxes, editCount = v.editCount ?? 0
     const hits = FarDraws.hits
     this.n = 0; this.on = 0; this.nn = 0
-    this.cutOwners.clear()
+    // A cut can show only one end of a landmark. When mixing sources, visit the
+    // standalone bands (appended after the city) first. Only a model that issued
+    // faces replaces its matching sections across all cuts.
+    this.drawnOwn.clear()
+    let bi = this.bandN
+    if (hasCut) while (bi > 0 && tiles[this.bandTile[bi - 1]].own) bi--
     let faces = 0, sections = 0, tests = 0, lastTile = -1, tileNeon = false
-    for (let bi = 0; bi < this.bandN; bi++) {
+    for (let i = 0; i < this.bandN; i++, bi++) {
+      if (bi === this.bandN) bi = 0
       const h = this.bands[bi]!, ti = this.bandTile[bi], bandOp = this.bandOpaque[bi] === 1
-      // Release tiles precede the standalone tiles. Only a cut that issued faces for this
-      // landmark takes its place, including while a non-exact view waits for regular detail.
-      if (tiles[ti].own && this.cutOwners.has(tiles[ti].key)) continue
       if (ti !== lastTile) {
         lastTile = ti
         tileNeon = neonCount > 0 && hits(this.bandBox, bi * 6, neonBoxes, neonCount)
@@ -1735,7 +1746,12 @@ export class FarDraws {
       const f = h.flat ??= flattenBand(h.sections, L, h.first)
       const box = f.box, axes = f.axes, buf = h.buffer
       const own = tiles[ti].own === true && v.changed.size > 0
+      const before = faces
       for (let si = 0; si < f.secs; si++) {
+        if (this.drawnOwn.size && f.hero[si]) {
+          const owner = h.sections[si].cutOwner
+          if (owner && this.drawnOwn.has(owner)) continue
+        }
         tests++
         const o = si * 6
         const lo0 = box[o], lo1 = box[o + 1], lo2 = box[o + 2], hi0 = box[o + 3], hi1 = box[o + 4], hi2 = box[o + 5]
@@ -1785,14 +1801,9 @@ export class FarDraws {
           bound = true
           faces += count
         }
-        if (bound) {
-          sections++
-          if (f.hero[si]) {
-            const owner = h.sections[si].cutOwner
-            if (owner) this.cutOwners.add(owner)
-          }
-        }
+        if (bound) sections++
       }
+      if (hasCut && tiles[ti].own && faces > before) this.drawnOwn.add(tiles[ti].key)
     }
     // Let go of the buffers of draws no longer listed (a band let go is destroyed: the list must not hold it).
     for (let i = this.n; i < this.bufs.length && this.bufs[i]; i++) this.bufs[i] = null
@@ -2115,7 +2126,7 @@ export async function far(
 
   // ── Tiles ──
   const size = listing.size, bands = listing.bands, lods = listing.lods
-  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[]; cutOwner?: string }[]; landmarks: string[]; used: number; seenAt: number; flat?: FarFlat; born?: number; first?: number; letGo?: () => void }
+  interface Held extends FarDrawHeld { band: number; bytes: number; sections: { s: Section; slot: number; mid: number[]; cutOwner?: string }[]; landmarks: string[]; used: number; seenAt: number; letGo?: () => void }
   // The faces tested one by one on the GPU, each against what the march met, before any is drawn (far-cull.ts, #2590).
   // `?farcull=0` draws every asked section whole, for comparing; phones and the picture tools always do.
   const pages = DEVICE === 'desktop' && query.get('farcull') !== '0' ? new FacePages(device) : null
@@ -2298,8 +2309,7 @@ export async function far(
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           mark(FAR_UPLOAD)
           const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
-          // Which landmarks the band omits, or the cut supplies. A cut can contain just a
-          // neighbour of a stripped landmark, even when both stand in the same city tile.
+          // Record dependencies for stripped bands and tag individual cut sections for drawing.
           const landmarks: string[] = []
           const cutFaces = band === C && ours.length ? new DataView(faces.buffer, faces.byteOffset, faces.byteLength) : null
           const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds, ours, landmarks) : head.sections).map((s) => {
@@ -2371,6 +2381,11 @@ export async function far(
   const aheadParams = lookaheadOf(DEVICE === 'phone' ? 'phone' : TIER)
   const { planes, setPlanes, inView, coverage } = farVisibility()
   const neededOwn = new Set<string>()
+  const ownTiles = new Map(tiles.filter(t => t.own).map(t => [t.key, t]))
+  const missingOwn = (key: string) => {
+    const h = ownTiles.get(key)?.held[0]
+    return h === null || h === 'coming'
+  }
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
   /** How far out the view's detail goes, by what the last frame's tiles in view asked for (`detailWithin`), and what they asked. */
@@ -2574,7 +2589,7 @@ export async function far(
   // The draws, kept from frame to frame (#974); the neon pipeline's (sections near a neon light) are issued after the
   // rest, so the pass switches pipeline at most once a frame (#429).
   const draws = new FarDraws(lods, C)
-  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, changedTurn: 0, tileSize: size, landmarkReach: LANDMARK_CELLS, neonBoxes, neonCount: 0, opaqueReach: Infinity, nowSec: 0, editBoxes, editCount: 0 }
+  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, neededOwn, furthCells: 0, changed, changedTurn: 0, tileSize: size, landmarkReach: LANDMARK_CELLS, neonBoxes, neonCount: 0, opaqueReach: Infinity, nowSec: 0, editBoxes, editCount: 0 }
   const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null, opaquePipeline: GPURenderPipeline | null = null, depthSeedPipe: GPURenderPipeline | null = null, boundaryDepthPipe: GPURenderPipeline | null = null, ndcJitter?: readonly [number, number]) => {
     const activeMarch = getMarch()
     frame++
@@ -2676,33 +2691,42 @@ export async function far(
       }
       if (without) all = false
       t.full = all
-      // The landing's cut is let go once every band the tile needs is here and the view is not the cut's own, or the eye has left the landing.
+      // A regular tile can finish before its standalone model. Keep just the cut's
+      // landmark draws alongside it until then, sharing the original buffer and slots.
       const cut = t.held[C]
-      if (((all && !exact) || !there) && cut && cut !== 'coming') { drop(cut); t.held[C] = null }
+      if (cut && cut !== 'coming' && (!there || (all && !exact))) {
+        if (there && seen > 0 && cut.landmarks.some(missingOwn)) {
+          cut.landmarkOnly ??= { buffer: cut.buffer, first: cut.first, sections: cut.sections.filter(s => s.cutOwner) }
+        } else { drop(cut); t.held[C] = null }
+      }
       const cutNow = t.held[C]
       if (cutNow === 'coming') comingFaces += (t.recs[C]?.bytes ?? 0) / 20
-      if (cutNow && cutNow !== 'coming') anyHeld = true
-      t.anyHeld = anyHeld
-      const cutHeld = (!all || exact) && there && !!cutNow && cutNow !== 'coming'
-      if (cutHeld) { held += (cutNow as Held).bytes / 20; heldBytes += (cutNow as Held).bytes; onCut = true }
+      const cutHeld = !!cutNow && cutNow !== 'coming'
+      t.anyHeld = anyHeld || cutHeld
+      if (cutHeld) {
+        held += cutNow.bytes / 20; heldBytes += cutNow.bytes
+        if (!all || exact) onCut = true
+      }
       const cutting = there && t.listed[C]
-      // On a warm return the regular bands can be complete without their stripped landmarks.
-      // Count those replacements as visible base bands. Keep the initial cut-only fetch policy.
-      if (exact && cutting && seen > 0 && !changed.has(t.key) && !self.cutAlone) {
+      // The exact cut is authoritative, including landmarks omitted by occlusion.
+      // Only regular bands standing in for an absent cut need their stripped models.
+      // City tiles precede all standalone tiles, so this collects every part of a split model.
+      if (exact && cutting && !cutHeld && seen > 0 && !changed.has(t.key) && !self.cutAlone) {
         for (let k = 0; k < C; k++) {
           const h = t.held[k]
           if (!h || h === 'coming') continue
-          for (const key of h.landmarks) if (!cutHeld || !cutNow.landmarks.includes(key)) neededOwn.add(key)
+          for (const key of h.landmarks) neededOwn.add(key)
         }
       }
-      const fallback = t.own && neededOwn.has(t.key)
-      const hidden = exact && !t.listed[C] && !fallback
+      const hidden = exact && hiddenAtLanding(t, C, neededOwn)
       const enough = exact && !t.fails[C]
       const seenBool = seen > 0
       for (let k = 0; k < C; k++) {
         // Before `shown()` (`first`), when at the landing viewpoint (`there`), fetch ONLY the landing cut (`k === C`,
         // `landing.pack`) — never 3-4 MB of `far0-*.pack` band-0 tiles on upright/non-exact lenses before `seen.near` (#840).
-        fetchBuf[k] = first ? (k === 0 && seenBool && !there) : landed ? (needBuf[k] && seenBool && (cutting ? !enough : !hidden)) : needBuf[k]
+        if (first) fetchBuf[k] = k === 0 && seenBool && !there
+        else if (landed) fetchBuf[k] = needBuf[k] && seenBool && (cutting ? !enough : !hidden)
+        else fetchBuf[k] = needBuf[k] && !(t.own && hidden)
       }
       fetchBuf[C] = !all && seenBool && cutting
       for (let k = 0; k <= C; k++) {
