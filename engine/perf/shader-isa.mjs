@@ -22,21 +22,31 @@
 // Usage:
 //   node engine/perf/shader-isa.mjs --wgsl <path> [--stage compute|fragment|vertex] [--entry <name>] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
 //   node engine/perf/shader-isa.mjs --vxshader <path> [--stage fragment|compute] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
-//   node engine/perf/shader-isa.mjs --pass <marchVis|marchShade|taa|puffs|all> [--pipeline <name>] [--entry <name>] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
+//   node engine/perf/shader-isa.mjs --pass <name|all> [--pipeline <name>] [--entry <name>] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
+//   node engine/perf/shader-isa.mjs --from-frame <frame-lab.json> [--pipeline <substr>] [--entry <name>] [--stage ...] [--override|--const K=V] [--replace 'old=new'] [--matrix variants.json] [--json]
 //   node engine/perf/shader-isa.mjs --diff <before.wgsl> <after.wgsl> [--stage ...] [--entry ...] [--override|--const K=V] [--replace 'old=new'] [--json]
 //   node engine/perf/shader-isa.mjs --list-devices [--json]
+// Pass names: ENGINE_PASSES below. `all` is the four of CORE_ENGINE_PASSES, so that saved `all` reports stay comparable.
+// Every mode that compiles takes --analyze-ir: spills, instruction mix and hot blocks from the driver's IR (sass-analyze.ts).
 // Every mode also takes --out <file>: the --json payload goes to the file, the summary (or --json) still to stdout.
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { analyzeExecutableIr, formatIrAnalysis, stripWgslComments } from './sass-analyze.ts'
 import { ensureBinary } from './vk-shader-isa/build.mjs'
 
 export { ensureBinary }
 
-export const ENGINE_PASSES = ['marchVis', 'marchShade', 'taa', 'puffs']
+/** What `--pass all` inspects. The others are asked for by name: together they are some eighty more compiles. */
+export const CORE_ENGINE_PASSES = Object.freeze(['marchVis', 'marchShade', 'taa', 'puffs'])
+/** Every pass `--pass <name>` takes. Kebab case works too: `froxel-fog` is `froxelFog`. */
+export const ENGINE_PASSES = Object.freeze([
+  ...CORE_ENGINE_PASSES, 'marchRefl', 'far', 'gi', 'gtao', 'froxelFog', 'glow', 'pagedCascadeMips',
+])
 export const MARCH_VIS_LIVE_ENTRIES = ['cs_vis_coarse', 'cs_vis_edges', 'cs_vis_flat', 'cs_vis_near', 'cs_vis_walls']
 export const MARCH_VIS_ENTRIES = [...MARCH_VIS_LIVE_ENTRIES, 'cs_vis']
 export const MARCH_VIS_LIVE_SPECS = Object.freeze([
@@ -671,6 +681,26 @@ export function listDevices({ binaryPath } = {}) {
   return JSON.parse(res.stdout)
 }
 
+/**
+ * With `analyzeIr`, reads each executable's IR (sass-analyze.ts) and attaches it as `irAnalysis`. An executable that
+ * already has one keeps it. A driver that returned no text gives `{ available: false, reason }`, not zero spills.
+ */
+function withIrAnalysis(report, opts, wgsl) {
+  if (!opts.analyzeIr || !Array.isArray(report?.executables)) return report
+  return {
+    ...report,
+    executables: report.executables.map((e) => (
+      e.irAnalysis ? e : { ...e, irAnalysis: analyzeExecutableIr(e, { wgsl, entryPoint: opts.entryPoint }) }
+    )),
+  }
+}
+
+/** The WGSL inspector of these options. An injected one gets its reports analysed as the native one does. */
+function wgslInspector(opts) {
+  if (!opts.inspectWgsl) return inspectWgsl
+  return async (wgsl, o) => withIrAnalysis(await opts.inspectWgsl(wgsl, o.analyzeIr ? { ...o, dumpIr: true } : o), o, wgsl)
+}
+
 /** Runs `vk-shader-isa` on a SPIR-V file path. */
 export function inspectSpirv(spvPath, opts = {}) {
   if (opts.validateSpirv) {
@@ -691,7 +721,7 @@ export function inspectSpirv(spvPath, opts = {}) {
   if (opts.entryPoint) args.push('--entry', opts.entryPoint)
   if (opts.device) args.push('--device', String(opts.device))
   if (opts.layoutPath) args.push('--layout', opts.layoutPath)
-  if (opts.dumpIr) args.push('--dump-ir')
+  if (opts.dumpIr || opts.analyzeIr) args.push('--dump-ir')
 
   const t0 = performance.now()
   const res = spawnSync(bin, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 120_000, maxBuffer: 32 * 1024 * 1024 })
@@ -709,11 +739,11 @@ export function inspectSpirv(spvPath, opts = {}) {
     )
   }
   const parsed = parseVkShaderIsaOutput(res.stdout)
-  return {
+  return withIrAnalysis({
     source: opts.sourceLabel ?? spvPath,
     ...parsed,
     timingMs: { nagaMs: 0, vulkanMs, totalMs: vulkanMs },
-  }
+  }, opts, opts.irWgsl)
 }
 
 /**
@@ -765,6 +795,7 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
       validateSpirv: false,
       binaryPath: bin,
       sourceLabel,
+      irWgsl: wgsl,
     })
     return {
       ...report,
@@ -907,7 +938,7 @@ async function compileVxShaderSource(vxPath, rawStage) {
  */
 export async function inspectVxShader(vxPath, opts = {}) {
   const { absPath, stage, entryPoint, wrappedWgsl, vxShader } = await compileVxShaderSource(vxPath, opts.stage)
-  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const runInspect = wgslInspector(opts)
   const report = await runInspect(wrappedWgsl, {
     ...opts,
     isFile: false,
@@ -964,7 +995,7 @@ function createRecordingDevice() {
   }
   const device = {
     features: new Set(['shader-f16', 'float32-filterable', 'rg11b10ufloat-renderable', 'timestamp-query', 'subgroups']),
-    limits: { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30, maxTextureDimension2D: 8192 },
+    limits: { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30, maxTextureDimension2D: 8192, minUniformBufferOffsetAlignment: 256 },
     queue: { writeBuffer() {}, writeTexture() {}, submit() {}, onSubmittedWorkDone: async () => {} },
     createShaderModule(desc) {
       return { __wgsl: desc.code, __label: desc.label, getCompilationInfo: async () => ({ messages: [] }) }
@@ -1024,10 +1055,97 @@ async function buildStubMarchState({ useF16 = true, liveSun = false } = {}) {
 }
 
 /**
+ * Passes whose own `engine/page` code makes their pipelines on a recording device, with the options the page gives it,
+ * so labels, entry points, constants and WGSL are the game's own. `gi/sample.ts` makes no pipeline: it is WGSL that the
+ * recorded GI passes include.
+ */
+const RECORDED_PASSES = {
+  async pagedCascadeMips(device) {
+    const { GpuCascadeMips } = await import('../page/paged-cascade-mips.ts')
+    await new GpuCascadeMips(device, 0, 1024).whenWarm()
+  },
+  async gtao(device) {
+    const { createGtao, createContactShadowPass } = await import('../page/gtao.ts')
+    await createGtao(device, [1920, 1080], { halfRes: true, temporal: true, visInput: true, skipPrivateRaw: true })
+    await createContactShadowPass(device, 'rgba16float').warm()
+  },
+  async froxelFog(device) {
+    const { createFroxelFog } = await import('../page/froxel-fog.ts')
+    await createFroxelFog(device)
+  },
+  async gi(device) {
+    const { createVoxelGI } = await import('../page/gi.ts')
+    await createVoxelGI(device)
+  },
+  async glow(device, { f16 }) {
+    const { glow } = await import('../page/glow.ts')
+    const pass = await glow({ device, format: 'bgra8unorm', canF16: f16 })
+    await pass.warmFirst5m()
+    // These two report a failed build by returning false.
+    if (!await pass.warmFx() || !await pass.warmLook()) throw new Error("glow's effect or look pipelines could not be built")
+  },
+  async far(device, { pipelines }) {
+    const { far } = await import('../page/far.ts')
+    // The model resolves its tiles against the page's address. Other modules ask whether there is a page, so it goes again.
+    const bare = globalThis.location === undefined
+    if (bare) globalThis.location = new URL('https://recorded.invalid/')
+    try {
+      // One empty tile: enough for the model to make its pipelines, with nothing to fetch.
+      await far(device, 'rgba16float', () => null, 'https://recorded.invalid/', { size: 1, bands: [], lods: [], tiles: { '0_0': [] } })
+    } finally {
+      if (bare) delete globalThis.location
+    }
+    // It makes the culling pipelines, and those that draw what the culling left, behind its own back.
+    for (let turn = 0; turn < 1000 && pipelines.filter((p) => p.label.endsWith(' shown')).length < 8; turn++) {
+      await new Promise((done) => { setImmediate(done) })
+    }
+    if (!pipelines.some((p) => p.label.endsWith(' shown'))) throw new Error("the far model's culled pipelines were not made")
+  },
+  async marchRefl(device, { f16 }) {
+    const [{ reflCode }, lib, { LANDMARK_LIGHT }, { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES }, pipes] = await Promise.all([
+      import('../page/march-trace/refl.ts'), import('../page/march/wgsl-lib.ts'), import('../page/march/materials.ts'),
+      import('../page/march/config.ts'), import('../page/march/pipelines.ts'),
+    ])
+    const { GLOBALS, GLASS, AIR, NOISE, sunlitText, lightWgsl } = lib
+    const code = reflCode(DEFAULT_CITY_WORLD, {
+      GLOBALS, LIGHT: lightWgsl(f16), GLASS, AIR, NOISE, LANDMARK_LIGHT, sunlitText, PANE_LIGHT, LIT_LETTERS, EDITS, TRIES,
+    }, f16)
+    const module = device.createShaderModule({ label: 'march-refl', code })
+    const st = { device, hasCompute: true, reflExtraConstants: {} }
+    await Promise.all([
+      pipes.makeReflClassifyPipeline(st, module), pipes.makeTileSpansPipeline(st, module),
+      pipes.makeReflTracePipeline(st, module, false), pipes.makeReflTracePipeline(st, module, true),
+      pipes.makeReflDenoisePipeline(st, module),
+      pipes.makeEnvProbePipeline(st, module, false), pipes.makeEnvProbePipeline(st, module, true),
+    ])
+  },
+}
+
+async function extractRecordedPass(passName, opts) {
+  const { device, pipelines } = createRecordingDevice()
+  await RECORDED_PASSES[passName](device, { f16: opts.f16 ?? true, pipelines })
+  const list = pipelines.filter((p) => (!opts.pipeline || opts.pipeline === 'all' || p.label === opts.pipeline)
+    && (!opts.entryPoint || p.entryPoint === opts.entryPoint))
+  if (!list.length) {
+    const asked = [opts.pipeline && `--pipeline '${opts.pipeline}'`, opts.entryPoint && `--entry '${opts.entryPoint}'`].filter(Boolean).join(' ')
+    throw usageError(`No ${passName} pipeline matches ${asked}. Available: ${pipelines.map((p) => `${p.label} (${p.entryPoint})`).join(', ')}.`)
+  }
+  return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
+}
+
+/** The name in ENGINE_PASSES for `froxel-fog` or `froxelFog`. A name that is not there comes back as it was. */
+export function enginePassName(name) {
+  const camel = String(name).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+  return ENGINE_PASSES.includes(camel) ? camel : name
+}
+
+/**
  * Extracts real engine WGSL + entry points + specialization overrides directly from
  * `engine/page/*` modules without launching a browser.
  */
-export async function extractEnginePassShaders(passName, opts = {}) {
+export async function extractEnginePassShaders(name, opts = {}) {
+  const passName = enginePassName(name)
+  if (Object.hasOwn(RECORDED_PASSES, passName)) return extractRecordedPass(passName, opts)
   if (passName === 'marchVis') {
     if (opts.pipeline) {
       throw usageError(
@@ -1202,9 +1320,10 @@ export async function extractEnginePassShaders(passName, opts = {}) {
 }
 
 /**
- * Inspects one engine pass (`marchVis`, `marchShade`, `taa`, `puffs`) or `'all'` on Vulkan.
+ * Inspects one engine pass (a name of ENGINE_PASSES), or `'all'` for those of CORE_ENGINE_PASSES, on Vulkan.
  */
-export async function inspectEnginePass(passName, opts = {}) {
+export async function inspectEnginePass(name, opts = {}) {
+  const passName = enginePassName(name)
   if (passName === 'all') {
     if (opts.pipeline || opts.entryPoint) {
       throw usageError(
@@ -1214,7 +1333,7 @@ export async function inspectEnginePass(passName, opts = {}) {
     const userOverrides = opts.overrides ?? {}
     const extracted = {}
     const unionDeclared = new Set()
-    for (const name of ENGINE_PASSES) {
+    for (const name of CORE_ENGINE_PASSES) {
       const specs = await extractEnginePassShaders(name, { ...opts, overrides: {} })
       extracted[name] = specs
       for (const spec of specs) {
@@ -1232,7 +1351,7 @@ export async function inspectEnginePass(passName, opts = {}) {
 
     // Preflight overrides & replacements across ALL passes before inspecting the first one.
     const preparedPasses = {}
-    for (const name of ENGINE_PASSES) {
+    for (const name of CORE_ENGINE_PASSES) {
       preparedPasses[name] = extracted[name].map((spec) => {
         const replaced = opts.replace?.length ? applyWgslReplacements(spec.wgsl, opts.replace) : spec.wgsl
         const declared = listDeclaredOverrides(replaced)
@@ -1251,7 +1370,7 @@ export async function inspectEnginePass(passName, opts = {}) {
     let totalMs = 0
     let device = 'unknown'
     let driver = 'unknown'
-    for (const name of ENGINE_PASSES) {
+    for (const name of CORE_ENGINE_PASSES) {
       const r = await inspectExtractedPassSpecs(name, preparedPasses[name], opts)
       passes[name] = r
       totalMs += r.timingMs?.totalMs ?? 0
@@ -1278,7 +1397,7 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
       materializeOverrides(replaced, spec.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
     }
   }
-  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const runInspect = wgslInspector(opts)
   const results = []
   let totalNagaMs = 0
   let totalVulkanMs = 0
@@ -1317,6 +1436,195 @@ async function inspectExtractedPassSpecs(passName, specs, opts) {
   }
 }
 
+// ── Pipelines of a saved frame-lab capture ───────────────────────────────────
+
+const STAGES = ['compute', 'fragment', 'vertex']
+
+/** Entry point name to stage, for every entry point the WGSL declares. */
+function entryStages(wgsl) {
+  const found = new Map()
+  for (const m of stripWgslComments(wgsl).matchAll(/@(compute|fragment|vertex)\b[^{};]*?\bfn\s+(\w+)/g)) found.set(m[2], m[1])
+  return found
+}
+
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+const wgslOf = (o) => [o.code, o.wgsl].find((v) => typeof v === 'string' && v.trim())
+
+/**
+ * The stages of one captured pipeline. A capture may hold a list `stages: [{ stage, entryPoint, code, constants }]`,
+ * the stage's own fields on the pipeline (`stage`, `entryPoint`, `code`), or frame-lab's summary, which names `entries`
+ * and merges the constants of all stages in one map. Source may be called `code` or `wgsl`.
+ */
+function capturedStages(pipe) {
+  const listed = Array.isArray(pipe.stages) && pipe.stages.every(isObject) && pipe.stages.length ? pipe.stages : null
+  const entries = Array.isArray(pipe.entries) && pipe.entries.length ? pipe.entries : [undefined]
+  const raw = listed ?? (pipe.entryPoint !== undefined ? [pipe] : entries.map((entryPoint) => ({ ...pipe, entryPoint })))
+  return raw.map((s) => {
+    const wgsl = wgslOf(s) ?? wgslOf(pipe)
+    const declared = wgsl ? entryStages(wgsl) : new Map()
+    const said = [s.stage, s.kind].find((v) => STAGES.includes(v))
+    // WebGPU lets a pipeline leave the entry point out when its module has one for the stage.
+    const only = [...declared].filter(([, stage]) => !said || stage === said)
+    const entryPoint = s.entryPoint ?? (only.length === 1 ? only[0][0] : undefined)
+    return { wgsl, entryPoint, stage: declared.get(entryPoint) ?? said, constants: s.constants ?? pipe.constants ?? {} }
+  })
+}
+
+/** The constants of one stage: a merged map also holds the other stages', which this one's module does not declare. */
+function capturedConstants(label, stage, stages) {
+  if (!isObject(stage.constants)) throw usageError(`Captured pipeline '${label}': 'constants' must be an object`)
+  const own = listDeclaredOverrides(stage.wgsl)
+  const kept = {}
+  for (const [k, v] of Object.entries(stage.constants)) {
+    if (typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v))) {
+      throw usageError(`Captured pipeline '${label}': constant '${k}' is not a finite number or boolean: ${JSON.stringify(v)}`)
+    }
+    if (own.has(k)) kept[k] = v
+    else if (!stages.some((s) => s !== stage && (!s.wgsl || listDeclaredOverrides(s.wgsl).has(k)))) {
+      throw usageError(`Captured pipeline '${label}': its WGSL declares no override '${k}'. The capture's source and constants do not belong together.`)
+    }
+  }
+  return kept
+}
+
+/**
+ * The pipelines a saved frame-lab capture drew with (`list`, `bench` or `ablate --json`, or `raw-frame-*.json`), as
+ * specs for the inspector: label, stage, entry point, the exact constants of the draw, WGSL. The same pipeline in
+ * several passes is one spec that names them all.
+ *
+ * `opts.pipeline` keeps labels that contain it, `opts.entryPoint` and `opts.stage` keep one stage. Without those two a
+ * render pipeline gives its fragment stage, as frame-lab edits that one. `opts.overrides` go over the captured
+ * constants wherever they are declared, `opts.replace` counting. All failures are usage errors (exit code 2).
+ */
+export function extractFrameCapturePipelines(json, opts = {}) {
+  const where = opts.sourceLabel ?? 'the capture'
+  const frame = isObject(json?.frame) ? json.frame : json
+  if (!isObject(frame) || !Array.isArray(frame.passes)) {
+    throw usageError(`No frame in ${where}: expected JSON from frame-lab.mjs list|bench|ablate --json, with frame.passes[].pipelines[]`)
+  }
+
+  const byKey = new Map()
+  for (const pass of frame.passes) {
+    for (const pipe of Array.isArray(pass?.pipelines) ? pass.pipelines : []) {
+      if (!isObject(pipe)) throw usageError(`Invalid pipeline in pass '${pass.label ?? ''}' of ${where}: ${JSON.stringify(pipe)}`)
+      const stages = capturedStages(pipe)
+      const label = pipe.label || `${pass.label || 'unlabelled'}:${stages.at(-1).entryPoint ?? 'pipeline'}`
+      for (const stage of stages) {
+        const wgslHash = stage.wgsl ? createHash('sha256').update(stage.wgsl).digest('hex').slice(0, 16) : null
+        const constants = Object.entries(stage.constants ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))
+        const key = JSON.stringify([label, stage.stage, stage.entryPoint, constants, wgslHash])
+        const had = byKey.get(key)
+        if (had) had.passes.add(pass.label || '(unlabelled)')
+        else byKey.set(key, { name: label, stage, stages, wgslHash, passes: new Set([pass.label || '(unlabelled)']) })
+      }
+    }
+  }
+  const all = [...byKey.values()]
+  if (!all.length) throw usageError(`No pipelines in ${where}: none of its ${frame.passes.length} passes drew with one`)
+
+  // Two pipelines may share a label and differ in constants or source: number them, so that a filter can name one.
+  const alike = Map.groupBy(all, (p) => JSON.stringify([p.name, p.stage.stage, p.stage.entryPoint]))
+  for (const group of alike.values()) {
+    group.forEach((p, i) => { p.label = group.length > 1 ? `${p.name} #${i + 1}` : p.name })
+  }
+  const primary = (p) => p.stage === (STAGES.map((s) => p.stages.find((x) => x.stage === s)).find(Boolean) ?? p.stages.at(-1))
+  const matched = all.filter((p) => (!opts.pipeline || p.label.includes(opts.pipeline))
+    && (!opts.entryPoint || p.stage.entryPoint === opts.entryPoint)
+    && (!opts.stage || p.stage.stage === opts.stage)
+    && (opts.entryPoint || opts.stage || primary(p)))
+  const names = (list) => {
+    const said = [...new Set(list.map((p) => `${p.label} (${p.stage.entryPoint ?? 'no entry point'})`))]
+    return said.slice(0, 40).join(', ') + (said.length > 40 ? `, and ${said.length - 40} more` : '')
+  }
+  if (!matched.length) {
+    const asked = [opts.pipeline && `--pipeline '${opts.pipeline}'`, opts.entryPoint && `--entry '${opts.entryPoint}'`, opts.stage && `--stage '${opts.stage}'`].filter(Boolean).join(' ')
+    throw usageError(`No pipeline in ${where} matches ${asked}. Captured: ${names(all)}`)
+  }
+  const bare = matched.filter((p) => !p.stage.wgsl)
+  if (bare.length) {
+    const consts = Object.entries(bare[0].stage.constants ?? {}).map(([k, v]) => ` --const ${k}=${v}`).join('')
+    throw usageError(
+      `No WGSL source in ${where} for ${bare.length} of ${matched.length} matched pipelines: ${names(bare)}. ` +
+      'This capture has only labels, entry points and constants. Capture again with a frame-lab that saves each stage\'s source ' +
+      '(pipelines[].stages[].code), or give the captured constants to this checkout\'s source: ' +
+      `--pass <${ENGINE_PASSES.join('|')}> --entry ${bare[0].stage.entryPoint ?? '<name>'}${consts}`,
+    )
+  }
+  for (const p of matched) {
+    if (!p.stage.stage || !p.stage.entryPoint) {
+      throw usageError(`Captured pipeline '${p.label}': its WGSL has no entry point '${p.stage.entryPoint ?? '(not named)'}'`)
+    }
+  }
+
+  const asked = opts.overrides ?? {}
+  const used = new Set()
+  const specs = matched.map((p) => {
+    const constants = capturedConstants(p.label, p.stage, p.stages)
+    const declared = listDeclaredOverrides(opts.replace?.length ? applyWgslReplacements(p.stage.wgsl, opts.replace) : p.stage.wgsl)
+    const over = Object.entries(asked).filter(([k]) => declared.has(k))
+    for (const [k] of over) used.add(k)
+    return {
+      label: p.label, stage: p.stage.stage, entryPoint: p.stage.entryPoint, framePasses: [...p.passes], wgslHash: p.wgslHash,
+      overrides: { ...constants, ...Object.fromEntries(over) }, wgsl: p.stage.wgsl,
+    }
+  })
+  const unknown = Object.keys(asked).filter((k) => !used.has(k))
+  if (unknown.length && !opts.allowUnknownOverrides) {
+    throw usageError(`Undeclared WGSL override(s) in the matched pipelines of ${where}: ${unknown.join(', ')}`)
+  }
+  return specs
+}
+
+/** Reads a saved frame-lab capture. Everything wrong with the file is a usage error. */
+function loadFrameCapture(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) throw usageError('Missing file path for --from-frame')
+  const abs = resolve(filePath)
+  let text
+  try {
+    text = readFileSync(abs, 'utf8')
+  } catch (err) {
+    throw usageError(`Cannot read frame capture ${abs}: ${err.code === 'ENOENT' ? 'no such file' : err.code === 'EISDIR' ? 'it is a directory' : err.message}`)
+  }
+  try {
+    return { abs, json: JSON.parse(text) }
+  } catch (err) {
+    throw usageError(`Frame capture ${abs} is not valid JSON: ${err.message}`)
+  }
+}
+
+/**
+ * Inspects the pipelines of a saved frame-lab capture (`--from-frame`), with the constants they were drawn with. Takes
+ * the filters of `extractFrameCapturePipelines`, CLI overrides and replacements, and `opts.matrix`, a list of variants
+ * for one matched pipeline. `opts.inspectWgsl` replaces the native inspector.
+ */
+export async function inspectFromFrame(filePath, opts = {}) {
+  const variants = opts.matrix === undefined ? null : validateMatrix(opts.matrix)
+  const { abs, json } = loadFrameCapture(filePath)
+  // A variant's constants may be declared only by its own replacements, so the matrix layers the CLI's itself.
+  let specs = extractFrameCapturePipelines(json, { ...opts, sourceLabel: abs, ...(variants ? { overrides: {} } : {}) })
+  const frame = { file: abs, pipelines: specs.map(({ wgsl: _, ...spec }) => spec) }
+  if (!variants) {
+    const report = await inspectExtractedPassSpecs('frame', specs, opts)
+    const rows = report.pipelines ?? [report]
+    rows.forEach((row, i) => Object.assign(row, { framePasses: specs[i].framePasses, wgslHash: specs[i].wgslHash }))
+    return { ...report, mode: 'from-frame', frame }
+  }
+  if (specs.length > 1) {
+    // `march-shade` may also be the start of other labels: the pipeline with exactly that label is the one meant.
+    const exact = specs.filter((s) => s.label === opts.pipeline)
+    if (exact.length !== 1) {
+      throw usageError(
+        `--matrix with --from-frame needs one pipeline, and ${specs.length} match: ` +
+        `${specs.map((s) => `${s.label} (${s.entryPoint})`).join(', ')}. Name one with --pipeline and --entry.`,
+      )
+    }
+    specs = exact
+    frame.pipelines = frame.pipelines.filter((p) => p.label === exact[0].label)
+  }
+  const report = await inspectMatrix({ specs, kind: 'frame', source: `${abs} ${specs[0].label}` }, variants, { ...opts, pipeline: undefined, entryPoint: undefined })
+  return { ...report, frame }
+}
+
 /**
  * Inspects a validated matrix of shader variants (`[{ name, constants?, overrides?, replace?, wgsl? }]`)
  * layered on top of a `--wgsl`, `--vxshader`, `--pass`, or pre-extracted `{ specs }` target.
@@ -1347,7 +1655,7 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
   if (Array.isArray(target?.specs)) {
     if (!target.specs.length) throw usageError('inspectMatrix target.specs must be a non-empty array')
     baseSpecs = target.specs.map((s) => ({ ...s, overrides: { ...(s.overrides ?? {}) } }))
-    targetMeta = { kind: target.kind ?? 'specs', pipelines: baseSpecs.map((s) => s.label ?? 'shader') }
+    targetMeta = { kind: target.kind ?? 'specs', ...(target.source ? { source: target.source } : {}), pipelines: baseSpecs.map((s) => s.label ?? 'shader') }
   } else if (target?.pass) {
     if (target.pass === 'all') {
       throw usageError(
@@ -1445,7 +1753,7 @@ export async function inspectMatrix(target, variantsInput, opts = {}) {
     }
   }
 
-  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const runInspect = wgslInspector(opts)
   const rows = []
   const baselinesByBase = new Map()
   let totalNagaMs = 0
@@ -1585,6 +1893,17 @@ function fmtSignedKB(deltaBytes) {
   return deltaBytes > 0 ? `+${kb} KB` : `${kb} KB`
 }
 
+/** One line for each analysed executable, for the tables. A report of one shader prints the whole analysis. */
+function irSummary(report) {
+  return (report.executables ?? []).filter((e) => e.irAnalysis).map(({ name, irAnalysis: a }) => {
+    if (!a.available) return `IR [${name}]: ${a.reason}`
+    const hot = a.hotBlocks[0]
+    return `IR [${name}]: ${a.spills.total} local-memory ops of ${a.totalInstructions} (${a.spills.densityPct}%), ` +
+      `tex ${a.mix.tex}, global ${a.mix.globalMem}, control ${a.mix.control}` +
+      (hot ? `, hottest ${hot.label} ${hot.spillOps}/${hot.instructions}` : '')
+  })
+}
+
 export function formatMatrixReport(report) {
   const rows = report.variants ?? []
   const targetDesc = report.target?.kind === 'pass'
@@ -1634,9 +1953,10 @@ export function formatMatrixReport(report) {
     rightAlign.has(headers[col]) ? c.padStart(widths[col]) : c.padEnd(widths[col])
   )).join('  ')
 
+  const irLines = rows.flatMap((r) => irSummary(r).map((l) => `  ${r.name}: ${l}`))
   const sep = '  ' + widths.map((w) => '-'.repeat(w)).join('  ')
   const head = `ISA matrix (${targetDesc}) on ${report.device} (${report.driver}) [${report.timingMs?.totalMs ?? 0} ms]`
-  return [head, `  ${baselineNote}`, fmtRow(headers), sep, ...tableRows.map(fmtRow)].join('\n')
+  return [head, `  ${baselineNote}`, fmtRow(headers), sep, ...tableRows.map(fmtRow), ...irLines].join('\n')
 }
 
 export function formatReport(report) {
@@ -1648,14 +1968,16 @@ export function formatReport(report) {
   }
   if (Array.isArray(report.pipelines) && report.pipelines.length > 1) {
     const head = `${report.pass} on ${report.device} (${report.driver}) [${report.timingMs.totalMs} ms]`
+    const width = Math.max(32, ...report.pipelines.map((p) => p.label.length + (p.role ? p.role.length + 3 : 0)))
     const rows = report.pipelines.map((p) => {
       const e = p.primary ?? {}
       const spillPart = e.spillCount !== null ? `spills=${e.spillCount}` : `lmem=${fmtNum(e.localMemoryBytes, 'B')}`
       const occPart = e.occupancyPct !== null ? `occ=${e.occupancyPct}%` : `occ<=${fmtNum(e.estimatedOccupancyPct, '%')}`
       const rolePart = p.role ? ` [${p.role}]` : ''
-      return `  ${(p.label + rolePart).padEnd(32)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
+      return `  ${(p.label + rolePart).padEnd(width)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
     })
-    return [head, ...rows].join('\n')
+    const irLines = report.pipelines.flatMap((p) => irSummary(p).map((l) => `  ${p.label}: ${l}`))
+    return [head, ...rows, ...irLines].join('\n')
   }
   const e = report.primary ?? {}
   const occText = e.occupancyPct !== null
@@ -1669,6 +1991,9 @@ export function formatReport(report) {
     `  instructions=${fmtInstr(e.instructionCount, e.instructionCountSource)}  binarySize=${fmtNum(e.binarySizeBytes, 'B')}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${occText}`,
     `  bindings=${report.reflectedBindings}  time=${report.timingMs?.totalMs ?? 0} ms (naga ${report.timingMs?.nagaMs ?? 0} ms, vk ${report.timingMs?.vulkanMs ?? 0} ms)`,
   ]
+  for (const { name, irAnalysis } of report.executables ?? []) {
+    if (irAnalysis) lines.push(`  IR [${name}]`, ...formatIrAnalysis(irAnalysis).split('\n').map((l) => `    ${l}`))
+  }
   return lines.join('\n')
 }
 
@@ -1687,6 +2012,7 @@ export function formatDiff(diff) {
     `  instructions: ${fmtInstr(d.instructionCount.before, diff.before.instructionCountSource)} -> ${fmtInstr(d.instructionCount.after, diff.after.instructionCountSource)} (${fmtSigned(d.instructionCount.delta)}${d.instructionCount.pct !== null ? `, ${fmtSigned(d.instructionCount.pct, '%')}` : ''})`,
     `  binarySize:   ${fmtNum(d.binarySizeBytes.before, 'B')} -> ${fmtNum(d.binarySizeBytes.after, 'B')} (${fmtSigned(d.binarySizeBytes.delta, 'B')})`,
     `  occupancy<=:  ${fmtNum(d.estimatedOccupancyPct.before, '%')} -> ${fmtNum(d.estimatedOccupancyPct.after, '%')} (${fmtSigned(d.estimatedOccupancyPct.delta, '%')}, reg-only est)`,
+    ...[['before', diff.before], ['after', diff.after]].flatMap(([side, r]) => irSummary(r).map((l) => `  ${side}: ${l}`)),
   ]
   return lines.join('\n')
 }
@@ -1731,6 +2057,11 @@ export function parseCli(argv) {
       }
       opts.matrix = file
     }
+    else if (a === '--from-frame' || a.startsWith('--from-frame=')) {
+      const file = a === '--from-frame' ? argv[++i] : a.slice('--from-frame='.length)
+      if (!file?.trim() || (a === '--from-frame' && file.startsWith('-'))) throw usageError('Missing file path for --from-frame')
+      opts.fromFrame = file
+    }
     else if (a === '--out' || a.startsWith('--out=')) {
       const file = a === '--out' ? argv[++i] : a.slice('--out='.length)
       // A flag here means the path was forgotten: `--out --json` must not write a file called --json.
@@ -1738,6 +2069,7 @@ export function parseCli(argv) {
       opts.out = file
     }
     else if (a === '--dump-ir') opts.dumpIr = true
+    else if (a === '--analyze-ir') opts.analyzeIr = opts.dumpIr = true
     else if (a === '--list-devices') opts.listDevices = true
     else if (a === '--json') opts.json = true
     else if (a === '-h' || a === '--help') opts.help = true
@@ -1829,7 +2161,7 @@ export async function inspectDiff(beforePath, afterPath, opts = {}) {
     }
   }
 
-  const runInspect = opts.inspectWgsl ?? inspectWgsl
+  const runInspect = wgslInspector(opts)
   const runSpirv = opts.inspectSpirv ?? inspectSpirv
   const reports = []
   for (const item of prepared) {
@@ -1857,12 +2189,18 @@ export async function inspectDiff(beforePath, afterPath, opts = {}) {
     }
   }
 
-  return diffIsa(reports[0], reports[1])
+  const diff = diffIsa(reports[0], reports[1])
+  if (opts.analyzeIr) {
+    const analysed = (r) => (r.executables ?? []).map(({ name, irAnalysis }) => ({ name, irAnalysis }))
+    diff.before.executables = analysed(reports[0])
+    diff.after.executables = analysed(reports[1])
+  }
+  return diff
 }
 
 async function main() {
   const opts = parseCli(process.argv.slice(2))
-  if (opts.help || (!opts.wgsl && !opts.vxshader && !opts.spv && !opts.pass && !opts.diff && !opts.listDevices)) {
+  if (opts.help || (!opts.wgsl && !opts.vxshader && !opts.spv && !opts.pass && !opts.diff && !opts.fromFrame && !opts.listDevices)) {
     console.log([
       'Usage: node engine/perf/shader-isa.mjs [mode] [options]',
       '',
@@ -1870,14 +2208,17 @@ async function main() {
       '  --wgsl <path>                  Inspect a WGSL shader file',
       '  --vxshader <path>              Compile and inspect a .vxshader file',
       '  --spv <path>                   Inspect a precompiled SPIR-V binary (runs spirv-val if available)',
-      '  --pass <marchVis|marchShade|taa|puffs|all>  Inspect real engine WGSL without a browser',
+      '  --pass <name|all>              Inspect real engine WGSL without a browser. Names:',
+      `                                 ${ENGINE_PASSES.join(', ')}`,
+      `                                 all: ${CORE_ENGINE_PASSES.join(', ')}`,
+      '  --from-frame <frame-lab.json>  Inspect the pipelines a saved frame-lab capture drew with, with their constants',
       '  --diff <before> <after>        Compare register, local-memory, and instruction deltas',
       '  --list-devices                 List Vulkan devices and extension support',
       '',
       'Options:',
-      '  --stage <compute|fragment|vertex>  Target shader stage',
-      '  --entry <name>                     Target entry point (marchVis, marchShade, --wgsl, --spv)',
-      '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; taa/puffs: pipeline name)',
+      '  --stage <compute|fragment|vertex>  Target shader stage (--from-frame: keep this stage)',
+      '  --entry <name>                     Target entry point (every --pass but taa and puffs, --from-frame, --wgsl, --spv)',
+      '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; other passes: pipeline name; --from-frame: part of a label)',
       '  --override <NAME=VALUE>            Specialize WGSL override constant (repeatable; layers on top of pass defaults)',
       '  --const <NAME=VALUE>               Alias for --override (repeatable; matches frame-lab.mjs)',
       '  --replace <old=new>                Literal global WGSL replacement split on first = (repeatable; fails fast if missing)',
@@ -1885,6 +2226,7 @@ async function main() {
       '  --device <substr|index>            Select Vulkan GPU (default: discrete NVIDIA)',
       '  --layout <layout.json>             Override automatic SPIR-V descriptor reflection',
       '  --dump-ir                          Query driver internal representations',
+      '  --analyze-ir                       Count spills and instruction kinds in that IR and find its hot blocks (implies --dump-ir)',
       '  --json                             Emit strict JSON to stdout',
       '  --out <file>                       Also save that JSON to a file; without --json, stdout keeps the summary',
     ].join('\n'))
@@ -1901,11 +2243,19 @@ async function main() {
     throw usageError('--override/--const cannot be combined with --spv or --list-devices')
   }
 
+  if (opts.analyzeIr && opts.listDevices) throw usageError('--analyze-ir cannot be combined with --list-devices')
+  if (opts.fromFrame && (opts.wgsl || opts.vxshader || opts.spv || opts.pass || opts.diff || opts.listDevices)) {
+    throw usageError('--from-frame cannot be combined with --wgsl, --vxshader, --spv, --pass, --diff or --list-devices')
+  }
+
   let out
   let text
-  if (opts.matrix) {
+  if (opts.fromFrame) {
+    out = await inspectFromFrame(opts.fromFrame, { ...opts, matrix: opts.matrix ? await loadMatrixFile(opts.matrix) : undefined })
+    text = formatReport(out)
+  } else if (opts.matrix) {
     if (opts.listDevices || opts.spv || opts.diff) {
-      throw usageError('--matrix can only be combined with --wgsl, --vxshader, or --pass <name>')
+      throw usageError('--matrix can only be combined with --wgsl, --vxshader, --from-frame, or --pass <name>')
     }
     if (opts.pass === 'all') {
       throw usageError(`--matrix cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')})`)

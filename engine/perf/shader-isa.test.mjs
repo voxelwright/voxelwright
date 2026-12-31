@@ -10,17 +10,22 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   applyWgslReplacements,
+  CORE_ENGINE_PASSES,
   diffIsa,
   emitResult,
+  ENGINE_PASSES,
+  enginePassName,
   ensureBinary,
   estimateOccupancyPct,
   extractEnginePassShaders,
+  extractFrameCapturePipelines,
   findNaga,
   formatDiff,
   formatMatrixReport,
   formatReport,
   inspectDiff,
   inspectEnginePass,
+  inspectFromFrame,
   inspectMatrix,
   inspectVxShader,
   inspectWgsl,
@@ -1216,6 +1221,264 @@ await test('CLI exits with code 2 on bad --const/--replace/--matrix/--out/.spv i
     res = run(['--diff', 'a.spv', wgslPath, '--replace', 'FOO=BAR'])
     assert.equal(res.status, 2)
     assert.match(res.stderr, /--replace cannot be combined with \.spv inputs in --diff/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── Every engine pass, saved frames and IR analysis (#2883) ──────────────────
+
+/** Compiles WGSL to SPIR-V with naga alone, on the CPU. */
+function nagaCompile(spec, dir) {
+  const wgslPath = join(dir, 'shader.wgsl')
+  writeFileSync(wgslPath, materializeOverrides(spec.wgsl, spec.overrides))
+  const res = spawnSync(findNaga(), ['--spirv-version', '1.5', '--entry-point', spec.entryPoint, wgslPath, join(dir, 'shader.spv')], { encoding: 'utf8', timeout: 60_000 })
+  assert.equal(res.status, 0, `naga refused ${spec.label}: ${(res.stderr || res.stdout || '').slice(0, 800)}`)
+}
+
+const SASS_TEXT = '/*0000*/ STL [R1+0x8], R4 ;\n/*0010*/ LDL R4, [R1+0x8] ;\n/*0020*/ FMUL R9, R4, R4 ;\n/*0030*/ EXIT ;'
+
+/** Stands in for naga and Vulkan: notes each call and answers with one executable, with IR only when it is asked for. */
+function fakeInspector(seen, { ir = SASS_TEXT } = {}) {
+  return async (wgsl, o) => {
+    seen.push({ wgsl, ...o })
+    const executable = {
+      name: 'Main', registers: 32 + seen.length, vgprs: 32, localMemoryBytes: 0, spillCount: null, binarySizeBytes: 64, instructionCount: 4,
+      instructionCountSource: 'binarySize/16', occupancyPct: null, estimatedOccupancyPct: 100, statistics: {},
+      ...(o.dumpIr ? { internalRepresentations: ir === null ? [] : [{ name: 'SASS', isText: true, text: ir }] } : {}),
+    }
+    const { internalRepresentations: _, ...primary } = executable
+    return {
+      source: o.sourceLabel, device: 'fake', vendorId: 0x10de, driver: 'test', stage: o.stage ?? 'compute', entryPoint: o.entryPoint ?? 'main',
+      reflectedBindings: 0, executables: [executable], primary, timingMs: { nagaMs: 1, vulkanMs: 1, totalMs: 2 },
+    }
+  }
+}
+
+const PASS_ENTRIES = {
+  marchRefl: ['cs_refl_classify', 'cs_shade_tile_spans', 'cs_refl_trace', 'cs_refl_denoise', 'cs_env_probe'],
+  far: ['fs', 'fsOpaque', 'fsBoundaryDepth', 'fsSeed', 'fsNeon', 'fsVel', 'fsOpaqueVel', 'fsBoundaryDepthVel', 'fsSeedVel', 'fsNeonVel', 'cullDraws', 'compactJobs', 'count', 'blocks', 'whole', 'write', 'cs_hiz_spd_base', 'cs_hiz_spd_tail'],
+  gi: ['cs_inject_radiance', 'cs_inject_worklist', 'cs_mip_radiance', 'cs_trace_gi', 'cs_svgf_temporal', 'cs_svgf_atrous', 'cs_demand_mark', 'cs_demand_compact', 'cs_demand_finalize', 'cs_demand_clear'],
+  gtao: ['prefilter0to3', 'prefilter4', 'gtaoMain', 'denoiseMain', 'fs_contact_shadow'],
+  froxelFog: ['cs_discontinuity', 'cs_inject', 'cs_integrate', 'fs', 'fs_react'],
+  glow: ['last', 'lastFx', 'lastFxOverlay', 'lastLook', 'brightAlbedo', 'cs_hist_build', 'cs_hist_reduce', 'cs_bloom_spd', 'cs_bloom_spd_mip0', 'cs_bloom_upsample', 'cs_tile_max', 'cs_neighbor_max', 'cs_motion_blur', 'cs_dof_coc', 'cs_dof_gather'],
+  pagedCascadeMips: ['cs_invalidate_mip_slots', 'cs_claim_mip_slots', 'cs_write_mip_slots'],
+}
+
+await test('ENGINE_PASSES names every tested pass, and --pass all stays the first four', () => {
+  assert.deepEqual([...CORE_ENGINE_PASSES], ['marchVis', 'marchShade', 'taa', 'puffs'])
+  assert.deepEqual([...ENGINE_PASSES].sort(), [...CORE_ENGINE_PASSES, ...Object.keys(PASS_ENTRIES)].sort())
+  assert.equal(enginePassName('paged-cascade-mips'), 'pagedCascadeMips')
+  assert.equal(enginePassName('march-vis'), 'marchVis')
+  assert.equal(enginePassName('no-such'), 'no-such')
+})
+
+for (const [pass, entries] of Object.entries(PASS_ENTRIES)) {
+  await test(`extractEnginePassShaders('${pass}') gives the page's own pipelines${hasNaga ? ', and naga compiles each' : ''}`, async () => {
+    const pageBefore = globalThis.location
+    const specs = await extractEnginePassShaders(pass)
+    assert.equal(globalThis.location, pageBefore, 'the recording must not leave a page address behind')
+    assert.deepEqual([...new Set(specs.map((s) => s.entryPoint))].sort(), [...entries].sort())
+    assert.equal(new Set(specs.map((s) => s.label)).size, specs.length, 'labels are unique, so --pipeline can name each')
+    const dir = mkdtempSync(join(tmpdir(), 'vw-isa-naga-'))
+    try {
+      for (const spec of specs) {
+        assert.ok(['compute', 'fragment', 'vertex'].includes(spec.stage))
+        assert.match(spec.wgsl, new RegExp(`fn\\s+${spec.entryPoint}\\s*\\(`), `${spec.label} must declare its entry point`)
+        const undeclared = Object.keys(spec.overrides).filter((k) => !listDeclaredOverrides(spec.wgsl).has(k))
+        assert.deepEqual(undeclared, [], `${spec.label} sets only constants its WGSL declares`)
+        if (hasNaga) nagaCompile(spec, dir)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+await test('the new passes filter by pipeline and entry, layer overrides, and list what exists when nothing matches', async () => {
+  const [compact] = await extractEnginePassShaders('gi', { pipeline: 'gi-demand-compact', overrides: { GI_DEMAND_BUDGET: 64 } })
+  assert.equal(compact.overrides.GI_DEMAND_BUDGET, 64)
+  assert.equal(compact.overrides.GI_DEMAND_CAP, 16384)
+  assert.deepEqual((await extractEnginePassShaders('march-refl', { entryPoint: 'cs_refl_trace' })).map((s) => s.overrides.NIGHT), [0, 1])
+  assert.ok((await extractEnginePassShaders('glow', { pipeline: 'glow last', f16: true }))[0].wgsl.startsWith('enable f16;'))
+  assert.ok(!(await extractEnginePassShaders('glow', { pipeline: 'glow last', f16: false }))[0].wgsl.startsWith('enable f16;'))
+  await assert.rejects(extractEnginePassShaders('gtao', { pipeline: 'nope' }), (e) => e.exitCode === 2 && /No gtao pipeline matches --pipeline 'nope'.*gtao-horizon-vis \(gtaoMain\)/.test(e.message))
+  const seen = []
+  const report = await inspectEnginePass('froxel-fog', { entryPoint: 'cs_inject', inspectWgsl: fakeInspector(seen) })
+  assert.deepEqual([report.pass, report.label, seen.length], ['froxelFog', 'froxel-inject', 1])
+})
+
+const VIS_WGSL = 'override MIRRORS: bool = false;\noverride TRIES: u32 = 4u;\n@compute @workgroup_size(8) fn cs_edges() { if (MIRRORS) { let n = TRIES; } }'
+const SHADE_WGSL = 'override NIGHT: bool = false;\noverride FLAGS: u32;\n@vertex fn vs() -> @builtin(position) vec4f { return vec4f(); }\n// @fragment fn old() {}\n@fragment fn fs() -> @location(0) vec4f { return vec4f(f32(FLAGS)); }'
+const capture = () => ({
+  view: 'clay-calm', upgradesPending: 0,
+  passes: [
+    { label: 'march-vis', pipelines: [
+      { label: 'march-vis-edges', stages: [{ stage: 'compute', entryPoint: 'cs_edges', code: VIS_WGSL, constants: { MIRRORS: 1, TRIES: 8 } }] },
+    ] },
+    { label: 'march-vis-again', pipelines: [
+      { label: 'march-vis-edges', stage: 'compute', entryPoint: 'cs_edges', wgsl: VIS_WGSL, constants: { TRIES: 8, MIRRORS: 1 } },
+    ] },
+    // frame-lab's own summary with the source beside it: one map of constants for both stages.
+    { label: 'march-shade', pipelines: [
+      { label: 'march-shade', shaders: ['march-shade'], entries: ['vs', 'fs'], code: SHADE_WGSL, constants: { NIGHT: 0, FLAGS: 8949 } },
+      { label: 'march-shade far', shaders: ['march-shade'], entries: ['vs', 'fs'], code: SHADE_WGSL, constants: { NIGHT: 0, FLAGS: 9205 } },
+    ] },
+    { label: 'empty', pipelines: [] },
+  ],
+})
+
+await test('extractFrameCapturePipelines: every stored shape, the constants of the draw, one spec for a pipeline two passes share', () => {
+  const specs = extractFrameCapturePipelines(capture())
+  assert.deepEqual(specs.map((s) => [s.label, s.stage, s.entryPoint, s.overrides, s.framePasses]), [
+    ['march-vis-edges', 'compute', 'cs_edges', { MIRRORS: 1, TRIES: 8 }, ['march-vis', 'march-vis-again']],
+    ['march-shade', 'fragment', 'fs', { NIGHT: 0, FLAGS: 8949 }, ['march-shade']],
+    ['march-shade far', 'fragment', 'fs', { NIGHT: 0, FLAGS: 9205 }, ['march-shade']],
+  ])
+  assert.match(specs[0].wgslHash, /^[0-9a-f]{16}$/)
+  // bench and ablate keep the capture under `frame`.
+  assert.equal(extractFrameCapturePipelines({ frame: capture(), rows: [] }).length, 3)
+  assert.deepEqual(extractFrameCapturePipelines(capture(), { pipeline: 'shade' }).map((s) => s.overrides.FLAGS), [8949, 9205])
+  assert.deepEqual(extractFrameCapturePipelines(capture(), { entryPoint: 'vs' }).map((s) => s.stage), ['vertex', 'vertex'])
+  assert.deepEqual(extractFrameCapturePipelines(capture(), { stage: 'vertex', pipeline: 'far' }).map((s) => s.entryPoint), ['vs'])
+  // A CLI constant reaches only the pipelines that declare it.
+  const layered = extractFrameCapturePipelines(capture(), { overrides: { TRIES: 2 } })
+  assert.deepEqual([layered[0].overrides, layered[1].overrides], [{ MIRRORS: 1, TRIES: 2 }, { NIGHT: 0, FLAGS: 8949 }])
+})
+
+await test('extractFrameCapturePipelines: pipelines that share a label are numbered, and a stage gets only its own constants', () => {
+  const twins = { passes: [{ label: 'p', pipelines: [1, 2].map((TRIES) => ({ label: 'vis', entryPoint: 'cs_edges', code: VIS_WGSL, constants: { TRIES } })) }] }
+  assert.deepEqual(extractFrameCapturePipelines(twins).map((s) => s.label), ['vis #1', 'vis #2'])
+  assert.deepEqual(extractFrameCapturePipelines(twins, { pipeline: '#2' }).map((s) => s.overrides), [{ TRIES: 2 }])
+
+  const split = { passes: [{ label: 'p', pipelines: [{ label: 'two modules', constants: { WIDE: 1, FLAGS: 5 }, stages: [
+    { stage: 'vertex', entryPoint: 'vx', code: 'override WIDE: bool;\n@vertex fn vx() -> @builtin(position) vec4f { return vec4f(); }' },
+    { stage: 'fragment', entryPoint: 'fs', code: SHADE_WGSL },
+  ] }] }] }
+  assert.deepEqual(extractFrameCapturePipelines(split)[0].overrides, { FLAGS: 5 })
+  assert.deepEqual(extractFrameCapturePipelines(split, { entryPoint: 'vx' })[0].overrides, { WIDE: 1 })
+})
+
+await test('extractFrameCapturePipelines: what it cannot use is a usage error that says what to do', () => {
+  const fails = (json, pattern, opts) => assert.throws(() => extractFrameCapturePipelines(json, opts), (e) => {
+    assert.equal(e.exitCode, 2)
+    assert.match(e.message, pattern)
+    return true
+  })
+  for (const json of [null, [], {}, { frame: {} }, { passes: 3 }]) fails(json, /expected JSON from frame-lab\.mjs/)
+  fails({ passes: [] }, /No pipelines in/)
+  fails({ passes: [{ label: 'a', pipelines: [] }] }, /none of its 1 passes/)
+  fails(capture(), /matches --pipeline 'nope'\. Captured: march-vis-edges \(cs_edges\)/, { pipeline: 'nope' })
+  fails(capture(), /Undeclared WGSL override.*NOPE/, { overrides: { NOPE: 1 } })
+  // Exactly what frame-lab saves today: no source.
+  const bare = { passes: [{ label: 'march-vis', pipelines: [{ label: 'march-vis-edges', shaders: ['march-vis'], entries: ['cs_vis_edges'], constants: { MIRRORS: 1, FAR_MODEL: 1 } }] }] }
+  fails(bare, /No WGSL source in the capture for 1 of 1 matched pipelines: march-vis-edges \(cs_vis_edges\).*Capture again.*--entry cs_vis_edges --const MIRRORS=1 --const FAR_MODEL=1/s)
+  const one = (more) => ({ passes: [{ label: 'p', pipelines: [{ label: 'x', entryPoint: 'cs_edges', code: VIS_WGSL, ...more }] }] })
+  fails(one({ constants: { GONE: 1 } }), /declares no override 'GONE'/)
+  fails(one({ constants: { TRIES: null } }), /'TRIES' is not a finite number/)
+  fails(one({ entryPoint: 'cs_gone' }), /no entry point 'cs_gone'/)
+})
+
+await test('inspectFromFrame: exact constants reach the inspector, CLI edits go over them, and a matrix takes one pipeline', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-frame-'))
+  try {
+    const file = join(dir, 'raw-frame-shade.json')
+    writeFileSync(file, JSON.stringify({ frame: capture(), rows: [] }))
+    let seen = []
+    const all = await inspectFromFrame(file, { inspectWgsl: fakeInspector(seen) })
+    assert.deepEqual(seen.map((c) => [c.sourceLabel, c.stage, c.entryPoint, c.overrides]), [
+      ['frame/march-vis-edges', 'compute', 'cs_edges', { MIRRORS: 1, TRIES: 8 }],
+      ['frame/march-shade', 'fragment', 'fs', { NIGHT: 0, FLAGS: 8949 }],
+      ['frame/march-shade far', 'fragment', 'fs', { NIGHT: 0, FLAGS: 9205 }],
+    ])
+    assert.deepEqual([all.mode, all.frame.file, all.pipelines.length], ['from-frame', file, 3])
+    assert.deepEqual(all.pipelines[0].framePasses, ['march-vis', 'march-vis-again'])
+    assert.match(formatReport(all), /march-shade far +fragment regs=35/)
+
+    seen = []
+    const edited = await inspectFromFrame(file, { pipeline: 'far', overrides: { FLAGS: 8737 }, replace: [['vec4f(f32(FLAGS))', 'vec4f()']], inspectWgsl: fakeInspector(seen) })
+    assert.deepEqual([seen.length, seen[0].overrides.FLAGS, seen[0].replace.length], [1, 8737, 1])
+    assert.equal(edited.label, 'march-shade far')
+
+    // 'march-shade' starts another label too: the exact one is meant. The baseline keeps the constants of the draw.
+    seen = []
+    const matrix = [{ name: 'live' }, { name: 'night', constants: { NIGHT: 1 } }]
+    const m = await inspectFromFrame(file, { pipeline: 'march-shade', matrix, inspectWgsl: fakeInspector(seen) })
+    assert.deepEqual(m.variants.map((v) => v.overrides), [{ NIGHT: 0, FLAGS: 8949 }, { NIGHT: 1, FLAGS: 8949 }])
+    assert.match(seen[1].wgsl, /const NIGHT: bool = true;\nconst FLAGS: u32 = 8949u;/)
+    assert.equal(m.frame.pipelines.length, 1)
+    assert.equal(m.variants[1].deltas.registers, 1)
+    assert.match(formatReport(m), /ISA matrix \(.*raw-frame-shade\.json march-shade\)/)
+    await assert.rejects(inspectFromFrame(file, { matrix, inspectWgsl: fakeInspector([]) }), (e) => e.exitCode === 2 && /needs one pipeline, and 3 match/.test(e.message))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('--analyze-ir: every mode attaches irAnalysis, prints it, and does not take missing IR for no spills', async () => {
+  const opts = parseCli(['--wgsl', 'x.wgsl', '--analyze-ir'])
+  assert.deepEqual([opts.analyzeIr, opts.dumpIr], [true, true])
+  assert.equal(parseCli(['--from-frame', 'f.json']).fromFrame, 'f.json')
+  assert.throws(() => parseCli(['--from-frame', '--json']), (e) => e.exitCode === 2)
+
+  const specs = extractFrameCapturePipelines(capture(), { pipeline: 'edges' })
+  const seen = []
+  const m = await inspectMatrix({ specs }, [{ name: 'a' }, { name: 'b' }], { analyzeIr: true, inspectWgsl: fakeInspector(seen) })
+  assert.equal(seen[0].dumpIr, true, 'the analysis needs the IR, asked for or not')
+  const { irAnalysis } = m.variants[0].executables[0]
+  assert.deepEqual([irAnalysis.available, irAnalysis.spills.total, irAnalysis.totalInstructions, irAnalysis.maxRegister], [true, 2, 4, 9])
+  assert.deepEqual(irAnalysis.wgslRisk.entryPoints, ['cs_edges'])
+  assert.match(formatReport(m), /b: IR \[Main\]: 2 local-memory ops of 4 \(50%\)/)
+
+  const pass = await inspectEnginePass('pagedCascadeMips', { analyzeIr: true, inspectWgsl: fakeInspector([]) })
+  assert.equal(pass.pipelines.every((p) => p.executables[0].irAnalysis.spills.stores === 1), true)
+  assert.match(formatReport(pass), /paged-cascade-mips-write: IR \[Main\]/)
+
+  const single = await inspectEnginePass('gtao', { pipeline: 'gtao-horizon-vis', analyzeIr: true, inspectWgsl: fakeInspector([]) })
+  assert.match(formatReport(single), /SASS: 4 instructions[\s\S]*hot block block 0 @0x0000[\s\S]*WGSL \(estimate\)/)
+
+  const none = await inspectEnginePass('gtao', { pipeline: 'gtao-horizon-vis', analyzeIr: true, inspectWgsl: fakeInspector([], { ir: null }) })
+  assert.equal(none.executables[0].irAnalysis.available, false)
+  assert.equal(none.executables[0].irAnalysis.spills, undefined)
+  assert.match(formatReport(none), /not available, the driver returned no text/)
+
+  const plain = await inspectEnginePass('gtao', { pipeline: 'gtao-horizon-vis', inspectWgsl: fakeInspector([]) })
+  assert.equal('irAnalysis' in plain.executables[0], false)
+
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-ir-'))
+  try {
+    const [a, b] = ['a.wgsl', 'b.wgsl'].map((n) => { const f = join(dir, n); writeFileSync(f, VIS_WGSL); return f })
+    const diff = await inspectDiff(a, b, { analyzeIr: true, inspectWgsl: fakeInspector([]) })
+    assert.equal(diff.after.executables[0].irAnalysis.spills.loads, 1)
+    assert.match(formatDiff(diff), /before: IR \[Main\]: 2 local-memory ops[\s\S]*after: IR/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('CLI --from-frame exits with code 2 on a bad file, a capture without source, or a second mode', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-frame-cli-'))
+  try {
+    const at = (name, text) => { const f = join(dir, name); writeFileSync(f, text); return f }
+    const good = at('good.json', JSON.stringify(capture()))
+    const two = at('two.json', JSON.stringify([{ name: 'a' }, { name: 'b' }]))
+    for (const [args, pattern] of [
+      [['--from-frame'], /Missing file path for --from-frame/],
+      [['--from-frame', join(dir, 'gone.json')], /Cannot read frame capture .*no such file/],
+      [['--from-frame', dir], /it is a directory/],
+      [['--from-frame', at('bad.json', '{')], /is not valid JSON/],
+      [['--from-frame', at('empty.json', '{"passes":[]}')], /No pipelines in/],
+      [['--from-frame', at('bare.json', '{"passes":[{"label":"p","pipelines":[{"label":"x","entries":["cs"],"constants":{}}]}]}')], /No WGSL source in/],
+      [['--from-frame', good, '--pass', 'taa'], /cannot be combined/],
+      [['--from-frame', good, '--const', 'NOPE=1'], /Undeclared WGSL override/],
+      [['--from-frame', good, '--replace', 'NOPE=1'], /Missing WGSL text/],
+      [['--from-frame', good, '--matrix', two], /needs one pipeline, and 3 match/],
+      [['--list-devices', '--analyze-ir'], /--analyze-ir cannot be combined/],
+    ]) {
+      const res = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 15_000 })
+      assert.equal(res.status, 2, `${args.join(' ')}: ${res.stderr}`)
+      assert.match(res.stderr, pattern)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
