@@ -36,6 +36,7 @@ test('both directions accept a stepped panel only with a full return', () => {
     const result = report(setup, run, before, after, 0)
     assert.equal(result.trip, true)
     assert.equal(result.sprint, true)
+    assert.equal('firstGap' in result, false)
     assert.ok(approachPassed(result, true))
     assert.deepEqual(result.forward?.removed, [0, sign])
     assert.deepEqual(result.back?.removed, [2 * sign, sign])
@@ -171,6 +172,37 @@ test('both clear bands still need two metres inside, a reversal and one metre ba
   assert.equal(report(setup, { ...run, reverse: null }, before, after, 0).trip, false)
 })
 
+test('the first rejected feet distinguish a page discrepancy from a named traversal', () => {
+  for (const climbing of [null, 'vaultStep']) {
+    const { setup, run, before, after } = trial()
+    const rejected: Step['rejected'] = { solver: [4, 0, 0], page: [1, 4, 0], climbing, moves: 1, states: 1 }
+    run.steps[4] = { ...run.steps[4], at: null, rejected }
+    run.steps[7].at = null
+    const result = report(setup, run, before, after, 0)
+    assert.deepEqual(result.firstGap, { index: 4, tickBefore: 348, ms: 500,
+      reason: climbing ? 'traversal' : 'page/solver mismatch', ...rejected, distanceCm: 50 })
+    assert.ok(result.reasons.includes('Missing or discontinuous solver evidence'))
+    assert.equal(result.entry?.belowWalkMs, null)
+  }
+})
+
+test('a deleted reply leaves a tick gap at the next observed row', () => {
+  const { setup, run, before, after } = trial()
+  run.steps.splice(4, 1)
+  run.reverse--
+  const result = report(setup, run, before, after, 0)
+  assert.deepEqual(result.firstGap, { index: 4, tickBefore: 360, ms: 600, reason: 'tick mismatch', expectedTick: 348 })
+  assert.equal(result.trip, false)
+})
+
+test('a missing last reply has no observed tick or page time', () => {
+  const { setup, run, before, after } = trial()
+  run.steps.pop()
+  const result = report(setup, run, before, after, 0)
+  assert.deepEqual(result.firstGap, { index: 13, reason: 'end tick mismatch', expectedTick: 456, endTick: 468 })
+  assert.equal(result.exit?.belowWalkMs, null)
+})
+
 test('missing solver replies, truncated volumes and later obstructions cannot pass', () => {
   const { setup, run, before, after } = trial()
   assert.equal(report(setup, run, before, before, 0).forward?.outcome, 'occupied')
@@ -180,7 +212,10 @@ test('missing solver replies, truncated volumes and later obstructions cannot pa
   const missing = report(setup, { ...run, steps: sparse }, before, after, 0)
   assert.equal(missing.trip, false)
   assert.equal(missing.sprint, false)
+  assert.deepEqual(missing.firstGap, { index: 4, reason: 'missing reply', expectedTick: 348 })
   run.steps[1].at = null
+  assert.deepEqual(report(setup, run, before, after, 0).firstGap,
+    { index: 1, tickBefore: 312, ms: 200, reason: 'missing solver feet' })
   assert.equal(report(setup, run, before, after, 0).forward?.outcome, 'missing')
   assert.equal(report(setup, run, before, after, 0).trip, false)
 })
@@ -202,7 +237,9 @@ test('removing an entire crossing cannot hide a stall, even after adjusting the 
   assert.equal(complete.entry?.recoveryMs, 1000 / 60)
   // Re-numbering a gap cannot explain a 12-cell jump in two substeps.
   const relabelled = steps.toSpliced(157, 34).map((s, i) => ({ ...s, tickBefore: 300 + 2 * i }))
-  assert.equal(report(setup, { ...full, steps: relabelled, endTick: 822, reverse: 179 }, before, after, 0).trip, false)
+  const jumped = report(setup, { ...full, steps: relabelled, endTick: 822, reverse: 179 }, before, after, 0)
+  assert.equal(jumped.trip, false)
+  assert.equal(jumped.firstGap?.reason, 'implausible displacement')
   for (const [first, count] of [[157, 34], [173, 1], [234, 13]]) {
     const cut = { ...full, steps: steps.toSpliced(first, count), reverse: first < 213 ? 213 - count : 213 }
     const result = report(setup, cut, before, after, 0)
@@ -243,7 +280,10 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
   run.steps[0].speed = 38 // already at the configured fire distance but still jogging
   const comY = 7.000006675720215
   const height = comY + (6 * 0.6 - 0.5)
-  for (const fault of ['none', 'climbing', 'move', 'live', 'duplicate', 'x', 'height', 'z', 'tilted']) {
+  const faults = { none: undefined, climbing: 'traversal', move: 'missing MOVES', live: 'missing LIVE',
+    duplicate: 'duplicate MOVES', duplicateLive: 'duplicate LIVE', x: 'page/solver mismatch',
+    height: 'page/solver mismatch', z: 'page/solver mismatch', tilted: 'not upright' }
+  for (const [fault, reason] of Object.entries(faults)) {
     const me = { id: 0, feet: { at: run.start, speed: 65 }, climbing: null as string | null,
       heard(_answer: unknown, _told: unknown) { this.id = 7 },
       walk() { this.heard({ figure: 7 }, { figures: [{ id: 7, com: [2, comY, 1.5] }] }) } }
@@ -264,7 +304,8 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
       const [x, y, z] = row.at
       // Reuse the MOVES buffer as told.ts does. Page feet can diverge on any axis.
       pos[0] = x; pos[1] = y + height; pos[2] = z
-      me.feet.at = [x, y, z]
+      if (i === 1) me.feet.at = [x, y, z]
+      else me.feet.at.splice(0, 3, x, y, z) // reuse the page's feet too
       if (bad === 'x') me.feet.at[0]++
       if (bad === 'height') me.feet.at[1]++
       if (bad === 'z') me.feet.at[2]++
@@ -272,7 +313,7 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
       const move = { id: bad === 'move' ? 8 : 7, pos }
       const live = { id: bad === 'live' ? 8 : 7, frame: [bad === 'tilted' ? 1 : 0, 0, 0, 1], speed: row.speed, feet: 1 }
       me.heard({ step: true, steps: row.substeps, steppedSeconds: row.simSeconds },
-        { born: [], struck: [], live: [live], moves: bad === 'duplicate' ? [move, move] : [move] })
+        { born: [], struck: [], live: bad === 'duplicateLive' ? [live, live] : [live], moves: bad === 'duplicate' ? [move, move] : [move] })
       tick += row.substeps // physics-bridge ticks after heard
       if (i === 3) engine.recorder.edits.push({ op: 'strike', at: setup.target })
       done()
@@ -288,7 +329,10 @@ test('the serialized page callback pairs solver feet with LIVE and rejects page-
     assert.equal(result.fireTick, run.fireTick)
     assert.deepEqual(Array.from(result.steps[0].at!), run.steps[0].at)
     assert.equal(result.steps[4].at === null, fault !== 'none', fault)
-    assert.equal(report(setup, result, before, after, 0).trip, fault === 'none', fault)
+    const score = report(setup, result, before, after, 0)
+    assert.equal(score.trip, fault === 'none', fault)
+    assert.equal(score.firstGap?.reason, reason, fault)
+    if (fault === 'x') assert.deepEqual(Array.from(score.firstGap!.page!), [5, 0, 0])
   }
 })
 
