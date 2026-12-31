@@ -614,10 +614,11 @@ export async function replayUncleanExit(page: Page, unclean: UncleanExit | null 
 
 /**
  * Writes the page's picture with the world in it: a bare `page.screenshot` has a blank where headless Chrome's WebGPU
- * canvas is (#3004). The page's context must have had `mirrorPage`. Throws when the world cannot be read.
+ * canvas is (#3004). The page's context must have had `mirrorPage`. Throws when the world cannot be read,
+ * or no picture of its last frame comes `within` so many milliseconds.
  */
-export async function captureReplayShot(page: Page, path: string) {
-  writeFileSync(path, await shotBuffer(page, { requireCanvas: true, within: 15_000 }))
+export async function captureReplayShot(page: Page, path: string, within = 15_000) {
+  writeFileSync(path, await shotBuffer(page, { requireCanvas: true, within }))
 }
 
 /**
