@@ -1,7 +1,7 @@
 // node scripts/seed-commit.ts <worktree> <flag> "<message>"
 //
 // Commits a seed's change, from the checkout you trust: the files of features/<flag>/ and
-// site.config.mjs in that worktree, and nothing else. An agent uses this, not git, to commit
+// site.config.ts in that worktree, and nothing else. An agent uses this, not git, to commit
 // what it wrote, because git run in a folder an agent wrote in can be made to run a command:
 // by that folder's .git, by a hook, by a .gitattributes that names a filter (lib/worktree.ts).
 // Here git is never started in the worktree, uses this repository's own record of it, leaves out
@@ -46,13 +46,13 @@ const look = (rel: string) => {
 };
 if (!fs.existsSync(path.join(cand, "features", flag))) stop(1, `there is no features/${flag}/ in that worktree.`);
 look(`features/${flag}`);
-look("site.config.mjs");
+look("site.config.ts");
 if (odd.length) stop(1, `nothing was committed. A feature holds plain files of its own only: ${odd.slice(0, 6).map(quote).join(", ")}${odd.length > 6 ? ` and ${odd.length - 6} more` : ""}`);
 
 const at = [`--git-dir=${record}`, `--work-tree=${cand}`];
-const paths = [`features/${flag}`, "site.config.mjs"];
+const paths = [`features/${flag}`, "site.config.ts"];
 try { git(ROOT, ...at, "add", "--", ...paths); } catch (e) { stop(1, `nothing was committed: ${quote((e as { stderr?: string; message?: string }).stderr || (e as Error).message)}`); }
-if (git(ROOT, ...at, "diff", "--cached", "--name-only", "--", ...paths) === "") stop(1, `nothing to commit in features/${flag}/ or site.config.mjs.`);
+if (git(ROOT, ...at, "diff", "--cached", "--name-only", "--", ...paths) === "") stop(1, `nothing to commit in features/${flag}/ or site.config.ts.`);
 // only those paths, whatever else an earlier command may have staged
 try { git(ROOT, "-c", `user.name=${name}`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false", ...at, "commit", "--quiet", "--no-verify", "-m", line, "--", ...paths); } catch (e) { stop(1, `nothing was committed: ${quote((e as { stderr?: string; message?: string }).stderr || (e as Error).message)}`); }
 console.log(`seed-commit: ${git(ROOT, `--git-dir=${record}`, "rev-parse", "HEAD")}`);

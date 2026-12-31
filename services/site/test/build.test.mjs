@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { eggOverlay, landingVideos } from "../lib/egg-overlay.ts";
 import { build, ContentError } from "../generator/build.ts";
 
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 
 async function buildPost(body, files = {}, summary = "A fixture.") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "site-fixture-"));

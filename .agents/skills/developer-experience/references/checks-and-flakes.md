@@ -31,7 +31,7 @@ What follows from it:
 
 ## How our runners record it
 
-- `scripts/checks.mjs` holds, per check, `serial` ("runs alone ... it fails under load"), `local` (never in CI, with
+- `scripts/checks.ts` holds, per check, `serial` ("runs alone ... it fails under load"), `local` (never in CI, with
   the reason), `skip` (cannot run, with the reason) and `seconds`. The reasons carry the measurement, for example
   `host-regressions`: "failed 2 of 3 on main and on #85-87 at load 25-46". That is the flake register for the root
   runner; keep each entry measured and dated.

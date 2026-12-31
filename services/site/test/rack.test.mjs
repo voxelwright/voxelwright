@@ -11,7 +11,7 @@ import { hero, sections, WEAR } from "../generator/rack.ts";
 import { search } from "../static/rack/search.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 const out = fs.mkdtempSync(path.join(os.tmpdir(), "site-rack-"));
 process.on("exit", () => fs.rmSync(out, { recursive: true, force: true }));
 const drafts = await build({ outDir: path.join(out, "drafts"), drafts: true });

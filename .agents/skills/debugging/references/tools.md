@@ -148,7 +148,7 @@ join check compares the SF release string. A desync today is found by eye.
 
 ## Checks
 
-- `npm run check` (`scripts/check.ts`, manifest `scripts/checks.mjs`): repo-level checks; `--only`, `--ci`,
+- `npm run check` (`scripts/check.ts`, manifest `scripts/checks.ts`): repo-level checks; `--only`, `--ci`,
   `--webgl`, `--list`. It does not run the engine's checks.
 - `cd engine && npm run check` (`engine/test/all.mjs`): `cargo test`, `tsc`, and the `test/*.mjs` list;
   `--changed` picks checks from `engine/test/changed.mjs` `RULES`; `--only a,b`. Drawing checks take a machine-wide

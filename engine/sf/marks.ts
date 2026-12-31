@@ -315,7 +315,7 @@ export function underDecks({ covers, segs }: Marks, deckTop: DeckTop): Marks {
  * each layer a road can have.
  */
 export async function coreDecks({ wasm, bridges, heroes }: { wasm: Bytes; bridges: Uint8Array; heroes: readonly PlacedLandmark[] }): Promise<DeckTop> {
-  const { placeLandmarks } = await import('./landmarks.mjs')
+  const { placeLandmarks } = await import('./landmarks.ts')
   // What core.wasm exports, from the generated core-abi.d.ts.
   const api = (await WebAssembly.instantiate(await WebAssembly.compile(wasm))).exports as unknown as CoreSubset<'bay_begin' | 'bay_room' | 'bay_bridges' | 'bay_bridge_y'>
   api.bay_begin()

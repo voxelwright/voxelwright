@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import worker from "../src/worker.mjs";
+import worker from "../src/worker.ts";
 import { matchesRunWorkerFirst } from "../lib/paths.ts";
 import { handleLocalEditorRequest, isLocalEditorPath } from "../lib/editor/local-store.ts";
 

@@ -37,7 +37,7 @@ const WANTED = [
 const BLOCK = 409.6
 
 const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports as unknown as CoreFullExports /* What core.wasm exports, by the generated core-abi.d.ts: the wasm API names no export. */
-{ const { loadLandmarksInto } = await import('../../sf/landmarks.mjs'); loadLandmarksInto(core) }
+{ const { loadLandmarksInto } = await import('../../sf/landmarks.ts'); loadLandmarksInto(core) }
 const listed = JSON.parse(readFileSync(join(here, 'bay', 'heroes.json'), 'utf8')) as Hero[]
 const table: Building[] = existsSync(join(lane, 'data', 'buildings.json')) ? JSON.parse(readFileSync(join(lane, 'data', 'buildings.json'), 'utf8')) : []
 const colours = palette(), stuff = materials()

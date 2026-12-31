@@ -5,9 +5,9 @@ description: "In-game T3 Studio IDE and voxelwright-game MCP tools for local eng
 
 # Voxelwright Studio & Game-Use MCP
 
-Every Voxelwright checkout registers the **`voxelwright-game`** (`node engine/studio/mcp.mjs`) and **`voxelwright-audio`** (`node engine/sound/workbench/mcp.mjs`) MCP servers across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity's standalone app (`.agents/plugins/voxelwright-game/mcp_config.json`, `.agents/plugins/voxelwright-audio/mcp_config.json`), and Codex (`.codex/config.toml`). The stdio servers have zero startup npm dependencies, and `voxelwright-game` resolves Playwright from the main checkout in linked git worktrees.
+Every Voxelwright checkout registers the **`voxelwright-game`** (`node engine/studio/mcp.ts`) and **`voxelwright-audio`** (`node engine/sound/workbench/mcp.ts`) MCP servers across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity's standalone app (`.agents/plugins/voxelwright-game/mcp_config.json`, `.agents/plugins/voxelwright-audio/mcp_config.json`), and Codex (`.codex/config.toml`). The stdio servers have zero startup npm dependencies, and `voxelwright-game` resolves Playwright from the main checkout in linked git worktrees.
 
-Under T3 Code's Antigravity ACP harness (`agy acp --gemini-dir ~/.t3/userdata/providers/antigravity/<hash> --app-data-dir antigravity-acp`), `.agents/plugins/*/mcp_config.json` is not loaded; instead, sessions read `<gemini-dir>/config/mcp_config.json` (per machine, outside the repo). Register both servers once on `knz-omarchy` with `node scripts/antigravity-mcp.mjs` (or `--guarded` on machines shared with other projects; verify with `--check`). Both forms use relative paths so each session launches its own worktree's server.
+Under T3 Code's Antigravity ACP harness (`agy acp --gemini-dir ~/.t3/userdata/providers/antigravity/<hash> --app-data-dir antigravity-acp`), `.agents/plugins/*/mcp_config.json` is not loaded; instead, sessions read `<gemini-dir>/config/mcp_config.json` (per machine, outside the repo). Register both servers once on `knz-omarchy` with `node scripts/antigravity-mcp.ts` (or `--guarded` on machines shared with other projects; verify with `--check`). Both forms use relative paths so each session launches its own worktree's server.
 
 ## When to use `voxelwright-game` MCP
 

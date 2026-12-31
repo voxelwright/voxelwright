@@ -51,7 +51,7 @@ jobs:
           match() { if grep -Eq "$1" <<< "$CHANGED"; then echo true; else echo false; fi; }
           emit deploy "$(match '^(services/deploy/|services/site/|engine/sf/((build|placed-things|landing|landmarks|tunnels|place-rules|far/codec)\.(mjs|ts)$|heroes\.json$|landmarks/|pilot/current\.json$)|engine/page/building-inputs\.ts$|engine/kit/|engine/sound/|engine/podium/|engine/runtime/utm\.ts$|engine/page/(hw-ui/|valet/|bay\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
           emit site "$(match '^(services/site/|engine/kit/|engine/blocks/(renderer|stage|pass)\.ts$|engine/probe/gpu\.ts$|engine/page/(pipeline-registry|stall-blame)\.ts$|kits/open-world/astronomy\.ts$|games/voxels-world/places/sf/almanac\.ts$|\.github/workflows/check\.yml$)')"
-          emit docs_site "$(match '^(guide/|scripts/mint\.ts$|scripts/check\.ts$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
+          emit docs_site "$(match '^(guide/|scripts/mint\.ts$|scripts/check\.ts$|scripts/checks\.ts$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
           emit together "$(match '^(engine/(core/|rules/|serve/|serve\.ts$|world\.ts$|door\.ts$|(mends|put-back|spared)\.ts$|cell-boxes\.ts$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/lib/drive-lab\.ts$|test/(all|kit|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .engine-core-passed
-          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.ts') }}
           lookup-only: true
       - id: key
         shell: bash
@@ -222,7 +222,7 @@ jobs:
           retention-days: 1
 
   # engine/core's unit tests, as is and with every origin shifted (PROBE_SHIFT, #350), split over
-  # 12 shards by scripts/core-tests.mjs using the pre-built binary from engine-core-build.
+  # 12 shards by scripts/core-tests.ts using the pre-built binary from engine-core-build.
   engine-core:
     name: engine-core (${{ matrix.shard }}/12)
     needs: [changes, engine-core-build]
@@ -239,7 +239,10 @@ jobs:
         with:
           name: engine-core-test-bin
           path: .engine-core-bin
-      - run: chmod +x .engine-core-bin/village_core_test && node scripts/core-tests.mjs --bin .engine-core-bin/village_core_test --shard ${{ matrix.shard }}/12
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+      - run: chmod +x .engine-core-bin/village_core_test && node scripts/core-tests.ts --bin .engine-core-bin/village_core_test --shard ${{ matrix.shard }}/12
 
   engine-core-clippy:
     needs: changes

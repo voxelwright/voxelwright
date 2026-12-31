@@ -58,7 +58,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--release-cache` | `~/.village/engine/world/releases` | Where a fetched release is kept |
 | `--arrive` | the realm's | Where people arrive: `x,y,z,yaw` |
 | `--most`, `--tiles-most`, `--ground-wait` | 8, 16, 3000 | How many people and spare tiles a released world holds, and how long a change waits for ground (ms) |
-| `--sky` | none | JSON: give the world one hour and weather for everyone (`true`, or any of `hour`, `day`, `weather` to start it at). `server.mjs` always does ([one sky](../guide/multiplayer.md#one-sky-for-everyone)). |
+| `--sky` | none | JSON: give the world one hour and weather for everyone (`true`, or any of `hour`, `day`, `weather` to start it at). `server.ts` always does ([one sky](../guide/multiplayer.md#one-sky-for-everyone)). |
 | `--valet-left`, `--valet-idle`, `--valet-minute` | 120, 900, 6 | How long a player's car stays after they have left and one nobody touches stays (s), and how many a player may have brought in a minute |
 | `--plugins` | `plugins/` | The engine plugins folder |
 | `--mends` | 12 | Minutes after which a hole in a shared world closes, once nobody is near ([how](../guide/multiplayer.md#the-city-mends-itself)). 0 for never, which it is with `--anchor-regen-ttl`. |
@@ -100,7 +100,7 @@ The servers and tools at the top level:
 | `world.ts` | The world process: one core in a thread behind the world server, which orders every change |
 | `ground.ts` | What a shared world stands on: the generated town or a pinned San Francisco release |
 | `anchor-zones.ts` | The rules of [anchor zones](../guide/engine.md#anchor-zones): which cells are kept, which heal, and what a world's history no longer needs |
-| `server.mjs`, `door.ts` | The dedicated server (a world server and its door in one process) and the door strangers' pages reach it through |
+| `server.ts`, `door.ts` | The dedicated server (a world server and its door in one process) and the door strangers' pages reach it through |
 | `guard.ts` | Who may ask a server on this machine for anything |
 | `helper.ts` | The helper on a person's own machine, which runs their model to make things |
 | `make.ts` | Make a thing in a shared world from the command line |

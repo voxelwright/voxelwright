@@ -7,7 +7,7 @@ import type { Passes } from '../engine/page/plugins.ts'
 import { ts, options } from './doc-options.ts'
 import { mentions, REPO } from './doc-mentions.ts'
 import { pageProblems, site } from './doc-site.ts'
-import { format } from './json-merge.mjs'
+import { format } from './json-merge.ts'
 import { fileURLToPath } from 'node:url'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
@@ -18,7 +18,7 @@ type Selector = string | (string[] & { startsWith?: undefined })
 type Binding = Record<string, Selector>
 /** The commit a page was last read against, and a digest of what each selector gave then. `checkPage` refuses a malformed one. */
 interface Stamp { readonly verified?: string; readonly sources?: Record<string, string> }
-/** What `project` reads of scripts/checks.mjs `CHECKS`. */
+/** What `project` reads of scripts/checks.ts `CHECKS`. */
 interface Check { name: string; skip?: string; local?: string; needsFile?: string }
 /** The objects of a JSON file along the path to a field. */
 interface Fields { [key: string]: Fields | undefined }
@@ -49,7 +49,7 @@ function checkBindingKeys(node: Node): void {
   ts.forEachChild(node, checkBindingKeys)
 }
 checkBindingKeys(bindingTree)
-// One line per page. Git's line merge still conflicts on neighbouring lines, so scripts/json-merge.mjs merges this file key by key.
+// One line per page. Git's line merge still conflicts on neighbouring lines, so scripts/json-merge.ts merges this file key by key.
 const STAMPS = 'guide/stamps.json'
 const stamps: Record<string, Stamp> = existsSync(STAMPS) ? JSON.parse(read(STAMPS)) : {}
 const saveStamps = () => writeFileSync(STAMPS, format(Object.keys(stamps).sort().map(page => [page, stamps[page]])))

@@ -19,7 +19,7 @@ const scratch = process.argv[2] ?? fs.mkdtempSync(path.join(os.tmpdir(), "writin
 const RUNS = Number(process.argv[3] ?? 5);
 const BASE = "http://localhost:5977";
 const vars = Object.fromEntries(fs.readFileSync(path.join(import.meta.dirname, "worker/.dev.vars"), "utf8").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-const SITE = { ...(await import("../site.config.mjs")).default, title: "Bench", author: "Bench" };
+const SITE = { ...(await import("../site.config.ts")).default, title: "Bench", author: "Bench" };
 const session = fs.readFileSync(path.join(ROOT, "posts/ai-sessions-as-blocks/decision-sample.session.json"), "utf8");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 

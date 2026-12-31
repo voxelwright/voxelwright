@@ -1,7 +1,7 @@
 # Features behind flags
 
 A feature is a folder here, `features/<name>/`. It is built into the site only when
-`site.config.mjs` has `flags: { "<name>": true }`. Off is the default, and with the flag off the
+`site.config.ts` has `flags: { "<name>": true }`. Off is the default, and with the flag off the
 build does not read the folder at all. [The site guide](../../../guide/site.md#feature-flags) shows where
 flags sit in the build.
 
@@ -24,7 +24,7 @@ Everything a feature ships must come from its own folder. A person may also edit
 agent may not (see `--strict` below).
 
 To look at a feature before turning it on: `SITE_FLAGS=<name> npm run dev`. Only a dev build
-reads `SITE_FLAGS`; a production build ships what `site.config.mjs` says and nothing else.
+reads `SITE_FLAGS`; a production build ships what `site.config.ts` says and nothing else.
 
 ## Proving a flag is off
 
@@ -53,7 +53,7 @@ so a `.gitattributes` in the worktree cannot pick one of your filter commands (g
 run. On success it prints that commit in full, as `flag-proof: proven …`.
 
 An agent commits its change the same way, with `node scripts/seed-commit.ts <worktree> <flag>
-"<message>"` run from the main checkout: it commits `features/<flag>/` and `site.config.mjs` of
+"<message>"` run from the main checkout: it commits `features/<flag>/` and `site.config.ts` of
 that worktree and nothing else, as you, without starting git in the worktree. It refuses links,
 dotfiles and anything that is not a plain file of the feature's own.
 
@@ -73,7 +73,7 @@ Strict reads the change before running any of it and refuses unless all of this 
   dotfiles, and no file a coding agent loads as instructions: `CLAUDE.md`, `AGENTS.md`,
   `GEMINI.md`, `SKILL.md`), and only for features whose flag is off: one that is on is live
   code, and changing it is not a flag-off change;
-- in `site.config.mjs` nothing differs except new names set to `false` in the one-line `flags`
+- in `site.config.ts` nothing differs except new names set to `false` in the one-line `flags`
   literal;
 - on the base, `flags` is written as exactly one one-line literal of `"name": true` or
   `"name": false` entries, and that literal is what the config evaluates to. Keep it in that
@@ -111,4 +111,4 @@ What the proof does not cover:
   agent that edits the scripts, the packages or `.git/hooks` here: for that, the agent must be
   one that cannot write outside its worktree, with these scripts run for it, not by it.
 
-Turning a flag on is the owner's step, in `site.config.mjs`.
+Turning a flag on is the owner's step, in `site.config.ts`.

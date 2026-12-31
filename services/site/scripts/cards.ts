@@ -20,7 +20,7 @@ import { build, type Site } from "../generator/build.ts";
 import { BIO, WORLD_URL } from "../generator/front.ts";
 import { shareCard, CARD, type LayoutPage } from "../generator/pages.ts";
 import { startServer } from "./serve.ts";
-import siteConfig from "../site.config.mjs";
+import siteConfig from "../site.config.ts";
 
 export interface CardJob {
   file: string;

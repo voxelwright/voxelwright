@@ -12,7 +12,7 @@ import { LANGS, renderPost, THEMES } from "../generator/markdown.ts";
 import { loadPosts } from "../generator/posts.ts";
 import { LANG_MODULES, THEME_MODULES } from "../lib/editor/publish-langs.ts";
 import { postPath, sitePath } from "../lib/paths.ts";
-import site from "../site.config.mjs";
+import site from "../site.config.ts";
 
 const POSTS = path.resolve(import.meta.dirname, "../posts");
 let tmp, renderForPublish;

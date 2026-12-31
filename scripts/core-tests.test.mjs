@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseList, parseResult, runProblem, split } from './core-tests.mjs'
+import { parseList, parseResult, runProblem, split } from './core-tests.ts'
 
 const names = Array.from({ length: 50 }, (_, i) => `m${i % 7}::tests::t${i}`)
 

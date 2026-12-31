@@ -53,7 +53,7 @@
     "engine/probe/gpu.ts": "lines:addEventListener\\('uncapturederror'|device\\.lost\\.then",
     "engine/core/src/bodies/mod.rs": "lines:^pub const (G|STEP):|^const NEAR:",
     "engine/test/all.mjs": "lines:again, alone",
-    "engine/studio/mcp.mjs": "lines:passive anomaly detectors"
+    "engine/studio/mcp.ts": "lines:passive anomaly detectors"
   },
   ".agents/skills/developer-experience/SKILL.md": {
     "package.json": [
@@ -65,7 +65,7 @@
       "scripts.dev"
     ],
     "scripts/check.ts": "lines:^const status = |is not a pass",
-    "scripts/checks.mjs": "checks",
+    "scripts/checks.ts": "checks",
     "engine/test/changed.mjs": "lines:^export const (EVERY|RULES)|'words'",
     ".github/workflows/check.yml": "lines:^- run: ",
     "engine/world.ts": "lines:^const wrong: Refuses = ",
@@ -114,7 +114,7 @@
       "enabledMcpjsonServers"
     ],
     ".codex/config.toml": "file",
-    "engine/studio/mcp.mjs": "lines:name: 'game_",
+    "engine/studio/mcp.ts": "lines:name: 'game_",
     "engine/package.json": [
       "scripts.dev",
       "scripts.studio"
@@ -332,7 +332,7 @@
       "scripts.check"
     ],
     "scripts/doc-coverage.ts": "lines:Docs-unchanged:\\[",
-    "scripts/checks.mjs": "lines:name: 'docs"
+    "scripts/checks.ts": "lines:name: 'docs"
   },
   "CONTRIBUTING.md": {
     "engine/package.json": [
@@ -349,7 +349,7 @@
     ],
     ".github/workflows/master.yml": "lines:^- run: cargo",
     ".github/workflows/deploy.yml": "lines:npm test",
-    "scripts/checks.mjs": "checks",
+    "scripts/checks.ts": "checks",
     "scripts/doc-coverage.ts": "lines:Docs-unchanged:\\["
   },
   "CREDITS.md": {
@@ -381,7 +381,7 @@
       "scripts.check"
     ],
     "world": "file",
-    "scripts/checks.mjs": "checks",
+    "scripts/checks.ts": "checks",
     "engine/sf/pilot/current.json": [
       "release"
     ]
@@ -418,14 +418,14 @@
     "engine/bay/recon/cameras.py": "file",
     "engine/bay/recon/check_cameras.py": "file",
     "engine/bay/recon/beside.py": "lines:^def |^TILE|beside\\.py (views|sheet|score)",
-    "engine/bay/recon/photograph.mjs": "lines:^export (async )?function |^const (MAX_NATIVE_|MAX_SECTORS_)",
-    "engine/bay/recon/check_photograph.mjs": "lines:^const (MARKER_KIND|MAX_ERR_PX)",
+    "engine/bay/recon/photograph.ts": "lines:^export (async )?function |^const (MAX_NATIVE_|MAX_SECTORS_)",
+    "engine/bay/recon/check_photograph.ts": "lines:^const (MARKER_KIND|MAX_ERR_PX)",
     "engine/bay/recon/fronts.py": "lines:^def |add_argument|'slab'|'heldout':",
     "engine/bay/recon/solid.py": "lines:^def |parser.add_argument",
     "engine/bay/recon/block.py": "lines:^def |^(COVER|BEHIND|STOREY) =",
-    "engine/bay/recon/pack.mjs": "lines:^const \\[folder|^install|^skyline",
-    "engine/bay/recon/far.mjs": "lines:^export function",
-    "engine/bay/recon/check_pack.mjs": "lines:^export async|^async function",
+    "engine/bay/recon/pack.ts": "lines:^const \\[folder|^install|^skyline",
+    "engine/bay/recon/far.ts": "lines:^export function",
+    "engine/bay/recon/check_pack.ts": "lines:^export async|^async function",
     "engine/sf/landmark-baker/src/bin/recon.rs": "lines:^fn ",
     "engine/core/src/landmarks.rs": "lines:^pub const FLAG_REPLACES_LOT|^const MAX_LOD_VOLUMES|fn replacement",
     "engine/core/src/bay/pack.rs": "lines:landmarks::replacement"
@@ -581,7 +581,7 @@
   },
   "engine/studio/README.md": {
     "engine/studio/bridge.ts": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
-    "engine/studio/mcp.mjs": "lines:name: 'game_",
+    "engine/studio/mcp.ts": "lines:name: 'game_",
     "engine/studio/motion.ts": "file",
     "engine/studio/t3-client.ts": "lines:^export const (ORCHESTRATION_PROTOCOL_VERSION|SOCKET_FRAME_PART_PREFIX|STUDIO_DEFAULT_SCOPES)",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
@@ -622,7 +622,7 @@
     "scripts/docs.ts": "lines:^const usage =|^const schema = ",
     "scripts/doc-coverage.ts": "lines:Docs-unchanged:\\[",
     "scripts/hygiene.sh": "lines:^REPO=|^WORKTREES=|^fold_case\\(\\)|cannot check file times|^LOG=|^STALE_DAYS=|^GRACE_S=|^MIN_FREE_GIB=|^JUNK=|feature-450|^--dry-run\\)|^--install\\)",
-    "scripts/checks.mjs": "checks",
+    "scripts/checks.ts": "checks",
     ".githooks/pre-push": "file"
   },
   "guide/cells.md": {
@@ -670,7 +670,7 @@
     "scripts/check.ts": "options"
   },
   "guide/checks.md": {
-    "scripts/checks.mjs": "checks"
+    "scripts/checks.ts": "checks"
   },
   "guide/city-pipeline.md": {
     "engine/sf/road-marks-test.ts": "lines:^test\\(",
@@ -762,8 +762,8 @@
     "scripts/doc-site.ts": "lines:errors.push\\(`",
     "scripts/doc-mentions.ts": "lines:fail\\(path, `link",
     "scripts/doc-coverage.ts": "lines:^export const component|^const quiet|^  /|Docs-unchanged:\\[",
-    "scripts/checks.mjs": "lines:name: 'docs",
-    "scripts/json-merge.mjs": "lines:^export const DRIVER"
+    "scripts/checks.ts": "lines:name: 'docs",
+    "scripts/json-merge.ts": "lines:^export const DRIVER"
   },
   "guide/engine-architecture.md": {
     "release/v1-vision.md": "lines:#1759",
@@ -1259,7 +1259,7 @@
     "games/voxels-world/places/sf/free-roam-ui.ts": "lines:^const names|^const button =|^const close =|actions[.]matches|^if [(]d[.]score < s[.]target|^cancel,$"
   },
   "guide/hosting.md": {
-    "engine/server.mjs": "lines:^const \\{ values: a \\}|^world: string|^master: string|^'ice-ports'|^'things-minute'|^a\\['release-cache'\\]|^a\\.reports|console\\.log\\(`(a dedicated|lobby)",
+    "engine/server.ts": "lines:^const \\{ values: a \\}|^world: string|^master: string|^'ice-ports'|^'things-minute'|^a\\['release-cache'\\]|^a\\.reports|console\\.log\\(`(a dedicated|lobby)",
     "scripts/packages.ts": "lines:^const NODE =|^'(darwin-arm64|linux-x64)':|^const NATIVE =|^'page/core.wasm'|^'#!/bin/sh'|^const page =",
     "engine/ground.ts": "lines:^export async function ground|^const FETCH_MOST|--arrive is",
     "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
@@ -1540,7 +1540,7 @@
     "services/site/generator/feeds.ts": "lines:slice\\(0, 30\\)|^const AI_CRAWLERS",
     "services/site/lib/flags.ts": "lines:^export function flagsOn|SITE_FLAGS",
     "services/site/lib/session/format.ts": "lines:^export const (FORMAT|TURN_TYPES|EVENTS)",
-    "services/site/site.config.mjs": "lines:base:|negotiateMarkdown:",
+    "services/site/site.config.ts": "lines:base:|negotiateMarkdown:",
     "services/site/generator/kit.ts": "lines:^export const PARTS",
     "services/site/generator/rack.ts": "lines:^export (const|function)|hero(-phone)?\\.webp"
   },
@@ -1581,7 +1581,7 @@
     "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH|PAINT_FAMILIES)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|RECOMMENDED|paint-reset",
     "engine/page/valet/suv-Red.webp": "file",
     "engine/studio/bridge.ts": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
-    "engine/studio/mcp.mjs": "lines:name: 'game_",
+    "engine/studio/mcp.ts": "lines:name: 'game_",
     "engine/studio/session-control.ts": "lines:^export class SessionControl",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
@@ -1635,7 +1635,7 @@
       "lanes",
       "machines"
     ],
-    "scripts/release-status.mjs": "lines:^//   node scripts/release-status\\.mjs"
+    "scripts/release-status.ts": "lines:^//   node scripts/release-status\\.ts"
   },
   "services/deploy/README.md": {
     "services/deploy/public-routes.ts": "file",
@@ -1656,12 +1656,12 @@
     "services/deploy/audio-server/voxelwright-audio.service": "file"
   },
   "services/deploy/play-server/README.md": {
-    "services/deploy/play-server/bundle.mjs": "lines:^//   node|rmSync",
+    "services/deploy/play-server/bundle.ts": "lines:^//   node|rmSync",
     "services/deploy/play-server/install.sh": "lines:PLAY_|admin-password|phrase-key",
     "services/deploy/play-server/front.caddy": "file",
     "services/deploy/play-server/walls.nft": "file",
-    "services/deploy/play-server/run.mjs": "lines:^export const TIMES|^const SIGNALS",
-    "services/deploy/play-server/update.mjs": "lines:^export const (UP|TRIAL|REST|ARCHIVE_WAIT) =|^return \\{ do:|^if \\(shut|^if \\(another",
+    "services/deploy/play-server/run.ts": "lines:^export const TIMES|^const SIGNALS",
+    "services/deploy/play-server/update.ts": "lines:^export const (UP|TRIAL|REST|ARCHIVE_WAIT) =|^return \\{ do:|^if \\(shut|^if \\(another",
     "services/deploy/play-server/voxelwright-master.service": "file",
     "services/deploy/play-server/voxelwright-play.service": "file",
     "services/deploy/play-server/voxelwright-update.service": "file",
@@ -1685,7 +1685,7 @@
       "engines",
       "dependencies.voxelmorphism"
     ],
-    "services/site/site.config.mjs": "lines:base:|negotiateMarkdown:"
+    "services/site/site.config.ts": "lines:base:|negotiateMarkdown:"
   },
   "services/site/designs/support-button/README.md": {
     "services/site/static/support/support-button.ts": "lines:getAttribute\\(|observedAttributes|^const VERSIONS|customElements.define",

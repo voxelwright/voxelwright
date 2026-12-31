@@ -9,11 +9,11 @@ import { dirname, join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { CHECKS, ENGINE_PROFILES, engineCheckNames, failureExcerpt, PROFILES, profileProblems } from './checks.mjs'
-import { installMergeDriver } from './json-merge.mjs'
+import { CHECKS, ENGINE_PROFILES, engineCheckNames, failureExcerpt, PROFILES, profileProblems } from './checks.ts'
+import { installMergeDriver } from './json-merge.ts'
 import { linkNodeModules } from './worktree-link.ts'
 
-/** A check as scripts/checks.mjs lists it. The head of that file says what each field is. */
+/** A check as scripts/checks.ts lists it. The head of that file says what each field is. */
 interface Check {
   name: string; cwd: string; run: string[]; seconds?: number; profiles?: string[]; profileOnly?: boolean; serial?: boolean
   needsFile?: string; local?: string; skip?: string
@@ -80,7 +80,7 @@ const allSource = (() => { try { return readFileSync(join(root, 'engine/test/all
 // Only the profile asked for is checked (a stale `car` list must not stop `--profile=fast`); --list checks them all.
 const checked: Partial<typeof ENGINE_PROFILES> = profile !== null ? (profile in ENGINE_PROFILES ? { [profile]: ENGINE_PROFILES[profile as keyof typeof ENGINE_PROFILES] } : {}) : ENGINE_PROFILES
 const problems = allSource && (profile !== null || values.list) ? profileProblems(engineCheckNames(allSource), checked as typeof ENGINE_PROFILES /* it takes any of them (its default is all) */) : []
-if (problems.length) { console.error(`check profiles are out of date (scripts/checks.mjs):\n  ${problems.join('\n  ')}`); process.exit(2) }
+if (problems.length) { console.error(`check profiles are out of date (scripts/checks.ts):\n  ${problems.join('\n  ')}`); process.exit(2) }
 
 const status = (c: Check) => (c.needsFile && !existsSync(join(root, c.needsFile)) ? `skip (${c.needsFile} is not in the repo)` : wanted?.includes(c.name) ? null : c.skip ? `skip (${c.skip})` : values.ci && c.local && !c.profileOnly ? `skip (local only: ${c.local})` : null)
 
@@ -97,7 +97,7 @@ if (packageProblems.length) {
   process.exit(1)
 }
 
-// .gitattributes names the stamps merge driver; git ignores it until the shared config defines it (scripts/json-merge.mjs).
+// .gitattributes names the stamps merge driver; git ignores it until the shared config defines it (scripts/json-merge.ts).
 installMergeDriver(root)
 
 // A free port from the OS, never one of the ports a play server may hold.

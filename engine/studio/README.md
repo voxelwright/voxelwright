@@ -48,7 +48,7 @@ npm run studio   # Studio Bridge + MCP HTTP endpoint on http://127.0.0.1:5764
 
 ## Game-Use MCP (`voxelwright-game`)
 
-The repository enables `voxelwright-game` (`node engine/studio/mcp.mjs`) by default across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity (`.agents/plugins/voxelwright-game/mcp_config.json`), and Codex (`.codex/config.toml`). It runs over stdio (proxying to an active Studio Bridge or booting an embedded one automatically) and over Streamable HTTP at `POST http://127.0.0.1:5764/mcp`.
+The repository enables `voxelwright-game` (`node engine/studio/mcp.ts`) by default across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity (`.agents/plugins/voxelwright-game/mcp_config.json`), and Codex (`.codex/config.toml`). It runs over stdio (proxying to an active Studio Bridge or booting an embedded one automatically) and over Streamable HTTP at `POST http://127.0.0.1:5764/mcp`.
 
 Core tools exposed to AI agents:
 

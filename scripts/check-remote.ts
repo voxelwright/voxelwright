@@ -15,7 +15,7 @@ import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
-import { HEAVY_WORLD_GPU } from './checks.mjs'
+import { HEAVY_WORLD_GPU } from './checks.ts'
 
 const USAGE = `Usage: node scripts/check-remote.ts --host=<ssh host> [options]
 

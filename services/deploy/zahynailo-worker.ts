@@ -16,8 +16,8 @@ import type { BlogEnv, EdgeCache, Fetch, RunContext } from './bindings.ts'
 import { createBlogPages, type Compose } from './blog-pages.ts'
 import { createBlogStore, fitsRender, renderedPost, type ListedRow, type PostFront, type RenderedPage, type SentPage } from './blog-store.ts'
 import { orNotFoundPage } from './not-found.ts'
-import siteWorker, { SECURITY_HEADERS } from '../site/src/worker.mjs'
-import siteConfig from '../site/site.config.mjs'
+import siteWorker, { SECURITY_HEADERS } from '../site/src/worker.ts'
+import siteConfig from '../site/site.config.ts'
 import { ASSET_TYPES, extensionOf, FILE_MAX_BYTES, isPostFile } from '../site/lib/editor/files.ts'
 import {
   countWords,
@@ -38,7 +38,7 @@ import {
   renderEditorPage,
 } from '../site/lib/editor/ui.ts'
 
-/** The site's own Worker (services/site/src/worker.mjs), which is JavaScript still. */
+/** The site's own Worker (services/site/src/worker.ts), which is JavaScript still. */
 interface PublicWorker { fetch(request: Request, env: BlogEnv, ctx?: RunContext): Promise<Response> }
 /** A JSON body the editor or an agent sends: each field is asked what it is where it is used. */
 interface SentBody extends SentPage { title?: unknown; slug?: unknown; tags?: unknown; source?: unknown; revision?: unknown }

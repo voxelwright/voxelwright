@@ -121,7 +121,7 @@ const PINGS_OUT = 8
 /** The least time between two words of how much of the world's stream has come, ms. */
 const GOT_EVERY = 100
 
-/** Whether what the door said (door.ts, server.mjs) as it let go of this page is something to come back from: it is stopping or starting again, or the line was too slow or silent. */
+/** Whether what the door said (door.ts, server.ts) as it let go of this page is something to come back from: it is stopping or starting again, or the line was too slow or silent. */
 export const comesBack = (said: string): boolean => /^(the server is stopping|it is starting again|nothing heard from this page|this page fell too far behind|this page does not read what it asked for)/.test(said)
 
 /** The key this browser keeps for servers (IndexedDB; its private half cannot be read out): who it is to them, across reloads and tabs. Where nothing can be kept, a new one each time. */

@@ -1088,7 +1088,7 @@ async function runOwnerDrive(page, { durationSec, seed, districts, onProgress, o
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Telemetry mode: the live run, through the `voxelwright-game` MCP handler (studio/mcp.mjs) so it spawns the same
+// Telemetry mode: the live run, through the `voxelwright-game` MCP handler (studio/mcp.ts) so it spawns the same
 // arbitrated headless session an agent's game_session_spawn does, with the device presets and the GPU turn.
 // ---------------------------------------------------------------------------------------------------------------
 

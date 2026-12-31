@@ -11,13 +11,25 @@
     "code": "26c9f15f69e0dfc1",
     "reason": "The test route sends its own source to the browser. Strip TypeScript types before serving it at /paged-sectors.js."
   },
+  "scripts/antigravity-mcp.ts": {
+    "code": "afb088774cc1e46a",
+    "reason": "It writes settings used in every checkout, old and new: they name the .mjs that runs mcp.ts."
+  },
   "scripts/docs.ts": {
     "code": "e849a3962fa74702",
     "reason": "It compares a function's own text with the page's example. Node blanks the types out with spaces, so they are closed up first."
   },
+  "scripts/json-merge.ts": {
+    "code": "6e157a687086668a",
+    "reason": "Git's setting is one for all checkouts of a clone, old and new: it names the .mjs that runs json-merge.ts."
+  },
   "services/deploy/assemble.ts": {
     "code": "cd61e93a5d965715",
     "reason": "Pages load the service worker at /sw.js, so the assembly writes that name and asks `browserScript` for it, which finds sw.ts and strips its types."
+  },
+  "services/deploy/play-server/update.ts": {
+    "code": "13ecb61af34946b1",
+    "reason": "An archive from before the rename holds server.mjs alone."
   },
   "services/deploy/studio.ts": {
     "code": "de86f13bdd77aea4",

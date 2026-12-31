@@ -11,7 +11,7 @@ import { shareCard, CARD } from "../generator/pages.ts";
 import { cardJobs, palette, remap, indexedPng, encodeCard } from "../scripts/cards.ts";
 import { shareProblems } from "../scripts/check.ts";
 
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 // the whole origin, with the home page: what `npm run cards` builds
 const WHOLE = { ...SITE, base: "/" };
 const ROOT = path.resolve(import.meta.dirname, "..");

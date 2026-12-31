@@ -1,5 +1,5 @@
 // Default mode builds zahynailo.dev (personal page + blog): static files, with zahynailo-worker.ts answering the
-// blog's pages, its posts' files and the owner's editor. site/site.config.mjs negotiateMarkdown: true adds every page route, for
+// blog's pages, its posts' files and the owner's editor. site/site.config.ts negotiateMarkdown: true adds every page route, for
 // `Accept: text/markdown`.
 // World mode builds voxels.world with world-worker.ts for /releases/*, /bay/*, /weather, and /api/*.
 // World-dev mode builds dev.voxels.world (voxelwright-dev) with the same Worker entrypoint, its own feedback D1 and, by default, no prod D1/R2.
@@ -8,7 +8,7 @@
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig, triggers } from "cf/config";
 import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public-routes.ts";
-import site from "../site/site.config.mjs";
+import site from "../site/site.config.ts";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.ts";
 import { feedbackDbFor } from "./feedback-db.ts";
 import { BLOG_DB, BLOG_MEDIA } from "./blog-db.ts";

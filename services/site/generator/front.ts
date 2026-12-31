@@ -24,7 +24,7 @@ export function personalHomeOn(env: NodeJS.ProcessEnv = process.env, fallback = 
   return fallback;
 }
 
-/** Social links read directly from site.config.mjs `links`. */
+/** Social links read directly from site.config.ts `links`. */
 export function frontSocials(site: Site): Link[] {
   return (site.links ?? []).map((l) => ({ name: l.name, url: l.url }));
 }

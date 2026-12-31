@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { here } from '../test/kit.mjs'
-import { LANDMARKS_BR_PATH } from './landmarks.mjs'
+import { LANDMARKS_BR_PATH } from './landmarks.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'landmarks-'))
 try {

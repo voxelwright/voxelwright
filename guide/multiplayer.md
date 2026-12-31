@@ -5,7 +5,7 @@ description: How strangers share one world. A dedicated server holds it, a maste
 
 The public game finds servers through one master, which its deploy names ([deploy README](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md)); with none named it is single-player. A page of the development build may join through any master its address names, which is what this guide shows. The project's own password-protected server is [the shared server](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/play-server/README.md).
 
-A world that several people share lives on one machine, in a **dedicated server** that someone runs ([engine/server.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/server.mjs)). Other people's pages find it through a **master server** and then talk to it directly over WebRTC data channels. The site itself runs no game servers, and the master never carries the game.
+A world that several people share lives on one machine, in a **dedicated server** that someone runs ([engine/server.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/server.ts)). Other people's pages find it through a **master server** and then talk to it directly over WebRTC data channels. The site itself runs no game servers, and the master never carries the game.
 
 ## The pieces
 
@@ -27,7 +27,7 @@ flowchart LR
 
 | Piece | What it does |
 | --- | --- |
-| [engine/server.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/server.mjs) | Starts the world server and the door in one process. Stop it and both stop. |
+| [engine/server.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/server.ts) | Starts the world server and the door in one process. Stop it and both stop. |
 | [engine/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/door.ts) | Answers each page's offer, checks who it is, and passes a fixed list of requests to the world. Nothing else from outside reaches the world. |
 | [engine/ping.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/ping.ts) | With `--ping-port`, answers STUN Binding requests on a UDP port of its own, so a page can time a round trip before it joins. |
 | [engine/serve.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.ts) with `--world` | Keeps the world in a file and streams what happens in it. It listens on `127.0.0.1` only. |
@@ -138,7 +138,7 @@ Only the routes in `ROUTES` pass. The door matches the path whole, rebuilds the 
 
 ### Limits
 
-Each connection has its own pools, under the ones the world server keeps for everyone. The first four are flags of `server.mjs`.
+Each connection has its own pools, under the ones the world server keeps for everyone. The first four are flags of `server.ts`.
 
 | Limit | Default |
 | --- | --- |
@@ -248,7 +248,7 @@ Not covered yet: debris that a passive player threw up can still push a car some
 
 A hole, a crater or a cut closes 12 minutes after it was made, once nobody has been within 200 m of it for a minute. What people built stays, and so does what they dug or carved by hand: only damage closes, from blasts, fire, crashes, shots and what falls. Nobody sees it happen, and nobody ends up inside a wall because of it. Every shared world does this without being asked. A world played alone doesn't.
 
-`--mends 15` (on `server.mjs` or `serve.ts`) makes it 15 minutes, and `--mends 0` turns it off, for a test server that needs its damage to stay.
+`--mends 15` (on `server.ts` or `serve.ts`) makes it 15 minutes, and `--mends 0` turns it off, for a test server that needs its damage to stay.
 
 Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belongs to the place it fell from. So a building that came down stands again whole, and what lies on the ground around it goes. Street lamps and the like stand again with their foot. A place is left, and tried again after a minute, then two, then four, up to an hour, while:
 

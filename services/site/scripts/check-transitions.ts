@@ -67,7 +67,7 @@ const out = path.resolve(ROOT, process.env.OUT ?? ".shots/transitions");
 fs.mkdirSync(out, { recursive: true });
 
 const CHROME = [process.env.CHROME, "/usr/bin/chromium", "/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find((exe) => exe && fs.existsSync(exe));
-const config = (await import("../site.config.mjs")).default;
+const config = (await import("../site.config.ts")).default;
 const sites: string[] = [], servers: import('node:http').Server<typeof import('node:http').IncomingMessage, typeof import('node:http').ServerResponse>[] = [];
 async function serveBuilt(mount: string) {
   const site = fs.mkdtempSync(path.join(os.tmpdir(), "site-transitions-"));

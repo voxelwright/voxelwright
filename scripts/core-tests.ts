@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs one shard of engine/core's unit tests, as CI's engine-core matrix does:
-//   node scripts/core-tests.mjs --shard 2/8
+//   node scripts/core-tests.ts --shard 2/8
 // Every test runs twice: as it is, and with every origin shifted (PROBE_SHIFT=37,-23, #350). Each
 // (test, pass) pair goes to exactly one shard. Every shard lists the tests from the compiled binary and
 // works out the same split. The wall-clock tests in CORE_TIMING_TESTS run alone afterwards, one at a time.
@@ -16,7 +16,7 @@ export const SHIFT = '37,-23'
 // Seconds each test of a second or more took alone on four cores (December 4, 2026, --report-time with
 // --test-threads=1 under taskset -c 0-3). Only the balance between shards depends on these; a test not named
 // here counts as DEFAULT_WEIGHT.
-export const WEIGHTS = {
+export const WEIGHTS: Record<string, number> = {
   'bodies::tests::cleaving::cleave_cuts_through_a_filled_building_on_a_tablet': 21.9,
   'bodies::tests::resting::a_masonry_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 19.8,
   'bodies::tests::resting::a_wood_house_with_its_walls_charged_comes_down_and_the_one_two_doors_off_stands': 16.2,
@@ -49,8 +49,8 @@ export const SHIFTED_SKIP = new Set([
 ])
 
 /** Test names from `<binary> --list --format terse` output ("name: test" lines). */
-export function parseList(out) {
-  const names = []
+export function parseList(out: string): string[] {
+  const names: string[] = []
   for (const line of out.split('\n')) {
     const m = /^(\S+): test$/.exec(line.trim())
     if (m) names.push(m[1])
@@ -58,17 +58,20 @@ export function parseList(out) {
   return names
 }
 
+/** One test in one pass: as it is, or with every origin shifted. */
+export interface Unit { name: string; shifted: boolean }
+
 /**
  * Splits every (test, pass) pair over `count` shards: heaviest first, each to the lightest shard so
  * far, ties to the lower shard. Same names in, same split out, whatever order the names came in.
  * Returns one array per shard of { name, shifted }.
  */
-export function split(names, count, weights = WEIGHTS, shiftedSkip = SHIFTED_SKIP) {
+export function split(names: readonly string[], count: number, weights = WEIGHTS, shiftedSkip: ReadonlySet<string> = SHIFTED_SKIP): Unit[][] {
   if (!Number.isInteger(count) || count < 1) throw new Error(`shard count must be a positive integer, not ${count}`)
-  const weight = (name, shifted) => (shifted && shiftedSkip.has(name) ? DEFAULT_WEIGHT : weights[name] ?? DEFAULT_WEIGHT)
+  const weight = (name: string, shifted: boolean) => (shifted && shiftedSkip.has(name) ? DEFAULT_WEIGHT : weights[name] ?? DEFAULT_WEIGHT)
   const units = [...new Set(names)].sort().flatMap((name) => [false, true].map((shifted) => ({ name, shifted, w: weight(name, shifted) })))
   units.sort((a, b) => b.w - a.w || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) || Number(a.shifted) - Number(b.shifted))
-  const shards = Array.from({ length: count }, () => ({ load: 0, units: [] }))
+  const shards = Array.from({ length: count }, (): { load: number; units: Unit[] } => ({ load: 0, units: [] }))
   for (const u of units) {
     let best = 0
     for (let i = 1; i < count; i++) if (shards[i].load < shards[best].load) best = i
@@ -78,8 +81,11 @@ export function split(names, count, weights = WEIGHTS, shiftedSkip = SHIFTED_SKI
   return shards.map((s) => s.units)
 }
 
+/** What libtest says of a run: whether it was ok, and how many tests went each way. */
+export interface TestCounts { ok: boolean; passed: number; failed: number; ignored: number; measured: number; filtered: number }
+
 /** The one `test result:` line of a libtest run, as numbers, or null when there is not exactly one. */
-export function parseResult(out) {
+export function parseResult(out: string): TestCounts | null {
   const all = [...out.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out;/gm)]
   if (all.length !== 1) return null
   const [, status, passed, failed, ignored, measured, filtered] = all[0]
@@ -87,21 +93,24 @@ export function parseResult(out) {
 }
 
 /** Whether a run of `expected` named tests ran every one of them and none failed. */
-export function runProblem(result, expected) {
+export function runProblem(result: TestCounts | null, expected: number): string | null {
   if (!result) return 'no single "test result:" line'
   if (!result.ok || result.failed) return `${result.failed} failed`
   if (result.passed + result.ignored !== expected) return `${result.passed} passed and ${result.ignored} ignored, but ${expected} were asked for`
   return null
 }
 
-function testBinary(core) {
+/** What is read of a line that cargo prints with --message-format=json. */
+interface CargoSaid { reason: string; profile?: { test: boolean }; executable?: string | null }
+
+function testBinary(core: string): string {
   const out = execFileSync('cargo', ['test', '--locked', '--lib', '--no-run', '--message-format=json'], { cwd: core, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 << 20 })
-  const exes = out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.reason === 'compiler-artifact' && m.profile?.test && m.executable).map((m) => m.executable)
+  const exes = out.split('\n').filter(Boolean).map((l): CargoSaid => JSON.parse(l)).filter((m) => m.reason === 'compiler-artifact' && m.profile?.test && m.executable).map((m) => m.executable!)
   if (exes.length !== 1) throw new Error(`expected one lib test binary, found ${exes.length}`)
   return exes[0]
 }
 
-function run(bin, core, names, { shifted, alone }) {
+function run(bin: string, core: string, names: readonly string[], { shifted, alone }: { shifted: boolean; alone: boolean }) {
   const label = `${shifted ? 'shifted' : 'as is'}${alone ? ', timing, one at a time' : ''}`
   if (!names.length) return null
   const args = ['--exact', ...(alone ? ['--test-threads=1'] : []), ...names]
@@ -133,7 +142,7 @@ function main() {
     for (const u of mine) console.log(`${u.shifted ? 'shifted' : 'as is  '} ${u.name}`)
     return
   }
-  const problems = []
+  const problems: (string | null)[] = []
   for (const shifted of [false, true]) {
     const these = mine.filter((u) => u.shifted === shifted).map((u) => u.name)
     problems.push(run(bin, core, these.filter((n) => !CORE_TIMING_TESTS.has(n)), { shifted, alone: false }))

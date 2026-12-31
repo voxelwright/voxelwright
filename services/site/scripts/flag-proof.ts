@@ -10,7 +10,7 @@
 //   --strict           for a change made by an agent. Before anything from the candidate runs:
 //                      it must be committed and descend from <base>; it may only add or change
 //                      plain files in features/<name>/ for features whose flag is off, and list
-//                      new flags as false in the `flags` literal of site.config.mjs. Nothing else may differ: not the Worker, not
+//                      new flags as false in the `flags` literal of site.config.ts. Nothing else may differ: not the Worker, not
 //                      the deploy config, not package.json, not this script, not a test.
 //   --try <flag>       after the proof passes, build the candidate once more with that flag on,
 //                      in a sandbox, and say what it adds or changes. This is the only safe way
@@ -45,7 +45,7 @@ const quote = (s: unknown) => JSON.stringify(String(s)).replace(/[^\x20-\x7e]/g,
 // An error this script did not expect may carry a path the candidate named: quote it too.
 process.on("uncaughtException", (e) => { console.error(`flag-proof: could not run: ${quote(e?.message ?? e)}`); process.exit(2); });
 
-/** The one-line `flags: { … }` literal of site.config.mjs, and its entries: "name": true | false, each once. */
+/** The one-line `flags: { … }` literal of site.config.ts, and its entries: "name": true | false, each once. */
 const FLAGS_LITERAL = /\bflags:\s*\{([^{}\n]*)\}/g;
 function flagEntries(inner: string) {
   const map = new Map<string, string>();
@@ -119,13 +119,13 @@ function strictProblems() {
   // load it. A strict change may only touch features that are off, at the base and after it.
   // Which flags are on is read from the base, and read strictly: a literal this cannot read
   // is refused, never taken to mean that nothing is on.
-  const baseConfig = tryGit(ROOT, "show", `${base}:site.config.mjs`) ?? "";
+  const baseConfig = tryGit(ROOT, "show", `${base}:site.config.ts`) ?? "";
   const literals = [...baseConfig.matchAll(FLAGS_LITERAL)];
   baseFlags = literals.length === 1 ? flagEntries(literals[0][1]) : null;
-  if (!baseFlags) return ['site.config.mjs at the base: flags must be exactly one one-line literal of "name": true or "name": false entries. Write it that way on the base first.'];
+  if (!baseFlags) return ['site.config.ts at the base: flags must be exactly one one-line literal of "name": true or "name": false entries. Write it that way on the base first.'];
   const on = new Set([...baseFlags].filter(([, value]) => value === "true").map(([name]) => name));
   for (const file of changed) {
-    if (file === "site.config.mjs") continue;
+    if (file === "site.config.ts") continue;
     const m = file.match(/^features\/([^/]+)\/.+/);
     if (!m || !FLAG_NAME.test(m[1])) out.push(`changed outside a feature folder: ${quote(file)}`);
     else if (on.has(m[1])) out.push(`changed a feature whose flag is on: ${quote(file)}`);
@@ -141,21 +141,21 @@ function strictProblems() {
     const [meta, file] = line.split("\t");
     if (!meta.startsWith("100644 ") && changed.includes(file)) out.push(`not a plain file: ${quote(file)}`);
   }
-  if (changed.includes("site.config.mjs")) out.push(...configProblems(baseConfig, git(ROOT, "show", `${head}:site.config.mjs`)));
+  if (changed.includes("site.config.ts")) out.push(...configProblems(baseConfig, git(ROOT, "show", `${head}:site.config.ts`)));
   return out;
 }
 
-/** site.config.mjs may differ only inside its one-line `flags: { … }` literal, and only by new names set to false. */
+/** site.config.ts may differ only inside its one-line `flags: { … }` literal, and only by new names set to false. */
 function configProblems(before: string, after: string) {
   const one = (text: string) => { const all = [...text.matchAll(FLAGS_LITERAL)]; return all.length === 1 ? all[0] : null; };
   const a = one(before), b = one(after);
-  if (!a || !b) return ["site.config.mjs: there must be exactly one `flags: { … }` literal, on one line"];
-  if (before.replace(a[0], "flags: {}") !== after.replace(b[0], "flags: {}")) return ["site.config.mjs: changed outside the `flags` literal"];
+  if (!a || !b) return ["site.config.ts: there must be exactly one `flags: { … }` literal, on one line"];
+  if (before.replace(a[0], "flags: {}") !== after.replace(b[0], "flags: {}")) return ["site.config.ts: changed outside the `flags` literal"];
   const was = flagEntries(a[1]), now = flagEntries(b[1]);
-  if (!was || !now) return ['site.config.mjs: each flag is written "name": true or "name": false, once'];
+  if (!was || !now) return ['site.config.ts: each flag is written "name": true or "name": false, once'];
   const out: string[] = [];
-  for (const [name, value] of was) if (now.get(name) !== value) out.push(`site.config.mjs: the flag "${name}" was changed or removed`);
-  for (const [name, value] of now) if (!was.has(name) && value !== "false") out.push(`site.config.mjs: the new flag "${name}" must be false`);
+  for (const [name, value] of was) if (now.get(name) !== value) out.push(`site.config.ts: the flag "${name}" was changed or removed`);
+  for (const [name, value] of now) if (!was.has(name) && value !== "false") out.push(`site.config.ts: the new flag "${name}" must be false`);
   return out;
 }
 
@@ -208,7 +208,7 @@ if (fs.existsSync(file) && createHash("sha256").update(fs.readFileSync(file)).di
   process.env.FLAG_PROOF_KIT = process.argv[2];
 }
 const { build } = await import("./generator/build.ts");
-const site = (await import("./site.config.mjs")).default;
+const site = (await import("./site.config.ts")).default;
 const on = process.argv[4];
 await build({ outDir: process.argv[1], site: on ? { ...site, flags: { ...(site.flags ?? {}), [on]: true } } : site });`, outDir, kitAssets, hash(path.join(ROOT, "generator/kit.ts")), ...(on ? [on] : []));
   };
@@ -218,11 +218,11 @@ await build({ outDir: process.argv[1], site: on ? { ...site, flags: { ...(site.f
   // candidate runs, make sure that reading is the truth: evaluate the base's config (the base is
   // trusted) and compare. A config whose real flags are written some other way stops here.
   if (opts.strict) {
-    // Taken as the serialized flags object from site.config.mjs.
-    const real: Record<string, boolean> = JSON.parse(node(baseDir, `const site = (await import("./site.config.mjs")).default; process.stdout.write(JSON.stringify(site.flags ?? {}));`));
+    // Taken as the serialized flags object from site.config.ts.
+    const real: Record<string, boolean> = JSON.parse(node(baseDir, `const site = (await import("./site.config.ts")).default; process.stdout.write(JSON.stringify(site.flags ?? {}));`));
     const read = Object.fromEntries([...baseFlags!].map(([name, value]) => [name, value === "true"]));
     const same = (a: Record<string, boolean>, b: Record<string, boolean>) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
-    if (!same(real, read)) stopAfter(1, `flag-proof: NOT ALLOWED. ${what}:\n  site.config.mjs at the base: its flags literal reads ${JSON.stringify(read)} but the config evaluates to ${JSON.stringify(real)}. Write the flags as one one-line literal on the base first.`);
+    if (!same(real, read)) stopAfter(1, `flag-proof: NOT ALLOWED. ${what}:\n  site.config.ts at the base: its flags literal reads ${JSON.stringify(read)} but the config evaluates to ${JSON.stringify(real)}. Write the flags as one one-line literal on the base first.`);
   }
   // A committed candidate is built from a clean export of its commit; one with loose edits is built where it stands.
   const candDir = dirty ? cand : exportTree(head, "candidate");

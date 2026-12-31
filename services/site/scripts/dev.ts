@@ -9,14 +9,14 @@ import { startServer } from "./serve.ts";
 import { personalHomeOn } from "../generator/front.ts";
 import { normalizeBase } from "../lib/paths.ts";
 import { overlayLanding, viewIn } from "../../deploy/landing.ts";
-import site from "../site.config.mjs";
+import site from "../site.config.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DEV_DIR = ".dev";
 const PORT = Number(process.env.PORT ?? 4321);
 const BASE = personalHomeOn(process.env, true) ? "/" : normalizeBase(site.base); // "/" for the personal front page, or the mount when SITE_PERSONAL_HOME=0
 const RELOAD_PORT = PORT + 1; // the dev pages listen here (see generator/pages.ts)
-const WATCH = ["posts", "static", "generator", "lib", "src", "site.config.mjs"];
+const WATCH = ["posts", "static", "generator", "lib", "src", "site.config.ts"];
 
 // The live city behind "/" (#708, deploy/landing.ts), where the engine's build has made it (node engine/sf/build.ts, or
 // SITE_LANDING=<its landing/ folder>); SITE_LANDING=0 leaves the page its still.

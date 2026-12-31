@@ -31,7 +31,7 @@ import { arg, chrome, serve } from '../../../engine/test/kit.mjs'
 import * as kit from '../../../engine/test/kit.mjs'
 import { buildRegressionTestSource, createStudioBridge } from '../../../engine/studio/bridge.ts'
 import { DEVICE_PRESETS, GameSessionHub, resolveSfDist, STUDIO_MODULE_PREFIX, studioModuleHandler } from '../../../engine/studio/game-hub.ts'
-import { CORE_GAME_TOOLS, createMcpHandler } from '../../../engine/studio/mcp.mjs'
+import { CORE_GAME_TOOLS, createMcpHandler } from '../../../engine/studio/mcp.ts'
 import { applyWeather, applyWorldEdit, isWorldSettled, resolveToolIndex, vehiclesNear } from '../../../engine/page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../../../engine/page/studio/ext.ts'
 import { inspectVoxelColumn, SF_LANDMARKS } from '../../../engine/page/studio/extensions.ts'
@@ -354,7 +354,7 @@ mkdirSync(workDir, { recursive: true })
       await new Promise((r) => badBridge.listen(0, '127.0.0.1', r))
       const badPort = badBridge.address().port
       const runStdioLines = (argv, lines) => new Promise((resolveRun) => {
-        const proc = spawn(process.execPath, [join(import.meta.dirname, '../../../engine', 'studio', 'mcp.mjs'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] })
+        const proc = spawn(process.execPath, [join(import.meta.dirname, '../../../engine', 'studio', 'mcp.ts'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] })
         const out = []
         proc.stdout.on('data', (d) => out.push(d.toString('utf8')))
         proc.once('exit', () => resolveRun(out.join('').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return l } })))
@@ -549,14 +549,14 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
   const claudeSettings = JSON.parse(readFileSync(new URL('.claude/settings.json', repoRoot), 'utf8'))
   const agyMcp = JSON.parse(readFileSync(new URL('.agents/plugins/voxelwright-game/mcp_config.json', repoRoot), 'utf8'))
   const codexToml = readFileSync(new URL('.codex/config.toml', repoRoot), 'utf8')
-  check(mcpJson.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.mjs', '.mcp.json registers voxelwright-game MCP server')
+  check(mcpJson.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.ts', '.mcp.json registers voxelwright-game MCP server')
   check(claudeSettings.enableAllProjectMcpServers === true && claudeSettings.enabledMcpjsonServers?.includes('voxelwright-game'), '.claude/settings.json auto-enables voxelwright-game MCP server')
-  check(agyMcp.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.mjs', '.agents/plugins/voxelwright-game/mcp_config.json enables Antigravity MCP')
-  check(codexToml.includes('[mcp_servers.voxelwright-game]') && codexToml.includes('engine/studio/mcp.mjs'), '.codex/config.toml enables Codex MCP')
+  check(agyMcp.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.ts', '.agents/plugins/voxelwright-game/mcp_config.json enables Antigravity MCP')
+  check(codexToml.includes('[mcp_servers.voxelwright-game]') && codexToml.includes('engine/studio/mcp.ts'), '.codex/config.toml enables Codex MCP')
 
-  // Verify standalone stdio MCP entrypoint (`node engine/studio/mcp.mjs`) answers initialize + tools/list + game_session_list
+  // Verify standalone stdio MCP entrypoint (`node engine/studio/mcp.ts`) answers initialize + tools/list + game_session_list
   const stdioResult = await new Promise((resolveStdio) => {
-    const child = spawn(process.execPath, ['engine/studio/mcp.mjs'], {
+    const child = spawn(process.execPath, ['engine/studio/mcp.ts'], {
       cwd: new URL('../../..', import.meta.url),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -587,7 +587,7 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
   const stdioList = stdioResult.msgs.find((m) => m.id === 3)?.result?.structuredContent
   check(
     !stdioResult.timedOut && stdioResult.code === 0 && stdioInit?.serverInfo?.name === 'voxelwright-game' && Array.isArray(stdioTools) && stdioTools.length >= 19 && Array.isArray(stdioList?.sessions),
-    `node engine/studio/mcp.mjs stdio handshake, tools/list (${stdioTools?.length ?? 0}), and game_session_list work cleanly${stdioResult.stderr ? ` (stderr: ${stdioResult.stderr.slice(0, 120)})` : ''}`,
+    `node engine/studio/mcp.ts stdio handshake, tools/list (${stdioTools?.length ?? 0}), and game_session_list work cleanly${stdioResult.stderr ? ` (stderr: ${stdioResult.stderr.slice(0, 120)})` : ''}`,
   )
 
   // Verify `serve.ts --studio` injects meta tag, boots loopback Studio Bridge, and protects /studio/bootstrap

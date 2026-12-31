@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import worker, { prefersMarkdown } from "../src/worker.mjs";
+import worker, { prefersMarkdown } from "../src/worker.ts";
 import { PAGE_ROUTE_PATTERNS, markdownTwin, matchesRunWorkerFirst, normalizeBase, sitePath, blogPath, postPath, tagPath, mountHeaders } from "../lib/paths.ts";
 import { build } from "../generator/build.ts";
 import cloudflareConfig from "../cloudflare.config.ts";
@@ -27,7 +27,7 @@ function assets(files) {
   };
 }
 
-// the site as site.config.mjs mounts it, under /blog/
+// the site as site.config.ts mounts it, under /blog/
 const FILES = {
   "/blog/index.html": "<h1>Blog</h1>",
   "/blog/index.md": "# Blog",
@@ -126,7 +126,7 @@ test("runWorkerFirst matches every page route and no asset", async () => {
 });
 
 test("one switch: negotiation off deploys assets only; dev always negotiates", async () => {
-  const site = (await import("../site.config.mjs")).default;
+  const site = (await import("../site.config.ts")).default;
   const prod = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker;
   const dev = (await cloudflareConfig({ mode: "development", isPreview: false })).worker;
   assert.deepEqual(dev.assets.runWorkerFirst, PAGE_ROUTE_PATTERNS);

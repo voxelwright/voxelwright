@@ -3,7 +3,7 @@
 // units, the walls between them and the rest of that machine, the master's public route and install.sh. The game's page is voxels.world's own: nothing of it is here.
 //
 //   node scripts/packages.ts --platforms linux-x64
-//   node services/deploy/play-server/bundle.mjs [--out dist-play]
+//   node services/deploy/play-server/bundle.ts [--out dist-play]
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -22,7 +22,7 @@ for (const kind of ['server', 'master']) {
 cpSync(join(packages, `voxelwright-server-${commit}-linux-x64.json`), join(out, 'server', 'server.json'))
 for (const d of ['units', 'ops']) mkdirSync(join(out, d))
 for (const f of readdirSync(here).filter((f) => /\.(service|timer)$/.test(f))) cpSync(join(here, f), join(out, 'units', f))
-for (const f of ['update.mjs', 'run.mjs']) cpSync(join(here, f), join(out, 'ops', f))
-for (const f of ['install.sh', 'front.caddy', 'front.mjs', 'walls.nft']) cpSync(join(here, f), join(out, f))
+for (const f of ['update.ts', 'run.ts']) cpSync(join(here, f), join(out, 'ops', f))
+for (const f of ['install.sh', 'front.caddy', 'front.ts', 'walls.nft']) cpSync(join(here, f), join(out, f))
 writeFileSync(join(out, 'VERSION'), `${commit}\n`)
 console.log(`${out}: the shared server and its master at ${commit}`)

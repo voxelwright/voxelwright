@@ -19,13 +19,13 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `build.py` | Turns a parsed frontage (wall lines, windows, trim, colours, in metres) into cells. Its docstring is the contract between the steps that find things and the one that builds them. |
 | `cameras.py` | Solves 136 panoramas together, fits them to surveyed surfaces and registers perspective images with the panoramas fixed. |
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
-| `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
+| `photograph.ts` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
 | `beside.py` | Puts the game beside a photograph from that photograph's own camera, and measures how well the edges agree. |
-| `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
+| `check_photograph.ts` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air, an edge moved away from where the photographs put it. Add a rule here for each fault someone finds by eye. |
 | `block.py` | Turns every front of an area into a whole building with nothing typed in: finds its lot, reads its roof and storeys, and merges what the photographs said. |
 | `solid.py` | Closes one front into a building: floors, roof, side walls, a frame that holds it up. |
-| `pack.mjs` | Installs those buildings in a private city build. |
+| `pack.ts` | Installs those buildings in a private city build. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -146,17 +146,17 @@ Use `--crosswalks` to compare road paint in 13 frames against survey intensity a
 
 ## Photographing the game
 
-`photograph.mjs` serves a pinned SF release on `127.0.0.1` (`--dist`, default `~/.cache/vw-1867/dist-base`, read-only), hides the HUD, held tools, traffic and people, disables TAA/jitter and sparse-vis approximation (`scale=1`, `taa=0`, `roll=0`, `sparseVis=false`), applies optional `runs`/`rows` cell tables via `engine.world.edit` (sorted by `(y, z, x0)`, waiting for `editSeq` and verifying every cell via `engine.kind`), and writes one PNG and one JSON sidecar per shot matching `world.View`'s pinhole convention. When the engine supports the requested `(w, h, f)` natively (inverting `fov.ts`'s wide-aspect cap above 16:9), it saves 1:1 native pixels (`projection.mode = "native"`); otherwise it renders wider and resamples with separable Lanczos-3 (`projection.mode = "resampled"`). Pass `--depth` to also save `<name>.depth` (little-endian `uint16` decimetre ray ranges, `0` for sky) and `<name>.cells.bin` (`int32[4]` `[x, y, z, kind]` first-hit cells from `vis0Texture`/`vis1Texture`).
+`photograph.ts` serves a pinned SF release on `127.0.0.1` (`--dist`, default `~/.cache/vw-1867/dist-base`, read-only), hides the HUD, held tools, traffic and people, disables TAA/jitter and sparse-vis approximation (`scale=1`, `taa=0`, `roll=0`, `sparseVis=false`), applies optional `runs`/`rows` cell tables via `engine.world.edit` (sorted by `(y, z, x0)`, waiting for `editSeq` and verifying every cell via `engine.kind`), and writes one PNG and one JSON sidecar per shot matching `world.View`'s pinhole convention. When the engine supports the requested `(w, h, f)` natively (inverting `fov.ts`'s wide-aspect cap above 16:9), it saves 1:1 native pixels (`projection.mode = "native"`); otherwise it renders wider and resamples with separable Lanczos-3 (`projection.mode = "resampled"`). Pass `--depth` to also save `<name>.depth` (little-endian `uint16` decimetre ray ranges, `0` for sky) and `<name>.cells.bin` (`int32[4]` `[x, y, z, kind]` first-hit cells from `vis0Texture`/`vis1Texture`).
 
 ```sh
-node engine/bay/recon/photograph.mjs --shots shots.json --out ~/.cache/vw-1867/renders \
+node engine/bay/recon/photograph.ts --shots shots.json --out ~/.cache/vw-1867/renders \
   --cells ~/.cache/vw-1867/dist-base/recon/b01.json:floor --hour 14 --depth
-node engine/bay/recon/check_photograph.mjs
+node engine/bay/recon/check_photograph.ts
 ```
 
-`check_photograph.mjs` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
+`check_photograph.ts` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
 
-`photograph.mjs` reports cleared cells that the city fills again (a shop's interior, for example) as `intruders`. A wrong solid cell still fails.
+`photograph.ts` reports cleared cells that the city fills again (a shop's interior, for example) as `intruders`. A wrong solid cell still fails.
 
 ### The game beside the photograph
 
@@ -164,7 +164,7 @@ node engine/bay/recon/check_photograph.mjs
 P=~/.village/engine/bay/recon-1867/venv/bin/python
 O=~/.cache/vw-1867/beside/try
 "$P" engine/bay/recon/beside.py views 50980,26,70838 "$O" --metres 16 --count 6 --from both
-node engine/bay/recon/photograph.mjs --depth --shots "$O/shots.json" --out "$O/game" --cells front.json
+node engine/bay/recon/photograph.ts --depth --shots "$O/shots.json" --out "$O/game" --cells front.json
 "$P" engine/bay/recon/beside.py sheet "$O"
 "$P" engine/bay/recon/beside.py score "$O" 509700,150,708260,509950,400,708520
 ```
@@ -205,8 +205,8 @@ Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and p
 
 ```sh
 python engine/bay/recon/solid.py "$front" "$survey" "$solids/one.json" --roof "$roof" --floors "$second" "$third"
-node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder"
-node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
+node engine/bay/recon/pack.ts "$solids" "$fast_dist" "$new_private_folder"
+node engine/bay/recon/check_pack.ts "$solids" "$new_private_folder"
 ```
 
 `block.py` writes the first step's files for a whole area, with nothing typed in:

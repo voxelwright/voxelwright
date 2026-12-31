@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { landmarksBin } from '../sf/landmarks.mjs'
+import { landmarksBin } from '../sf/landmarks.ts'
 import { here } from './kit.mjs'
 
 const AGAIN = 'node engine/sf/bake-landmarks.ts'

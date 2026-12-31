@@ -12,7 +12,11 @@
 //   seconds   rough wall time on the M-series dev Mac, used only to start the slow ones first.
 //   profiles  ['fast', ...] = the check belongs to those `--profile=<name>` runs (see PROFILES below).
 //   profileOnly true = never part of a plain `npm run check`; runs only under its `--profile` (or by name with --only).
-export const CHECKS = [
+export interface Check {
+  name: string; cwd: '.' | 'engine'; run: string[]; seconds: number
+  serial?: boolean; local?: string; needsFile?: string; skip?: string; profiles?: string[]; profileOnly?: boolean
+}
+export const CHECKS: Check[] = [
   // Static
   { name: 'skills', cwd: '.', run: ['node', 'scripts/skills.ts', 'check'], profiles: ['fast'], seconds: 1 },
   { name: 'docs', cwd: '.', run: ['node', 'scripts/docs.ts'], profiles: ['fast'], seconds: 4 },
@@ -88,9 +92,9 @@ for (const [name, p] of Object.entries(ENGINE_PROFILES)) {
  * What is wrong with the profiles, as lines of text (empty when fine): a profile naming a check all.mjs does not
  * have (`allNames`, from the engine runner), naming one twice, or naming a HEAVY_WORLD_GPU check.
  */
-export function profileProblems(allNames, profiles = ENGINE_PROFILES) {
+export function profileProblems(allNames: readonly string[], profiles: Partial<typeof ENGINE_PROFILES> = ENGINE_PROFILES): string[] {
   const known = new Set(allNames)
-  const problems = []
+  const problems: string[] = []
   for (const [name, p] of Object.entries(profiles)) {
     const unknown = p.checks.filter((c) => !known.has(c))
     if (unknown.length) problems.push(`profile ${name} names engine checks all.mjs does not have: ${unknown.join(', ')}`)
@@ -103,7 +107,7 @@ export function profileProblems(allNames, profiles = ENGINE_PROFILES) {
 }
 
 /** The check names engine/test/all.mjs runs, read from its source (importing it would run it). */
-export function engineCheckNames(allSource) {
+export function engineCheckNames(allSource: string): string[] {
   return [...allSource.matchAll(/^\s*\['([a-z0-9][a-z0-9.-]*)',\s*'(?:node|cargo|npx)'/gm)].map((m) => m[1])
 }
 
@@ -114,7 +118,7 @@ const FAIL_LINE = /^\s*(FAIL\b|not ok\b|✖|✗|AssertionError\b|(?:[A-Z]\w*)?Er
  * the first failing lines when they fell above the tail (e.g. a check that prints many PASS lines
  * after one FAIL).
  */
-export function failureExcerpt(output, { tail = 15, fails = 10 } = {}) {
+export function failureExcerpt(output: string, { tail = 15, fails = 10 }: { tail?: number; fails?: number } = {}): string {
   const lines = output.trimEnd().split('\n')
   const tailStart = Math.max(0, lines.length - tail)
   const tailLines = lines.slice(tailStart)

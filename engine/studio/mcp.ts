@@ -1,0 +1,822 @@
+#!/usr/bin/env node
+// Voxelwright Game-Use MCP Server (`voxelwright-game`, MCP 2025-03-26 JSON-RPC 2.0) (#98).
+// Gives any AI agent inside T3 Code (Claude, Codex, Antigravity, OpenCode, Cursor) direct native
+// perception and control over Voxelwright — identically across live user tabs (with SessionControl
+// human takeover) and headless Playwright+WebGPU Chrome sessions.
+//
+// Two transports, one handler:
+//   1. Mounted directly on Studio Bridge at `POST /mcp` (Streamable HTTP, loopback only)
+//   2. Standalone stdio MCP process (`node engine/studio/mcp.ts [--bridge http://127.0.0.1:5764]`)
+//      configured in `.mcp.json` — proxies to a running Studio Bridge or boots an embedded GameSessionHub
+//      on demand so headless QA works even when no user game tab is open!
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { callMotion, motionTools } from './motion.ts'
+import { callPerf, perfTools } from './perf.ts'
+import { shaderTools, type shaderRequests } from './shader.ts'
+import type { createStudioBridge } from './bridge.ts'
+import type { CaptureDiff, CommandResult, GameParams, GameSessionHub, SpawnOptions } from './game-hub.ts'
+
+/** One tool as `tools/list` offers it. The agent's program reads the schema; a server here does not check a call against it. */
+export interface McpTool {
+  name: string
+  description: string
+  inputSchema: {
+    type: string
+    /** By argument name, each with a JSON schema of its own. */
+    properties?: Record<string, unknown>
+    required?: readonly string[]
+    additionalProperties?: boolean
+    [keyword: string]: unknown
+  }
+}
+
+/**
+ * A JSON-RPC message as an agent sends it. `handleJsonRpc` checks that it is an object; its fields are taken for this.
+ * `Arguments` is what the server's tools read.
+ */
+export interface JsonRpcMessage<Arguments> {
+  /** Left out of a notification, which gets no reply. A reply carries it back as it came. */
+  id?: unknown
+  method?: string
+  params?: { protocolVersion?: unknown; name?: string; arguments?: Arguments }
+}
+
+export type JsonRpcReply = { jsonrpc: '2.0'; id: unknown } & ({ result: unknown } | { error: { code: number; message: string } })
+
+export type McpContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+
+/** What a tool call is answered with. A call that failed says so in `isError`, with the reason as its text. */
+export interface McpToolResult {
+  isError?: boolean
+  content: McpContent[]
+  structuredContent?: unknown
+}
+
+/** What a server that runs writes to a file in the home folder, so that a stdio server finds it. */
+export interface RunningServer {
+  pid: number
+  url: string
+  secret: string
+}
+
+/** The arguments of the game's tools, as the agent sent them. The hub, or the page behind it, checks the values. */
+export interface GameToolArguments extends GameParams, SpawnOptions {
+  sessionId?: string
+}
+
+export interface McpHandlerOptions {
+  /** Who owns the sessions this handler spawns. */
+  agentId?: string
+  /** The shader requests of the page's editor. Without them the shader tools are not offered. */
+  shaders?: Pick<ReturnType<typeof shaderRequests>, 'call'>
+}
+
+/** How a tool reaches the page: the command, and whether it needs control of the game. */
+interface GameRoute {
+  op: string
+  access: 'observe' | 'act'
+}
+
+/** A command's answer on its way to the agent. A picture or a clip comes as base64 and leaves as a file or an image block. */
+interface CapturePayload extends CommandResult {
+  imageBase64?: unknown
+  imageMimeType?: string
+  videoBase64?: unknown
+  screenshotPath?: string
+  videoPath?: string
+}
+
+const localTools = [...motionTools, ...perfTools]
+const MCP_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+export const MCP_PROTOCOL_VERSION = '2025-03-26'
+export const MCP_SERVER_INFO = { name: 'voxelwright-game', version: '1.0.0' }
+export const BRIDGE_STATE_PATH = join(homedir(), '.village', 'engine', 'studio', 'bridge-runtime.json')
+
+const bufferFrameSchema = {
+  type: 'object',
+  properties: {
+    width: { type: 'integer', minimum: 1 },
+    height: { type: 'integer', minimum: 1 },
+    samples: { type: 'array', items: { type: 'number' }, description: 'Nine values per pixel: linear RGB, surfaceAux RGBA, velocity XY.' },
+    vis0: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['visSurfTag', 'packed'] },
+        values: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 0xffffffff } },
+      },
+      required: ['kind', 'values'],
+      additionalProperties: false,
+    },
+  },
+  required: ['width', 'height', 'samples'],
+  additionalProperties: false,
+}
+
+const bufferCaptureSchema = {
+  ...bufferFrameSchema,
+  description: 'The capture field returned by bufferCapture.',
+  properties: { ...bufferFrameSchema.properties, previous: bufferFrameSchema },
+}
+
+const bufferLimitSchema = {
+  type: 'object',
+  properties: { rmse: { type: 'number', minimum: 0 }, p99: { type: 'number', minimum: 0 } },
+  additionalProperties: false,
+}
+
+export const CORE_GAME_TOOLS: McpTool[] = [
+  ...localTools,
+  {
+    name: 'game_session_list',
+    description: 'List all connected Voxelwright game sessions (live user browser tabs and headless Chrome instances), showing owner/control lease, URL, realm, viewport, and dynamic extension tools.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'game_session_spawn',
+    description: 'Launch an isolated headless WebGPU Chrome session of Voxelwright (arbitrated via engine/test/kit.mjs GPU turns) owned exclusively by this agent. An idle session pauses rendering and releases its GPU turn after 90 s (VW_STUDIO_TURN_IDLE_MS), resuming automatically on the next tool call and reporting the pause/wait in sessionResumed. realm "city" (default) opens the page server\'s /city; realm "sf" serves an assembled SF release build (distDir, else engine/dist-sf, else the main checkout\'s) at /sf/index.html and boots Studio into it (SF opens in its first view: call game_act action "explore" to enter). device sizes the page as a desktop or an iPhone with its safe area. Optionally point at a git worktree, camera pose, time, and weather.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Optional explicit game page or server URL (e.g. http://127.0.0.1:5760/city?fly=0); its path and query are kept unless path is given. With realm "sf", an SF page served by serve.ts --release.' },
+        worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test (its serve.ts, or with realm "sf" its engine/dist-sf and Studio modules).' },
+        path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
+        realm: { type: 'string', description: '"city" (default), "workbench" (bare Asset Workbench stage without traffic/HUD), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
+        distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.ts --fast --out folder.' },
+        overlay: { type: 'boolean', description: 'With realm "sf": serve static SF tiles overlaid with live TypeScript-stripped page modules and core.wasm from worktreePath.' },
+        device: { type: 'string', enum: ['desktop', 'iphone-portrait', 'iphone-landscape'], description: 'Screen preset: desktop 1280x720 @1x; iphone-portrait 390x844 @3x touch with 59/34 px top/bottom safe area; iphone-landscape 844x390 @3x touch with 59 px side and 21 px bottom safe area. Default desktop.' },
+        at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Starting position [x, y, z] in metres.' },
+        look: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Starting camera [yaw, pitch] in degrees.' },
+        hour: { type: 'number', description: 'Optional time of day (0-24).' },
+        weather: { type: 'string', enum: ['clear', 'overcast', 'fog', 'rain'] },
+        viewport: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Viewport [width, height] in CSS px, overriding the device preset size.' },
+        waitSettled: { type: 'boolean', description: 'Wait for initial world sectors to settle (default true).' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'How long the page may take to connect (default 45000; 180000 for realm "sf").' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_session_close',
+    description: 'Close an agent-owned headless game session and release its browser and GPU turn.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionId: { type: 'string' } },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_status',
+    description: 'Read compact live status of a game session (control owner, camera pose, movement mode, speed, active tool and tool list, realm, settling state, FPS, GPU/CPU ms, anomaly and GPU fault counts, and for headless sessions recent console errors, page errors and failed HTTP requests). Safe while human is playing.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionId: { type: 'string' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_snapshot',
+    description: 'Capture a semantic 3D snapshot of the game (like preview_snapshot, native to Voxelwright): camera pose, player/vehicle state, nearby entities/vehicles/things/signs with stable ref handles, HUD state, active recorder anomalies, GPU/console/HTTP diagnostics, and optional screenshot PNG (includeImage=true or save=true). On headless sessions the PNG is the full composite viewport (HTML HUD over the WebGPU canvas, as a person sees it); canvasOnly=true or a live tab gives the bare canvas (imageKind says which). Safe while human is playing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        includeImage: { type: 'boolean', description: 'Include PNG image content block for multimodal inspection (default false).' },
+        save: { type: 'boolean', description: 'Write PNG to disk and return screenshotPath (default false).' },
+        canvasOnly: { type: 'boolean', description: 'Capture only the WebGPU canvas, without the HTML HUD (default false).' },
+        radiusM: { type: 'number', description: 'Entity search radius in metres (default 80).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_frame',
+    description: 'Render and capture a game frame PNG: normal canvas, raymarch step heatmap (mode="heat"), building/surface segmentation (mode="farIds"), or false-color fine-piece debug views (`beauty`, `role`, `material`, `atlas`, `normal`, `deform`). Supports save=true and includeImage=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        mode: { type: 'string', enum: ['color', 'heat', 'farIds', 'beauty', 'role', 'material', 'atlas', 'normal', 'deform'], description: 'Capture mode (default "color").' },
+        includeImage: { type: 'boolean' },
+        save: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_pick',
+    description: '3D ray-pick into the voxel world at normalized screen coordinates (u, v in 0..1; default center crosshair 0.5, 0.5). Returns exact voxel cell [x,y,z], distance, material kind, color, geo (tile, street, latLon), building id, nearest vehicle/entity, and `assetPick` (fine-voxel cell, smooth normal, detail atlas texel, and bake provenance) when picking a workbench asset.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        u: { type: 'number', minimum: 0, maximum: 1, description: 'Horizontal screen fraction (0=left, 1=right, default 0.5).' },
+        v: { type: 'number', minimum: 0, maximum: 1, description: 'Vertical screen fraction (0=top, 1=bottom, default 0.5).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_camera',
+    description: 'Move or aim the camera/player in the game: teleport to at=[x,y,z] (metres), set look=[yaw,pitch] (degrees), lookAt=[x,y,z], set fov, or switch mode (flying/foot). Requires agent control (not human-controlled).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+        look: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+        lookAt: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+        fov: { type: 'number' },
+        mode: { type: 'string', enum: ['flying', 'foot'] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_act',
+    description: 'Send native player/vehicle input to the game: press key, hold/release key for durationMs, turn camera lookDelta=[rightRad,upRad], pickTool (index or case-insensitive name, e.g. "Torch"; unknown names fail with the tool list), use tool, summonCar, castSpell, click a HUD selector, tap (a point or HUD selector; real touch on phone devices), touchDrag (from at to to over durationMs), explore (enter the realm from the SF first view; back=true returns), openPhone (optional appId) / closePhone, or say. Requires agent control.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        action: { type: 'string', enum: ['press', 'hold', 'release', 'lookDelta', 'pickTool', 'use', 'summonCar', 'castSpell', 'clickHud', 'tap', 'touchDrag', 'explore', 'openPhone', 'closePhone', 'say'] },
+        code: { type: 'string', description: 'KeyboardEvent.code (e.g. KeyW, Space, KeyE, KeyG, Digit1).' },
+        durationMs: { type: 'number', description: 'Hold duration in ms for press/hold, or drag duration for touchDrag (default 300).' },
+        delta: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: '[right, up] radians for lookDelta.' },
+        tool: { type: ['number', 'string'], description: 'Tool index (number, 0-based) or tool name (string, case-insensitive) for pickTool.' },
+        spell: { type: 'string', description: 'Spell name for castSpell.' },
+        selector: { type: 'string', description: 'CSS selector for clickHud, or the element whose centre a tap lands on.' },
+        at: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Tap point or drag start as [u, v] screen fractions (0..1; default centre).' },
+        to: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Drag end as [u, v] screen fractions (0..1).' },
+        px: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Tap point or drag start in CSS px [x, y] (instead of at).' },
+        toPx: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Drag end in CSS px [x, y] (instead of to).' },
+        steps: { type: 'integer', minimum: 2, maximum: 120, description: 'Moves in a touchDrag (default one per 16 ms).' },
+        appId: { type: 'string', description: 'Phone app to open with openPhone.' },
+        back: { type: 'boolean', description: 'With explore: return from the realm to the first view.' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 180000, description: 'With explore: how long to wait for the arrival (default 90000).' },
+        text: { type: 'string', description: 'Text for say.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_world',
+    description: 'Mutate world environment or voxels: set hour, weather, rain, fog, graphics preset, resolution scale, blast/place/cut/ignite/set cells, or reset world. Requires agent control.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        hour: { type: ['number', 'null'] },
+        weather: { type: 'string', enum: ['clear', 'overcast', 'fog', 'rain'] },
+        rain: { type: 'number', minimum: 0, maximum: 1 },
+        fog: { type: 'number', minimum: 0, maximum: 1 },
+        graphics: { type: 'string', enum: ['low', 'medium', 'high'] },
+        scale: { type: 'number', minimum: 0.25, maximum: 2 },
+        op: { type: 'string', enum: ['blast', 'strike', 'ignite', 'place', 'cut', 'set', 'reset'] },
+        at: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Voxel cell [x,y,z] for edit ops.' },
+        radius: { type: 'number' },
+        kind: { type: 'number' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_debug',
+    description: 'Control engine debug flags and core hot-reload: pause/resume rendering, step N frames (restoring prior pause state), toggle shadows/mirrors/heat/flags, or hot-swap core.wasm via recoreUrl (reports coreReverted and moverRecored). For plugin reload or full worktree verification, use game_worktree_verify. Use action for render buffer QA.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        action: { type: 'string', enum: ['bufferCapture', 'bufferDiff'], description: 'Capture render buffers from a session if available, or compare two captures without a session. Use these actions separately from debug controls.' },
+        baseline: bufferCaptureSchema,
+        candidate: bufferCaptureSchema,
+        baselinePath: { type: 'string', description: 'Path to a baseline bufferCapture JSON file on disk (alternative to inline baseline).' },
+        candidatePath: { type: 'string', description: 'Path to a candidate bufferCapture JSON file on disk (alternative to inline candidate).' },
+        mode: { type: 'string', enum: ['comparison', 'adjacent'], description: 'For bufferDiff, compare synchronized captures across runs (default), or consecutive frames within one run.' },
+        limits: {
+          type: 'object',
+          properties: { geometry: bufferLimitSchema, lighting: bufferLimitSchema, 'temporal-flicker': bufferLimitSchema },
+          additionalProperties: false,
+          description: 'Optional bufferDiff thresholds by signal.',
+        },
+        paused: { type: 'boolean' },
+        stepFrames: { type: 'integer', minimum: 1, maximum: 120 },
+        shadows: { type: 'boolean' },
+        mirrors: { type: 'boolean' },
+        heat: { type: 'boolean' },
+        flags: { type: 'integer' },
+        recoreUrl: { type: 'string', description: 'URL of newly built core.wasm to hot-swap in place.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_perf',
+    description: 'Read live CPU/GPU/frame timings (including totalGpuMs and per-pass gpuPassMs breakdown across marchVis, marchShade, gtao, froxelFog, volClouds, water, heroMesh, glow, taa, groundTrails, windField, brickSurface, optics, overlays), world sector cache/pool pressure, and optionally run paced() or passes() GPU timestamp benchmarks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        benchmark: { type: 'boolean', description: 'Run engine.paced() / engine.passes() GPU measurement (pauses rendering briefly).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_flight_recorder',
+    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 28 passive anomaly detectors, and session summary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        maxKeyframes: { type: 'integer', minimum: 1, maximum: 200 },
+        includeEvents: { type: 'boolean' },
+        includeAnomalies: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_wait_for',
+    description: 'Wait until game conditions match: settled=true (world sectors wanted===0 && stale===0 && ready>0 && !engine.settling), mode, minFps, or a dotted engine expression/comparison (e.g. "engine.pose.x > 10").',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        settled: { type: 'boolean' },
+        mode: { type: 'string', enum: ['flying', 'foot', 'riding'] },
+        minFps: { type: 'number' },
+        expression: { type: 'string', description: 'CSP-safe dotted engine path or comparison (e.g. "engine.explore", "engine.frameMs < 33"); arbitrary JS requires game_eval on a headless session.' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 60000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_record_start',
+    description: 'Start recording a WebM video clip of the WebGPU canvas synchronized with flight-recorder telemetry.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        fps: { type: 'integer', minimum: 5, maximum: 60 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_record_stop',
+    description: 'Stop canvas recording, save the WebM clip to disk, and return its absolute videoPath and synchronized telemetry summary.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionId: { type: 'string' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_assert',
+    description: 'Verify structured game invariants in one call: zero GPU faults, zero critical anomalies, frameMs under budget, settled sectors, structural smoothness & shader warmup budgets (noSyncPipelines, maxInFlightPostBoot, maxLayoutReadsPerSec, maxStorageWritesPerSec, maxMoverStepMs, maxMoverStepsPeak, maxWindowStalls, maxWindowWorstGapMs), every visible gameplay HUD control clear of the character body and inside the viewport and safe area (hudClearOfBody, naming each overlapping element), and on headless sessions zero page errors, console errors or failed requests.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        noGpuFaults: { type: 'boolean' },
+        noCriticalAnomalies: { type: 'boolean' },
+        maxFrameMs: { type: 'number' },
+        hudClearOfBody: { type: 'boolean', description: 'Fail where a visible HUD control (tool pills, prompts, buttons, bars, notices, touch sticks) meets the body or leaves the viewport/safe area. A fault is measured again after settleMs; one gone by then is reported in hud.transient, not failed.' },
+        settleMs: { type: 'integer', minimum: 0, maximum: 5000, description: 'With hudClearOfBody: how long to let the HUD settle before a fault counts (default 600).' },
+        settled: { type: 'boolean' },
+        noPageErrors: { type: 'boolean', description: 'Headless only: fail on any uncaught page error so far.' },
+        noConsoleErrors: { type: 'boolean', description: 'Headless only: fail on any console.error so far.' },
+        noHttpErrors: { type: 'boolean', description: 'Headless only: fail on any HTTP >= 400 response or failed request so far.' },
+        resetPaceWindow: { type: 'boolean', description: 'Reset the always-on structural pace window counters.' },
+        noSyncPipelines: { type: 'boolean', description: 'Fail if any synchronous GPU pipeline compile occurred after shader warm-up ready.' },
+        maxInFlightPostBoot: { type: 'integer', minimum: 0, description: 'Fail if peak post-boot in-flight GPU/worker queue depth exceeded this value.' },
+        maxLayoutReadsPerSec: { type: 'number', minimum: 0, description: 'Fail if DOM layout reads per second in the structural window exceeded this rate. Layout reads are only counted once hooks are installed (?pace=1 or engine.pace.hook()); without them this budget fails, and the assert installs the hooks so the next one measures (result field structuralHooks).' },
+        maxStorageWritesPerSec: { type: 'number', minimum: 0, description: 'Fail if storage writes per second in the structural window exceeded this rate. Counted only once hooks are installed, as for maxLayoutReadsPerSec.' },
+        maxMoverStepMs: { type: 'number', minimum: 0, description: 'Fail if peak mover worker physics step duration (ms) exceeded this budget.' },
+        maxMoverStepsPeak: { type: 'integer', minimum: 0, description: 'Fail if peak 120 Hz mover substeps in a single tick exceeded this count.' },
+        maxWindowStalls: { type: 'integer', minimum: 0, description: 'Fail if frame stalls in the structural window exceeded this count.' },
+        maxWindowWorstGapMs: { type: 'number', minimum: 0, description: 'Fail if worst frame gap (ms) in the structural window exceeded this budget.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_eval',
+    description: 'Evaluate a bounded JavaScript expression in the game page with `engine` in scope (returns JSON-serializable value up to 64 KB). Requires agent control; refused when human drives.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        expression: { type: 'string' },
+        awaitPromise: { type: 'boolean' },
+      },
+      required: ['expression'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'game_worktree_verify',
+    description: 'Prepare live verification of a git worktree: hot-swaps core.wasm in place if only core/ changed, reloads plugins if only plugins/ changed, or boots a worktree preview server and returns its URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        worktreePath: { type: 'string' },
+        sessionId: { type: 'string' },
+        forceServer: { type: 'boolean' },
+      },
+      required: ['worktreePath'],
+      additionalProperties: false,
+    },
+  },
+]
+
+const jsonContent = (obj: unknown): McpToolResult => ({
+  content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }],
+  structuredContent: obj,
+})
+
+const errorResult = (err: unknown): McpToolResult => ({
+  isError: true,
+  content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+})
+
+/** Creates a reusable MCP JSON-RPC 2.0 handler backed directly by a GameSessionHub. Only the Motion Lab and Perf Lab tools (`localTools`) work without one. */
+export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders }: McpHandlerOptions = {}) {
+  async function listTools(): Promise<McpTool[]> {
+    const dynamicTools = hub.listExtensionTools().map((t) => {
+      const base = t.schema && typeof t.schema === 'object' ? t.schema : { type: 'object', properties: {} }
+      const props = base.properties && typeof base.properties === 'object' ? base.properties : {}
+      return {
+        name: t.name,
+        description: t.description || `Studio extension tool (${t.extensionId})`,
+        inputSchema: {
+          ...base,
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Optional target game sessionId (defaults to the latest session advertising this tool).' },
+            ...props,
+          },
+        },
+      }
+    })
+    return [...CORE_GAME_TOOLS, ...(shaders ? shaderTools : []), ...dynamicTools]
+  }
+
+  async function callTool(name: string, args: GameToolArguments = {}): Promise<McpToolResult> {
+    try {
+      if (motionTools.some(t => t.name === name)) return jsonContent(await callMotion(name, args))
+      if (perfTools.some(t => t.name === name)) return jsonContent(await callPerf(name, args))
+      if (shaders && shaderTools.some(t => t.name === name)) {
+        return jsonContent(await shaders.call(name, args, agentId))
+      }
+      if (name === 'game_session_list') {
+        return jsonContent({ sessions: hub.listSessions() })
+      }
+      if (name === 'game_session_spawn') {
+        const res = await hub.spawnHeadless({ ...args, agentId })
+        return jsonContent(res)
+      }
+      if (name === 'game_session_close') {
+        // Without an id the hub finds no session, and answers that.
+        const res = await hub.closeSession(args.sessionId!, { agentId })
+        return jsonContent(res)
+      }
+      if (name === 'game_worktree_verify') {
+        // The tool's schema requires the path. Without one `resolve` throws in the hub, and that is the answer.
+        const res = await hub.verifyWorktree(args as GameToolArguments & { worktreePath: string })
+        return jsonContent(res)
+      }
+      if (name === 'game_debug' && args?.action !== undefined) {
+        switch (args.action) {
+          case 'bufferCapture':
+            return jsonContent(await hub.bufferCapture(args.sessionId))
+          case 'bufferDiff': {
+            const { baseline, candidate, baselinePath, candidatePath, mode, limits } = args as CaptureDiff
+            if ((!baseline && !baselinePath) || (!candidate && !candidatePath)) {
+              return errorResult('bufferDiff requires baseline and candidate captures (inline or via baselinePath/candidatePath).')
+            }
+            return jsonContent(hub.diffBufferCaptures({ baseline, candidate, baselinePath, candidatePath, mode, limits }))
+          }
+          default:
+            return errorResult(`Unknown game_debug action: ${args.action}`)
+        }
+      }
+
+      // Dynamic StudioExtension tool dispatch (prefer explicit sessionId, never pin to first session #391)
+      const dyn = typeof hub.findExtensionTool === 'function'
+        ? hub.findExtensionTool(name, args?.sessionId)
+        : hub.listExtensionTools().find((t) => t.name === name)
+      if (dyn) {
+        const { sessionId: reqSessionId, ...toolArgs } = args ?? {}
+        const res = await hub.invoke({
+          sessionId: reqSessionId ?? dyn.sessionId,
+          op: 'extensionTool',
+          params: { name, args: toolArgs },
+          access: dyn.access === 'act' ? 'act' : 'observe',
+          agentId,
+        })
+        return jsonContent(typeof res === 'object' && res !== null ? res : { value: res })
+      }
+
+      const route = ({
+        game_status: { op: 'status', access: 'observe' },
+        game_snapshot: { op: 'snapshot', access: 'observe' },
+        game_frame: { op: 'frame', access: 'observe' },
+        game_pick: { op: 'pick', access: 'observe' },
+        game_camera: { op: 'camera', access: 'act' },
+        game_act: { op: 'act', access: 'act' },
+        game_world: { op: 'world', access: 'act' },
+        game_debug: { op: 'debug', access: 'act' },
+        game_perf: { op: 'perf', access: 'observe' },
+        game_flight_recorder: { op: 'flightRecorder', access: 'observe' },
+        game_wait_for: { op: 'waitFor', access: 'observe' },
+        game_record_start: { op: 'recordStart', access: 'act' },
+        game_record_stop: { op: 'recordStop', access: 'act' },
+        game_assert: { op: 'assert', access: 'observe' },
+        game_eval: { op: 'eval', access: 'act' },
+      } as Record<string, GameRoute | undefined>)[name]
+
+      if (!route) return errorResult(`Unknown MCP tool: ${name}`)
+
+      const { sessionId, ...params } = args ?? {}
+      const raw = await hub.invoke({
+        sessionId,
+        op: route.op,
+        params,
+        access: route.access,
+        agentId,
+        timeoutMs: Math.max(25_000, Number(params.timeoutMs ?? (name === 'game_act' && params.action === 'explore' ? 90_000 : 0)) + 5000),
+      })
+
+      // Handle image/video binary persistence & multimodal image blocks cleanly.
+      const content: McpContent[] = []
+      const payload: CapturePayload = raw && typeof raw === 'object' ? { ...raw } : { value: raw }
+
+      if ((name === 'game_snapshot' || name === 'game_frame') && typeof payload.imageBase64 === 'string') {
+        const mimeType = payload.imageMimeType || 'image/png'
+        const ext = mimeType.includes('webp') ? '.webp' : '.png'
+        if (params.save) {
+          payload.screenshotPath = await hub.saveCapture(name.replace('game_', ''), payload.imageBase64, ext)
+        }
+        const b64 = payload.imageBase64.replace(/^data:[^;]+;base64,/, '')
+        delete payload.imageBase64
+        delete payload.imageMimeType
+        const wantImage = name === 'game_frame' ? params.includeImage !== false : Boolean(params.includeImage)
+        if (wantImage) {
+          content.push({ type: 'image', data: b64, mimeType })
+        }
+      }
+
+      if (name === 'game_record_stop' && typeof payload.videoBase64 === 'string') {
+        payload.videoPath = await hub.saveCapture('recording', payload.videoBase64, '.webm')
+        delete payload.videoBase64
+      }
+
+      content.unshift({ type: 'text', text: JSON.stringify(payload, null, 2) })
+      return { content, structuredContent: payload }
+    } catch (err) {
+      return errorResult(err)
+    }
+  }
+
+  async function handleJsonRpc(msg: unknown): Promise<JsonRpcReply | null> {
+    if (!msg || typeof msg !== 'object') {
+      return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }
+    }
+    const { id, method, params } = msg as JsonRpcMessage<GameToolArguments>
+    if (id === undefined || method?.startsWith('notifications/')) {
+      return null
+    }
+    try {
+      if (method === 'initialize') {
+        const protocolVersion = typeof params?.protocolVersion === 'string' && params.protocolVersion.length > 0
+          ? params.protocolVersion
+          : MCP_PROTOCOL_VERSION
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion,
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: MCP_SERVER_INFO,
+          },
+        }
+      }
+      if (method === 'ping') {
+        return { jsonrpc: '2.0', id, result: {} }
+      }
+      if (method === 'tools/list') {
+        return { jsonrpc: '2.0', id, result: { tools: await listTools() } }
+      }
+      if (method === 'resources/list') {
+        return { jsonrpc: '2.0', id, result: { resources: [] } }
+      }
+      if (method === 'resources/templates/list') {
+        return { jsonrpc: '2.0', id, result: { resourceTemplates: [] } }
+      }
+      if (method === 'prompts/list') {
+        return { jsonrpc: '2.0', id, result: { prompts: [] } }
+      }
+      if (method === 'tools/call') {
+        // A call that names no tool is answered as one that names an unknown tool.
+        const res = await callTool(params?.name as string, params?.arguments ?? {})
+        return { jsonrpc: '2.0', id, result: res }
+      }
+      return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }
+    } catch (err) {
+      return { jsonrpc: '2.0', id, error: { code: -32603, message: err instanceof Error ? err.message : String(err) } }
+    }
+  }
+
+  return { handleJsonRpc, listTools, callTool }
+}
+
+/** Reads running Studio Bridge info from ~/.village/engine/studio/bridge-runtime.json if alive. */
+function discoverRunningBridge(): RunningServer | null {
+  if (!existsSync(BRIDGE_STATE_PATH)) return null
+  try {
+    // The next line checks it.
+    const info = JSON.parse(readFileSync(BRIDGE_STATE_PATH, 'utf8')) as RunningServer | null
+    if (!info?.url || !info?.secret || !Number.isInteger(info?.pid)) return null
+    process.kill(info.pid, 0)
+    return info
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Standalone stdio MCP proxy/server entrypoint for `.mcp.json`:
+ * - If a Studio Bridge is already running on localhost, forwards JSON-RPC to its `/mcp` endpoint
+ *   (so the agent sees ALL live user tabs AND shared headless sessions!).
+ * - If no Bridge is running yet, starts a private embedded Bridge automatically so headless QA works zero-setup!
+ */
+async function runStdio() {
+  const args = process.argv.slice(2)
+  const flag = (name: string) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1] }
+  let bridgeUrl = flag('bridge')
+  let bridgeSecret = flag('secret')
+  type StudioBridge = Awaited<ReturnType<typeof createStudioBridge>>
+  let embeddedBridge: StudioBridge | null = null
+  let embeddedBridgePromise: Promise<StudioBridge> | null = null
+
+  const resolveBridge = async (): Promise<Pick<RunningServer, 'url' | 'secret'>> => {
+    if (bridgeUrl && !bridgeSecret) {
+      const running = discoverRunningBridge()
+      if (running && running.url.replace(/\/+$/, '') === bridgeUrl.replace(/\/+$/, '')) {
+        return { url: bridgeUrl, secret: running.secret }
+      }
+      throw new Error(`--bridge ${bridgeUrl} requires --secret (or a matching running bridge in ${BRIDGE_STATE_PATH}).`)
+    }
+    if (bridgeUrl && bridgeSecret) return { url: bridgeUrl, secret: bridgeSecret }
+    // Once an embedded bridge is started, stay pinned to it so sessions spawned on it are never orphaned (#391).
+    if (embeddedBridge) return { url: embeddedBridge.url, secret: embeddedBridge.secret }
+    if (!embeddedBridgePromise) {
+      const running = discoverRunningBridge()
+      if (running) return running
+      embeddedBridgePromise = (async () => {
+        const { createStudioBridge } = await import('./bridge.ts')
+        const b = await createStudioBridge({ port: 0, writeRuntimeState: false, autoConnectT3: false })
+        embeddedBridge = b
+        return b
+      })().catch((err) => {
+        // Clear a failed embedded bridge startup so the next call can retry (#377).
+        embeddedBridgePromise = null
+        throw err
+      })
+    }
+    const b = await embeddedBridgePromise
+    return { url: b.url, secret: b.secret }
+  }
+
+  const writeRpcError = (id: unknown, code: number, message: string) => {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n')
+  }
+
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  const inflight = new Set<Promise<void>>()
+  const handleLine = async (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    // Taken for a message here, and the code below allows for less. Another JSON value goes to the bridge too, which refuses it.
+    let msg: JsonRpcMessage<GameToolArguments>
+    try { msg = JSON.parse(trimmed) } catch {
+      // Malformed JSON must get a JSON-RPC Parse error (-32700), never silent drop (#377).
+      writeRpcError(null, -32700, 'Parse error: malformed JSON')
+      return
+    }
+    // When game_session_spawn omits both worktreePath and url, default worktreePath to this MCP server's own
+    // checkout so an agent in a worktree never verifies a different checkout on :5740 or a shared bridge (#377).
+    let outbound = msg
+    if (
+      msg && typeof msg === 'object' &&
+      msg.method === 'tools/call' &&
+      msg.params?.name === 'game_session_spawn'
+    ) {
+      const spawnArgs: GameToolArguments = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
+      if (!spawnArgs.worktreePath && !spawnArgs.url && !(spawnArgs.realm === 'sf' && spawnArgs.distDir)) {
+        outbound = {
+          ...msg,
+          params: {
+            ...msg.params,
+            arguments: { ...spawnArgs, worktreePath: MCP_REPO_ROOT },
+          },
+        }
+      }
+    }
+    try {
+      // A shared bridge may be running another checkout. Keep these
+      // tools on this stdio server's own code, core and packs.
+      // They never ask the hub, so there is none (`null!`).
+      if (msg?.method === 'tools/call' && localTools.some(t => t.name === msg.params?.name)) {
+        const reply = await createMcpHandler(null!).handleJsonRpc(msg)
+        if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
+        return
+      }
+      const target = await resolveBridge()
+      const res = await fetch(`${target.url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-studio-secret': target.secret,
+        },
+        body: JSON.stringify(outbound),
+        signal: AbortSignal.timeout(660_000), // an SF session may take minutes to come up
+      })
+      if (res.status === 204) return
+      const body = (await res.text()).trim()
+      if (!res.ok) {
+        if (msg?.id !== undefined) {
+          let detail = body.slice(0, 300)
+          try {
+            // The bridge says `{ error: '...' }`, JSON-RPC says `{ error: { message } }`.
+            const parsed: { error?: { message?: string } | (string & { message?: undefined }) } | null = JSON.parse(body)
+            if (parsed?.error?.message) detail = parsed.error.message
+            else if (typeof parsed?.error === 'string') detail = parsed.error
+          } catch { /* plain text error */ }
+          writeRpcError(msg.id, -32603, `Studio bridge HTTP ${res.status}: ${detail || res.statusText}`)
+        }
+        return
+      }
+      if (body) {
+        try {
+          const reply: { result?: { tools?: McpTool[] } } = JSON.parse(body)
+          if (msg.method === 'tools/list' && Array.isArray(reply.result?.tools)) {
+            reply.result.tools = [...reply.result.tools.filter((t) => !localTools.some(m => m.name === t.name)), ...localTools]
+          }
+          process.stdout.write(JSON.stringify(reply) + '\n')
+        } catch {
+          if (msg?.id !== undefined) {
+            writeRpcError(msg.id, -32603, `Studio bridge returned non-JSON body: ${body.slice(0, 200)}`)
+          }
+        }
+      }
+    } catch (err) {
+      if (msg?.id !== undefined) {
+        writeRpcError(msg.id, -32603, err instanceof Error ? err.message : String(err))
+      }
+    }
+  }
+  rl.on('line', (line) => {
+    const p = handleLine(line)
+    inflight.add(p)
+    void p.finally(() => inflight.delete(p))
+  })
+
+  // However the host ends this server (stdin closed, or a signal), the embedded bridge closes its headless Chrome
+  // sessions, serve.ts children and GPU turns first, so nothing is left behind running under launchd.
+  let stopping: Promise<void> | null = null
+  const stop = (code: number) => {
+    stopping ??= (async () => {
+      const bridge = embeddedBridge ?? (embeddedBridgePromise ? await embeddedBridgePromise.catch(() => null) : null)
+      await Promise.race([bridge?.close().catch(() => {}), new Promise((r) => setTimeout(r, 8000).unref())])
+      process.exit(code)
+    })()
+    return stopping
+  }
+  rl.on('close', () => void Promise.allSettled([...inflight]).then(() => stop(0)))
+  process.on('SIGINT', () => void stop(130))
+  process.on('SIGTERM', () => void stop(143))
+  process.on('SIGHUP', () => void stop(129))
+}
+
+function isDirectMain() {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return process.argv[1] === fileURLToPath(import.meta.url)
+  }
+}
+
+if (isDirectMain()) {
+  void runStdio()
+}

@@ -4,12 +4,12 @@ One San Francisco that the owner and friends share, always on, behind a password
 
 | Piece | What it does |
 | --- | --- |
-| `voxelwright-play.service`, `run.mjs` | The [dedicated server](../../../guide/hosting.md). Stands on the city release voxels.world has now, and keeps its world in `/var/lib/voxelwright-play`. `run.mjs` starts the version in place, passes on what the updater asks of it, and ends one that stops answering. |
+| `voxelwright-play.service`, `run.ts` | The [dedicated server](../../../guide/hosting.md). Stands on the city release voxels.world has now, and keeps its world in `/var/lib/voxelwright-play`. `run.ts` starts the version in place, passes on what the updater asks of it, and ends one that stops answering. |
 | `voxelwright-master.service` | The master. Pages reach it on `127.0.0.1:8790` through Caddy. Servers say hello on `127.0.0.1:8791`, which only this machine reaches. |
 | `front.caddy` | The master's public address and its certificate. The Caddy that already holds the VPS's ports 80 and 443 imports it. |
-| `voxelwright-update.timer`, `update.mjs` | Keeps the game server on the version voxels.world is on. |
+| `voxelwright-update.timer`, `update.ts` | Keeps the game server on the version voxels.world is on. |
 | `voxelwright-walls.service`, `walls.nft` | Which programs of the VPS may talk to which: an nftables table of its own. |
-| `bundle.mjs`, `install.sh` | Put it on the VPS the first time, and after a change to the master or this folder. |
+| `bundle.ts`, `install.sh` | Put it on the VPS the first time, and after a change to the master or this folder. |
 
 ## Who can reach what
 
@@ -21,7 +21,7 @@ One San Francisco that the owner and friends share, always on, behind a password
 - **The answer to a join** names the VPS's public address only (`--ice-address`), not its private ones. Players connect to it directly over UDP, without STUN or a relay. A network that blocks UDP altogether can't join.
 - **What a flood can take** is set in the units: half a core and 128 MB for the master, two cores and 3 GB for the world.
 - **The game server reaches the internet and the master, and nothing else.** Strangers' packets reach it and the VPS does other things, so the walls keep it from every other program there and from the private networks the VPS is on. They also keep every program but Caddy from naming callers to the master, and every program but the game server from registering with it.
-- **Nothing that is downloaded runs as root.** The game server and the updater each have a user of their own. The updater's may write `/opt/voxelwright-play/servers` and nothing else, and can start or stop nothing: it leaves a note there, and `run.mjs` reads it. `run.mjs`, `update.mjs` and the Node they run on change only with `install.sh`.
+- **Nothing that is downloaded runs as root.** The game server and the updater each have a user of their own. The updater's may write `/opt/voxelwright-play/servers` and nothing else, and can start or stop nothing: it leaves a note there, and `run.ts` reads it. `run.ts`, `update.ts` and the Node they run on change only with `install.sh`.
 
 ## How it stays on voxels.world's version
 
@@ -37,7 +37,7 @@ If a deploy puts no server out within 20 minutes, the old version starts again o
 **A city with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) names the one server core that may stand on it.** The updater reads that name (`buildings.serverCoreSha256`) from the city's manifest, once it has checked the manifest against the release's digest. Then:
 
 - It puts no server with another core in place, not even the last good one after a failed start. Where a version's deploy didn't name its core, the updater reads it from that version's files. If there is none to read, it counts as another.
-- It does nothing at all for such a city unless the unit's last start had `--separate-building-worlds`: no server is put in place and none is told to end, so players get no notice. `run.mjs` writes that down at each start from the arguments it passes on. Ordinary cities don't need the flag.
+- It does nothing at all for such a city unless the unit's last start had `--separate-building-worlds`: no server is put in place and none is told to end, so players get no notice. `run.ts` writes that down at each start from the arguments it passes on. Ordinary cities don't need the flag.
 - Until the right server is there, the running one stays up on its old city, for as long as that takes. Pages of the new city can't join it. If it ends in that time, nothing can start until the right server comes or the site goes back.
 - If the right server fails its six looks and the last good one has another core, the failed one stays in place. The next deploy, another archive of the same build, or the site going back then takes its place.
 - If the site's `current.json` or that manifest is missing or wrong, it changes nothing and counts nothing against any version.
@@ -50,7 +50,7 @@ From a clean commit of main:
 
 ```sh
 node scripts/packages.ts --platforms linux-x64
-node services/deploy/play-server/bundle.mjs
+node services/deploy/play-server/bundle.ts
 rsync -a --delete dist-play/ <user>@<vps>:voxelwright-play/
 ssh <user>@<vps> "cd voxelwright-play && sudo ./install.sh --master-host <master's name> --address <public IPv4>"
 ```
@@ -61,7 +61,7 @@ It is all or nothing. If the new server does not come up, if the master can't be
 
 The site knows the master by `WORLD_MASTER` in [`public-routes.ts`](../public-routes.ts).
 
-`smoke.mjs` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. With `--ride` they also have a car brought, drive a street in it together and hand over the wheel. Its first lines say how to run it.
+`smoke.ts` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. With `--ride` they also have a car brought, drive a street in it together and hand over the wheel. Its first lines say how to run it.
 
 ## Before the site moves to rebuilt buildings
 
@@ -71,7 +71,7 @@ Keep the same release and server core for the duration of a trial if players nee
 
 A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) does not open a world made in another city. The unit names one world file, so without a change the server would stop at its next start there. The server's `--separate-building-worlds` flag gives it [a world for each such city](../../../guide/hosting.md#a-world-for-each-rebuilt-city) and leaves the ordinary one closed. The unit does not have the flag, and no deploy or install adds it. Do all of this **before** `https://voxels.world/current.json` names a rebuilt release:
 
-1. **Install a bundle with the updater that reads cores and checks the flag.** No deploy changes `update.mjs` or `run.mjs`, only `install.sh` does. `grep -c APART /opt/voxelwright-play/ops/{update,run}.mjs` must not print 0 for either. An older updater would start whatever server it has on the rebuilt city.
+1. **Install a bundle with the updater that reads cores and checks the flag.** No deploy changes `update.ts` or `run.ts`, only `install.sh` does. `grep -c APART /opt/voxelwright-play/ops/{update,run}.ts` must not print 0 for either. On an install from before these were TypeScript, both names end in `.mjs`. An older updater would start whatever server it has on the rebuilt city.
 2. **Stop the updater, then check the versions.** Stop its timer and its service: a look that has begun can still change what is in place.
 
    ```sh
@@ -81,8 +81,10 @@ A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildi
    Look at `inPlace` and `lastGood` in `--status` (below). Both must be set, and this must not print 0 for either:
 
    ```sh
-   grep -c separate-building-worlds /opt/voxelwright-play/servers/<commit>/engine/server.mjs
+   grep -c separate-building-worlds /opt/voxelwright-play/servers/<commit>/engine/server.ts
    ```
+
+   A version from before the server was TypeScript has only `engine/server.mjs`: grep that there. Where both are present, `server.mjs` just starts `server.ts` and prints 0.
 
    If one is not set or prints 0, start the timer again, wait for a newer version to become the last good one, and repeat this step.
 3. **Copy the world**, with the updater still stopped:
@@ -92,7 +94,7 @@ A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildi
    sudo cp -a /var/lib/voxelwright-play /var/lib/voxelwright-play-before
    ```
 
-4. **Add the flag in a drop-in.** Run `sudo systemctl edit voxelwright-play` and write `[Service]`, an empty `ExecStart=`, then the unit's whole `ExecStart=` command with `--separate-building-worlds` at the end. `install.sh` leaves a drop-in alone, but the drop-in also hides any later change to that command, so compare the two after each install.
+4. **Add the flag in a drop-in.** Run `sudo systemctl edit voxelwright-play` and write `[Service]`, an empty `ExecStart=`, then the unit's whole `ExecStart=` command with `--separate-building-worlds` at the end. `install.sh` leaves a drop-in alone, but the drop-in also hides any later change to that command, so compare the two after each install. A drop-in from before `run.ts` names `/opt/voxelwright-play/ops/run.mjs`. It goes on working, because `install.sh` keeps the two old `.mjs` programs while a unit starts either, and says so. Change the name to end in `.ts`, restart the server, and run `install.sh` again to remove them.
 5. **Start it on the ordinary city.** Run `sudo systemctl start voxelwright-play voxelwright-update.timer`. The journal must name `/var/lib/voxelwright-play/world.log` as the shared world, and what people built must be there.
 6. **Check that the updater sees the flag.** `--status` must print `"separateWorlds": true`. `false` means the last start did not have it, so go back to step 4. `null` means nothing has started since the service was last stopped.
 
@@ -119,7 +121,7 @@ Only then may the site change its release. The journal then says `rebuilt buildi
 ```sh
 sudo journalctl -u voxelwright-play -f              # who joins and leaves
 sudo journalctl -u voxelwright-update               # what it did about each deploy
-sudo -u vwupdate /opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.mjs --status
+sudo -u vwupdate /opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.ts --status
 ```
 
 - **Change the password**: write the new one to `/etc/voxelwright-play/password` and run `sudo systemctl restart voxelwright-play`. The file wins over one set in the game.

@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { landmarksBin } from '../sf/landmarks.mjs'
+import { landmarksBin } from '../sf/landmarks.ts'
 import { stand } from '../sf/far/landmark-faces.ts'
 import { SPAN_F32, SPAN_LINE, SPAN_STRUCT, packSpan, roadAt, spanOf } from '../page/march/span.ts'
 import { SPAN_LIGHT, SPAN_LIT_F32, SPAN_LIT_STRUCT, lampsOf, packSpanLit, spanLamps, spanLightsOf } from '../page/march/span-light.ts'

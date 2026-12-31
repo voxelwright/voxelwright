@@ -35,7 +35,7 @@ export interface SectionConfig {
   tags: string[];
 }
 
-/** The site's settings: what site.config.mjs holds, as far as the generator reads it. */
+/** The site's settings: what site.config.ts holds, as far as the generator reads it. */
 export interface Site {
   title: string;
   author: string;
@@ -69,7 +69,7 @@ export interface BuildOptions {
   /** Defaults to ./features. Only features whose flag is on are read. */
   featuresDir?: string;
   /**
-   * Defaults to site.config.mjs. Its `base` mounts the site below its origin (lib/paths.ts); the output then
+   * Defaults to site.config.ts. Its `base` mounts the site below its origin (lib/paths.ts); the output then
    * mirrors the origin: <outDir><base>…, plus robots.txt, 404.html and _headers at <outDir>.
    */
   site?: Site;
@@ -92,7 +92,7 @@ export interface BuildResult {
  */
 export async function build({ outDir, drafts = false, dev = false, personalHome = personalHomeOn(), postsDir = path.join(ROOT, "posts"), featuresDir = path.join(ROOT, "features"), site, shell = false }: BuildOptions): Promise<BuildResult> {
   // the config file is JavaScript: what it exports is taken for a Site
-  site ??= (await import(path.join(ROOT, "site.config.mjs"))).default as Site;
+  site ??= (await import(path.join(ROOT, "site.config.ts"))).default as Site;
   site = { ...site, origin: site.origin.replace(/\/+$/, ""), base: normalizeBase(site.base), rackPictures: rackPictures() };
   const { base } = site;
   const mounted = isMounted(base);

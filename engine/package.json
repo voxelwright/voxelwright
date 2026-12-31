@@ -13,7 +13,7 @@
     "core:browser": "node core/build.ts --release --browser",
     "serve": "node serve.ts",
     "dev": "node serve.ts --studio",
-    "audio": "node sound/workbench/server.mjs",
+    "audio": "node sound/workbench/server.ts",
     "character": "node sf/character-pack.ts",
     "studio": "node studio/bridge.ts",
     "player": "npm run -s core && node player/build.ts",
