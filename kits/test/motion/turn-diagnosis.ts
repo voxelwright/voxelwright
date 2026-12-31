@@ -2,8 +2,7 @@
 // An exact half turn is as short either way, and both ways can look right. So
 // the way itself is never a fault here. Each run is recorded again with the
 // same stick direction written a full circle round (180 for -180 degrees).
-// Nothing in the world tells the two apart: if the body turns the other way,
-// the rounding of an angle chose it, not the shoe that it stands on.
+// Check the controller's pivot decision separately from the observed facing.
 import assert from 'node:assert/strict'
 import type { CharacterAnimInstance } from '../../characters/character-anim.ts'
 import { limbRigFor } from '../../characters/character-ik.ts'
@@ -31,10 +30,10 @@ function firstTurn(options: TurnOptions, segments: readonly Segment[], hooks: Ho
   // By frame: how far each toe is ahead of the body (cm), as the choice reads it from the last pose, and the way it then holds.
   const ahead: number[][] = [], ways: number[] = []
   const run = record({ ...options, scenario: 'reverse', segments }, { draw(state) {
+    hooks.draw?.(state)
     const { inst } = state, rig = limbRigFor(inst.asset)
     ahead.push([rig.toeL, rig.toeR].map((toe) => -10 * inst.variety.heightScale * inst.worldMats[toe * 16 + 14]))
     ways.push(inst.pivotWay)
-    hooks.draw?.(state)
   } })
   const { trace } = run, frames = trace.frames as unknown as Sample[]
   const at = frames.findIndex((f, i) => i > 0 && f.input.strength > 0 && frames[i - 1].input.strength > 0 && f.input.yaw !== frames[i - 1].input.yaw)
@@ -52,28 +51,36 @@ function firstTurn(options: TurnOptions, segments: readonly Segment[], hooks: Ho
     // How much further than the other way round it goes: nothing at an exact half turn, and less than nothing the shorter way.
     furtherDegrees: round((Math.sign(asked) === way ? 2 : -2) * (Math.abs(asked) - Math.PI) * DEGREES),
     pivotWay: ways[at], speed: round(last.speed), take: `${take.pack} / ${take.take}`, takeTime: round(last.clipTime, 4),
-    stoodOn: lower ? 'rightFoot' : 'leftFoot', soleCm: last.shoes.map((s) => round(s.heightCm, 2)), toeAheadCm: ahead[at - 1].map((cm) => round(cm, 1)),
+    lowerShoe: lower ? 'rightFoot' : 'leftFoot', soleCm: last.shoes.map((s) => round(s.heightCm, 2)), toeAheadCm: ahead[at - 1].map((cm) => round(cm, 1)),
     held: now.held, fastest: { frame: fastest.frame, radiansASecond: round(Math.abs(fastest.by) * trace.fps) },
   } }
 }
 
-export type TurnFinding = { stage: 'controller'; symptom: 'rounding chose the way' | 'facing jumped'; state: string; frame: number; time: number; value: number; limit: number; unit: string }
+export type TurnFinding = {
+  stage: 'controller'; symptom: 'rounding chose the way' | 'opposite facing' | 'facing jumped'
+  run: 'pair' | 'baseline' | 'candidate'; state: 'pivotWay' | 'facing'
+  frame: number; time: number; value: number; limit: number; unit: string
+}
 
 export function diagnoseTurn({ segments = segmentsOf.reverse as unknown as readonly Segment[], ...options }: TurnOptions = {}, hooks: Hooks = {}) {
   const circle = (yaw = 0) => yaw - 2 * Math.PI * Math.sign(yaw)
   const a = firstTurn(options, segments, hooks)
   const b = firstTurn(options, segments.map(([seconds, strength, yaw]) => [seconds, strength, circle(yaw)]), hooks)
   assert.equal(b.reading.frame, a.reading.frame)
-  const findings: TurnFinding[] = [], { frame, time, fastest } = a.reading, { fps } = a.run.trace
+  const findings: TurnFinding[] = [], { frame, time } = a.reading, { fps } = a.run.trace
   if (a.reading.way !== b.reading.way) {
-    findings.push({ stage: 'controller', symptom: 'rounding chose the way', state: 'pivotWay', frame, time,
+    const oppositePivots = a.reading.pivotWay * b.reading.pivotWay < 0
+    findings.push({ stage: 'controller', run: 'pair', frame, time,
+      symptom: oppositePivots ? 'rounding chose the way' : 'opposite facing', state: oppositePivots ? 'pivotWay' : 'facing',
       value: 2, limit: 1, unit: 'ways round for one stick direction' })
   }
   // Going the other way is one thing. Getting there without the frames between is another, either way round.
-  if (fastest.radiansASecond > FASTEST + 0.01) {
-    findings.push({ stage: 'controller', symptom: 'facing jumped', state: 'facing', frame: fastest.frame, time: fastest.frame / fps,
+  for (const [run, { fastest }] of [['baseline', a.reading], ['candidate', b.reading]] as const) {
+    if (fastest.radiansASecond <= FASTEST + 0.01) continue
+    findings.push({ stage: 'controller', run, symptom: 'facing jumped', state: 'facing', frame: fastest.frame, time: fastest.frame / fps,
       value: fastest.radiansASecond, limit: FASTEST, unit: 'rad/s' })
   }
+  findings.sort((x, y) => x.frame - y.frame)
   return { rig: a.run.trace.rig, fps, seed: a.run.trace.seed, turn: a.reading, sameStick: b.reading, findings, runs: [a.run, b.run] as const }
 }
 
