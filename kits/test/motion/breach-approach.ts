@@ -110,10 +110,11 @@ export async function sprint({ id, comY, sign, fireAfter, walls }: Runner & { si
       return { other, born: pieces.get(other) ?? null, at: [...h.at], material: (a ? h.kindB : h.kindA) & 15,
         took: h.took[a ? 0 : 1], against: h.way[0] * (a ? -sign : sign) }
     })
+    const rejected: Step['rejected'] = at ? undefined : { solver, page: feet ? [...feet.at] : null,
+      climbing: climbing ?? me.climbing, moves: moves.length, states: states.length, upright, sameRunner: me.id === id }
     const step = { ms: elapsed(), tickBefore: tick(), substeps: answer.steps ?? 0, simSeconds: answer.steppedSeconds ?? 0, at,
       speed: live?.speed ?? null, displayed: feet?.speed ?? null, groundedFeet: live?.feet ?? null,
-      lateral: at && at[2] - start[2], hits,
-      ...(at ? {} : { rejected: { solver, page: feet?.at, climbing: climbing ?? me.climbing, moves: moves.length, states: states.length } }) }
+      lateral: at && at[2] - start[2], hits, ...(rejected && { rejected }) }
     steps.push(step)
   }
   let fireTick: number | null = null, fireMs: number | null = null, blastMs: number | null = null, launched = false, lostInput = false
@@ -218,6 +219,7 @@ if (import.meta.main) {
     const result = report(setup, run, before, after, pageErrors)
     save('report', result)
     console.log(out, result.trip ? 'round trip' : result.reasons, result.limit)
+    if (result.firstGap) console.log('firstGap', JSON.stringify(result.firstGap))
     console.log('sprint', result.sprint ? 'pass' : 'fail')
     for (const name of ['entry', 'exit'] as const) {
       const passage = result[name]
