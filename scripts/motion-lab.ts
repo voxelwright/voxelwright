@@ -9,27 +9,32 @@ import { motionTools } from '../engine/studio/motion.ts'
 import { file } from '../kits/test/motion/cast.mjs'
 import { compare } from '../kits/test/motion/compare.mjs'
 import { diagnose } from '../kits/test/motion/doctor.mjs'
+import { checkRun, playback, writePage, type Frame } from '../kits/test/motion/playback.ts'
+import { firstFinding, reopen } from '../kits/test/motion/playback-page.ts'
 import { hash, replay } from '../kits/test/motion/replay.mjs'
 
 /** What this file reads of a recorded run (kits/test/motion/replay.mjs `replay`). Each frame and clip holds more. */
 export interface Trace {
   /** The pack's name. */
   rig: string
+  donor: string | null
   scenario: string
   fps: number
-  /** By clip number: the pack and the take that it came from. */
-  clips: Record<string, { pack: string; take: string }>
-  frames: readonly unknown[]
+  seed: number
+  /** By clip number: the gait, and the pack and the take that it came from. */
+  clips: Record<string, { slot: string; pack: string; take: string }>
+  frames: Frame[]
   [more: string]: unknown
 }
 /** The checkout a run was recorded in, and the digests of the core, the mesh and the palettes that it used. */
 interface Provenance { commit: string; dirty: boolean; wasm: string; mesh: string; palettes: string }
 /** Just Add Z's word on a take. `runTool` refuses one that names no recorded take or has another verdict. */
 interface MotionCheck { pack: string; take: string; verdict: string; [more: string]: unknown }
-/** The arguments of the three tools (engine/studio/motion.ts `motionTools`), as they come: `directory` checks the run IDs, and `replay` and `compare` the rest. */
+/** The arguments of the tools (engine/studio/motion.ts `motionTools`), as they come: `directory` checks the run IDs, and `replay`, `compare` and `playback` the rest. */
 interface ToolArgs {
   rig?: string; donor?: string; scenario?: string; fps?: number; seed?: number
   run?: unknown; baseline?: unknown; candidate?: unknown; motion_check?: MotionCheck
+  time?: number; yaw?: number; focus?: string; seconds?: number
 }
 
 const root = join(homedir(), '.cache', 'voxelwright', 'motion-lab')
@@ -67,13 +72,14 @@ function load(run: unknown) {
   const palettes = readFileSync(join(dir, 'joints.f32'))
   assert.ok(trace.mesh === hash(bytes) && trace.palettes === hash(palettes), 'Replay artifacts changed')
   const mesh = parseCharacterPack(new Uint8Array(bytes).buffer)
-  assert.equal(palettes.length, trace.frames.length * mesh.jointNodes.length * 64)
-  return { trace, mesh, palettes }
+  const loaded = { trace, mesh, palettes }
+  checkRun(loaded)
+  return loaded
 }
 
-export function runTool(name: string, args: ToolArgs | undefined): unknown {
+export async function runTool(name: string, args: ToolArgs | undefined): Promise<unknown> {
   const spec = motionTools.find(t => t.name === name)
-  assert.ok(spec, 'Expected motion_replay, motion_diagnose or motion_compare')
+  assert.ok(spec, 'Expected ' + motionTools.map(t => t.name).join(', '))
   assert.ok(args && typeof args === 'object' && !Array.isArray(args))
   for (const key of Object.keys(args)) assert.ok(Object.hasOwn(spec.inputSchema.properties, key), 'Unknown option ' + key)
   if (name === 'motion_replay') return save(replay(args))
@@ -90,13 +96,25 @@ export function runTool(name: string, args: ToolArgs | undefined): unknown {
       .map(f => ({ stage: f.stage, frame: f.frame, symptom: f.symptom })) }
     return { run: args.run, ...result, externalEvidence }
   }
+  if (name === 'motion_play') {
+    const began = performance.now()
+    const { baseline, candidate, ...options } = args
+    const html = join(directory(candidate), 'play-' + token() + '.html')
+    const data = await playback(load(baseline), load(candidate), { baseline: String(baseline), candidate: String(candidate) }, options)
+    writePage(html, data)
+    const first = firstFinding(data)
+    return { html, scenario: data.scenario, seed: data.seed, from: data.from / data.fps, to: data.to / data.fps, length: data.length / data.fps,
+      time: data.open / data.fps, firstFinding: first && { run: first.row ? 'candidate' : 'baseline', ...first.finding },
+      samples: data.sides.map(s => ({ run: s.name.toLowerCase(), rig: s.rig, fps: s.fps, drawn: s.shots.filter(Boolean).length, missing: s.shots.filter(shot => !shot).length })),
+      replay: reopen(data, data.open), tookMs: Math.round(performance.now() - began) }
+  }
   const png = join(directory(args.candidate), 'strip-' + token() + '.png')
   return compare(load(args.baseline), load(args.candidate), args, png)
 }
 
 if (import.meta.main) {
   try {
-    console.log(JSON.stringify(runTool(process.argv[2], JSON.parse(process.argv[3] ?? '{}'))))
+    console.log(JSON.stringify(await runTool(process.argv[2], JSON.parse(process.argv[3] ?? '{}'))))
   } catch (err) {
     console.error((err as Error).message)
     process.exitCode = 1

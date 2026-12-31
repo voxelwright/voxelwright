@@ -2,11 +2,12 @@
 // or expected finding is passed to the Doctor.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, statSync } from 'node:fs'
 import { createMcpHandler } from '../../engine/studio/mcp.ts'
 import { roster } from './motion/cast.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
+import { firstFinding, reopen, roadMarks, sampleLabel, shownAt, tickAfter } from './motion/playback-page.ts'
 import { hash, replay } from './motion/replay.mjs'
 import { save } from '../../scripts/motion-lab.ts'
 
@@ -40,7 +41,7 @@ function check(result, stage, symptom, joint) {
   return finding
 }
 
-let baseline, candidate
+let baseline, candidate, turnA, turnB
 for (const fps of [30, 60, 120]) {
   const options = { fps, seed: 1405 }
   const a = replay(options), b = replay(options)
@@ -98,6 +99,8 @@ for (const fps of [30, 60, 120]) {
   assert.ok(!diagnose(late.trace).findings.some(f => f.symptom === 'gait flicker'))
   const reverse = replay({ fps, scenario: 'reverse' })
   assert.ok(reverse.trace.frames.at(-1).at[2] > reverse.trace.frames[2*fps].at[2])
+  if (fps === 30) turnA = save(reverse)
+  if (fps === 60) turnB = save(reverse)
   console.log(fps + ' Hz: native and borrowed controls clean, repeated poses identical, four stages and slip caught')
 }
 for (const { name: rig } of roster) {
@@ -111,7 +114,7 @@ assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
 
 const mcp = createMcpHandler({ listExtensionTools: () => [] })
 const list = (await mcp.listTools()).filter(t => t.name.startsWith('motion_'))
-assert.deepEqual(list.map(t => t.name), ['motion_replay', 'motion_diagnose', 'motion_compare'])
+assert.deepEqual(list.map(t => t.name), ['motion_replay', 'motion_diagnose', 'motion_compare', 'motion_play'])
 async function call(name, args) {
   const { result } = await mcp.handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
   assert.ok(!result.isError, result.content[0].text)
@@ -144,6 +147,99 @@ const mismatch = save(replay({ scenario: 'late' }))
 assert.ok((await mcp.callTool('motion_compare', { baseline: run.run, candidate: mismatch.run })).isError)
 appendFileSync(mismatch.path, ' ')
 assert.ok((await mcp.callTool('motion_diagnose', { run: mismatch.run })).isError)
-console.log('motion-lab: ' + roster.length + ' rigs, seed 1430, three MCP tools, synchronized PNG and error paths passed')
+
+// Playback. The page's data is read back out of the file that a reviewer opens.
+async function play(a, b, options = {}) {
+  const result = await call('motion_play', { baseline: a.run, candidate: b.run, ...options })
+  assert.equal(statSync(result.html).mode & 0o777, 0o600)
+  const page = readFileSync(result.html, 'utf8')
+  assert.doesNotMatch(page.replace(/<script type="application\/json"[^]*?<\/script>/, ''), /\/\*(DATA|SCRIPT)\*\/|https?:|\bsrc=|<link/, 'one file, with nothing outside it')
+  assert.match(page, /New recordings may differ/, 're-recording is distinct from reopening the saved run')
+  assert.match(page, /injected changes/, 'recording a scenario cannot reproduce injected frames')
+  return { ...result, data: JSON.parse(page.match(/id="data">([^]*?)<\/script>/)[1]) }
+}
+const near = (a, b) => Math.abs(a - b) < 1e-6
+const pixelsOf = jpeg => execFileSync('magick', ['jpg:-', '-depth', '8', 'rgb:-'], { input: Buffer.from(jpeg, 'base64'), maxBuffer: 1e7 })
+
+// A real reversal at 30 and 60 Hz, one time axis. The slower run has no sample at every other tick, and says so.
+const turn = await play(turnA, turnB, { time: 1.7, seconds: 0.2 })
+assert.deepEqual([turn.data.fps, turn.data.from, turn.data.to, turn.data.length, turn.data.open], [60, 96, 108, 228, 102])
+assert.deepEqual(turn.samples.map(s => [s.drawn, s.missing]), [[6, 6], [12, 0]])
+const [slow, quick] = turn.data.sides
+for (let tick = 96; tick < 108; tick++) {
+  const still = shownAt(slow, 96, tick, false), moving = shownAt(slow, 96, tick, true)
+  if (tick % 2) {
+    assert.equal(still, null, 'a missing sample is never filled in')
+    assert.equal(sampleLabel(still, 60), 'No sample')
+    assert.equal(sampleLabel(moving, 60), 'Held from ' + ((tick - 1) / 60).toFixed(3) + ' s')
+    assert.ok(moving.held && moving.tick === tick - 1, 'playing holds the last picture and marks it')
+  } else assert.ok(!still.held && still.shot.frame === tick / 2)
+  assert.equal(shownAt(quick, 96, tick, false).shot.frame, tick)
+  assert.equal(sampleLabel(shownAt(quick, 96, tick, false), 60), 'Frame ' + tick)
+}
+assert.equal(shownAt({ ...slow, length: 100 }, 96, 101, true), null, 'a run that has ended is not held')
+assert.equal(pixelsOf(quick.shots[0].jpeg).length, 3 * 720 * 300)
+assert.deepEqual([tickAfter(96, 100, 1, 60), tickAfter(96, 100, 0.25, 60), tickAfter(96, 400, 0.25, 60)], [102, 97, 102])
+
+// Both cameras follow the baseline's root, also where only the candidate has a sample. So a body that stands 10 cm to
+// the side is drawn that far to the side at every tick. Following the candidate there would hide it on every other one.
+const aside = replay({ fps: 60, scenario: 'reverse' })
+for (const f of aside.trace.frames) { f.at[0]++; f.model[12]++; for (const shoe of f.shoes) shoe.lowX++ }
+const shifted = (await play(turnA, save(aside), { time: 1.7, seconds: 0.2 })).data
+assert.deepEqual(shifted.roots, turn.data.roots)
+shifted.sides[1].shots.forEach((shot, i) => shot.dots.forEach((dots, v) => dots.forEach((dot, k) => {
+  const { x, y } = quick.shots[i].dots[v][k]
+  assert.ok(near(dot.x - x, -shifted.tile.scale * Math.cos(shifted.views[v].yaw * Math.PI / 180)) && near(dot.y, y))
+})))
+// The middle of the drawn body moves with it.
+const middle = ({ jpeg }) => {
+  const rgb = pixelsOf(jpeg)
+  let sum = 0, n = 0
+  for (let y = 0; y < 300; y++) for (let x = 0; x < 240; x++) if (rgb[(y * 720 + x) * 3] < 150) { sum += x; n++ }
+  return sum / n
+}
+for (const i of [4, 5]) assert.ok(Math.abs(middle(shifted.sides[1].shots[i]) - middle(quick.shots[i]) + shifted.tile.scale) < 1, 'the picture is anchored to the baseline')
+// The road's marks stand still in the world: they pass the camera as fast as the root moves.
+const long = z => roadMarks(turn.data, 90, [0, z]).filter(m => m.long).map(m => m.x)
+const { ox, scale: cell } = turn.data.tile
+assert.deepEqual([long(0), long(0.5)], [[ox + 5 * cell, ox, ox - 5 * cell], [ox + 5.5 * cell, ox + 0.5 * cell, ox - 4.5 * cell]])
+
+// The injected step: the page opens on the first corrupted frame, and the command brings back that same moment.
+const damaged = await play(run, candidate, { seconds: 0.2 })
+assert.equal(damaged.data.open, 150)
+assert.deepEqual(firstFinding(damaged.data), { row: 1, finding: damaged.data.sides[1].findings[0] })
+assert.deepEqual([damaged.firstFinding.run, damaged.firstFinding.time], ['candidate', 2.5])
+const sunk = damaged.data.sides[1].shots.map(shot => Math.min(...shot.cm) < -1.5)
+assert.deepEqual(sunk, sunk.map((_, i) => damaged.data.from + i >= 150))
+const again = JSON.parse(execFileSync('sh', ['-c', reopen(damaged.data, 153)], { cwd: new URL('../..', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))
+assert.ok(again.time === 153 / 60 && again.to - again.from < 0.21 && again.firstFinding.frame === 150)
+// With nothing flagged there is still a page to mark by hand, from the start.
+const clean = await play(run, run, { seconds: 0.1 })
+assert.deepEqual([clean.firstFinding, clean.time], [null, 0])
+
+async function refused(name, args, why) {
+  const { isError, content } = await mcp.callTool(name, args)
+  assert.ok(isError && why.test(content[0].text), String(content[0].text))
+}
+const pair = (a, b, options) => ['motion_play', { baseline: a.run, candidate: b.run, ...options }]
+await refused(...pair(run, turnB), /The scenario is stride in the baseline and reverse in the candidate/)
+await refused(...pair(turnA, save(replay({ scenario: 'reverse', seed: 7 }))), /The seed is 1405 in the baseline and 7 in the candidate/)
+await refused(...pair(turnA, turnB, { time: 3.8 }), /Time outside replay/)
+await refused(...pair(turnA, turnB, { seconds: 0 }), /seconds/)
+await refused(...pair(turnA, { run: 'f'.repeat(32) }), /ENOENT/)
+// Runs whose digests agree, saved with a fault in them.
+const malformed = async (why, edit) => {
+  const bad = replay({ scenario: 'reverse', fps: 30 })
+  await refused(...pair(turnA, save(edit(bad) ?? bad)), why)
+}
+await malformed(/palettes do not match/, r => { r.trace.frames.pop() })
+await malformed(/frame 40 is not at its time/, r => { r.trace.frames[40].time += 0.01 })
+await malformed(/frame 3 has no valid placement/, r => { r.trace.frames[3].model[12] = null })
+await malformed(/invalid palette at frame 7/, r => { r.palettes.writeFloatLE(NaN, 7 * r.mesh.jointNodes.length * 64) })
+await malformed(/no frames/, r => ({ ...r, trace: { ...r.trace, frames: [] }, palettes: Buffer.alloc(0) }))
+console.log('motion-lab: playback of a reversal and an injected step, mismatched and malformed runs passed')
+console.log(turn.html)
+console.log(damaged.html)
+console.log('motion-lab: ' + roster.length + ' rigs, seed 1430, four MCP tools, synchronized PNG and error paths passed')
 console.log(extra.png)
 console.log(strip.png)
