@@ -125,6 +125,7 @@ export function marchTraceCoreWgsl(world: World, deps: TraceCodeDeps, withFarMod
   const fine = fineCellWgsl(deps.TRIES)
   const windFoliageHelpers = withWindFoliage ? /* wgsl */ `
 var<private> hitFoliageMeta: f32 = 0.0;
+var<private> warpAsk: bool = false;
 var<private> rayWindValid: bool = false;
 var<private> rayDisp: vec3f = vec3f(0.0);
 var<private> raySwayXZ: vec2f = vec2f(0.0);
@@ -403,7 +404,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
   var held = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  ${withWindFoliage ? 'hitFoliageMeta = 0.0; rayWindValid = false;' : ''}
+  ${withWindFoliage ? 'hitFoliageMeta = 0.0; rayWindValid = false; warpAsk = false;' : ''}
   var lvScale = 1.0;
   var lvSectors = 0u;
   var q0 = vec3f(0.0);
@@ -671,10 +672,17 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         let enter = max(m.near.x, max(m.near.y, m.near.z));
         let inBox = all(c >= lLoI) && all(c < lHiI);
         ${withWindFoliage ? `let foliageCand = L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
-        let isFoliageBrick = USE_FOLIAGE_WARP && foliageCand${veilLeaves ? `
+        let foliageUnveiled = foliageCand${veilLeaves ? `
           // Under the veil the plain walk below takes a brick cell by cell, and steps over one that is all leaves.
           && !(t < f32(tp.veil.w) && veilBrick(kLeaf * 4 + reachOf(L).cells, L) != 0u)` : ''};
-        if (isFoliageBrick) {
+        let isFoliageBrick = USE_FOLIAGE_WARP && foliageUnveiled;
+        if (WARP_LATER && foliageUnveiled) {
+          warpAsk = true;
+          hit.t = t;
+          hit.level = L;
+          hit.n = faceNormal(faces, rd);
+          return hit;
+        } else if (isFoliageBrick) {
           let isUni = (info & UNIFORM) != 0u;
           var bEnter = max(enter, t);
           var bExit = min(m.leave, leaveAt);
@@ -726,7 +734,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           var brickVeil = 0u;
           if (leafClass != 0u && f32(tp.veil.w) > t) {
             if (L <= 1u) {
-              brickVeil = select(veilBrick(kLeaf * 4 + reachOf(L).cells, L), lastBrickVeil, ${withWindFoliage ? 'USE_FOLIAGE_WARP && foliageCand && !isFoliageBrick' : 'false'});
+              brickVeil = select(veilBrick(kLeaf * 4 + reachOf(L).cells, L), lastBrickVeil, ${withWindFoliage ? '(USE_FOLIAGE_WARP || WARP_LATER) && foliageCand && !foliageUnveiled' : 'false'});
             } else {
               brickVeil = 1u;
             }

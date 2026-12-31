@@ -314,6 +314,8 @@ fn cs_beam(@builtin(global_invocation_id) gid: vec3u) {
 /** Words before the second indirect call of a list of what is left for a later pass, and before its entries: both begin where a binding may. */
 export const LATER_GO = 64
 export const LATER_HEAD = 128
+/** Header words for the compacted near-L0 surface refinement list (`cs_vis_near`, #2855). */
+export const NEAR_HEAD = 8
 
 /** Puts a ray on such a list to be taken up again, two words from its back: the pixel with the level and the sides it is come to by, and where. `done` runs where there was room. */
 const goPutWgsl = (list: string, px: string, how: string, at: string, done: string) => /* wgsl */ `{
@@ -380,7 +382,11 @@ struct LaterRW {
 struct LaterRO { wgX: u32, wgY: u32, wgZ: u32, count: u32, goes: u32, pad: array<u32, ${LATER_HEAD - 5}>, list: array<u32> }
 @group(1) @binding(11) var<storage, read_write> laterRW: LaterRW;
 ${world.options.surveyedWalls ? `@group(1) @binding(12) var<storage, read> laterRO: LaterRO;
-@group(1) @binding(13) var<storage, read_write> againRW: LaterRW;` : ''}
+@group(1) @binding(13) var<storage, read_write> againRW: LaterRW;
+struct NearRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32>, coarse: u32, pad0: u32, pad1: u32, pad2: u32, list: array<u32> }
+struct NearRO { wgX: u32, wgY: u32, wgZ: u32, count: u32, coarse: u32, pad0: u32, pad1: u32, pad2: u32, list: array<u32> }
+@group(1) @binding(14) var<storage, read> nearRO: NearRO;
+@group(1) @binding(15) var<storage, read_write> nearRW: NearRW;` : ''}
 // The pane a pass that leaves panes to another met: its level and the sides it was come to by, and where (0: none).
 var<private> paneAsk: vec2u = vec2u(0u);
 // Where a ray is taken up again (0: it is a new one), the level it is in, and by which sides it came.
@@ -397,6 +403,8 @@ override MIRRORS: bool = true;
 override FAR_MODEL: bool = false;
 override UNDERWATER: bool = false;
 override USE_FOLIAGE_WARP: bool = false;
+// Unveiled L0 foliage bricks are deferred to march-vis-panes (paneAsk) so coarse/edge passes omit traceFoliageBrick (#2855).
+override WARP_LATER: bool = false;
 // A pane that is looked through is another pass's (\`paneAsk\`): this one is for the first thing a ray meets. The walk on
 // behind glass is as much program again as the walk to it, and with it here every ray of a tower street, few of which
 // meet such a pane, took half as long again.
@@ -405,6 +413,9 @@ ${world.options.surveyedWalls ? `override FAR_WALLS: bool = true;
 // Far walls are laid smooth in a pass of their own (cs_vis_walls), and this one only says which: beside the walk in one
 // program they cost a tower street 14 ms a frame that they do not take by themselves.
 override FAR_LATER: bool = false;
+// Near L0 surface refinement (road/wall/house/upperWindow/deck/pane) is deferred to cs_vis_near so cs_vis_coarse and
+// cs_vis_edges fit in L1 I-cache with zero local-memory spills (#2855).
+override NEAR_LATER: bool = false;
 // This program is that pass: it is given cells of levels 1 to 5 and nothing else.
 override FAR_PASS: bool = false;` : ''}
 
@@ -469,6 +480,13 @@ var<private> farBy: vec3f = vec3f(0.0);
 var<private> farGoes: u32 = 1u;
 // What a pass that leaves far walls to cs_vis_walls says of this pixel's (0: nothing).
 var<private> farAsk: vec2u = vec2u(0u);
+// What a pass that leaves near L0 refinement to cs_vis_near says of this pixel's (0: nothing, #2855).
+var<private> nearAsk: u32 = 0u;
+var<private> nearCell: vec3i = vec3i(0);
+var<private> nearLevel: u32 = 0u;
+var<private> nearKind: u32 = 0u;
+var<private> nearFace: u32 = 0u;
+var<private> nearT: f32 = 0.0;
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
@@ -557,6 +575,44 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
 }
 ` : ''}fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32, foliageMeta: f32) {
   let stuff = kind & 15u;
+  ${world.options.surveyedWalls ? `if (NEAR_LATER) {
+    if (stuff == 13u) {
+      textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, face, true, false, 0u)));
+      textureStore(vis1Out, dest, vec4f(t, -1.0, select(0.0, foliageMeta, foliageMeta > 0.0), visWVal(t, rd)));
+    } else {
+      let isDeck = deckMayBe(cell, level, kind);
+      let isNearL0 = level == 0u && (
+        ((stuff == 6u || (kind & 0xff1fu) == 0x0607u || retainingCourse(kind) || hardGroundKind(kind)) && t < 480.0 * ROAD_UNIT)
+        || ((g.flags & 16u) == 0u && (
+          isSealedUpperWindow(kind)
+          || ((kind & 16u) == 0u && (
+            (face != 0u && face != 3u && face != 4u && stuff != 6u && stuff != 15u)
+            || (face != 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u))
+          ))
+        ))
+        || (windowGlass(kind) && face != 0u && face != 3u && face != 4u)
+      );
+      if (isDeck || isNearL0) {
+        nearAsk = 1u; nearCell = cell; nearLevel = level; nearKind = kind; nearFace = face; nearT = t;
+      } else if (FAR_WALLS && (g.flags & 16u) == 0u && bridgeMayBe(cell, level, kind, face)) {
+        let c = vec3u(cell - g.level[level].cells);
+        let size = vec3u(g.level[level].boxSize);
+        let atIdx = c.x + size.x * (c.y + size.y * c.z);
+        farAsk = vec2u(atIdx | select(0u, 0x80000000u, level == 0u), select(1u + (level - 1u) * 6u + (face - 1u), face, level == 0u));
+      } else if (FAR_WALLS && level >= 1u && level <= 5u && (g.flags & 16u) == 0u
+          && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)
+          && (farWallsTold() || (FAR_LATER && face != 3u && face != 4u && stuff != 10u && stuff != 14u))) {
+        let c = vec3u(cell - g.level[level].cells);
+        let size = vec3u(g.level[level].boxSize);
+        farAsk = vec2u(c.x + size.x * (c.y + size.y * c.z), 1u + (level - 1u) * 6u + (face - 1u));
+      } else if (windowGlass(kind) && face != 0u && face != 3u && face != 4u) {
+        nearAsk = 1u; nearCell = cell; nearLevel = level; nearKind = kind; nearFace = face; nearT = t;
+      } else {
+        textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, face, true, false, 0u)));
+        textureStore(vis1Out, dest, vec4f(t, -1.0, 0.0, visWVal(t, rd)));
+      }
+    }
+  } else {` : ''}
   var hit = vec3f(t, 0.0, 0.0);
   var side = face;
   var ofCell = cell;
@@ -703,6 +759,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
     // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
     textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
   }
+  ${world.options.surveyedWalls ? '}' : ''}
 }
 
 fn visRay(px: vec2u) -> vec3f {
@@ -774,11 +831,15 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   hit2.t = -1.0;
 
   if (goFrom > 0.0) { tCur = goFrom; lvlCur = goLevel; segLvl = goLevel; cameBy = goCame; }
-  ${world.options.surveyedWalls ? `farGoes = select(0u, 8u, FAR_WALLS);
+  ${world.options.surveyedWalls ? `farGoes = select(0u, 8u, FAR_WALLS && !FAR_LATER);
   loop {
   farOver = 0.0;` : ''}
   for (var leg = 0u; leg < LEGS; leg++) {
     var hit = march(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true, cameBy);
+    if (WARP_LATER && warpAsk) {
+      paneAsk = vec2u(1u + hit.level * 8u + faceBits(hit.n != vec3f(0.0)), bitcast<u32>(max(hit.t, 1e-6)));
+      break;
+    }
     if (FAR_MODEL && hit.t >= 0.0 && looks.far.w > 0.0) {
       let past = pastFar(rd, hit.t, 0.002 / g.level[hit.level].scale, (g.flags & 64u) != 0u);
       if (past > hit.t) {
@@ -808,7 +869,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       hit.cell = finerCell + g.level[hit.level].cells;
     }` : ''}
     hit = orSea(g.eye, rd, hit, segLvl);
-    if (!inPane) {
+    if (PANES_LATER || !inPane) {
       if (UNDERWATER && (g.flags & 128u) != 0u && rd.y > 0.0 && hit.t > (g.sea - g.eye.y) / rd.y) {
         hit.t = -1.0;
       }
@@ -827,7 +888,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           attr1 = paneTold(hit.cell, hit.level, hit.kind);
           goes = !paneHasCoat(hit.kind, attr1);
         }
-        if (goes) {
+        if (goes && !PANES_LATER) {
           let told1 = paneBearing(attr1, rd);
           let told = any(told1 != vec3f(0.0));
           ${world.options.surveyedWalls && world.options.bricks ? `if ((hit.kind & 64u) != 0u && !(told && abs(hit.n.y) < 0.5)) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }
@@ -837,9 +898,13 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           if (dot(n1, n1) < 0.5) { n1 = -rd; }
           let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
           goes = !polished && sashMirror(hit.kind, rd, n1) < 0.33;
+        } else if (goes && PANES_LATER) {
+          // Defer uncoated non-polished panes without compiling paneFace/panePlane/sashMirror into coarse/edges (#2855).
+          let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
+          goes = !polished;
         }
         if (goes && PANES_LATER) {
-          paneAsk = vec2u(1u + hit.level * 8u + metBy, bitcast<u32>(metT));
+          paneAsk = vec2u(1u + hit.level * 8u + metBy, bitcast<u32>(max(metT, 1e-6)));
           break;
         }
         if (goes && !PANES_LATER) {
@@ -919,11 +984,11 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       break;
     }
   }
-  if (PANES_LATER && paneAsk.x != 0u) { return; }
+  if ((PANES_LATER || WARP_LATER) && paneAsk.x != 0u) { return; }
   // The store and the surface it works out wait for the loop's end, where every ray of a thread does them together.
-  if (!inPane && hit1.t >= 0.0) {
+  if ((PANES_LATER || !inPane) && hit1.t >= 0.0) {
     storeOpaque(storeCoord, rd, hit1.cell, hit1.level, hit1.kind, packFace(hit1.n), hit1.t, hitFoliageMeta);
-    ${world.options.surveyedWalls ? `if (farOver > 0.0) {
+    ${world.options.surveyedWalls ? `if (!FAR_LATER && farOver > 0.0) {
       // (On from the far side of the cell at least, and into the next by the side it is left by.)
       let lv = g.level[hit1.level];
       let q0 = (g.eye - lv.boxMin) * lv.scale;
@@ -940,7 +1005,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
     }` : ''}
     return;
   }
-  if (!inPane) {
+  if (PANES_LATER || !inPane) {
     textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
     textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
     return;
@@ -970,14 +1035,32 @@ fn cs_vis_coarse(@builtin(global_invocation_id) gid: vec3u) {
   if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
   ${world.options.surveyedWalls ? 'deckAsMet = true;' : ''}
   tracePixel(px, vec2i(gid.xy));
-  if (PANES_LATER && paneAsk.x != 0u) {
+  if ((PANES_LATER || WARP_LATER) && paneAsk.x != 0u) {
     // (The flat stage leaves it and what is round it to the edge stage.)
     textureStore(vis0Out, vec2i(gid.xy), vec4u(0u, 0u, 0u, VIS_UNKNOWN));
     textureStore(vis1Out, vec2i(gid.xy), vec4f(-1.0, -1.0, 0.0, 0.0));
   }
-  ${world.options.surveyedWalls ? 'if (FAR_LATER && farAsk.y != 0u) { farPut(px, true); }' : ''}
+  ${world.options.surveyedWalls ? 'if (NEAR_LATER && nearAsk != 0u) { nearPut(px); }\n  if (FAR_LATER && farAsk.y != 0u) { farPut(px, true); }' : ''}
 }
 ${world.options.surveyedWalls ? `
+// Puts this pixel's near L0 / deck / pane surface on the list for cs_vis_near (4 words: px, exact t, local cell index, kind/level/face, #2855).
+fn nearPut(px: vec2u) {
+  let at = atomicAdd(&nearRW.count, 1u);
+  if (at * 4u + 3u >= arrayLength(&nearRW.list)) { return; }
+  let lv = g.level[nearLevel];
+  let c = vec3u(nearCell - lv.cells);
+  let size = vec3u(lv.boxSize);
+  let atIdx = c.x + size.x * (c.y + size.y * c.z);
+  nearRW.list[at * 4u + 0u] = px.x | (px.y << 13u);
+  nearRW.list[at * 4u + 1u] = bitcast<u32>(nearT);
+  nearRW.list[at * 4u + 2u] = atIdx;
+  nearRW.list[at * 4u + 3u] = (nearKind & 0xffffu) | ((nearLevel & 15u) << 16u) | ((nearFace & 7u) << 20u);
+  if ((at & 63u) == 0u) {
+    let groups = (at >> 6u) + 1u;
+    atomicMax(&nearRW.wgX, min(groups, EDGE_WG_X));
+    atomicMax(&nearRW.wgY, (groups + EDGE_WG_X - 1u) >> 15u);
+  }
+}
 // Puts this pixel's far wall on the list: its cell, and the pixel, the level and the side (farAsk), with the coarse stage's told apart.
 fn farPut(px: vec2u, coarse: bool) {
   let at = atomicAdd(&laterRW.count, 1u);
@@ -1037,6 +1120,31 @@ fn cs_vis_walls(@builtin(global_invocation_id) gid: vec3u) {
     ${goPutWgsl('againRW', 'px', '1u + level * 8u + came', 'bitcast<u32>(max(left, farOver) + 0.002 / lv.scale)', 'break;')}
     farGoes = 0u;
   }
+}
+// Near L0 surface refinement (road/wall/house/upperWindow/deck/pane) split out of coarse and edge marching (#2855).
+@compute @workgroup_size(64, 1, 1)
+fn cs_vis_near(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
+  if (idx >= nearRO.count || idx * 4u + 3u >= arrayLength(&nearRO.list)) { return; }
+  let w0 = nearRO.list[idx * 4u + 0u];
+  let t = bitcast<f32>(nearRO.list[idx * 4u + 1u]);
+  let at = nearRO.list[idx * 4u + 2u];
+  let w3 = nearRO.list[idx * 4u + 3u];
+  let px = vec2u(w0 & 8191u, (w0 >> 13u) & 8191u);
+  let kind = w3 & 0xffffu;
+  let level = (w3 >> 16u) & 15u;
+  let face = (w3 >> 20u) & 7u;
+  let coarse = nearRO.coarse != 0u;
+  let lv = g.level[level];
+  let size = vec3u(lv.boxSize);
+  let local = vec3i(vec3u(at % size.x, (at / size.x) % size.y, at / (size.x * size.y)));
+  let rd = visRay(px);
+  let dest = vec2i(select(px, (px - tp.onlyRect.xy) >> vec2u(1u), coarse));
+  work = 1u;
+  deckAsMet = coarse;
+  farAsk = vec2u(0u);
+  storeOpaque(dest, rd, local + lv.cells, level, kind, face, t, 0.0);
+  if (FAR_LATER && farAsk.y != 0u) { farPut(px, coarse); }
 }` : ''}
 
 // Sealed upper-story windows and glassStock are single-hit opaque in tracePixel and never enter multi-pane traversal (#2646).
@@ -1586,10 +1694,10 @@ fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
     goCame = on & 7u;
   }
   tracePixel(px, vec2i(px));
-  if (PANES_LATER && paneAsk.x != 0u) {
+  if ((PANES_LATER || WARP_LATER) && paneAsk.x != 0u) {
     ${goPutWgsl('laterRW', 'px', 'paneAsk.x', 'paneAsk.y', '')}
   }
-  ${world.options.surveyedWalls ? 'if (FAR_LATER && farAsk.y != 0u) { farPut(px, false); }' : ''}
+  ${world.options.surveyedWalls ? 'if (NEAR_LATER && nearAsk != 0u) { nearPut(px); }\n  if (FAR_LATER && farAsk.y != 0u) { farPut(px, false); }' : ''}
 }
 `
 }

@@ -641,10 +641,11 @@ export class GpuCascadeMips {
         passClaim.end()
 
         // Pass C: sole winning invocation writes all 12 words, reading immutable L-1 slice.
+        // 8 threads per coarse brick (1 per child octant) cooperate via workgroup shared memory (#2855).
         const passWrite = enc.beginComputePass({ label: `paged-cascade-mips-write-L${lv}` })
         passWrite.setPipeline(this.writePipeline!)
         passWrite.setBindGroup(0, this.bindGroup, dynOff)
-        passWrite.dispatchWorkgroups(r.buildCount, 64, 1)
+        passWrite.dispatchWorkgroups(r.buildCount * 8, 64, 1)
         passWrite.end()
       }
     }

@@ -204,7 +204,7 @@ try {
       }
       const all = await against('')
       const without = {}
-      for (const pass of ['march-vis-panes', 'march-vis-walls', 'march-vis-again']) without[pass] = (await against(pass)).off
+      for (const pass of ['march-vis-near', 'march-vis-panes', 'march-vis-walls', 'march-vis-again']) without[pass] = (await against(pass)).off
       rows.push({ name: told ? name : `${name}, no far wall told`, told, ...all, without })
     }
     return { rows, errors, labels, inOne }
@@ -213,21 +213,24 @@ try {
   const told = report.rows.filter((r) => r.told), bare = report.rows.filter((r) => !r.told)
   const total = (pass, rows = told) => rows.reduce((sum, r) => sum + r.without[pass], 0)
   check(report.errors.length === 0, `no GPU errors ${report.errors.slice(0, 2).join(' | ')}`)
-  check(['march-vis-coarse', 'march-vis-flat', 'march-vis-edges', 'march-vis-panes', 'march-vis-walls', 'march-vis-again'].every((l) => report.labels.includes(l))
+  check(['march-vis-coarse', 'march-vis-near-coarse', 'march-vis-flat', 'march-vis-edges', 'march-vis-near', 'march-vis-panes', 'march-vis-walls', 'march-vis-again'].every((l) => report.labels.includes(l))
     && report.inOne.includes('march-vis') && !report.inOne.includes('march-vis-edges'), 'the picture is traced in parts, and in one pass to hold it against')
   check(by.window.panes > 50000 && by.towers.smooth > 20000 && by.air.smooth > 20000,
     `there is glass to look through (${by.window.panes} pixels) and far wall to lay smooth (${by.towers.smooth} and ${by.air.smooth})`)
   for (const r of report.rows) check(r.off <= 5, `${r.name}: ${r.off} of ${640 * 360} pixels differ (at most 5) ${r.sample.join(' | ')}`)
   // Any of them left out has to show, or this says nothing of it.
-  check(total('march-vis-panes') > 5000 && total('march-vis-walls') > 5000 && total('march-vis-again') > 5,
-    `a pass left out shows: panes ${total('march-vis-panes')}, far walls ${total('march-vis-walls')}, rays past the end of one ${total('march-vis-again')} pixels off`)
+  check(total('march-vis-near') > 5000 && total('march-vis-panes') > 5000 && total('march-vis-walls') > 5000 && total('march-vis-again') > 5,
+    `a pass left out shows: near ${total('march-vis-near')}, panes ${total('march-vis-panes')}, far walls ${total('march-vis-walls')}, rays past the end of one ${total('march-vis-again')} pixels off`)
   check(told.every((r) => r.labels.includes('march-vis-again')) && bare.every((r) => r.labels.includes('march-vis-walls') && !r.labels.includes('march-vis-again')),
     'with no far wall told no pass is begun for what lies past one')
   check(total('march-vis-walls', bare) > 5000, `and which way a wall of cells looks still comes of the walls' own pass (${total('march-vis-walls', bare)} pixels off without it)`)
   // (A program pays for code it does not run: these may stand in the one-pass program and the walls' own, not in the four that walk.)
-  const asks = readFileSync(new URL('../page/march-trace/vis.ts', import.meta.url), 'utf8').split('fn cs_vis_walls')[0].split('fn storeOpaque')[1]
+  const visSrc = readFileSync(new URL('../page/march-trace/vis.ts', import.meta.url), 'utf8')
+  const asks = visSrc.split('fn cs_vis_walls')[0].split('fn storeOpaque')[1]
   const branches = asks.split(/\n(?= *(?:\} )?else if|(?= *if \())/).filter((b) => b.includes('ringTurn('))
   check(branches.length > 0 && branches.every((b) => b.includes('!FAR_LATER &&')), `the programs that walk do not have that work in them (${branches.length} places)`)
+  check(asks.includes('if (NEAR_LATER)') && visSrc.includes('fn cs_vis_near(') && visSrc.includes('override WARP_LATER: bool = false;'),
+    'coarse/edge walks defer near L0 surface refinement (cs_vis_near) and unveiled foliage warp (WARP_LATER) cleanly (#2855)')
 } finally {
   await browser.close()
   app.stop()

@@ -37,13 +37,14 @@ import { ensureBinary } from './vk-shader-isa/build.mjs'
 export { ensureBinary }
 
 export const ENGINE_PASSES = ['marchVis', 'marchShade', 'taa', 'puffs']
-export const MARCH_VIS_LIVE_ENTRIES = ['cs_vis_coarse', 'cs_vis_edges', 'cs_vis_flat', 'cs_vis_walls']
+export const MARCH_VIS_LIVE_ENTRIES = ['cs_vis_coarse', 'cs_vis_edges', 'cs_vis_flat', 'cs_vis_near', 'cs_vis_walls']
 export const MARCH_VIS_ENTRIES = [...MARCH_VIS_LIVE_ENTRIES, 'cs_vis']
 export const MARCH_VIS_LIVE_SPECS = Object.freeze([
   Object.freeze({ label: 'marchVis:cs_vis_coarse', entryPoint: 'cs_vis_coarse', role: 'live', kind: 'coarse' }),
   Object.freeze({ label: 'marchVis:cs_vis_edges', entryPoint: 'cs_vis_edges', role: 'live', kind: 'edges' }),
   Object.freeze({ label: 'marchVis:cs_vis_edges:panes', entryPoint: 'cs_vis_edges', role: 'live', kind: 'panes' }),
   Object.freeze({ label: 'marchVis:cs_vis_flat', entryPoint: 'cs_vis_flat', role: 'live', kind: 'flat' }),
+  Object.freeze({ label: 'marchVis:cs_vis_near', entryPoint: 'cs_vis_near', role: 'live', kind: 'near' }),
   Object.freeze({ label: 'marchVis:cs_vis_walls', entryPoint: 'cs_vis_walls', role: 'live', kind: 'walls' }),
 ])
 export const MARCH_VIS_SPECS = Object.freeze([
@@ -811,7 +812,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     const traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
     const wgsl = visCode(DEFAULT_CITY_WORLD, traceDeps, false)
     // Match live desktop SF pipelines in engine/page/march/pipelines.ts (mirrors=true, far=true, isUnder=false, foliageWarp=true).
-    const stubSt = { farWallsEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
+    const stubSt = { farWallsEnabled: true, nearLaterEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
     const stubMod = {}
     const defaultsForSpec = (spec) => {
       switch (spec.kind) {
@@ -819,6 +820,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
         case 'edges': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, false).compute.constants }
         case 'panes': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, true).compute.constants }
         case 'flat': return { ...visFlatDesc(stubSt, stubMod, true, true, false, true).compute.constants }
+        case 'near': return { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, WARP_LATER: 0, PANES_LATER: 0, FAR_LATER: 1, NEAR_LATER: 0, FAR_PASS: 0 }
         case 'walls': return { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 }
         default: return { ...visDesc(stubSt, stubMod, true, true, false, true).compute.constants }
       }
