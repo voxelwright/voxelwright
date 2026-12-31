@@ -354,3 +354,33 @@ for (const own of [false, true]) {
   assert.ok(far.takes.length === 0 && far.waits, 'a little further off the press waits for it')
   console.log('  out of the sea: up a quay of 28 cells, not a wall of 40')
 }
+
+// A climber hanging on a ledge when solid voxels enclose their chest and head (e.g. settled rubble or overhang, #2975)
+// must drop out of the posed hang in under 0.3 s instead of holding the player embedded inside solid voxels.
+{
+  let enclosed = false
+  let buriedFrames = 0
+  let maxBuriedFrames = 0
+  const ledge = [-60, 28, 82, 60, 30, 90]
+  const enclosure = [-60, 8, 72, 60, 32, 86]
+  const r = run({
+    seconds: 5,
+    blocks: [[-60, 0, 90, 60, 90, 200], ledge],
+    keys: (s, c) => {
+      if (!enclosed && s.t > 1 && s.take === 'ledgeHang') {
+        enclosed = true
+        c.put([enclosure], 9)
+      }
+      if (enclosed && s.take === 'ledgeHang') {
+        buriedFrames++
+        maxBuriedFrames = Math.max(maxBuriedFrames, buriedFrames)
+      } else {
+        buriedFrames = 0
+      }
+      return s.take === 'ledgeHang' || enclosed ? [] : ['KeyW', 'Space']
+    },
+  })
+  console.log(`  enclosed while hanging on a ledge: held ${(maxBuriedFrames / 60).toFixed(2)} s, ended take=${r.end.take}`)
+  assert.ok(enclosed, 'they hung from the ledge before solid materialized')
+  assert.ok(maxBuriedFrames <= 18, `enclosed ledgeHang must abort in <= 0.3 s, held ${(maxBuriedFrames / 60).toFixed(2)} s`)
+}

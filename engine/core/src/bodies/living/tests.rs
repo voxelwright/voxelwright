@@ -3693,6 +3693,185 @@ fn person_embedded_in_solid_plaster_escapes_cleanly() {
     );
 }
 
+/// Regression test (#2975): walker emergency unstick must also recover when:
+/// A. a sleeping figure becomes embedded inside solid PLASTER without a `stir_edit` wake;
+/// B. the figure sits in the `[0.0, 0.1)` fractional-Y band where the flight recorder's
+///    `floor(feet.y) + 10 / + 15` cells are both solid while `floor(b.pos[1] + 5.0)` is air;
+/// C. the figure is deeply buried (> 12 m from facades) inside a tall (> 26 m) PLASTER building;
+/// D. local `bodies.place` calls repeat every ~50 ms while the figure remains inside solid PLASTER.
+#[test]
+fn embedded_figure_unstick_covers_sleeping_boundary_tall_building_and_local_place() {
+    use crate::kinds::{ASPHALT, OWN, PLASTER, kind};
+    use crate::scratch::BoxRun;
+
+    let floor_y = 284;
+    let recorder_buried = |bodies: &mut Bodies, id: u32| -> (bool, bool, V) {
+        let b = the(bodies, id);
+        let p = bodies.place_of(b).map(|v| v as f32);
+        // `person.ts`: LEG = 6 * 0.6 - 0.5 = 3.1; feet.y = pos.y - (com.y + 3.1)
+        let fx = p[0].floor() as i32;
+        let fy = (p[1] - b.com[1] - 3.1).floor() as i32;
+        let fz = p[2].floor() as i32;
+        let chest = bodies.ground.stops(fx, fy + 10, fz);
+        let head = bodies.ground.stops(fx, fy + 15, fz);
+        (chest, head, p)
+    };
+
+    // Subcase A: Sleeping figure buried by PLASTER without an external `stir_edit` wake.
+    {
+        let mut bodies = Bodies::new();
+        bodies.ground.push(
+            Edit::Boxes(vec![BoxRun {
+                x0: 1000,
+                x1: 1320,
+                y0: floor_y - 20,
+                y1: floor_y,
+                z0: 4000,
+                z1: 4320,
+                kind: kind(ASPHALT, OWN),
+            }]),
+            false,
+            None,
+        );
+        let id = person(&mut bodies, [1160, floor_y + 4, 4120], 45.0);
+        for _ in 0..60 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 30.0);
+        }
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().asleep = true;
+        // Materialize PLASTER around the sleeping figure without calling `stir_edit`.
+        bodies.ground.push(
+            Edit::Boxes(vec![BoxRun {
+                x0: 1120,
+                x1: 1200,
+                y0: floor_y,
+                y1: floor_y + 60,
+                z0: 4100,
+                z1: 4180,
+                kind: kind(PLASTER, OWN),
+            }]),
+            false,
+            None,
+        );
+        let mut buried_time = 0.0f32;
+        for _ in 0..24 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 30.0);
+            let (chest, head, _) = recorder_buried(&mut bodies, id);
+            if chest && head {
+                buried_time += bodies.last_dt;
+            } else {
+                buried_time = 0.0;
+            }
+            assert!(buried_time < 0.6, "Subcase A: sleeping buried figure stayed embedded for {buried_time:.2}s");
+        }
+        let (chest, head, p) = recorder_buried(&mut bodies, id);
+        assert!(!(chest && head), "Subcase A: sleeping figure must wake and escape PLASTER, got {p:?}");
+    }
+
+    // Subcase B: `[0.0, 0.1)` fractional-Y mismatch with `recorder.ts` (`fy + 10` and `fy + 15` solid,
+    // while `floor(b.pos[1] + 5.0)` is air just above the overhang).
+    {
+        let mut bodies = Bodies::new();
+        bodies.ground.push(
+            Edit::Boxes(vec![
+                BoxRun { x0: 1000, x1: 1320, y0: floor_y - 20, y1: floor_y, z0: 4000, z1: 4320, kind: kind(ASPHALT, OWN) },
+                // Overhang covering y = floor_y + 8 .. floor_y + 15 (air at floor_y + 15).
+                BoxRun { x0: 1120, x1: 1200, y0: floor_y + 8, y1: floor_y + 15, z0: 4100, z1: 4180, kind: kind(PLASTER, OWN) },
+            ]),
+            false,
+            None,
+        );
+        let id = person(&mut bodies, [1160, floor_y + 4, 4080], 45.0);
+        // Place figure at `pos.y = floor_y + 10.05` -> `feet.y = floor_y - 0.05`, `fy = floor_y - 1`,
+        // so recorder checks `floor_y + 9` and `floor_y + 14` (both solid PLASTER), while `floor(pos.y + 5.0) = floor_y + 15` (air).
+        let target_pos = [1162.0, floor_y as f32 + 10.05, 4141.5];
+        assert!(bodies.place(id, target_pos, [0.0, 0.0, 0.0, 1.0]));
+        let (c0, h0, _) = recorder_buried(&mut bodies, id);
+        assert!(c0 && h0, "Subcase B setup: recorder must view initial placement as buried");
+        let mut buried_time = 0.0f32;
+        for _ in 0..24 {
+            // Re-pin vertical hover or let solver tick while inside overhang.
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            if b.pos[0] > 1120.0 && b.pos[0] < 1200.0 && b.pos[2] > 4100.0 && b.pos[2] < 4180.0 {
+                b.pos[1] = (floor_y as f32 + 10.05) - bodies.origin.corner([0, 0, 0])[1];
+                b.vel = [0.0; 3];
+            }
+            bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 30.0);
+            let (chest, head, _) = recorder_buried(&mut bodies, id);
+            if chest && head {
+                buried_time += bodies.last_dt;
+            } else {
+                buried_time = 0.0;
+            }
+            assert!(buried_time < 0.6, "Subcase B: [0.0, 0.1) vertical boundary stayed buried for {buried_time:.2}s");
+        }
+        let (chest, head, p) = recorder_buried(&mut bodies, id);
+        assert!(!(chest && head), "Subcase B: figure must escape [0.0, 0.1) overhang boundary, got {p:?}");
+    }
+
+    // Subcase C: Deeply buried (> 12 m from every exterior wall) inside a 40 m tall PLASTER tower (> 26 m).
+    {
+        let mut bodies = Bodies::new();
+        bodies.ground.push(
+            Edit::Boxes(vec![
+                BoxRun { x0: 1000, x1: 1400, y0: floor_y - 6, y1: floor_y, z0: 4000, z1: 4400, kind: kind(ASPHALT, OWN) },
+                BoxRun { x0: 1020, x1: 1380, y0: floor_y, y1: floor_y + 400, z0: 4020, z1: 4380, kind: kind(PLASTER, OWN) },
+            ]),
+            false,
+            None,
+        );
+        let id = person(&mut bodies, [1200, floor_y + 3, 4200], 45.0);
+        for _ in 0..18 {
+            bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 30.0);
+        }
+        let (chest, head, p) = recorder_buried(&mut bodies, id);
+        assert!(
+            !(chest && head) && p[1] >= (floor_y + 400) as f32,
+            "Subcase C: figure buried inside 40 m tower must escape onto the roof, got {p:?}"
+        );
+    }
+
+    // Subcase D: Repeated local `bodies.place` every 50 ms inside PLASTER must not starve `wk.buried`.
+    {
+        let mut bodies = Bodies::new();
+        bodies.ground.push(
+            Edit::Boxes(vec![
+                BoxRun { x0: 1000, x1: 1320, y0: floor_y - 20, y1: floor_y, z0: 4000, z1: 4320, kind: kind(ASPHALT, OWN) },
+                BoxRun { x0: 1120, x1: 1200, y0: floor_y, y1: floor_y + 80, z0: 4100, z1: 4180, kind: kind(PLASTER, OWN) },
+            ]),
+            false,
+            None,
+        );
+        let id = person(&mut bodies, [1160, floor_y + 4, 4080], 45.0);
+        let com = the(&bodies, id).com;
+        let stuck_pos = [1160.0 + com[0], (floor_y + 4) as f32 + com[1], 4140.0 + com[2]];
+        assert!(bodies.place(id, stuck_pos, [0.0, 0.0, 0.0, 1.0]));
+        let mut escaped = false;
+        for step in 0..12 {
+            // Re-place at the same local buried position every 50 ms until unstick relocates it out.
+            let p_now = spot(&bodies, id);
+            if step > 0 && (p_now[2] - stuck_pos[2]).abs() < 4.0 {
+                assert!(bodies.place(id, [stuck_pos[0], stuck_pos[1], stuck_pos[2] + (step as f32) * 0.1], [0.0, 0.0, 0.0, 1.0]));
+            }
+            bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(0.05);
+            let (chest, head, _) = recorder_buried(&mut bodies, id);
+            if !(chest && head) {
+                escaped = true;
+                break;
+            }
+        }
+        let p_end = spot(&bodies, id);
+        assert!(escaped, "Subcase D: repeated local place inside PLASTER must still unstick within 0.6s, got {p_end:?}");
+    }
+}
+
 /// Where someone thrown out of `car` goes: their feet beside its right flank, level with its wheels' foot.
 fn beside(bodies: &Bodies, car: u32, gap: f32) -> [f32; 3] {
     let b = the(bodies, car);
