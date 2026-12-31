@@ -247,6 +247,7 @@ pub extern "C" fn world_forget() {
         // The counts are statics: the next solver must not be told this one's.
         bodies::stats::begin();
         bodies::anomalies::clear();
+        bodies::anomalies::forget_burnt();
         i.out_pending = false;
         i.last_focus_xz = None;
         i.explicit_focus = false;

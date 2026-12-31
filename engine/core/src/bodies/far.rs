@@ -392,7 +392,10 @@ impl Bodies {
             // Recovery replays committed edits and must never release twice.
             if !self.far[k].display_only && self.far[k].from_y == low[1]
                 && let Some((at, radius)) = self.tower_cut(&blocks)
-                && self.ask_tall_far(at, radius)
+                && {
+                    let _cause = anomalies::scope_cause(anomalies::CAUSE_FAR_RELEASE, 0, 0);
+                    self.ask_tall_far(at, radius)
+                }
             {
                 self.finish_far(k);
                 self.prune_ground_mutations();

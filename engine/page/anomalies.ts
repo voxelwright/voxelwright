@@ -39,6 +39,9 @@ export function readAnomalies(memory: WebAssembly.Memory, ptr: number, count: nu
   const words = new Uint32Array(memory.buffer, ptr, count * ANOMALY_RECORD_WORDS)
   return Array.from({ length: count }, (_, i) => {
     const at = i * ANOMALY_RECORD_WORDS
-    return Object.fromEntries(ANOMALY_RECORD_FIELDS.map((name, k) => [name, words[at + k]])) as AnomalyRecord
+    return {
+      eventKind: words[at], causeTag: words[at + 1], bodyId: words[at + 2],
+      materialKind: words[at + 3], boxCells: words[at + 4], tick: words[at + 5],
+    }
   })
 }

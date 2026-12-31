@@ -32,7 +32,7 @@ pub const CAUSE_POST_SOLVE_CRUSH: u32 = 3;
 pub const CAUSE_FIRE_BURN: u32 = 4;
 /// A tree whose stem was cut.
 pub const CAUSE_RELEASE_TREE: u32 = 5;
-/// What a wide box let go.
+/// What a wide box let go, or handed on to a tower's.
 pub const CAUSE_FAR_RELEASE: u32 = 6;
 /// A tower's collapse, going on up.
 pub const CAUSE_TALL_FAR: u32 = 7;
@@ -188,7 +188,7 @@ pub(crate) fn take_burnt(bucket: [i32; 3]) -> u32 {
     RING.with_borrow_mut(|ring| ring.burnt.iter().position(|b| b.0 == bucket).map_or(0, |i| ring.burnt.swap_remove(i).1))
 }
 
-/// The fire has let go of all its buckets.
+/// The fire has let go of all its buckets, or the world is forgotten.
 pub(crate) fn forget_burnt() {
     RING.with_borrow_mut(|ring| ring.burnt.clear());
 }

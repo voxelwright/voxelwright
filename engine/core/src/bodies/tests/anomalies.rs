@@ -121,7 +121,7 @@ fn a_heavy_landing_names_the_body_that_fell() {
     let _on = On::new();
     let id = drop_slab(&mut b, 24, 300.0);
     let reopened = told(EVENT_SUPPORT_REOPENED);
-    assert!(reopened.iter().any(|r| r.cause_tag == CAUSE_POST_SOLVE_CRUSH && r.body_id == id), "body {id}: {:?}", snapshot());
+    assert!(reopened.iter().any(|r| r.cause_tag == CAUSE_POST_SOLVE_CRUSH && r.body_id == id && r.material_kind == u32::from(BRICK)), "body {id}: {:?}", snapshot());
 }
 
 #[test]
@@ -243,6 +243,16 @@ fn a_full_ring_keeps_the_first_and_counts_the_rest() {
     record(EVENT_FORCED_FLUSH, 0, 0, 8);
     set_enabled(true);
     assert_eq!((len(), dropped()), (0, 0), "switching it on empties it");
+}
+
+#[test]
+fn a_forgotten_world_leaves_nothing_in_the_ring() {
+    let _on = On::new();
+    record(EVENT_FORCED_FLUSH, 0, 0, 1);
+    burnt_out([1, 2, 3], u32::from(WOOD));
+    crate::world_forget();
+    assert_eq!((len(), dropped(), enabled()), (0, 0, true));
+    assert_eq!(take_burnt([1, 2, 3]), 0, "the next world's fire is not told this one's fuel");
 }
 
 #[test]

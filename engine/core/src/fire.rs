@@ -2124,7 +2124,8 @@ mod tests {
     #[test]
     fn anomalies_name_the_fuel_that_burnt_out() {
         use crate::Edit;
-        use crate::bodies::anomalies::{CAUSE_FIRE_BURN, EVENT_SUPPORT_REOPENED, set_enabled, snapshot};
+        use crate::bodies::anomalies::{CAUSE_FIRE_BURN, EVENT_SUPPORT_REOPENED, snapshot};
+        use crate::bodies::tests::anomalies::On;
         use crate::kinds::{BRICK, OWN, ROOFING, kind};
         use crate::scratch::Run;
 
@@ -2139,12 +2140,11 @@ mod tests {
             }
         }
         bodies.ground.push(Edit::Runs(runs), false, None);
-        set_enabled(true);
+        let _on = On::new();
         for _ in 0..15 {
             bodies.burn(0.1);
         }
         let told = snapshot().0;
-        set_enabled(false);
         let reopened: Vec<_> = told.iter().filter(|r| r.event_kind == EVENT_SUPPORT_REOPENED).map(|r| (r.cause_tag, r.body_id, r.material_kind)).collect();
         assert_eq!(reopened, [(CAUSE_FIRE_BURN, 0, u32::from(ROOFING))]);
     }
