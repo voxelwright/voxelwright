@@ -974,15 +974,18 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
     ['shadeMarch', shadeSrc.slice(shadeSrc.indexOf('fn shadeMarch('), shadeSrc.indexOf('fn shadeTrace('))],
   ]
   const vscBody = traceSrc.slice(traceSrc.indexOf('fn verticalSkyColumn('), traceSrc.indexOf('export const RAIN_PUDDLE_WGSL'))
+  // What each loop keeps of the level's ray beside lvScale: the scaled direction, or the origin and inverse ray it steps from.
+  const rayKept = { beamMarch: ['rdS'], march: ['q0', 'k'], reflMarch: ['q0', 'k'], shadeMarch: ['rdS'] }
   const lvHolders = [
     ...marchLoopFns
-      .filter(([name, body]) => /\bvar\s+lv\s*:\s*Level\b/.test(body) || !/\bvar\s+lvScale\b/.test(body) || (name !== 'march' && !/\bvar\s+rdS\b/.test(body)))
+      .filter(([name, body]) => /\bvar\s+lv\s*:\s*Level\b/.test(body)
+        || !['lvScale', ...rayKept[name]].every((kept) => new RegExp(`\\bvar\\s+${kept}\\b`).test(body)))
       .map(([name]) => name),
     ...(/\bvar\s+lv\s*:\s*Level\b|\blet\s+lv\s*=\s*g\.level\[L\]/.test(vscBody) ? ['verticalSkyColumn'] : []),
   ]
   check(
     lvHolders.length === 0,
-    `octree/column traversal loops hold scalar lvScale/rdS instead of a live 20-VGPR Level struct (failed: ${lvHolders.join(', ') || 'none'})`,
+    `octree/column traversal loops hold scalar lvScale and rdS or q0/k instead of a live 20-VGPR Level struct (failed: ${lvHolders.join(', ') || 'none'})`,
   )
 
   const visFlatBody = traceSrc.slice(traceSrc.indexOf('fn cs_vis_flat('), traceSrc.indexOf('var localSlot = 0u;'))
@@ -1022,12 +1025,38 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
     'evalClusteredLocalLights() clamps f16 running sums in f32 before narrowing so hot lights never overflow to inf/NaN',
   )
 
+  // The podium's code is asked for by the variant (march/pipelines.ts), so the variant, its key and its constants are read
+  // as the page makes them: never under water or in a readback, and off unless the page boots the podium or a draw asks.
+  const { shadeVariant, shadeKeyOf, shadeConstants } = await import('../../../engine/page/march/pipelines.ts')
+  const podiumOf = (podiumBoot, request) => {
+    const st = { format: 'rgba16float', maps: true, podiumBoot }
+    const s = shadeVariant(st, request)
+    const mask = Number(/:(\d+):tc/.exec(shadeKeyOf(s))?.[1] ?? 0)
+    return `${s.useStudioPodium} ${mask & 32768} ${shadeConstants(st, s).USE_STUDIO_PODIUM}`
+  }
+  const podiumOff = 'false 0 0', podiumOn = 'true 32768 1'
+  const podiumWrong = [
+    ['SF', podiumOf(false, {}), podiumOff],
+    ['SF at night', podiumOf(false, { night: true, mirrors: true }), podiumOff],
+    ['podium boot', podiumOf(true, {}), podiumOn],
+    ['asked by the draw', podiumOf(false, { useStudioPodium: true }), podiumOn],
+    ['under water', podiumOf(true, { useStudioPodium: true, isUnder: true }), podiumOff],
+    ['readback', podiumOf(true, { useStudioPodium: true, readback: true }), podiumOff],
+  ].filter(([, got, want]) => got !== want).map(([name, got]) => `${name}: ${got}`)
+  const sfPipelinesSrc = readFileSync(new URL('../places/sf/main/pipelines.ts', import.meta.url), 'utf8')
+  const sfMainSrc = readFileSync(new URL('../places/sf/main.ts', import.meta.url), 'utf8')
   check(
-    /override USE_STUDIO_PODIUM: bool = false;/.test(shadeSrc)
-    && /USE_STUDIO_PODIUM:\s*useStudioPodium\s*&&\s*!isUnder\s*&&\s*!readback\s*\?\s*1\s*:\s*0/.test(marchSrc)
-    && /USE_STUDIO_PODIUM\s*\?\s*1\s*:\s*0|USE_STUDIO_PODIUM:\s*s\.useStudioPodium/.test(marchSrc)
-    && /\(useStudioPodium && !isUnder && !readback \? 32768 : 0\)/.test(marchSrc),
-    'march.ts & march-shade.ts gate studio podium/workbench/tube-light shading behind USE_STUDIO_PODIUM override (0 in SF)',
+    podiumWrong.length === 0
+    && /override USE_STUDIO_PODIUM: bool = false;/.test(shadeSrc)
+    && /const surface = !isUnder && !readback\n/.test(marchSrc)
+    && /useStudioPodium: surface && !!\(r\.useStudioPodium \?\? st\.podiumBoot\),/.test(marchSrc)
+    && /\(s\.useStudioPodium \? 32768 : 0\)/.test(marchSrc)
+    && /USE_STUDIO_PODIUM: \+s\.useStudioPodium,/.test(marchSrc)
+    && /const wantStudioPodium = !isReadback && !wantUnder && Boolean\(/.test(marchSrc)
+    && /st\.podiumBoot = Boolean\(options\?\.podium\)/.test(marchSrc)
+    && /\bpodium: getPodiumActive\(\),/.test(sfPipelinesSrc)
+    && /\bpodiumActive: stageWorkbench && /.test(sfMainSrc),
+    `march.ts & march-shade.ts gate studio podium/workbench/tube-light shading behind USE_STUDIO_PODIUM override (0 in SF) (wrong: ${podiumWrong.join(', ') || 'none'})`,
   )
 
   const litPrimaryBody = shadeSrc.slice(shadeSrc.indexOf('fn litPrimary('), shadeSrc.indexOf('fn litPane('))
@@ -1047,19 +1076,34 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
     'nearSeek() caches mid node words, sunlitSoft() uses precomputed SUN_VOGEL_8, and sunMapTap() avoids SunLevel by-value copy',
   )
 
-  const halfBilateralCount = (litPrimaryBody.match(/\bcomputeHalfBilateral\(/g) ?? []).length
+  // One site, or the two that SHARED_UPSAMPLE picks between when the shader is compiled (#2646): solved before the AO, or
+  // after it. sampleHalfBilateral() solves the weights again for one texture, so it may not come back here either.
+  const litCode = litPrimaryBody.replace(/\/\/[^\n]*/g, '')
+  const halfBilateralCount = (litCode.match(/\bcomputeHalfBilateral\(/g) ?? []).length
+  const halfBilateralOnce = !/\bsampleHalfBilateral\(/.test(litCode) && (halfBilateralCount === 1 || (
+    halfBilateralCount === 2
+    && /^(?:const|override) SHARED_UPSAMPLE: bool = (?:true|false);/m.test(shadeSrc)
+    && /\blet halfEarly = SHARED_UPSAMPLE && \(wantGi \|\| wantRestir\);/.test(litCode)
+    && /\bif \(halfEarly\) \{\s*hb = computeHalfBilateral\([^;{}]*\);\s*\}/.test(litCode)
+    && /\bif \(!SHARED_UPSAMPLE\) \{\s*hb = computeHalfBilateral\([^;{}]*\);\s*\}/.test(litCode)
+  ))
   const rainSkyInFs = (fsBody.match(/\brainSkyVisibility\(/g) ?? []).length
   check(
     /fn sampleGtaoWithPlanes\(/.test(shadeSrc)
-    && halfBilateralCount === 1
+    && halfBilateralOnce
     && rainSkyInFs === 0
     && !/select\(dot\(sky\(safe/.test(fsBody),
-    `half-res bilateral weights share GTAO vis0Tex planes at 1 site (got ${halfBilateralCount}), rainSkyVisibility is unified in litPrimary (fs count=${rainSkyInFs}), and wetNight avoids eager select(sky(...))`,
+    `half-res bilateral weights share GTAO vis0Tex planes and are solved at most once in a compiled shader (${halfBilateralCount} sites, exclusive: ${halfBilateralOnce}), rainSkyVisibility is unified in litPrimary (fs count=${rainSkyInFs}), and wetNight avoids eager select(sky(...))`,
   )
 
+  // The surveyed city's chain of base colours (march-shade/surface.ts): paint() is called once, in the last else, and the
+  // road has an arm of its own before it.
+  const colourChain = /\bif \(onWall && roadMeta > 0\.0 && !FAST_SHADE\) \{[\s\S]*?\n  \}(?=` : `)/.exec(litCode)?.[0] ?? ''
+  const paintSkipped = (colourChain.match(/\bpaint\(/g) ?? []).length === 1
+    && /\} else if \(HAS_ROAD && stuff == 6u && [^{}]*!FAST_SHADE\) \{[^{}]*\balbedo = [\s\S]*\} else \{\s*albedo = paint\([^{}]*\}$/.test(colourChain)
   check(
     /if \(direct > 0\.0\)/.test(marchSrc.slice(marchSrc.indexOf('fn shadePbrAo('), marchSrc.indexOf('fn shadePbr(')))
-    && /if \(onWall && !FAST_SHADE\)[\s\S]*?else if \(stuff == 6u[\s\S]*?else \{\s*albedo = paint\(/.test(litPrimaryBody)
+    && paintSkipped
     && !/pow\(ndh,\s*24\.0\)/.test(wgslSrc)
     && /fn styleCNoiseVal\(/.test(wgslSrc)
     && /fn leafSmooth3Val\(/.test(wgslSrc),

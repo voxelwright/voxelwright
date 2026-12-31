@@ -8,7 +8,7 @@
 //      - switching min -> med -> high -> ultra -> min flips WGSL Track C overrides, march properties, sparseVis,
 //        gtao, charPbrLod, and respects Dynamic Resolution OFF (#1598).
 //      - switching phone tiers keeps sparseVis === true and clamps maxCanvasPixels <= 1.6M px.
-//   5. Consumer wiring audit: every Track C knob in TRACK_C_KNOB_NAMES is read in engine/page/main/, and
+//   5. Consumer wiring audit: every Track C knob in TRACK_C_KNOB_NAMES that is not retired is read in engine/page/main/, and
 //      contactShadows is decoupled from activeFeatures.volumetrics.
 //
 //   node games/voxels-world/test/quality-tier-matrix.mjs
@@ -741,7 +741,10 @@ check('4c. CHARACTER_LIGHTING and characters.ts implement smooth 3-level charPbr
 })
 
 // ── 5. Consumer wiring audit: no unwired Track C knob & contactShadows decoupled from volumetrics ──
-check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sparseVis are decoupled from legacy gates', () => {
+// `heroSurface` chose the surface mask of the hero-mesh cars, which #2239 (PR #2255) took out with their renderer. The
+// spec still carries the knob; nothing reads it.
+const RETIRED_TRACK_C_KNOBS = new Set(['heroSurface'])
+check('5. every active Track C knob is wired in engine/page/main/ and contactShadows/sparseVis are decoupled from legacy gates', () => {
   const mainFiles = [
     'main.ts',
     'main/boot.ts',
@@ -760,7 +763,11 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
     'main/tier2.ts',
   ].map((f) => readPage(f)).join('\n')
 
-  for (const knob of TRACK_C_KNOB_NAMES) {
+  assert.deepEqual([...RETIRED_TRACK_C_KNOBS], ['heroSurface'], 'heroSurface is the only retired Track C knob')
+  for (const knob of RETIRED_TRACK_C_KNOBS) assert.ok(TRACK_C_KNOB_NAMES.includes(knob), `retired knob ${knob} is still in TRACK_C_KNOB_NAMES`)
+  const activeKnobs = TRACK_C_KNOB_NAMES.filter((knob) => !RETIRED_TRACK_C_KNOBS.has(knob))
+  assert.equal(activeKnobs.length, 11, '11 Track C knobs are active')
+  for (const knob of activeKnobs) {
     assert.ok(mainFiles.includes(`.${knob}`), `Track C knob .${knob} is actively consumed in engine/page/main/`)
   }
 
@@ -804,8 +811,7 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
     'tier2.ts wires getCharPbrLod into createAvatarController')
 
   const pipeSrc = readPage('main/pipelines.ts')
-  assert.match(pipeSrc, /heroSurfaceMaskOn:\s*query\.get\('surfaceMask'\) !== '0' && bootSpec\.heroSurface !== 'basic'/,
-    'pipelines.ts initializes heroSurfaceMaskOn from bootSpec.heroSurface so min boots disable the surface mask')
+  assert.doesNotMatch(pipeSrc, /heroSurfaceMaskOn/, 'pipelines.ts does not bring back the retired hero-mesh surface mask (#2239)')
 })
 
 // ── 6. Car reflection quality tiers across desktop/phone presets, mirrors gate, and URL override ──
