@@ -530,14 +530,16 @@ struct S {
 })
 
 test('regression 3: inline allow comments do not leak to next line and accept trailing whitespace', () => {
-  const wgsl = `
-fn f(x: f32, y: f32, z: f32) -> f32 {
-  let a = sqrt(x); // shader-lint: allow(nan-hazard): x is pre-clamped
-  let b = sqrt(y);
-  let c = sqrt(z); // shader-lint: allow(nan-hazard)   
-  return a + b + c;
-}
-`
+  const wgsl = [
+    '',
+    'fn f(x: f32, y: f32, z: f32) -> f32 {',
+    '  let a = sqrt(x); // shader-lint: allow(nan-hazard): x is pre-clamped',
+    '  let b = sqrt(y);',
+    '  let c = sqrt(z); // shader-lint: allow(nan-hazard)' + '   ',
+    '  return a + b + c;',
+    '}',
+    '',
+  ].join('\n')
   const res = lintWgsl(wgsl, { rules: ['nan-hazard'] })
   assert.equal(res.findings.length, 1, 'inline allow on `a` must not leak onto `b`, while `c` with trailing whitespace is suppressed')
   assert.equal(res.findings[0].line, 4)
@@ -769,4 +771,110 @@ struct HalfPad {
   assert.ok(padFinding)
   assert.match(padFinding.message, /pack a 2 B scalar tail/)
   assert.doesNotMatch(padFinding.message, /4 B/)
+})
+
+test('regression 14: unresolved @size/@align attributes fail explicitly instead of falling back', () => {
+  const wgsl = `
+struct CustomAttr {
+  @size(max(16u, 32u)) a: f32,
+  b: f32,
+}
+@group(0) @binding(0) var<uniform> u: CustomAttr;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.a, u.b, 0.0, 1.0); }
+`
+  const layouts = computeWgslStructLayout(wgsl)
+  assert.equal(layouts.CustomAttr.unresolved, true)
+  assert.equal(layouts.CustomAttr.size, null)
+  assert.equal(layouts.CustomAttr.fields[0].unresolved, true)
+  assert.equal(layouts.CustomAttr.fields[0].unresolvedAttr, '@size(max(16u, 32u))')
+  assert.equal(layouts.CustomAttr.fields[1].offset, null)
+
+  const res = lintWgsl(wgsl, { rules: ['struct-abi'] })
+  assert.equal(res.status, 'FAIL')
+  assert.ok(res.findings.some((f) => f.code === 'unresolved-layout-attr'))
+})
+
+test('regression 15: guard inference rejects unsafe compound expressions (a - b, x - 1.0, x - y, x * 2.0)', () => {
+  const wgsl = `
+fn unsafeCompound(a: vec3f, b: vec3f, x: f32, y: f32) -> vec4f {
+  var out = vec3f(0.0);
+  if (dot(a, a) > 0.0) {
+    out = normalize(a - b);
+  }
+  var inv = 0.0;
+  var p = 0.0;
+  if (x > 0.0) {
+    inv = inverseSqrt(x - 1.0);
+    p = pow(x - y, -1.0);
+  }
+  var ang = 0.0;
+  if (abs(x) <= 1.0) {
+    ang = asin(x * 2.0);
+  }
+  return vec4f(out, inv + p + ang);
+}
+`
+  const res = lintWgsl(wgsl, { rules: ['nan-hazard'] })
+  const codes = res.findings.map((f) => f.code).sort()
+  assert.deepEqual(codes, ['nan-inverse-sqrt', 'nan-normalize', 'nan-pow', 'nan-trig-domain'])
+
+  // Guarded exact expression still passes cleanly.
+  const safe = `
+fn safeExact(a: vec3f, x: f32) -> vec4f {
+  var out = vec3f(0.0);
+  if (dot(a, a) > 0.0) {
+    out = normalize(a);
+  }
+  var s = 0.0;
+  if (x > 0.0) {
+    s = inverseSqrt(x) + pow(x, -1.0);
+  }
+  var ang = 0.0;
+  if (abs(x) <= 1.0) {
+    ang = asin(x);
+  }
+  return vec4f(out, s + ang);
+}
+`
+  assert.equal(lintWgsl(safe, { rules: ['nan-hazard'] }).findings.length, 0)
+})
+
+test('regression 16 & 17: inline shifts inside array<...> template args and private-array function-scoped consts', () => {
+  const shiftStruct = `
+struct ShiftArr {
+  vals: array<vec4f, (1u << 3u)>,
+  tail: f32,
+}
+@group(0) @binding(0) var<uniform> u: ShiftArr;
+@fragment fn fs() -> @location(0) vec4f { return vec4f(u.vals[0].xyz, u.tail); }
+`
+  const layouts = computeWgslStructLayout(shiftStruct)
+  assert.equal(layouts.ShiftArr.unresolved, false)
+  assert.equal(layouts.ShiftArr.fields.length, 2)
+  assert.equal(layouts.ShiftArr.fields[0].arrayLength, 8)
+  assert.equal(layouts.ShiftArr.fields[0].size, 128)
+  assert.equal(layouts.ShiftArr.fields[1].name, 'tail')
+  assert.equal(layouts.ShiftArr.fields[1].offset, 128)
+  assert.equal(layouts.ShiftArr.size, 144)
+
+  // Private array indexed by:
+  // - function-local `const k = 1u;` -> constant (NOT dynamic!)
+  // - parameter `N: u32` shadowing module `const N = 2u;` -> dynamic (MUST flag!)
+  const privScoped = `
+const N: u32 = 2u;
+var<private> scratch: array<f32, 4>;
+
+fn safeLocalConst() -> f32 {
+  const k: u32 = 1u;
+  return scratch[k];
+}
+
+fn shadowedParam(N: u32) -> f32 {
+  return scratch[N];
+}
+`
+  const privRes = lintWgsl(privScoped, { rules: ['spill-hazard'] })
+  assert.equal(privRes.findings.length, 1)
+  assert.equal(privRes.findings[0].code, 'spill-dynamic-index')
+  assert.match(privRes.findings[0].snippet ?? '', /scratch\[N\]/)
 })

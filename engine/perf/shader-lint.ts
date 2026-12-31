@@ -65,6 +65,7 @@ export interface WgslStructFieldLayout {
   readonly paddingBefore: number
   readonly explicitAlign: number | null
   readonly explicitSize: number | null
+  readonly unresolvedAttr: string | null
   readonly arrayStride: number | null
   readonly arrayLength: number | null
   readonly runtimeSized: boolean
@@ -246,6 +247,32 @@ function closingBracket(text: string, open: number, left: string, right: string)
   return text.length
 }
 
+function closingAngle(text: string, open: number): number {
+  let angle = 0
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '(') paren++
+    else if (ch === ')' && paren > 0) paren--
+    else if (ch === '[') bracket++
+    else if (ch === ']' && bracket > 0) bracket--
+    else if (ch === '{') brace++
+    else if (ch === '}' && brace > 0) brace--
+    else if (paren === 0 && bracket === 0 && brace === 0) {
+      const two = text.slice(i, i + 2)
+      if (two === '<<' || two === '>>' || two === '<=' || two === '>=') {
+        i++
+        continue
+      }
+      if (ch === '<') angle++
+      else if (ch === '>' && --angle === 0) return i + 1
+    }
+  }
+  return text.length
+}
+
 function splitTopLevel(text: string, sep = ','): string[] {
   const out: string[] = []
   let angle = 0
@@ -255,15 +282,21 @@ function splitTopLevel(text: string, sep = ','): string[] {
   let start = 0
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
-    if (ch === '<') angle++
-    else if (ch === '>' && angle > 0) angle--
-    else if (ch === '(') paren++
+    if (ch === '(') paren++
     else if (ch === ')' && paren > 0) paren--
     else if (ch === '[') bracket++
     else if (ch === ']' && bracket > 0) bracket--
     else if (ch === '{') brace++
     else if (ch === '}' && brace > 0) brace--
-    else if (ch === sep && angle === 0 && paren === 0 && bracket === 0 && brace === 0) {
+    else if (paren === 0 && bracket === 0 && brace === 0 && (ch === '<' || ch === '>')) {
+      const two = text.slice(i, i + 2)
+      if (two === '<<' || two === '>>' || two === '<=' || two === '>=') {
+        i++
+        continue
+      }
+      if (ch === '<') angle++
+      else if (ch === '>' && angle > 0) angle--
+    } else if (ch === sep && angle === 0 && paren === 0 && bracket === 0 && brace === 0) {
       out.push(text.slice(start, i))
       start = i + 1
     }
@@ -554,6 +587,7 @@ interface RawStructField {
   readonly line: number
   readonly explicitAlign: number | null
   readonly explicitSize: number | null
+  readonly unresolvedAttr: string | null
 }
 
 interface RawStructDecl {
@@ -621,6 +655,7 @@ function parseRawStructs(code: string, lineStarts: readonly number[], consts: Re
 
       let explicitAlign: number | null = null
       let explicitSize: number | null = null
+      let unresolvedAttr: string | null = null
       let cursor = 0
       // Consume leading `@attr(...)` / `@attr` sequences.
       while (cursor < trimmed.length) {
@@ -635,8 +670,15 @@ function parseRawStructs(code: string, lineStarts: readonly number[], consts: Re
         if (trimmed[cursor] === '(') {
           const endParen = closingBracket(trimmed, cursor, '(', ')')
           const arg = trimmed.slice(cursor + 1, endParen - 1).trim()
-          if (attrName === 'align') explicitAlign = evalIntExpr(arg, consts)
-          else if (attrName === 'size') explicitSize = evalIntExpr(arg, consts)
+          if (attrName === 'align') {
+            const val = evalIntExpr(arg, consts)
+            if (val === null || val <= 0) unresolvedAttr = `@align(${arg})`
+            else explicitAlign = val
+          } else if (attrName === 'size') {
+            const val = evalIntExpr(arg, consts)
+            if (val === null || val <= 0) unresolvedAttr = `@size(${arg})`
+            else explicitSize = val
+          }
           cursor = endParen
         }
       }
@@ -646,20 +688,26 @@ function parseRawStructs(code: string, lineStarts: readonly number[], consts: Re
       const fieldName = rest.slice(0, colon).trim()
       const fieldType = rest.slice(colon + 1).trim()
       if (!/^\w+$/.test(fieldName) || !fieldType) return
-      fields.push({ name: fieldName, type: fieldType, line, explicitAlign, explicitSize })
+      fields.push({ name: fieldName, type: fieldType, line, explicitAlign, explicitSize, unresolvedAttr })
     }
 
     for (let i = 0; i < body.length; i++) {
       const ch = body[i]
-      if (ch === '<') angle++
-      else if (ch === '>' && angle > 0) angle--
-      else if (ch === '(') paren++
+      if (ch === '(') paren++
       else if (ch === ')' && paren > 0) paren--
       else if (ch === '[') bracket++
       else if (ch === ']' && bracket > 0) bracket--
       else if (ch === '{') brace++
       else if (ch === '}' && brace > 0) brace--
-      else if (ch === ',' && angle === 0 && paren === 0 && bracket === 0 && brace === 0) {
+      else if (paren === 0 && bracket === 0 && brace === 0 && (ch === '<' || ch === '>')) {
+        const two = body.slice(i, i + 2)
+        if (two === '<<' || two === '>>' || two === '<=' || two === '>=') {
+          i++
+          continue
+        }
+        if (ch === '<') angle++
+        else if (ch === '>' && angle > 0) angle--
+      } else if (ch === ',' && angle === 0 && paren === 0 && bracket === 0 && brace === 0) {
         pushMember(i)
         segStart = i + 1
       }
@@ -880,7 +928,7 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
 
     for (const f of decl.fields) {
       const info = resolveType(f.type)
-      if (!info) {
+      if (!info || f.unresolvedAttr !== null) {
         unresolved = true
         cursor = null
         fields.push({
@@ -893,6 +941,7 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
           paddingBefore: 0,
           explicitAlign: f.explicitAlign,
           explicitSize: f.explicitSize,
+          unresolvedAttr: f.unresolvedAttr,
           arrayStride: null,
           arrayLength: null,
           runtimeSized: false,
@@ -917,6 +966,7 @@ function buildLayoutEngine(wgsl: string): LayoutEngine {
         paddingBefore,
         explicitAlign: f.explicitAlign,
         explicitSize: f.explicitSize,
+        unresolvedAttr: null,
         arrayStride: info.arrayStride,
         arrayLength: info.arrayLength,
         runtimeSized: info.runtimeSized,
@@ -1029,12 +1079,14 @@ function checkStructAbi(
       if (f.unresolved) {
         emit({
           rule: 'struct-abi',
-          code: 'unresolved-struct-type',
+          code: f.unresolvedAttr !== null ? 'unresolved-layout-attr' : 'unresolved-struct-type',
           severity: 'error',
           shader,
           ...(pass ? { pass } : {}),
           line: f.line,
-          message: `struct '${layout.name}.${f.name}' uses unresolved type or array length '${f.type}' in var<${layout.addressSpaces.join('/')}>; layout cannot be verified`,
+          message: f.unresolvedAttr !== null
+            ? `struct '${layout.name}.${f.name}' has unevaluable layout attribute '${f.unresolvedAttr}' in var<${layout.addressSpaces.join('/')}>; layout cannot be verified`
+            : `struct '${layout.name}.${f.name}' uses unresolved type or array length '${f.type}' in var<${layout.addressSpaces.join('/')}>; layout cannot be verified`,
           snippet: snippetAt(origLines, f.line),
         })
         continue
@@ -1348,7 +1400,7 @@ function readTypeAt(text: string, from: number): string {
   if (!m) return ''
   const next = from + m[0].length
   if (text[next] === '<') {
-    const end = closingBracket(text, next, '<', '>')
+    const end = closingAngle(text, next)
     return m[1] + text.slice(next, end)
   }
   return m[1]
@@ -1429,13 +1481,32 @@ function checkSpillHazards(
     const indexRe = new RegExp(`(?<![\\w.])${d.name}\\s*\\[`, 'g')
     const allDynLines: number[] = []
 
-    for (const m of d.searchText.matchAll(indexRe)) {
-      const open = m.index + m[0].length - 1
-      const close = closingBracket(d.searchText, open, '[', ']')
-      const idxExpr = d.searchText.slice(open + 1, close - 1).trim()
-      if (evalIntExpr(idxExpr, d.scopedConsts) !== null) continue
-      const useLine = lineAtOffset(lineStarts, d.searchOffset + m.index)
-      allDynLines.push(useLine)
+    if (d.kind === 'private') {
+      // Evaluate `var<private>` array indices using each enclosing function's own local consts & parameter shadowing.
+      const shadowRe = new RegExp(`\\b(?:var(?:\\s*<\\s*function\\s*>)?|let|const)\\s+${d.name}\\b`)
+      for (const f of fns) {
+        const paramShadow = splitTopLevel(f.params, ',').some((p) => {
+          const pm = /^(?:@\w+(?:\([^)]*\))?\s*)*(\w+)\s*:/.exec(p)
+          return pm !== null && pm[1] === d.name
+        })
+        if (paramShadow || shadowRe.test(f.body)) continue
+        const fnConsts = collectFunctionConsts(moduleConsts, f.params, f.body)
+        for (const m of f.body.matchAll(indexRe)) {
+          const open = m.index + m[0].length - 1
+          const close = closingBracket(f.body, open, '[', ']')
+          const idxExpr = f.body.slice(open + 1, close - 1).trim()
+          if (evalIntExpr(idxExpr, fnConsts) !== null) continue
+          allDynLines.push(lineAtOffset(lineStarts, f.bodyStartOffset + m.index))
+        }
+      }
+    } else {
+      for (const m of d.searchText.matchAll(indexRe)) {
+        const open = m.index + m[0].length - 1
+        const close = closingBracket(d.searchText, open, '[', ']')
+        const idxExpr = d.searchText.slice(open + 1, close - 1).trim()
+        if (evalIntExpr(idxExpr, d.scopedConsts) !== null) continue
+        allDynLines.push(lineAtOffset(lineStarts, d.searchOffset + m.index))
+      }
     }
 
     if (allDynLines.length > 0) {
@@ -1768,17 +1839,6 @@ function isProvablyUnitRange(raw: string, ctx: GuardContext, depth = 0): boolean
   return false
 }
 
-/** Extracts identifiers referenced in an expression (for matching nearby guards). */
-function exprIdentifiers(raw: string): string[] {
-  const names = new Set<string>()
-  for (const m of raw.matchAll(/\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\b/g)) {
-    const id = m[1]
-    if (/^(?:vec[234][fiuh]?|f32|f16|i32|u32|bool|max|min|clamp|abs|dot|length|select|saturate|mix)$/.test(id)) continue
-    names.add(id)
-  }
-  return [...names]
-}
-
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -1859,15 +1919,20 @@ function atomicComparisonImplies(
   return (op === '>' && rhsNum >= 0) || (op === '>=' && rhsNum > 0) || (op === '!=' && rhsNum === 0)
 }
 
-function parseTargetLhs(rawLhs: string, id: string): 'raw' | 'abs' | 'length' | 'dot' | null {
+function normalizeExprForGuard(raw: string): string {
+  return unwrapParens(raw).replace(/\s+/g, '')
+}
+
+function parseTargetLhs(rawLhs: string, targetNorm: string): 'raw' | 'abs' | 'length' | 'dot' | null {
   const s = unwrapParens(rawLhs)
-  if (s === id) return 'raw'
+  if (normalizeExprForGuard(s) === targetNorm) return 'raw'
   const call = parseCallExpr(s)
   if (!call) return null
-  if (call.name === 'abs' && call.args.length === 1 && unwrapParens(call.args[0]) === id) return 'abs'
-  if (call.name === 'length' && call.args.length === 1 && unwrapParens(call.args[0]) === id) return 'length'
+  if (call.name === 'abs' && call.args.length === 1 && normalizeExprForGuard(call.args[0]) === targetNorm) return 'abs'
+  if (call.name === 'length' && call.args.length === 1 && normalizeExprForGuard(call.args[0]) === targetNorm) return 'length'
   if (call.name === 'dot' && call.args.length === 2
-    && unwrapParens(call.args[0]) === id && unwrapParens(call.args[1]) === id) {
+    && normalizeExprForGuard(call.args[0]) === targetNorm
+    && normalizeExprForGuard(call.args[1]) === targetNorm) {
     return 'dot'
   }
   return null
@@ -1935,15 +2000,12 @@ function atomicConditionImplies(atomRaw: string, negated: boolean, id: string, m
 }
 
 function conditionImpliesExpr(cond: string, negated: boolean, expr: string, mode: GuardMode): boolean {
-  const ids = exprIdentifiers(expr)
-  if (!ids.length) return false
+  const targetNorm = normalizeExprForGuard(expr)
+  if (!targetNorm) return false
   // When `!negated`, `A && B` implies both `A` and `B` (`A || B` implies neither).
   // When `negated`, `!(A || B)` == `!A && !B` implies both `!A` and `!B` (`!(A && B)` implies neither).
   const clauses = splitTopLevelLogical(cond, negated ? '||' : '&&')
-  for (const id of ids) {
-    if (clauses.some((clause) => atomicConditionImplies(clause, negated, id, mode))) return true
-  }
-  return false
+  return clauses.some((clause) => atomicConditionImplies(clause, negated, targetNorm, mode))
 }
 
 function hasActiveGuard(expr: string, guards: readonly ActiveGuard[], mode: GuardMode): boolean {
