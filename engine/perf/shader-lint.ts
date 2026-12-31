@@ -14,9 +14,9 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compileShader } from '../shader/compile.ts'
 import { shaderBundle } from '../shader/bundle.ts'
@@ -3191,18 +3191,27 @@ function loadBaseline(filePath: string): LoadedBaseline {
 export function buildCountBaseline(results: readonly ShaderLintResult[]): ShaderLintBaseline {
   const sorted = [...results].sort((a, b) => a.shader.localeCompare(b.shader))
   const shaders: Record<string, ShaderBaselineCounts> = {}
+  for (const s of sorted) {
+    const prev = shaders[s.shader]
+    shaders[s.shader] = prev
+      ? {
+          'struct-abi': Math.max(prev['struct-abi'], s.ruleCounts['struct-abi']),
+          'spill-hazard': Math.max(prev['spill-hazard'], s.ruleCounts['spill-hazard']),
+          'nan-hazard': Math.max(prev['nan-hazard'], s.ruleCounts['nan-hazard']),
+          complexity: Math.max(prev.complexity, s.ruleCounts.complexity),
+        }
+      : {
+          'struct-abi': s.ruleCounts['struct-abi'],
+          'spill-hazard': s.ruleCounts['spill-hazard'],
+          'nan-hazard': s.ruleCounts['nan-hazard'],
+          complexity: s.ruleCounts.complexity,
+        }
+  }
   let structAbi = 0
   let spillHazard = 0
   let nanHazard = 0
   let complexity = 0
-  for (const s of sorted) {
-    const entry: ShaderBaselineCounts = {
-      'struct-abi': s.ruleCounts['struct-abi'],
-      'spill-hazard': s.ruleCounts['spill-hazard'],
-      'nan-hazard': s.ruleCounts['nan-hazard'],
-      complexity: s.ruleCounts.complexity,
-    }
-    shaders[s.shader] = entry
+  for (const entry of Object.values(shaders)) {
     structAbi += entry['struct-abi']
     spillHazard += entry['spill-hazard']
     nanHazard += entry['nan-hazard']
@@ -3590,14 +3599,14 @@ export function parseCli(argv: readonly string[]): CliOptions {
   }
 
   if (!help && updateBaseline) {
-    if (baselinePath && updateBaselinePath && resolve(baselinePath) !== resolve(updateBaselinePath)) {
+    if (baselinePath && updateBaselinePath && !pathsAliasSameFile(baselinePath, updateBaselinePath)) {
       throw new UsageError('Conflicting paths passed to --baseline and --update-baseline')
     }
     if (!baselinePath && !updateBaselinePath) {
       throw new UsageError('--update-baseline requires a file path (pass --update-baseline <file> or --baseline <file> --update-baseline)')
     }
     const target = updateBaselinePath ?? baselinePath
-    if (outPath && target && resolve(outPath) === resolve(target)) {
+    if (outPath && target && pathsAliasSameFile(outPath, target)) {
       throw new UsageError('--out and --update-baseline cannot point to the same file')
     }
   }
@@ -3622,6 +3631,63 @@ export function parseCli(argv: readonly string[]): CliOptions {
     outPath,
     strict,
   }
+}
+
+function canonicalPathForCheck(filePath: string): string {
+  let cur = resolve(filePath)
+  for (let hop = 0; hop < 16; hop++) {
+    if (existsSync(cur)) {
+      try {
+        return realpathSync(cur)
+      } catch {
+        return cur
+      }
+    }
+    // Resolve dangling symlinks so two aliases pointing to the same missing target still match.
+    try {
+      const lst = lstatSync(cur)
+      if (lst.isSymbolicLink()) {
+        cur = resolve(dirname(cur), readlinkSync(cur))
+        continue
+      }
+    } catch {
+      // Path does not exist yet; canonicalize its deepest existing ancestor below.
+    }
+    break
+  }
+  const tail: string[] = []
+  let probe = cur
+  while (!existsSync(probe)) {
+    const parent = dirname(probe)
+    if (parent === probe) break
+    tail.push(basename(probe))
+    probe = parent
+  }
+  let base = probe
+  if (existsSync(probe)) {
+    try {
+      base = realpathSync(probe)
+    } catch {
+      base = probe
+    }
+  }
+  return tail.length ? join(base, ...tail.reverse()) : base
+}
+
+function pathsAliasSameFile(a: string, b: string): boolean {
+  if (canonicalPathForCheck(a) === canonicalPathForCheck(b)) return true
+  const absA = resolve(a)
+  const absB = resolve(b)
+  if (existsSync(absA) && existsSync(absB)) {
+    try {
+      const stA = statSync(absA)
+      const stB = statSync(absB)
+      return stA.dev === stB.dev && stA.ino === stB.ino
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 function validateOutFile(outPath: string, inputFiles: readonly string[]): void {
@@ -3735,8 +3801,16 @@ export async function runShaderLint(
     totalPipelines += engine.totalPipelines
   }
 
+  const seenWgslInputs = new Set<string>()
+  const uniqueWgslPaths: string[] = []
   for (const wgslFile of opts.wgslFiles) {
     const abs = resolve(wgslFile)
+    if (seenWgslInputs.has(abs)) continue
+    seenWgslInputs.add(abs)
+    uniqueWgslPaths.push(abs)
+  }
+
+  for (const abs of uniqueWgslPaths) {
     if (!existsSync(abs)) throw new UsageError(`Cannot find WGSL file: ${abs}`)
     if (statSync(abs).isDirectory()) throw new UsageError(`Expected a WGSL file, got a directory: ${abs}`)
     const wgsl = readFileSync(abs, 'utf8')

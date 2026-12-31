@@ -2,7 +2,7 @@
 // and `node --test engine/perf/shader-lint.test.ts`.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -1091,4 +1091,67 @@ test('committed shader-lint-baseline.json stays clean (zero struct-abi & spill-h
   const rebuilt = buildCountBaseline(run.report.shaders)
   assert.equal(rebuilt.totals['struct-abi'], 0)
   assert.equal(rebuilt.totals['spill-hazard'], 0)
+})
+
+test('review regressions: --out/--update-baseline symlink & hard-link alias rejection and repeated --wgsl baseline deduplication', () => {
+  const wgslPath = saveFile('dup-target.wgsl', `
+@fragment fn fs(@location(0) v: vec3f) -> @location(0) vec4f {
+  return vec4f(normalize(v), 1.0);
+}
+`)
+  const spillWgsl = saveFile('alias-spill.wgsl', `
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  var buf: array<f32, 4>;
+  let i = u32(p.x) & 3u;
+  return vec4f(buf[i]);
+}
+`)
+
+  // 1. Symlink, symlinked parent dir, dangling symlink, and hard-link aliases between --out and --update-baseline must exit 2
+  //    without overwriting the existing baseline file on a failed --strict run.
+  const realDir = join(dir, 'alias-real')
+  mkdirSync(realDir, { recursive: true })
+  const baseFile = join(realDir, 'baseline.json')
+  const sentinel = '{"schemaVersion":1,"shaders":{}}\n'
+  writeFileSync(baseFile, sentinel)
+
+  const symFile = join(dir, 'baseline-sym.json')
+  symlinkSync(baseFile, symFile)
+  const hardFile = join(dir, 'baseline-hard.json')
+  linkSync(baseFile, hardFile)
+  const symDir = join(dir, 'alias-dir-sym')
+  symlinkSync(realDir, symDir)
+  const viaSymDir = join(symDir, 'new-baseline.json')
+  const viaRealDir = join(realDir, 'new-baseline.json')
+  const danglingSym = join(dir, 'dangling-sym.json')
+  symlinkSync(viaRealDir, danglingSym)
+
+  for (const [outArg, updateArg] of [
+    [symFile, baseFile],
+    [hardFile, baseFile],
+    [viaSymDir, viaRealDir],
+    [danglingSym, viaRealDir],
+  ] as const) {
+    const res = runCli(['--wgsl', spillWgsl, '--out', outArg, '--update-baseline', updateArg, '--strict'])
+    assert.equal(res.status, 2, `expected exit 2 for alias pair (${outArg}, ${updateArg}), got ${res.status}`)
+    assert.match(res.stderr, /cannot point to the same file/)
+  }
+  assert.equal(readFileSync(baseFile, 'utf8'), sentinel, 'failed alias checks must leave existing baseline untouched')
+
+  // 2. Repeated --wgsl inputs deduplicate cleanly and keep baseline totals strictly equal to the sum of shaders.
+  const dupBase = join(dir, 'dup-baseline.json')
+  const dupRun = runCli(['--wgsl', wgslPath, '--wgsl', wgslPath, '--update-baseline', dupBase, '--strict'])
+  assert.equal(dupRun.status, 0)
+  const parsed: unknown = JSON.parse(readFileSync(dupBase, 'utf8'))
+  assert.ok(isObject(parsed) && isObject(parsed.totals) && isObject(parsed.shaders))
+  assert.equal(Object.keys(parsed.shaders).length, 1)
+  assert.equal(parsed.totals['nan-hazard'], 1)
+
+  // Direct buildCountBaseline call with duplicate shader keys also keeps totals === sum(shaders).
+  const r = lintWgsl(`@fragment fn fs(@location(0) v: vec3f) -> @location(0) vec4f { return vec4f(normalize(v), 1.0); }\n`, {
+    shader: 'dup.wgsl',
+  })
+  const built = buildCountBaseline([r, r])
+  assert.equal(Object.keys(built.shaders).length, 1)
+  assert.equal(built.totals['nan-hazard'], 1)
 })
