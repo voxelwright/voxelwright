@@ -74,7 +74,9 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
   // How far the fog's front has come, 0 (6 km west of where the eye was) to 1 (6 km east), and where it began.
   let rolled = 1, from = 0
   const toward = (now: number, to: number, perSecond: number, dt: number) => (now < to ? Math.min(to, now + perSecond * dt) : Math.max(to, now - perSecond * dt))
-  const smooth = (t: number) => t * t * (3 - 2 * t)
+  // Signed progress about the original eye. Travel at 150 m/s there, making up time farther out.
+  // The cubic alone would reach 2700 m/s at the ends. The final factor keeps the peak below 1700.
+  const path = (x: number) => 0.15 * x + 0.85 * x * x * x * (2 - x * x)
   const self: Skies = {
     get shared() { return shared.has(march) },
     get weather() { const s = shared.get(march)?.(); return s ? s.rain > 0.5 ? 'rain' : s.fog > 0.5 ? 'fog' : s.cloud > 0.5 ? 'overcast' : 'clear' : weather },
@@ -111,7 +113,7 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
         march.front = 1e9
       } else if (rolled < 1) {
         rolled = Math.min(1, rolled + dt / TAKES.fog)
-        march.front = rolled < 1 ? from + 2 * REACH * smooth(rolled) : 1e9
+        march.front = rolled < 1 ? from + REACH * (1 + path(2 * rolled - 1)) : 1e9
       }
       // The hour, the short way round the clock: quickly at first and gently at the end, over about a second and a half.
       if (wanted !== null) {

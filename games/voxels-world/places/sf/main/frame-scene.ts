@@ -25,8 +25,7 @@ import {
 } from '../../../../../engine/page/march.ts'
 import { parsePhase6GiQuery } from '../../../../../engine/page/perf-mode.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
-import { skyFrame, type SkyInput } from '../../../../../engine/page/sky-frame.ts'
-import { fogBank, getSkyControls } from '../../../../../engine/page/style.ts'
+import { setSkyWeather, skyFrame, type SkyInput } from '../../../../../engine/page/sky-frame.ts'
 import { playClock } from '../../../../../engine/page/play-clock.ts'
 import { createUpscaleJitter } from '../../../../../engine/page/taa-config.ts'
 import type { VolumetricCloudsParams } from '../../../../../engine/page/volumetric-clouds.ts'
@@ -725,10 +724,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const grass = getGrass()
 
       const isDebugOrPlain = (flags & (PICK | COUNT | HEAT | PLAIN)) !== 0 || march.under
-      const fogLvl = Math.max(march.fog, marineRef?.strength ?? 0)
-      // Style C (#1051) keeps fog a low bank: the sky, clouds and air above it read as clear (`fogLowLying`, style.ts).
-      const fogSky = fogLvl * (1 - 0.85 * getSkyControls().fogLowLying * fogBank(fogLvl))
-      const overcast = Math.max(march.rain, march.cloud, 0.72 * fogSky)
+      const marine = marineRef?.strength ?? 0
+      const fogLvl = Math.max(march.fog, marine)
+      // Keep full weather for the volume and shadows. Only the sky follows the bank's approach.
+      skyInputScratch.v = v
+      const overcast = setSkyWeather(skyInputScratch, march, marine)
       const physSun = shown.rawSun
       // Keep physical sky LUT, clouds, aerial perspective, and fog ambient lit through civil twilight (rawSun.y in [-0.1, 0.1]) even after direct sunlight fades at the horizon (#407).
       const twT = Math.max(0, Math.min(1, (physSun[1] + 0.1) / 0.2))
@@ -793,9 +793,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
 
       // 2 and 3. The sky and its clouds (sky-frame.ts), which the front page's view draws too.
-      skyInputScratch.v = v; skyInputScratch.aspect = aspect; skyInputScratch.size = to.size
+      skyInputScratch.aspect = aspect; skyInputScratch.size = to.size
       skyInputScratch.at = pose; skyInputScratch.camAltKm = camAltKm; skyInputScratch.seconds = airSeconds
-      skyInputScratch.fogLvl = fogLvl; skyInputScratch.fogSky = fogSky; skyInputScratch.overcast = overcast; skyInputScratch.dayFade = dayFade
+      skyInputScratch.dayFade = dayFade
       skyInputScratch.goldenHaze = froxelFogActive ? goldenHaze : 0
       skyInputScratch.bayDawn = deps.bayDawn?.() ?? false
       const { controls: skyControls, exposure: skyExposure, aerialStrength } = heaven.sky(encoder, skyLutActive ? skyLut : null, march, skyInputScratch)
@@ -1087,7 +1087,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.foliageClean = skyControls.foliageClean
       marchExtraScratch.skyShExposure = heaven.resolved.skyShExposure
       marchExtraScratch.aerialExposure = heaven.resolved.aerialExposure
-      marchExtraScratch.skyOvercast = overcast
+      marchExtraScratch.skyOvercast = skyInputScratch.overcast
       marchExtraScratch.aerialStrength = aerialStrength
       marchExtraScratch.camAltKm = camAltKm
       marchExtraScratch.dayFade = dayFade
