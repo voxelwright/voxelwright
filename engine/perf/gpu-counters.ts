@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
-const permissionHelp = 'NVIDIA performance counters are restricted. Ask the host administrator for profiling access (NVreg_RestrictProfilingToAdminUsers=0) or use parse on a saved CSV.'
+const permissionHelp = 'NVIDIA performance counters are restricted. Ask the administrator about an authorized sudo run or enabling profiling (NVreg_RestrictProfilingToAdminUsers=0) or use parse on a saved CSV.'
 const installHelp = 'Install NVIDIA Nsight Compute and set NCU_BIN or add ncu to PATH.'
 
 interface Discovery {
+  uid?: number
   env?: NodeJS.ProcessEnv
   platform?: string
   paramsPath?: string
@@ -26,7 +27,7 @@ function findFile(paths: string[], mode: number) {
 }
 
 export function detectGpuCounterTools({
-  env = process.env, platform = process.platform, paramsPath = '/proc/driver/nvidia/params',
+  uid = process.getuid?.(), env = process.env, platform = process.platform, paramsPath = '/proc/driver/nvidia/params',
   standardDirs = ['/usr/local/cuda/bin', ...globSync('/opt/nvidia/nsight-{compute,systems}*{,/bin,/*,/*/bin}')],
 }: Discovery = {}) {
   const dirs = [...(env.PATH ?? '').split(delimiter).filter(Boolean), ...standardDirs]
@@ -44,15 +45,16 @@ export function detectGpuCounterTools({
       if (flag) adminOnly = flag[1] === '1'
     } catch { /* The driver setting is unknown. ncu may still report ERR_NVGPUCTRPERM. */ }
   }
-  const status = !ncu ? 'missing_binary' : adminOnly ? 'permission_restricted' : 'available'
-  const remediation = [!ncu && installHelp, adminOnly && permissionHelp, !nsys && 'For timelines install Nsight Systems or set NSYS_BIN.'].filter(Boolean).join(' ')
+  const restricted = adminOnly && uid !== 0
+  const status = !ncu ? 'missing_binary' : restricted ? 'permission_restricted' : 'available'
+  const remediation = [!ncu && installHelp, restricted && permissionHelp, !nsys && 'For timelines install Nsight Systems or set NSYS_BIN.'].filter(Boolean).join(' ')
   return { status, ncu, nsys, cupti, adminOnly, remediation }
 }
 
-interface Stall { reason: string; pct: number }
+interface Stall { reason: string; pct: number; perIssue?: boolean }
 export interface Metrics {
   smPct?: number
-  texPct?: number
+  l1TexPct?: number
   l1Pct?: number
   l2Pct?: number
   dramPct?: number
@@ -64,7 +66,7 @@ export interface Metrics {
 export function classifyBottleneck(m: Metrics) {
   const loads = [
     { limiter: 'memory-dram', pct: m.dramPct ?? 0 },
-    { limiter: 'tex-l1', pct: Math.max(m.texPct ?? 0, m.l1Pct ?? 0) },
+    { limiter: 'tex-l1', pct: Math.max(m.l1TexPct ?? 0, m.l1Pct ?? 0) },
     { limiter: 'l2-cache', pct: m.l2Pct ?? 0 },
     { limiter: 'compute-sm', pct: m.smPct ?? 0 },
   ].sort((a, b) => b.pct - a.pct)
@@ -73,9 +75,9 @@ export function classifyBottleneck(m: Metrics) {
   if (peak.pct >= 70 && peak.pct - loads[1].pct >= 5) {
     return { limiter: peak.limiter, reason: `${peak.limiter} reaches ${peak.pct}% of peak throughput` }
   }
-  const stall = m.stalls?.reduce<Stall | undefined>((a, b) => !a || b.pct > a.pct ? b : a, undefined)
-  if (peak.pct < 70 && stall && stall.pct >= 25 && stall.reason !== 'not_selected') {
-    return { limiter: 'latency-stall', reason: `${stall.reason} stalls ${stall.pct}% of active warp cycles` }
+  const stall = m.stalls?.filter(s => s.reason !== 'not_selected').reduce<Stall | undefined>((a, b) => !a || b.pct > a.pct ? b : a, undefined)
+  if (peak.pct < 70 && stall && stall.pct >= 25) {
+    return { limiter: 'latency-stall', reason: `${stall.reason} stalls ${stall.pct}% relative to ${stall.perIssue ? 'issue activity' : 'active warp cycles'}` }
   }
   return { limiter: 'balanced', reason: 'No clear dominant unit or stall in the reported counters' }
 }
@@ -93,14 +95,14 @@ function fields(line: string) {
       field = ''
     } else field += c
   }
-  if (quoted) throw Error('Unterminated quoted CSV field')
+  if (quoted) return null // Interleaved application output need not be CSV.
   row.push(field.trim())
   return row
 }
 
 const names = new Map<string, Exclude<keyof Metrics, 'stalls'>>([
   ['sm__throughput.avg.pct_of_peak_sustained_elapsed', 'smPct'], ['compute (sm) throughput', 'smPct'],
-  ['l1tex__throughput.avg.pct_of_peak_sustained_active', 'texPct'], ['texture throughput', 'texPct'],
+  ['l1tex__throughput.avg.pct_of_peak_sustained_active', 'l1TexPct'], ['texture throughput', 'l1TexPct'],
   ['l1tex__throughput.avg.pct_of_peak_sustained_elapsed', 'l1Pct'], ['l1/tex cache throughput', 'l1Pct'],
   ['lts__throughput.avg.pct_of_peak_sustained_elapsed', 'l2Pct'], ['l2 cache throughput', 'l2Pct'],
   ['dram__throughput.avg.pct_of_peak_sustained_elapsed', 'dramPct'], ['dram throughput', 'dramPct'],
@@ -110,14 +112,15 @@ const names = new Map<string, Exclude<keyof Metrics, 'stalls'>>([
 
 function record(metrics: Metrics, name: string, unit: string, raw: string) {
   const key = names.get(name)
-  const stall = /^smsp__warp_issue_stalled_(\w+)_per_warp_active\.pct$/.exec(name)
+  const perIssue = /^smsp__average_warps_issue_stalled_(\w+)_per_issue_active(?:\.ratio)?$/.exec(name)
+  const stall = perIssue ?? /^smsp__warp_issue_stalled_(\w+)_per_warp_active\.pct$/.exec(name)
   if (!key && !stall) return false
   let numeric = raw.trim().replace(/\s+|%$/g, '')
   if (!numeric) return false
   // NCU prints grouped integers and decimal values, e.g. 1,234.50 or 1.234,50.
   if (numeric.includes(',')) {
     const grouped = /^\d{1,3}(,\d{3})+$/.test(numeric)
-    if ((grouped && unit !== '%') || numeric.lastIndexOf('.') > numeric.lastIndexOf(',')) numeric = numeric.replaceAll(',', '')
+    if ((grouped && unit !== '%' && !perIssue) || numeric.lastIndexOf('.') > numeric.lastIndexOf(',')) numeric = numeric.replaceAll(',', '')
     else numeric = numeric.replaceAll('.', '').replace(',', '.')
   }
   const value = Number(numeric)
@@ -127,14 +130,19 @@ function record(metrics: Metrics, name: string, unit: string, raw: string) {
       ['ms', 1000], ['msecond', 1000], ['s', 1e6], ['second', 1e6], ['', name === 'duration' ? 1 : .001]]).get(unit)
     if (scale === undefined) return false
     metrics.durationUs = value * scale
-  } else {
+  } else if (stall) {
+    // Triage ratios are cycles per issue, which can exceed one. Keep the
+    // denominator visible and prefer direct warp percentages if both exist.
+    if (!perIssue && unit && unit !== '%') return false
+    const stalls = metrics.stalls ??= []
+    const reason = stall[1], pct = perIssue && unit !== '%' ? value * 100 : value
+    const index = stalls.findIndex(s => s.reason === reason)
+    const item = perIssue ? { reason, pct, perIssue: true } : { reason, pct }
+    if (index < 0) stalls.push(item)
+    else if (!perIssue || stalls[index].perIssue) stalls[index] = item
+  } else if (key) {
     if (unit && unit !== '%') return false
-    if (stall) {
-      const stalls = metrics.stalls ??= []
-      const previous = stalls.find(s => s.reason === stall[1])
-      if (previous) previous.pct = value
-      else stalls.push({ reason: stall[1], pct: value })
-    } else if (key) metrics[key] = value
+    metrics[key] = value
   }
   return true
 }
@@ -147,13 +155,14 @@ export function parseNcuCsv(csvText: string) {
   for (const line of csvText.split(/\r?\n/)) {
     if (!line.trim() || line.trimStart().startsWith('==')) continue
     const row = fields(line)
+    if (!row || row.length < 2) continue
     const lower = row.map(s => s.toLowerCase())
     if (lower.includes('metric name') || lower.includes('kernel name') || (lower.includes('id') && lower.includes('kernel'))) {
       header = lower
       units = []
       continue
     }
-    if (!header.length) continue
+    if (!header.length || row.length !== header.length) continue
     const get = (k: string) => row[header.indexOf(k)] ?? ''
     const id = get('id'), processId = get('process id'), kernel = get('kernel name') || get('kernel')
     if (!kernel && !id && !get('metric name')) { units = row; continue }
@@ -178,16 +187,22 @@ export function parseNcuReport(raw: string) {
   return { kernels }
 }
 
-function profile(command: string[], set: string, kernel?: string) {
-  const tools = detectGpuCounterTools()
-  if (!tools.ncu || tools.adminOnly) throw Error(tools.remediation)
+const stallReasons = ['long_scoreboard', 'short_scoreboard', 'tex_throttle', 'wait', 'barrier', 'math_pipe_throttle',
+  'lg_throttle', 'mio_throttle', 'not_selected', 'drain', 'imc_miss', 'no_instruction']
+const requestedMetrics = [
+  ...Array.from(names.keys()).filter(name => name.includes('__')),
+  ...stallReasons.map(reason => `smsp__average_warps_issue_stalled_${reason}_per_issue_active.ratio`),
+]
+
+export function profile(command: string[], set: string, kernel?: string, tools = detectGpuCounterTools()) {
+  if (!tools.ncu || tools.status !== 'available') throw Error(tools.remediation)
   const temp = mkdtempSync(join(tmpdir(), 'gpu-counters-'))
   try {
     // Separate profiler output from arbitrary application stdout, including in JSON mode.
     const log = join(temp, 'metrics.csv')
-    const args = ['--csv', '--page', 'raw', '--print-units', 'base', '--log-file', log, '--set', set]
+    const args = ['--csv', '--page', 'raw', '--print-units', 'base', '--log-file', log, '--set', set, '--metrics', requestedMetrics.join(',')]
     if (kernel) args.push('--kernel-name', kernel)
-    const result = spawnSync(tools.ncu, [...args, ...command], { encoding: 'utf8', stdio: ['inherit', 'ignore', 'pipe'] })
+    const result = spawnSync(tools.ncu, [...args, ...command], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['inherit', 'ignore', 'pipe'] })
     if (result.error) throw result.error
     const raw = existsSync(log) ? readFileSync(log, 'utf8') : ''
     const diagnostic = result.stderr + '\n' + raw
@@ -229,14 +244,14 @@ function main(args: string[]) {
   }
   if (mode === 'status') {
     const tools = detectGpuCounterTools()
-    return emit(tools, Object.entries(tools).map(([k, v]) => `${k}: ${v ?? 'unknown'}`).join('\n'))
+    return emit(tools, Object.entries(tools).map(([k, v]) => `${k}: ${v ?? (k === 'adminOnly' ? 'unknown' : 'missing')}`).join('\n'))
   }
   const report = mode === 'run' ? profile(command, opts['ncu-set'] ?? 'full', opts.kernel) : parseNcuReport(readFileSync(file, 'utf8'))
   const kernels = report.kernels.sort((a, b) => (b.metrics.durationUs ?? -1) - (a.metrics.durationUs ?? -1)).slice(0, top)
   emit({ kernels }, kernels.map(({ kernel, metrics, bottleneck }) => {
     const { stalls, ...values } = metrics
     const summary = Object.entries(values).map(([k, v]) => k + '=' + v).join(' ')
-    return `${kernel} | ${bottleneck.limiter} | ${bottleneck.reason}\n  ${summary} ${stalls?.map(s => s.reason + '=' + s.pct + '%').join(' ') ?? ''}`
+    return `${kernel} | ${bottleneck.limiter} | ${bottleneck.reason}\n  ${summary} ${stalls?.map(s => s.reason + '=' + s.pct + (s.perIssue ? '%/issue' : '%')).join(' ') ?? ''}`
   }).join('\n'))
 }
 

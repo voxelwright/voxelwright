@@ -1,10 +1,11 @@
 // node engine/perf/look-dev.test.ts --unit
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { createContext, runInContext } from 'node:vm'
 import { crc32, deflateSync } from 'node:zlib'
 import { buildContactSheet, compareRgbaImages, decodePng, encodePng, findWorstDiffRegions, LOOK_DEV_SHOTS } from './look-dev.ts'
 
@@ -180,4 +181,174 @@ test('bad CLI paths, flags, thresholds, and shot names fail with exit 2 before c
     ['capture', '--dist', 'missing'], ['list', '--base', 'x'], ['compare', '--base', 'missing', '--cand', 'b']]) {
     assert.equal(cli(...args).status, 2, args.join(' '))
   }
+})
+
+test('default p95 gate tolerates a single outlier and --max-delta-e can fail it explicitly', t => {
+  const dir = temporary(t), a = join(dir, 'a.png'), b = join(dir, 'b.png')
+  const args = ['compare', '--base', a, '--cand', b]
+  const image = solid(128, 128)
+  writeFileSync(a, encodePng(image, 128, 128))
+  image.fill(255, 0, 4)
+  writeFileSync(b, encodePng(image, 128, 128))
+  const result = cli(...args, '--json')
+  assert.equal(result.status, 0, result.stderr)
+  const row = JSON.parse(result.stdout).shots[0]
+  assert.equal(row.threshold.maxDeltaEP95, 2.3)
+  assert.equal(row.p95PerceptualErr, 0)
+  assert.ok(row.maxDeltaE > 99)
+  assert.equal(row.pctOverThreshold, 100 / 16384)
+  assert.match(cli(...args).stdout, /pctOverThreshold=/)
+  assert.equal(cli(...args, '--max-delta-e', '3').status, 1)
+  assert.equal(cli(...args, '--max-delta-e', '-1').status, 2)
+  assert.equal(cli(...args, '--overlay').status, 2)
+  image.fill(255, 0, 4 * 1024)
+  writeFileSync(b, encodePng(image, 128, 128))
+  assert.equal(cli(...args, '--min-ssim', '0').status, 1)
+})
+
+// Substitute only the page/kit boundary. Run the page functions in a fresh JS context,
+// including a fake frame clock, so a missing turn, wrong server or premature shot fails.
+function fakeCaptureKit() {
+  let locked = false, server = false
+  async function turn() {
+    locked = true
+    return () => { assert.equal(server, false); locked = false }
+  }
+  function serve(mode: string) {
+    assert.ok(locked)
+    assert.equal(mode, process.argv.includes('--overlay') ? 'overlay' : 'static')
+    server = true
+    return { url: 'http://fixture', stop() { server = false } }
+  }
+  function newPage() {
+    const body = { lamps: [0, 0, 0, 0] }, car = { id: 9, motor: { front: 0 }, parked: true }
+    type Place = { x: number; y: number; z: number; yaw: number }
+    let mark: Place | undefined, epoch = 0, time = 0, rubble = false, frame = 0, ready = false
+    const lights = {
+      recordVehicleEmitters: false,
+      vehicleEmitters: () => mark && body.lamps[2] ? [{ role: 'head', base: [mark.x, mark.y, mark.z] }] : [],
+    }
+    const engine = {
+      seen: { whole: 1 }, pose: { yaw: 0 }, ground: () => 8, feet: () => 80, me: { walk() {} }, tempo: { rate: 1 },
+      runtime: { services: { env: { started: 0 } }, clock: { worldCursor: 13, setEpoch(value: number) { epoch = value } } },
+      march: { localLights: lights }, dropping: 0, bodies: 0,
+      carSummon: { remake(spec: { model: string }, at: Place) {
+        assert.equal(spec.model, 'valor_duelist')
+        assert.ok(Math.abs(Math.hypot(at.x - 519925, at.z - 668910) - 100) < 1)
+        assert.ok(Math.cos(at.yaw - engine.pose.yaw) < -.99)
+        mark = at
+        return car
+      } },
+      alive: {
+        pieces() { assert.ok(ready); return { body, worn: [] } },
+        things: [car],
+        heroStatus() { ready = true; return { status: 'ready' } },
+      },
+      blast() { engine.dropping = 1; engine.bodies = 1; rubble = true; return true },
+    }
+    const performance = { now: () => time }
+    const context = createContext({ engine, performance, localStorage: { setItem() {} },
+      document: { documentElement: { dataset: {} } },
+      requestAnimationFrame(fn: (ms: number) => void) { return setImmediate(() => { frame++; time += 37; fn(time) }) },
+      cancelAnimationFrame: clearImmediate })
+    function evaluate(fn: CallableFunction, arg?: unknown): unknown {
+      const script: unknown = runInContext('(' + fn.toString() + ')', context)
+      assert.ok(typeof script === 'function')
+      return script(arg)
+    }
+    return {
+      on() {}, addInitScript: evaluate, addStyleTag() {}, evaluate,
+      goto(url: string) { assert.equal(new URL(url).searchParams.get('street'), '0') },
+      waitForFunction(fn: CallableFunction, arg: unknown, options: { timeout: number }) {
+        if (rubble && engine.dropping) {
+          assert.ok(options.timeout > 0 && options.timeout <= 120000)
+          assert.ok(!evaluate(fn, arg))
+          engine.dropping = 0
+          assert.ok(!evaluate(fn, arg))
+          engine.bodies = 0
+          if (process.env.FAIL_SHOT) {
+            assert.ok(process.env.OUT && existsSync(join(process.env.OUT, 'clay-headlights.png')))
+            throw Error('synthetic rubble timeout')
+          }
+        }
+        assert.ok(evaluate(fn, arg))
+      },
+      verify() {
+        assert.ok(locked && server)
+        assert.equal(epoch + 13, 1800001200)
+        assert.equal(engine.tempo.rate, 0)
+        assert.ok(Math.abs(performance.now() - 1201000) < .01)
+        assert.equal(frame, 60)
+        if (rubble) assert.equal(engine.dropping + engine.bodies, 0)
+        else {
+          assert.ok(mark && lights.recordVehicleEmitters && !car.parked)
+          body.lamps = [0, 0, 0, 0]
+          assert.equal(body.lamps[2], 1)
+        }
+      },
+    }
+  }
+  return {
+    here: 'checkout', turn, plain: () => serve('static'), overlay: () => serve('overlay'),
+    mirrorPage() {}, settleStreet() {},
+    launchChrome() {
+      assert.ok(locked && server)
+      return { close() {}, newContext() { return { close() {}, newPage } } }
+    },
+    shotBuffer(page: ReturnType<typeof newPage>) {
+      page.verify()
+      assert.ok(process.env.PNG)
+      return Buffer.from(process.env.PNG, 'base64')
+    },
+  }
+}
+
+const captureKit = `
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { createContext, runInContext } from 'node:vm'
+export const { here, turn, plain, overlay, mirrorPage, settleStreet, launchChrome, shotBuffer } = (${fakeCaptureKit.toString()})()
+`
+
+function simulatedCapture(dir: string, overlay: boolean, fail: boolean) {
+  const dist = join(dir, 'dist'), out = join(dir, 'shots')
+  mkdirSync(join(dist, 'sf'), { recursive: true })
+  writeFileSync(join(dist, 'sf/current.json'), '{}')
+  writeFileSync(join(dist, 'sf/index.html'), '<script type="application/json" id="realm">{"commit":"abc123456789"}</script>')
+  const hooks = `import { registerHooks } from 'node:module'
+    registerHooks({resolve(s, context, next) {
+      if (s.includes('playwright')) process.exit(99)
+      if (['../test/kit.mjs','../test/sf-overlay.mjs','../player/serve.ts','../test/lib/mirror.ts','../sf/street-frame.ts'].includes(s))
+        return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(captureKit)}) }
+      return next(s, context)
+    }})`
+  const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(hooks),
+    join(import.meta.dirname, 'look-dev.ts'), 'capture', '--dist', dist, '--out', out, '--shots', 'clay-headlights,tower-rubble',
+    ...(overlay ? ['--overlay', '--json'] : [])], { encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, OUT: out, FAIL_SHOT: fail ? '1' : '', PNG: encodePng(solid(1, 1), 1, 1).toString('base64') } })
+  return { result, out, dist }
+}
+
+test('static capture takes a turn, stages the lamps and persists the first image before a failed rubble wait', t => {
+  const { result, out, dist } = simulatedCapture(temporary(t), false, true)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /synthetic rubble timeout/)
+  assert.equal(result.stdout.trim(), join(out, 'clay-headlights.png'))
+  assert.equal(decodePng(readFileSync(join(out, 'clay-headlights.png'))).width, 1)
+  const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.commit, 'abc123456789')
+  assert.equal(manifest.dist, dist)
+  assert.equal(manifest.overlay, false)
+  assert.deepEqual(manifest.paths, [join(out, 'clay-headlights.png')])
+})
+
+test('explicit overlay records checkout identity and waits for both rubble counters under a pinned clock', t => {
+  const { result, out } = simulatedCapture(temporary(t), true, false)
+  assert.equal(result.status, 0, result.stderr)
+  const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.overlay, true)
+  assert.match(manifest.commit, /^[0-9a-f]{40}$/)
+  assert.deepEqual(manifest.paths, [join(out, 'clay-headlights.png'), join(out, 'tower-rubble.png')])
+  assert.deepEqual(JSON.parse(result.stdout), manifest)
 })

@@ -1,8 +1,10 @@
 // PNG comparisons are entirely offline. Only capture loads the SF server and browser kit.
+import { spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
+import { sfPageParts } from '../sf/page-html.ts'
 
 interface Shot {
   name: string
@@ -13,10 +15,10 @@ interface Shot {
   weather: 'clear' | 'rain'
   headlights: boolean
   size: string
-  threshold: { maxErr: number; minSsim: number }
+  threshold: { maxDeltaEP95: number; minSsim: number }
 }
 
-const defaults = { maxErr: 2.3, minSsim: 0.99 }
+const defaults = { maxDeltaEP95: 2.3, minSsim: 0.99 }
 function clay(name: string, hour: number, weather: Shot['weather'] = 'clear', headlights = false): Shot {
   return { name, route: 'clay', at: [51992.5, null, 66891], look: [80.6, -3], hour, weather, headlights,
     size: '1920x1080', threshold: { ...defaults } }
@@ -134,7 +136,7 @@ function luma(rgba: Uint8Array, i: number) {
   return .2126 * rgba[i] + .7152 * rgba[i + 1] + .0722 * rgba[i + 2]
 }
 
-export function compareRgbaImages(base: Uint8Array, cand: Uint8Array, width: number, height: number, { threshold = defaults.maxErr } = {}) {
+export function compareRgbaImages(base: Uint8Array, cand: Uint8Array, width: number, height: number, { threshold = defaults.maxDeltaEP95 } = {}) {
   const totalPixels = pixels(width, height)
   if (base.length !== 4 * totalPixels || cand.length !== base.length) throw Error('Wrong RGBA length')
   if (!Number.isFinite(threshold) || threshold < 0) throw Error('Expected a nonnegative threshold')
@@ -250,9 +252,80 @@ export function buildContactSheet(pairs: Pair[], opts: CropOptions = {}) {
   return encodePng(sheet, 3 * column, height)
 }
 
-async function capture(dist: string, shots: readonly Shot[]) {
-  const [{ here, launchChrome, quiet, shotBuffer }, { overlay }, { mirrorPage }, { settleStreet }] = await Promise.all([
-    import('../test/kit.mjs'), import('../test/sf-overlay.mjs'), import('../test/lib/mirror.ts'), import('../sf/street-frame.ts'),
+declare global {
+  var pinLookDevClock: (minute: number) => void
+}
+
+// Like the postcard rig, use real time for loading, then a fixed step per
+// presented frame. All callbacks for the same animation frame see one time.
+function installClock() {
+  const now = performance.now.bind(performance)
+  const request = requestAnimationFrame.bind(globalThis)
+  const frame = 1000 / 60
+  let base = 0, last = -1, began = 0, seed = 2883
+  performance.now = () => base ? base + Math.min(now() - began, frame * .98) : now()
+  globalThis.requestAnimationFrame = callback => request(timestamp => {
+    if (base && last !== timestamp) {
+      last = timestamp
+      began = now()
+      base += frame
+    }
+    callback(base || timestamp)
+  })
+  Math.random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+  globalThis.pinLookDevClock = minute => {
+    const { clock, services } = globalThis.engine.runtime
+    const target = services.env.started + minute * 60000
+    if (target < performance.now()) throw Error('Shot exceeded its clock budget')
+    base = target
+    began = now()
+    seed = 2883
+    clock.setEpoch(1800000000 + minute * 60 - clock.worldCursor)
+  }
+}
+
+// Use the showroom path and the same persistent lamp state as the postcard rig.
+// The view is in metres and degrees, the car API in cells and radians.
+async function stageHeadlights() {
+  const e = globalThis.engine, { x, z, yaw } = e.pose
+  const cx = Math.round(x * 10 + 100 * Math.sin(yaw)), cz = Math.round(z * 10 - 100 * Math.cos(yaw))
+  const car = await e.carSummon.remake({ model: 'valor_duelist', color: 'Red' },
+    { x: cx, y: e.feet(cx, cz), z: cz, yaw: yaw + Math.PI }, null, undefined, true)
+  if (!car || !e.march?.localLights) throw Error('Could not stage the headlight car')
+  e.march.localLights.recordVehicleEmitters = true
+  return { id: car.id, cx, cz }
+}
+
+// The fine skin can replace the initial pieces while it loads.
+function lightCar(id: number) {
+  const e = globalThis.engine, car = e.alive.things.find(c => c.id === id)
+  if (!car) throw Error('Headlight car disappeared')
+  car.parked = false
+  const { body, worn } = e.alive.pieces(car)
+  const lamps = [0, 0, 1, car.motor.front + 1]
+  for (const piece of [body, ...worn]) if (piece) {
+    Object.defineProperty(piece, 'lamps', { configurable: true, get: () => lamps, set() {} })
+  }
+}
+
+function captureCommit(dist: string, overlay: boolean) {
+  if (overlay) {
+    const result = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' })
+    return result.status === 0 ? result.stdout.trim() : null
+  }
+  const { realmJson } = sfPageParts(readFileSync(join(dist, 'sf/index.html'), 'utf8'))
+  const realm: unknown = realmJson && JSON.parse(realmJson)
+  return realm && typeof realm === 'object' && 'commit' in realm && typeof realm.commit === 'string' ? realm.commit : null
+}
+
+async function capture(dist: string, shots: readonly Shot[], out: string, overlay: boolean, json: boolean) {
+  const paths: string[] = []
+  const manifest = { dist, overlay, commit: captureCommit(dist, overlay), paths }
+  const [{ here, launchChrome, turn, shotBuffer }, { mirrorPage }, { settleStreet }] = await Promise.all([
+    import('../test/kit.mjs'), import('../test/lib/mirror.ts'), import('../sf/street-frame.ts'),
   ])
   async function takeShot(browser: import('playwright').Browser, url: string, shot: Shot) {
     const [width, height] = shot.size.split('x').map(Number)
@@ -267,8 +340,9 @@ async function capture(dist: string, shots: readonly Shot[]) {
       // flags. Settle above water first, then wait for a real submerged draw.
       const startY = shot.route === 'bay' ? 5 : y ?? 120
       const query = new URLSearchParams({ at: [x, startY, z].join(','), look: shot.look.join(','), walk: '0',
-        first: '0', arrival: '0', intro: '0', street: shot.headlights ? '1' : '0', people: '0', rest: '0',
+        first: '0', arrival: '0', intro: '0', street: '0', boards: '0', people: '0', rest: '0',
         hour: String(shot.hour), rain: shot.weather === 'rain' ? '1' : '0', scale: '1', sound: '0' })
+      await page.addInitScript(installClock)
       await page.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
       await page.goto(url + '/sf/index.html?' + query, { waitUntil: 'domcontentloaded', timeout: 120000 })
       await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 120000 })
@@ -282,16 +356,30 @@ async function capture(dist: string, shots: readonly Shot[]) {
         e.hour = s.hour
         e.rain = s.weather === 'rain' ? 1 : 0
         e.scale = 1
-        if (s.headlights && e.march?.localLights) e.march.localLights.recordVehicleEmitters = true
+        e.fog = 0
       }, shot)
       await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important }' })
       await settleStreet(page)
+      await page.evaluate(() => globalThis.pinLookDevClock(10))
       if (shot.route === 'tower') {
         if (!await page.evaluate(async () => Boolean(await globalThis.engine.blast(32)))) throw Error('Tower blast missed')
         await settleStreet(page)
+        await page.waitForFunction(() => globalThis.engine.dropping === 0 && globalThis.engine.bodies === 0, null, { timeout: 90000 })
       }
-      if (shot.headlights) await page.waitForFunction(() =>
-        globalThis.engine.march?.localLights?.vehicleEmitters().some(lamp => lamp.role === 'head'), null, { timeout: 30000 })
+      if (shot.headlights) {
+        const mark = await page.evaluate(stageHeadlights)
+        await page.waitForFunction(id => {
+          const { alive } = globalThis.engine, car = alive.things.find(c => c.id === id)
+          if (!car) throw Error('Headlight car disappeared')
+          const skin = alive.heroStatus(car)
+          if (skin.status === 'failed') throw Error(skin.error ?? 'Headlight car mesh failed')
+          return skin.status === 'ready'
+        }, mark.id, { timeout: 60000 })
+        await page.evaluate(lightCar, mark.id)
+        await page.waitForFunction(({ cx, cz }) => globalThis.engine.march?.localLights?.vehicleEmitters()
+          .some(lamp => lamp.role === 'head' && Math.hypot(lamp.base[0] - cx, lamp.base[2] - cz) < 15),
+        mark, { timeout: 30000 })
+      }
       if (shot.route === 'bay' && y !== null) {
         const before = await page.evaluate(depth => {
           globalThis.engine.pose.y = depth
@@ -299,25 +387,41 @@ async function capture(dist: string, shots: readonly Shot[]) {
         }, y)
         await page.waitForFunction(frame => globalThis.engine.march?.under && globalThis.engine.drawnFrames() >= frame + 8, before)
       }
+      await page.evaluate(async () => {
+        const e = globalThis.engine
+        e.tempo.rate = 0
+        globalThis.pinLookDevClock(20)
+        e.taa?.reset()
+        e.gi?.reset()
+        e.restir?.reset()
+        for (let i = 0; i < 60; i++) await new Promise(resolve => requestAnimationFrame(resolve))
+      })
       const png = await shotBuffer(page, { requireCanvas: true })
       if (errors.length) throw Error(shot.name + ': ' + errors.join(', '))
-      return { name: shot.name, png }
+      return png
     } finally { await context.close() }
   }
 
-  const unlock = await quiet()
-  if (!unlock) throw Error('Could not acquire the GPU lock')
-  const results: { name: string; png: Buffer }[] = []
+  const unlock = await turn()
   try {
-    const site = await overlay(resolve(dist), here)
+    const site = overlay
+      ? await import('../test/sf-overlay.mjs').then(server => server.overlay(dist, here))
+      : await import('../player/serve.ts').then(server => server.plain(dist))
     try {
       const browser: import('playwright').Browser = await launchChrome()
       try {
-        for (const shot of shots) results.push(await takeShot(browser, site.url, shot))
+        for (const shot of shots) {
+          const png = await takeShot(browser, site.url, shot)
+          const path = join(out, shot.name + '.png')
+          writeFileSync(path, png)
+          paths.push(path)
+          writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+          if (!json) process.stdout.write(path + '\n')
+        }
       } finally { await browser.close() }
     } finally { site.stop() }
   } finally { unlock() }
-  return results
+  if (json) process.stdout.write(JSON.stringify(manifest, null, 2) + '\n')
 }
 
 function matches(base: string, cand: string, selected?: readonly Shot[]) {
@@ -333,16 +437,19 @@ function matches(base: string, cand: string, selected?: readonly Shot[]) {
   return names.map(name => ({ name, base: join(base, name + '.png'), cand: join(cand, name + '.png') }))
 }
 
-function compare(files: ReturnType<typeof matches>, maxErr?: number, minSsim?: number, sheet?: string) {
+interface Limits { maxDeltaEP95?: number; minSsim?: number; maxDeltaE?: number }
+
+function compare(files: ReturnType<typeof matches>, { maxDeltaEP95, minSsim, maxDeltaE }: Limits, sheet?: string) {
   const pairs: Pair[] = []
   const shots = files.map(({ base, cand, name }, index) => {
     const { width, height, rgba } = decodePng(readFileSync(base))
     const candidate = decodePng(readFileSync(cand))
     if (width !== candidate.width || height !== candidate.height) throw Error('Image sizes differ for ' + name)
     const preset = LOOK_DEV_SHOTS.find(s => s.name === name)?.threshold ?? defaults
-    const threshold = { maxErr: maxErr ?? preset.maxErr, minSsim: minSsim ?? preset.minSsim }
-    const { errMap, ...stats } = compareRgbaImages(rgba, candidate.rgba, width, height, { threshold: threshold.maxErr })
-    const pass = stats.maxPerceptualErr <= threshold.maxErr && stats.ssim >= threshold.minSsim
+    const threshold = { maxDeltaEP95: maxDeltaEP95 ?? preset.maxDeltaEP95, minSsim: minSsim ?? preset.minSsim, maxDeltaE }
+    const { errMap, ...stats } = compareRgbaImages(rgba, candidate.rgba, width, height, { threshold: threshold.maxDeltaEP95 })
+    const pass = stats.p95PerceptualErr <= threshold.maxDeltaEP95 && stats.ssim >= threshold.minSsim
+      && (maxDeltaE === undefined || stats.maxPerceptualErr <= maxDeltaE)
     const crops = stats.maxPerceptualErr ? findWorstDiffRegions(errMap, width, height) : []
     if (stats.differingPixels && !crops.length) {
       // Alpha-only changes have zero Lab error. Locate them with the alpha difference.
@@ -354,16 +461,18 @@ function compare(files: ReturnType<typeof matches>, maxErr?: number, minSsim?: n
       if (!crops.length) crops.push({ x: 0, y: 0, w: Math.min(256, width), h: Math.min(256, height) })
       pairs.push({ base: rgba, cand: candidate.rgba, width, height, crops, errMap })
     }
-    return { name, width, height, pass, threshold, ...stats, crops }
+    return { name, width, height, pass, threshold, ...stats, maxDeltaE: stats.maxPerceptualErr, pctOverThreshold: stats.pctAboveThreshold, crops }
   })
   return { report: { pass: shots.every(s => s.pass), shots }, png: sheet ? buildContactSheet(pairs) : undefined }
 }
 
 const usage = `node engine/perf/look-dev.ts list [--shots <csv>] [--json]
   compare --base <dir-or-png> --cand <dir-or-png> [--shots <csv>] [--contact-sheet <out.png>]
-          [--max-err N] [--min-ssim N] [--json] [--out <report.json>]
-  capture --dist <dir> --out <shots-dir> [--shots <csv>] [--json]
-Compare gates maximum pixel Lab ΔE76 and mean 8x8 SSIM. PSNR is null in JSON for exact RGB.
+          [--max-err N] [--max-delta-e N] [--min-ssim N] [--json] [--out <report.json>]
+  capture --dist <dir> --out <shots-dir> [--overlay] [--shots <csv>] [--json]
+Compare gates p95 Lab ΔE76 (--max-err, default 2.3) and mean 8x8 SSIM (default 0.99).
+--max-delta-e also caps the worst pixel. PSNR is null in JSON for exact RGB.
+Capture serves the built files. --overlay uses checkout code and Wasm over the built assets.
 Exit 0 pass, 1 regression, 2 argument or I/O error.`
 
 function prepare(path: string, directory = false) {
@@ -378,7 +487,7 @@ async function main(args: string[]) {
   const string = { type: 'string' } as const
   const { positionals, values: opts } = parseArgs({ args, allowPositionals: true, options: {
     help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' }, shots: string, dist: string, out: string,
-    base: string, cand: string, 'contact-sheet': string, 'max-err': string, 'min-ssim': string,
+    base: string, cand: string, overlay: { type: 'boolean' }, 'contact-sheet': string, 'max-err': string, 'max-delta-e': string, 'min-ssim': string,
   } })
   if (opts.help) return console.log(usage)
   const [mode] = positionals
@@ -386,7 +495,7 @@ async function main(args: string[]) {
   for (const [key, value] of Object.entries(opts)) {
     if (typeof value === 'string' && !value.trim()) throw Error('Empty --' + key)
     if (['shots', 'json'].includes(key)) continue
-    if (mode === 'list' || (mode === 'compare' ? key === 'dist' : !['dist', 'out'].includes(key))) throw Error('Unexpected --' + key)
+    if (mode === 'list' || (mode === 'compare' ? ['dist', 'overlay'].includes(key) : !['dist', 'out', 'overlay'].includes(key))) throw Error('Unexpected --' + key)
   }
   const selected = opts.shots?.split(',').map(name => {
     const shot = LOOK_DEV_SHOTS.find(s => s.name === name.trim())
@@ -401,25 +510,22 @@ async function main(args: string[]) {
     return payload
   }
   if (mode === 'list') {
-    emit(shots, shots.map(s => `${s.name} ${s.size} hour=${s.hour} ${s.weather} headlights=${s.headlights} maxErr=${s.threshold.maxErr} minSsim=${s.threshold.minSsim}`).join('\n'))
+    emit(shots, shots.map(s => `${s.name} ${s.size} hour=${s.hour} ${s.weather} headlights=${s.headlights} maxDeltaEP95=${s.threshold.maxDeltaEP95} minSsim=${s.threshold.minSsim}`).join('\n'))
     return
   }
   if (mode === 'capture') {
     if (!opts.dist || !opts.out || !existsSync(join(opts.dist, 'sf/current.json'))) throw Error('capture requires --dist <built SF directory> and --out <shots directory>')
     prepare(opts.out, true)
     console.log = console.error
-    const images = await capture(opts.dist, shots)
-    const out = opts.out
-    const paths = images.map(s => join(out, s.name + '.png'))
-    emit({ paths }, paths.join('\n'))
-    images.forEach((image, i) => writeFileSync(paths[i], image.png))
-    return
+    return capture(resolve(opts.dist), shots, opts.out, Boolean(opts.overlay), Boolean(opts.json))
   }
   if (!opts.base || !opts.cand) throw Error('compare requires --base and --cand')
-  const max = opts['max-err'] === undefined ? undefined : Number(opts['max-err'])
-  const min = opts['min-ssim'] === undefined ? undefined : Number(opts['min-ssim'])
-  if (max !== undefined && (!Number.isFinite(max) || max < 0)) throw Error('Expected --max-err >= 0')
-  if (min !== undefined && !(min >= 0 && min <= 1)) throw Error('Expected --min-ssim in [0,1]')
+  const maxDeltaEP95 = opts['max-err'] === undefined ? undefined : Number(opts['max-err'])
+  const maxDeltaE = opts['max-delta-e'] === undefined ? undefined : Number(opts['max-delta-e'])
+  if (maxDeltaE !== undefined && (!Number.isFinite(maxDeltaE) || maxDeltaE < 0)) throw Error('Expected --max-delta-e >= 0')
+  const minSsim = opts['min-ssim'] === undefined ? undefined : Number(opts['min-ssim'])
+  if (maxDeltaEP95 !== undefined && (!Number.isFinite(maxDeltaEP95) || maxDeltaEP95 < 0)) throw Error('Expected --max-err >= 0')
+  if (minSsim !== undefined && !(minSsim >= 0 && minSsim <= 1)) throw Error('Expected --min-ssim in [0,1]')
   const sheet = opts['contact-sheet']
   if (opts.out && sheet && resolve(opts.out) === resolve(sheet)) throw Error('Choose separate report and sheet paths')
   const files = matches(opts.base, opts.cand, selected)
@@ -427,9 +533,14 @@ async function main(args: string[]) {
     if (files.some(f => resolve(f.base) === resolve(path) || resolve(f.cand) === resolve(path))) throw Error('Output would overwrite input ' + path)
     prepare(path)
   }
-  const { report, png } = compare(files, max, min, sheet)
-  const json = emit(report, report.shots.map(s =>
-    `${s.pass ? 'PASS' : 'FAIL'} ${s.name} SSIM=${s.ssim.toFixed(6)} minBlock=${s.minBlockSsim.toFixed(6)} ΔE mean/p95/max=${s.meanPerceptualErr.toFixed(3)}/${s.p95PerceptualErr.toFixed(3)}/${s.maxPerceptualErr.toFixed(3)} pixels=${s.differingPixels}/${s.totalPixels} maxChannel=${s.maxAbsChannel} MAE=${s.maeRgb.toFixed(3)} PSNR=${s.psnrDb.toFixed(2)} dB`).join('\n'))
+  const { report, png } = compare(files, { maxDeltaEP95, minSsim, maxDeltaE }, sheet)
+  const json = emit(report, report.shots.map(s => [
+    s.pass ? 'PASS' : 'FAIL', s.name, `SSIM=${s.ssim.toFixed(6)}`, `minBlock=${s.minBlockSsim.toFixed(6)}`,
+    `ΔE mean/p95=${s.meanPerceptualErr.toFixed(3)}/${s.p95PerceptualErr.toFixed(3)}`,
+    `maxDeltaE=${s.maxDeltaE.toFixed(3)}`, `pctOverThreshold=${s.pctOverThreshold.toFixed(4)}%`,
+    `pixels=${s.differingPixels}/${s.totalPixels}`, `maxChannel=${s.maxAbsChannel}`,
+    `MAE=${s.maeRgb.toFixed(3)}`, `PSNR=${s.psnrDb.toFixed(2)} dB`,
+  ].join(' ')).join('\n'))
   if (opts.out) writeFileSync(opts.out, json)
   if (sheet && png) writeFileSync(sheet, png)
   if (!report.pass) process.exitCode = 1

@@ -33,7 +33,7 @@ test('raw page reads horizontal units and separates child processes', () => {
 "","","","nsecond","%","%","%","%","%","%"
 0,42,blur,"2,600",17,18,21,94,20,52
 0,43,blur,400,95,1,2,3,4,5`)
-  assert.deepEqual(a.metrics, { durationUs: 2.6, smPct: 17, texPct: 18, l1Pct: 21, l2Pct: 94, dramPct: 20, occupancyPct: 52 })
+  assert.deepEqual(a.metrics, { durationUs: 2.6, smPct: 17, l1TexPct: 18, l1Pct: 21, l2Pct: 94, dramPct: 20, occupancyPct: 52 })
   assert.equal(a.bottleneck.limiter, 'l2-cache')
   assert.equal(b.bottleneck.limiter, 'compute-sm')
 })
@@ -58,7 +58,7 @@ ID,Kernel Name,Metric Name,Metric Unit,Metric Value
 test('near ties and sparse captures avoid false saturation', () => {
   assert.equal(classifyBottleneck({}).limiter, 'balanced')
   assert.equal(classifyBottleneck({ dramPct: 92, smPct: 91 }).limiter, 'balanced')
-  assert.equal(classifyBottleneck({ texPct: 80, l1Pct: 78 }).limiter, 'tex-l1')
+  assert.equal(classifyBottleneck({ l1TexPct: 80, l1Pct: 78 }).limiter, 'tex-l1')
   assert.throws(() => parseNcuReport('==ERROR== ERR_NVGPUCTRPERM'), /NVreg/)
   assert.throws(() => parseNcuReport('unrelated data'), /No recognized/)
 })
@@ -71,7 +71,7 @@ function temporary(t: TestContext) {
 
 test('discovery checks executable paths and both driver parameter spellings without spawning tools', t => {
   const dir = temporary(t), ncu = join(dir, 'ncu'), paramsPath = join(dir, 'params')
-  const opts = { platform: 'linux', paramsPath, standardDirs: [], env: { PATH: dir, NSYS_BIN: process.execPath } }
+  const opts = { uid: 1000, platform: 'linux', paramsPath, standardDirs: [], env: { PATH: dir, NSYS_BIN: process.execPath } }
   assert.equal(detectGpuCounterTools(opts).status, 'missing_binary')
   writeFileSync(ncu, '', { mode: 0o755 })
   assert.equal(detectGpuCounterTools(opts).adminOnly, null)
@@ -115,4 +115,60 @@ test('CLI reports missing profiler and invalid arguments with exit 2', () => {
   assert.equal(cli('parse', 'missing', '--top', '0').status, 2)
   assert.equal(cli('run').status, 2)
   assert.equal(cli('-h').status, 0)
+})
+
+const triage = `ID,Kernel Name,Metric Name,Metric Unit,Metric Value
+0,shade,smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio,ratio,"0,400"
+0,shade,smsp__average_warps_issue_stalled_wait_per_issue_active.ratio,cycle,0.125
+0,shade,smsp__average_warps_issue_stalled_not_selected_per_issue_active.ratio,,0.45`
+
+test('Compute Triage ratios rank by issue activity even with stray quotes in the log', () => {
+  const [row] = parseNcuCsv('Loading 3" texture\n' + triage + '\nDone, "bye')
+  assert.deepEqual(row.metrics.stalls?.map(s => [s.reason, s.pct]), [['not_selected', 45], ['long_scoreboard', 40], ['wait', 12.5]])
+  assert.equal(row.bottleneck.limiter, 'latency-stall')
+  assert.match(row.bottleneck.reason, /long_scoreboard/)
+})
+
+test('not_selected stays in the rankings but cannot mask a latency stall', () => {
+  const stalls = [{ reason: 'not_selected', pct: 45 }, { reason: 'long_scoreboard', pct: 40 }]
+  assert.equal(classifyBottleneck({ stalls }).limiter, 'latency-stall')
+  assert.equal(classifyBottleneck({ stalls: stalls.slice(0, 1) }).limiter, 'balanced')
+})
+
+test('text status distinguishes an absent binary from unknown permissions', () => {
+  assert.match(cli('status').stdout, /ncu: missing/)
+})
+
+test('admin-only policy permits root and run requests triage counters with room for verbose diagnostics', async t => {
+  const dir = temporary(t), paramsPath = join(dir, 'params'), ncu = join(dir, 'ncu')
+  writeFileSync(paramsPath, 'RmProfilingAdminOnly: 1')
+  // Only this stub runs. It checks the arguments and never starts the named command.
+  writeFileSync(ncu, `#!${process.execPath}
+const args = process.argv.slice(2)
+const metrics = args[args.indexOf('--metrics') + 1].split(',')
+if (!metrics.includes('smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio')) process.exit(4)
+if (!metrics.includes('l1tex__throughput.avg.pct_of_peak_sustained_active')) process.exit(5)
+require('node:fs').writeFileSync(args[args.indexOf('--log-file') + 1], ${JSON.stringify(triage)})
+process.stderr.write('x'.repeat(2 * 1024 * 1024))
+`, { mode: 0o755 })
+  const opts = { platform: 'linux', env: { NCU_BIN: ncu }, paramsPath }
+  const restricted = detectGpuCounterTools({ ...opts, uid: 1000 })
+  assert.match(restricted.remediation, /sudo/)
+  const root = detectGpuCounterTools({ ...opts, uid: 0 })
+  assert.equal(root.adminOnly, true)
+  assert.equal(root.status, 'available')
+  const { profile } = await import('./gpu-counters.ts')
+  assert.throws(() => profile(['noop'], 'full', 'shade', restricted), /sudo/)
+  assert.equal(profile(['noop'], 'full', 'shade', root).kernels[0].bottleneck.limiter, 'latency-stall')
+})
+
+test('raw capture uses issue ratios without double counting direct warp percentages', () => {
+  const [a, b] = parseNcuCsv(`ID,Kernel Name,smsp__average_warps_issue_stalled_wait_per_issue_active.ratio,smsp__warp_issue_stalled_wait_per_warp_active.pct
+,,cycle,%
+0,a,0.35,n/a
+1,b,0.35,18`)
+  assert.deepEqual(a.metrics.stalls, [{ reason: 'wait', pct: 35, perIssue: true }])
+  assert.deepEqual(b.metrics.stalls, [{ reason: 'wait', pct: 18 }])
+  assert.equal(a.bottleneck.limiter, 'latency-stall')
+  assert.equal(b.bottleneck.limiter, 'balanced')
 })
