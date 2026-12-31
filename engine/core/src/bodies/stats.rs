@@ -153,7 +153,7 @@ pub(crate) fn publish() {
 }
 
 /// What the last `advance` published.
-#[cfg(test)]
+#[cfg(any(test, feature = "offline-tools"))]
 pub(crate) fn told() -> StepStats {
     TOLD.with_borrow(|t| *t)
 }

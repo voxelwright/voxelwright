@@ -41,6 +41,7 @@ mod pilot;
 mod sleep;
 pub(crate) mod stats;
 pub use stats::StepStats;
+#[cfg(any(test, feature = "offline-tools"))] pub mod sim_scenarios;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]
