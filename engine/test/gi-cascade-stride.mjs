@@ -180,43 +180,52 @@ test('the live ledger switch restores every dispatch and flushes pending work', 
   assert.deepEqual(draw().active, [0])
 })
 
-test('dynamic lighting keeps fast gather and SVGF history while active and through post-extinguish warmup (#2883)', async () => {
-  const draw = await recorder()
-  // Settle a static scene past 64 injects so gather drops to 0.05 and SVGF enters 128-frame steady mode.
-  for (let i = 0; i < 70; i++) {
-    draw()
-    draw.trace()
-  }
-  const settledInj = draw()
-  const settledTrace = draw.trace()
-  assert.ok(Math.abs(settledInj.floatUniforms.get(0)[35] - 0.05) < 1e-4, `expected settled gatherAlpha 0.05, got ${settledInj.floatUniforms.get(0)[35]}`)
-  assert.equal(settledTrace.maxHistory, 128)
-  assert.ok(Math.abs(settledTrace.minAlpha - 0.0078) < 1e-5)
+test('dynamic lighting keeps fast gather and SVGF history while active and flushes every voxel slice after extinguish (#2883)', async () => {
+  for (const stride of [8, 16]) {
+    const draw = await recorder()
+    const settleFrames = Math.max(70, 6 * stride + 10)
+    // Settle a static scene so gather drops to 0.05 and SVGF enters 128-frame steady mode.
+    for (let i = 0; i < settleFrames; i++) {
+      draw({ amortizeStride: stride })
+      draw.trace()
+    }
+    const settledInj = draw({ amortizeStride: stride })
+    const settledTrace = draw.trace()
+    assert.ok(Math.abs(settledInj.floatUniforms.get(0)[35] - 0.05) < 1e-4, `stride ${stride}: expected settled gatherAlpha 0.05, got ${settledInj.floatUniforms.get(0)[35]}`)
+    assert.equal(settledTrace.maxHistory, 128)
+    assert.ok(Math.abs(settledTrace.minAlpha - 0.0078) < 1e-5)
 
-  // Dynamic lights (blasts, headlights, skyline, flames) run at gatherAlpha 0.55 & SVGF cap 32 without altering stride.
-  for (let i = 0; i < 100; i++) {
-    const inj = draw({ dynamicLighting: true })
-    const tr = draw.trace({ dynamicLighting: true })
-    assert.equal((inj.uniforms.get(0)[11] >> 8) & 255, 8, 'dynamicLighting must not alter amortizeStride')
-    assert.ok(Math.abs(inj.floatUniforms.get(0)[35] - 0.55) < 1e-4, `expected dynamic gatherAlpha 0.55 at frame ${i}`)
-    assert.equal(tr.maxHistory, 32)
-    assert.ok(Math.abs(tr.minAlpha - 0.05) < 1e-5)
-  }
+    // Dynamic lights (blasts, headlights, skyline, flames) run at gatherAlpha 0.55 & SVGF cap 32 without altering stride.
+    for (let i = 0; i < 40; i++) {
+      const inj = draw({ amortizeStride: stride, dynamicLighting: true })
+      const tr = draw.trace({ dynamicLighting: true })
+      assert.equal((inj.uniforms.get(0)[11] >> 8) & 255, stride, 'dynamicLighting must not alter amortizeStride')
+      assert.ok(Math.abs(inj.floatUniforms.get(0)[35] - 0.55) < 1e-4, `stride ${stride}: expected dynamic gatherAlpha 0.55 at frame ${i}`)
+      assert.equal(tr.maxHistory, 32)
+      assert.ok(Math.abs(tr.minAlpha - 0.05) < 1e-5)
+    }
 
-  // First frame after lights extinguish MUST stay at gatherAlpha 0.55 and SVGF cap 32 (no 128-frame afterglow).
-  const firstDarkInj = draw({ dynamicLighting: false })
-  const firstDarkTrace = draw.trace({ dynamicLighting: false })
-  assert.ok(Math.abs(firstDarkInj.floatUniforms.get(0)[35] - 0.55) < 1e-4, `expected post-extinguish gatherAlpha 0.55, got ${firstDarkInj.floatUniforms.get(0)[35]}`)
-  assert.equal(firstDarkTrace.maxHistory, 32)
-  assert.ok(Math.abs(firstDarkTrace.minAlpha - 0.05) < 1e-5)
+    // Track per-Z-slice residual after extinguish across 4 * stride injects (4 full sweeps).
+    const holdInjects = Math.max(24, 4 * stride)
+    const sliceResidual = new Float64Array(stride).fill(1.0)
+    for (let i = 0; i < holdInjects; i++) {
+      const inj = draw({ amortizeStride: stride, dynamicLighting: false })
+      const tr = draw.trace({ dynamicLighting: false })
+      const alpha = inj.floatUniforms.get(0)[35]
+      const injectIdx = inj.uniforms.get(0)[7]
+      assert.ok(Math.abs(alpha - 0.55) < 1e-4, `stride ${stride} dark inject ${i}: expected gatherAlpha 0.55, got ${alpha}`)
+      assert.equal(tr.maxHistory, 32, `stride ${stride} dark inject ${i}: expected SVGF hold cap 32`)
+      assert.ok(Math.abs(tr.minAlpha - 0.05) < 1e-5)
+      const slice = ((-injectIdx % stride) + stride) % stride
+      sliceResidual[slice] *= (1 - alpha)
+    }
+    const maxResidual = Math.max(...sliceResidual)
+    assert.ok(maxResidual < 0.05, `stride ${stride}: expected every voxel slice residual < 5% after ${holdInjects} injects, got ${(maxResidual * 100).toFixed(2)}%`)
 
-  // Hold SVGF cap 32 through the 24-inject warmup, then re-enter 128-frame steady mode.
-  for (let i = 1; i < 24; i++) {
-    draw({ dynamicLighting: false })
-    assert.equal(draw.trace({ dynamicLighting: false }).maxHistory, 32, `expected warmup hold at inject ${i}`)
+    // Next inject exits SVGF hold back to 128-frame steady mode.
+    draw({ amortizeStride: stride, dynamicLighting: false })
+    assert.equal(draw.trace({ amortizeStride: stride, dynamicLighting: false }).maxHistory, 128, `stride ${stride}: expected return to 128-frame steady mode`)
   }
-  draw({ dynamicLighting: false })
-  assert.equal(draw.trace({ dynamicLighting: false }).maxHistory, 128, 'expected return to 128-frame steady mode after 24 injects')
 })
 
 test('slow sun irradiance ramp and forceFull edits restart GI warmup from settled state (#2883)', async () => {
@@ -227,17 +236,18 @@ test('slow sun irradiance ramp and forceFull edits restart GI warmup from settle
   }
   assert.equal(draw.trace().maxHistory, 128)
 
-  // Slow ramp: 8 -> 6 over 600 frames (~0.0033/frame < 0.01/frame) must still trigger warmup when cumulative drift exceeds 1e-2.
-  let rampTriggered = false
+  // Slow ramp: 0.001 per channel per frame (sum 0.003 < 0.01 per-frame threshold) must still trigger warmup
+  // against the last-reset reference once cumulative L1 drift exceeds 1e-2 (at inject 4).
+  let triggerAt = -1
   for (let i = 1; i <= 30; i++) {
-    const irr = 8 - (2 * i) / 600
+    const irr = 8 - 0.001 * i
     const inj = draw({ sunIrradiance: [irr, irr, irr] })
     if (inj.floatUniforms.get(0)[35] > 0.5) {
-      rampTriggered = true
+      triggerAt = i
       break
     }
   }
-  assert.ok(rampTriggered, 'slow sun irradiance ramp must reset stableInjects against reference irradiance')
+  assert.ok(triggerAt > 0 && triggerAt <= 6, `slow 0.001/frame sun ramp must reset stableInjects against reference (triggered at ${triggerAt})`)
 
   // Re-settle, then verify forceFull restores 0.55 gatherAlpha immediately.
   for (let i = 0; i < 70; i++) draw({ sunIrradiance: [6, 6, 6] })

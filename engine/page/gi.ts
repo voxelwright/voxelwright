@@ -1279,8 +1279,11 @@ export async function createVoxelGI(
         injectF32[32] = input.sky.horizon[0]
         injectF32[33] = input.sky.horizon[1]
         injectF32[34] = input.sky.horizon[2]
-        const cascadeWarmSweeps = 16 * (1 << c)
-        const cascadeDefaultAlpha = (input.forceFull === true || stableInjects <= 4) ? 0.55 : stableInjects < cascadeWarmSweeps ? 0.35 : 0.05
+        const fastWarmInjects = Math.max(5, 4 * stride)
+        const settleWarmInjects = Math.max(16 * (1 << c), 6 * stride)
+        const cascadeDefaultAlpha = (input.forceFull === true || stableInjects < fastWarmInjects)
+          ? 0.55
+          : stableInjects < settleWarmInjects ? 0.35 : 0.05
         const gatherAlpha = Math.max(0.04, Math.min(1.0, input.gatherTemporalAlpha ?? cascadeDefaultAlpha))
         injectF32[35] = gatherAlpha
 
@@ -1637,7 +1640,8 @@ export async function createVoxelGI(
         stableInjects = 0
         prevDynamicLighting = true
       }
-      const camStill = prevCamValid && !doReset && !input.dynamicLighting && stableInjects >= 24
+      const svgfHoldInjects = Math.max(24, 4 * lastStride[0])
+      const camStill = prevCamValid && !doReset && !input.dynamicLighting && stableInjects >= svgfHoldInjects
         && (dEyeX * dEyeX + dEyeY * dEyeY + dEyeZ * dEyeZ) < 1e-8
         && (dFwdX * dFwdX + dFwdY * dFwdY + dFwdZ * dFwdZ) < 1e-10
       temporalF32[12] = camStill ? Math.max(maxHistory, 128) : maxHistory
