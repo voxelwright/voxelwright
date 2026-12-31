@@ -24,7 +24,7 @@ const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'pe
 // These gates also cover inputs with a narrower rule of their own, including WGSL embedded in page modules.
 const EXTRA_GATES = [
   [/^kits\/(?:characters\/(?:charged-jump|power-loadouts)\.ts|combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|power-loadouts\.test\.ts))$/, ['power-loadouts']],
-  [/^engine\/page\/(?:person|traverse)\.ts$/, ['window-entry', 'charged-jump', 'powered-strike', 'power-loadouts']],
+  [/^(?:engine\/page\/(?:person|traverse|told|ray-hit)\.ts|kits\/test\/motion\/cast\.mjs)$/, ['window-entry', 'charged-jump', 'powered-strike', 'power-loadouts']],
   [/^kits\/(?:characters\/window-entry\.ts|test\/motion\/(?:course\.mjs|window-entry\.test\.ts))$/, ['window-entry']],
   [/^kits\/(?:characters\/charged-jump\.ts|test\/motion\/(?:course\.mjs|charged-jump(?:\.test)?\.ts))$/, ['charged-jump']],
   [/^engine\/(?:page\/.*\.(?:ts|mjs|js)|shader\/.*|perf\/shader-isa\.mjs)$|\.(?:wgsl|vxshader)$/, ['perf-shader-lint', 'perf-shader-audit']],
