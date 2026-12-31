@@ -113,15 +113,16 @@ const block = (c, x0, x1, z0, z1, y0 = GROUND + 1, y1 = GROUND + 60) => {
 /** That these cells are as they were. (Counted: the difference of two such lists, written out, takes all the memory there is.) */
 const same = (now, was, what = 'cells changed') => assert.equal(now.reduce((n, k, i) => n + (k !== was[i]), 0) + Math.abs(now.length - was.length), 0, what)
 
-test('the wooden sash still blocks entry after the upper café window breaks', () => {
+// Hang from the projecting stone sill on the third storey of the west building, facing +Z.
+const cafeEntry = (c, x) => windowEntry(c, [x, 181 - HANGS.under, 199 - HANGS.out], [0, 1])
+
+test('the wooden sash still blocks entry after the lower café pane breaks', () => {
   const c = city()
-  // Hang from the projecting stone sill on the third storey of the west building, facing +Z.
-  const entry = (x) => windowEntry(c, [x, 181 - HANGS.under, 199 - HANGS.out], [0, 1])
   const pane = () => block(c, 144, 149, 201, 202, 182, 190)
   assert.equal(materialOfKind(c.world_kind(147, 180, 199)), MAT.CONCRETE)
   assert.ok(pane().every(k => materialOfKind(k) === MAT.GLASS))
   assert.equal(c.world_stops(146, 186, 201), 1)
-  assert.equal(entry(147).state, 'low')
+  assert.equal(cafeEntry(c, 147).state, 'low')
 
   c.bodies_blast(146, 186, 201, 2, -1, 0)
   assert.ok(pane().every(k => k === 0))
@@ -134,9 +135,30 @@ test('the wooden sash still blocks entry after the upper café window breaks', (
   for (const y of [181, 190]) {
     assert.ok(block(c, 145, 149, 201, 202, y, y + 1).every(k => materialOfKind(k) === MAT.WOOD))
   }
-  assert.equal(entry(147).state, 'low', 'the bottom rail spans the first row above the sill')
+  assert.equal(cafeEntry(c, 147).state, 'low', 'the middle rail still spans the opening')
   assert.equal(materialOfKind(c.world_kind(150, 181, 200)), MAT.CONCRETE)
-  assert.equal(entry(149).state, 'narrow', 'one shoulder meets the stone divider')
+  assert.equal(cafeEntry(c, 149).state, 'narrow', 'one shoulder meets the stone divider')
+})
+
+test('one hit through both café panes and the middle sash leaves room over the bottom rail', () => {
+  const c = city()
+  assert.deepEqual([188, 190, 195].map(y => materialOfKind(c.world_kind(147, y, 201))), [MAT.GLASS, MAT.WOOD, MAT.GLASS])
+  assert.equal(cafeEntry(c, 147).state, 'low')
+  c.bodies_blast(147, 188, 201, 3, -1, 0)
+  for (let frame = 1; frame <= 90; frame++) {
+    c.bodies_advance(1 / 60)
+    if (frame !== 1 && frame !== 90) continue
+    for (let x = 145; x < 149; x++) {
+      assert.equal(materialOfKind(c.world_kind(x, 181, 201)), MAT.WOOD)
+      assert.equal(c.world_stops(x, 180, 201), 1)
+      for (let z = 202; z < 206; z++) assert.equal(c.world_stops(x, 174, z), 1)
+    }
+    assert.ok(block(c, 145, 149, 199, 202, 182, 196).every(k => k === 0))
+    assert.deepEqual(cafeEntry(c, 147), {
+      state: 'open', sill: [147, 181, 199], crossingY: 182, depth: 3, landing: [147, 175, 204],
+    }, `frame ${frame}`)
+    assert.equal(cafeEntry(c, 149).state, 'narrow')
+  }
 })
 
 test('a shop under a low ceiling is as low, though part of its floor is open further up, and the storey over it stays', () => {
