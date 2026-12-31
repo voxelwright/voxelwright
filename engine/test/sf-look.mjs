@@ -24,8 +24,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, film, has, here, quiet, turn } from './kit.mjs'
+import { arg, film, has, here, launchChrome, quiet, turn } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), base = resolve(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
@@ -47,24 +47,35 @@ mkdirSync(shots, { recursive: true })
 
 // The gate times the GPU against another build: it holds every turn on it (kit.mjs `quiet`), so no other thread's check draws beside it.
 const back = only.has('gate') ? await quiet() : await turn()
-const browser = await chromium.launch(CHROME)
+const browser = await launchChrome()
 const sites = []
 const serve = async (dir) => { const s = await plain(dir, '127.0.0.1'); sites.push(s); return s }
 /** A page of a folder, up with the world round the park whole. */
-const open = async (site, context) => {
+const open = async (site, context, { look = false } = {}) => {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) errors.push(m.text()) })
-  // (The page with no switch: its controls in play are sf-hud's; the look's measures keep clear of them, below.)
-  await page.goto(`${site.url}/sf/index.html`)
-  await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
-  // In, as a visitor's first move takes them in (page/first.ts).
-  await page.evaluate(() => globalThis.engine.first?.engage())
+  // Keep the minimap and weapon glass in the DOM for look. The hardware UI pass paints them into the world itself.
+  await page.goto(`${site.url}/sf/index.html${look ? '?hwui=0' : ''}`)
+  await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
+  if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) throw Error(`SF failed to load: ${errors.slice(0, 3).join(' | ')}`)
+  if (look) {
+    // The world can draw before homecoming is installed. Wait for the final swing into the body, then release the eye.
+    await page.waitForFunction(() => {
+      const e = globalThis.engine
+      return e.homecoming?.landed && e.explore?.state === 'in'
+    }, null, { timeout: 90_000 })
+    await page.evaluate(() => {
+      const e = globalThis.engine
+      if (e.me?.on) e.me.walk(false)
+    })
+  } else await page.evaluate(() => globalThis.engine.first?.engage())
   page.errors = errors
   return page
 }
-const settle = (page) => page.waitForFunction(() => { const e = globalThis.engine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 }, null, { timeout: 90_000, polling: 250 }).catch(() => null)
+const waitForWorld = (page) => page.waitForFunction(() => { const e = globalThis.engine, s = e.world.stats; return s.wanted === 0 && s.stale === 0 && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 }, null, { timeout: 90_000, polling: 250 })
+const settle = (page) => waitForWorld(page).catch(() => null)
 const PARK = { x: 51646.7, y: 85.98, z: 66402.3, yaw: 2.09798, pitch: -0.00916 }
 /** The three places test/sf.mjs times: the park's camera (fov 25), Taylor St at a person's eye, 150 m over the park. */
 const places = async (page) => {
@@ -115,47 +126,63 @@ try {
   }
 
   // ── The look: each weather, a change of it caught halfway, night ──
-  /** The picture's mean light and its contrast (the spread of light), 0 to 255, from a screenshot of the canvas alone. */
-  // (Of the picture, not of what is over it: a screenshot of the canvas has the controls too, and the Sky panel, cream
-  // and as tall as its Graphics row and Say key make it, counted as bright picture in every weather alike. The kit draws
-  // its keys on canvases of its own, so they are left out by where they are, with the room their solids and shadows take.)
-  const lightOf = async (page, name) => {
-    const png = await page.locator('canvas').first().screenshot({ path: join(shots, `${name}.png`) })
-    const over = await page.evaluate(() => [...document.querySelectorAll('#realm > *, #first .credits, #where, #hud, [data-panel]')].filter((el) => el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })).map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.width * r.height < innerWidth * innerHeight * 0.4).map((r) => [r.left - 24, r.top - 24, r.right + 24, r.bottom + 24]))
-    return page.evaluate(async ([url, over]) => {
-      const img = new Image(); img.src = url; await img.decode()
-      const c = new OffscreenCanvas(img.width, img.height), x = c.getContext('2d'); x.drawImage(img, 0, 0)
-      const d = x.getImageData(0, 0, img.width, img.height).data, k = img.width / innerWidth
-      const under = (px, py) => over.some(([l, t, r, b]) => px >= l * k && px < r * k && py >= t * k && py < b * k)
-      let sum = 0, sq = 0, bright = 0, n = 0
-      for (let i = 0; i < d.length; i += 16) { const p = i / 4; if (under(p % img.width, Math.floor(p / img.width))) continue; const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; sum += l; sq += l * l; n++; if (l > 150) bright++ }
-      const mean = sum / n
-      return { mean: Math.round(mean), contrast: Math.round(Math.sqrt(sq / n - mean * mean)), bright: Math.round((bright / n) * 1000) / 10 }
-    }, [`data:image/png;base64,${png.toString('base64')}`, over])
-  }
-  const until = (page, js, ms = 30_000) => page.waitForFunction(js, null, { timeout: ms, polling: 100 }).then(() => true, () => false)
   if (only.has('look')) {
     console.log('\nlook')
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
-    const page = await open(await serve(dist), context)
+    // Read back the world on headless Vulkan. Never mirror the timed gate.
+    await mirrorPage(context)
+    const page = await open(await serve(dist), context, { look: true })
     const [, , up150] = await places(page)
-    const at = async (where, fov) => { await pose(page, where, fov); await page.waitForTimeout(800); await settle(page) }
+    let view
+    const at = async (where, fov) => {
+      view = { ...where, fov }
+      await pose(page, where, fov)
+      await page.waitForTimeout(800)
+      await waitForWorld(page)
+    }
+    // Read the world mirror directly so the DOM controls never enter the PNG or the light measurements.
+    const lightOf = async (name) => {
+      const { png, ...light } = await page.evaluate(async (wanted) => {
+        if (!(await globalThis.__vwMirrorFlush(60_000))) throw Error('No new SF world frame in 60 s')
+        const canvas = document.querySelector('body > canvas[data-hw-overlay="mirror"]')
+        if (!canvas) throw Error('Missing SF world mirror')
+        const { pose: { x, y, z, yaw, pitch }, fov } = globalThis.engine
+        const metres = Math.hypot(x - wanted.x, y - wanted.y, z - wanted.z)
+        const yawDelta = yaw - wanted.yaw
+        if (!(metres < 0.1 && Math.abs(Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta))) < 0.001 &&
+              Math.abs(pitch - wanted.pitch) < 0.001 && Math.abs(fov - wanted.fov) < 0.1)) {
+          throw Error(`Camera moved before measurement. Wanted ${JSON.stringify(wanted)}, got ${JSON.stringify({ x, y, z, yaw, pitch, fov })}`)
+        }
+        const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+        let sum = 0, sq = 0, bright = 0, n = 0
+        for (let i = 0; i < d.length; i += 16) {
+          const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+          sum += l; sq += l * l; n++
+          if (l > 150) bright++
+        }
+        if (!sum) throw Error('SF world frame is black')
+        const mean = sum / n
+        return { png: canvas.toDataURL().split(',')[1], mean: Math.round(mean), contrast: Math.round(Math.sqrt(sq / n - mean * mean)), bright: Math.round((bright / n) * 1000) / 10 }
+      }, view)
+      writeFileSync(join(shots, `${name}.png`), Buffer.from(png, 'base64'))
+      return light
+    }
     const sky = (w) => page.evaluate((w) => globalThis.engine.realmControls.sky.set(w), w)
-    const calm = () => until(page, () => !globalThis.engine.realmControls.sky.moving)
+    const calm = () => page.waitForFunction(() => !globalThis.engine.realmControls.sky.moving, null, { timeout: 30_000, polling: 100 })
     await at(PARK, 25.05)
     // The banner plane is held where it is out of the park's picture: on its near pass its cloth covers 3% of the
     // sky, and the share of the picture that is bright moved by 1.2 points with where the plane happened to be (#450).
     await page.evaluate(() => { globalThis.engine.hour = 15; const b = globalThis.engine.boards; for (const p of b?.planes ?? (b?.plane ? [b.plane] : [])) p.hold = 0.52 })
-    await page.waitForTimeout(1500); await settle(page)
+    await page.waitForTimeout(1500); await waitForWorld(page)
     const seen = {}
     for (const w of ['clear', 'overcast', 'fog', 'rain']) {
       await sky(w)
-      const settled = await calm()
+      await calm()
       await page.waitForTimeout(1200)
       const m = await page.evaluate(() => { const e = globalThis.engine; return { rain: e.march.rain, cloud: e.march.cloud, fog: e.march.fog, weather: e.realmControls.sky.weather } })
-      seen[w] = { ...(await lightOf(page, `${w}`)), ...m }
+      seen[w] = { ...(await lightOf(w)), ...m }
       console.log(`  ${w}: ${JSON.stringify(seen[w])}`)
-      check(settled && m.weather === w, `${w}: the march came round to it (rain ${round(m.rain)}, cloud ${round(m.cloud)}, fog ${round(m.fog)})`)
+      check(m.weather === w, `${w}: the march came round to it (rain ${round(m.rain)}, cloud ${round(m.cloud)}, fog ${round(m.fog)})`)
     }
     check(seen.overcast.mean < seen.clear.mean * 0.9 && seen.overcast.bright < seen.clear.bright * 0.6, `overcast is duller than clear: light ${seen.overcast.mean} against ${seen.clear.mean}, ${seen.overcast.bright}% of it bright against ${seen.clear.bright}%`)
     check(seen.fog.contrast < seen.clear.contrast * 0.85 && seen.fog.mean > seen.clear.mean, `fog whitens and takes the contrast: light ${seen.fog.mean} against ${seen.clear.mean}, contrast ${seen.fog.contrast} against a clear day's ${seen.clear.contrast}`)
@@ -164,17 +191,17 @@ try {
     await sky('clear'); await calm()
     // Facing west, where the bank comes from (forward is sin yaw, -cos yaw: west is -pi/2), a little down.
     await at({ ...up150[1], yaw: -Math.PI / 2, pitch: -0.2 }, 70)
-    const before = await lightOf(page, 'fog-before')
+    const before = await lightOf('fog-before')
     await sky('fog')
     // Caught when the front is half a kilometre short of the eye (it starts 6 km west): what a time alone catches
     // depends on how fast this page is drawing.
     const began = Date.now()
-    await page.waitForFunction(() => { const e = globalThis.engine; return e.march.front - e.pose.x * 10 > -5000 }, null, { timeout: 30_000, polling: 50 }).catch(() => null)
+    await page.waitForFunction(() => { const e = globalThis.engine; return e.march.front - e.pose.x * 10 > -5000 }, null, { timeout: 30_000, polling: 50 })
     const caughtMs = Date.now() - began
     const rolling = await page.evaluate(() => { const e = globalThis.engine; return { fog: e.march.fog, front: e.march.front, eye: e.pose.x * 10, moving: e.realmControls.sky.moving } })
-    const mid = await lightOf(page, 'fog-rolling-in')
+    const mid = await lightOf('fog-rolling-in')
     await calm(); await page.waitForTimeout(1000)
-    const whole = await lightOf(page, 'fog-from-150m')
+    const whole = await lightOf('fog-from-150m')
     console.log(`  fog rolling in, 150 m up: before ${JSON.stringify(before)}, ${round(caughtMs / 1000, 1)} s in ${JSON.stringify(mid)} (front ${round((rolling.front - rolling.eye) / 10, 0)} m east of the eye), all in ${JSON.stringify(whole)}`)
     // Fog whitens what it reaches: half way in, the light is between the clear picture's and the fogged one's (by at
     // least a point each side), and the contrast is gone only at the end. Contrast alone moves too little before the
@@ -186,14 +213,14 @@ try {
     await page.evaluate(() => globalThis.engine.realmControls.sky.glide(22))
     await page.waitForTimeout(350)
     const halfway = await page.evaluate(() => globalThis.engine.hour)
-    await until(page, () => globalThis.engine.hour === 22)
-    await page.waitForTimeout(2000); await settle(page)
-    const night = await lightOf(page, 'night-park')
+    await page.waitForFunction(() => globalThis.engine.hour === 22, null, { timeout: 30_000, polling: 100 })
+    await page.waitForTimeout(2000); await waitForWorld(page)
+    const night = await lightOf('night-park')
     console.log(`  night at the park: ${JSON.stringify(night)}; the hour ${round(halfway)} a third of a second into going from 15 to 22`)
     check(halfway > 15 && halfway < 22, `the hour goes round smoothly: ${round(halfway)} on its way from 15 to 22`)
     check(night.mean < seen.clear.mean * 0.5 && night.bright > 0, `night at the park: light ${night.mean} against the day's ${seen.clear.mean}, ${night.bright}% of it lit windows and lamps`)
     await sky('rain'); await calm(); await page.waitForTimeout(1000)
-    await lightOf(page, 'night-rain')
+    await lightOf('night-rain')
     if (page.errors.length) check(false, `page errors: ${page.errors.slice(0, 3).join(' | ')}`)
     await context.close()
   }
