@@ -415,7 +415,9 @@ export function footEye(stands: StandsFn): FootEye {
         }
         const on = short + pace * dt, was = short
         short = then[0]; vel = then[1]; push = then[2]
-        // What it did not see coming (built there, or a flick of the view) stands between it and the head: it goes to this side of that.
+        // What it did not see coming (built there, or a flick of the view) stands between it and the head: it goes to this side of that, no
+        // further. What more it is to come in for (where the head seems to be going) it eases in for: cut there, a climb's swing back put it on
+        // the runner (#3096).
         hidden = far - short > clear && !hides && behindIt(head, off, far, far - short) ? hidden + dt : 0
         // A corner it will brush by: it is out of the way of that by then, a little a frame.
         const more = hidden > 0 ? 0 : brush(head, off, far, dt)
@@ -423,7 +425,7 @@ export function footEye(stands: StandsFn): FootEye {
         // (Harder only to stop where it is to be, or within 6 cells.)
         const step = short < on ? Math.max(STEP, (pace * dt) ** 2 / (BRAKE * Math.max(6, to - was))) : STEP
         if (Math.abs(short - on) > step) { short = on + step * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
-        if (hidden > HIDDEN) { short = Math.max(short, to); vel = push = pace = hidden = 0; put = true }
+        if (hidden > HIDDEN) { short = Math.max(short, far - clear); vel = push = pace = hidden = 0; put = true }
       }
       if (short < 0 || short > far) { short = Math.max(0, Math.min(far, short)); vel = push = 0 }
       const was = short

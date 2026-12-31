@@ -134,6 +134,21 @@ for (const hz of [30, 60, 120]) {
   })
   check(!missing && nearest > 9 && r.inside === 0, `swung back from a wall towards a ledge at ${hz} Hz: ${missing} missing figures, nearest eye ${nearest.toFixed(2)} cells back, ${r.inside} frames in a wall`)
 }
+// A wall built behind someone backing towards it hides them, and as the eye is about to be put on their side of it the body swings on towards
+// it as at the start of a climb (#3096). That cut goes no further in than the clear way back needs: what the eye would yet come in for, for
+// where the head seems to be going, it eases in for. Cut there at once, it was on the runner and nobody was drawn.
+for (const hz of [30, 60, 120]) {
+  const BUILT = 1.5, at = (t) => [1000, 1100 - 14.4 * Math.max(0, Math.min(t, 2.1) - 0.5) - 6 * smooth(1.65, 1.8, t) + 4 * smooth(1.9, 2.25, t)]
+  let built = false
+  const slab = Math.floor(at(BUILT)[1]) - 34, kind = (x, y, z) => world(built ? box(900, 1100, F, F + 60, slab, slab + 3) : () => false)(x, y, z)
+  const r = play({ dts: [1 / hz], at, yaw: () => PI, seconds: 2.6, kind, grounded: true, set(me, t) { built = t >= BUILT } })
+  const stands = standsBy(kind)
+  // Each frame the eye came in by over half a metre, and how far the way it then lay along was clear (cells).
+  const cuts = r.rows.filter((row, i) => i && row.t > BUILT && r.rows[i - 1].far - row.far > 5)
+    .map(({ head, eye, far }) => ({ far, clear: 60 * clearWay(stands, head, eye.map((v, a) => (v - head[a]) * 60 / far)) }))
+  const said = cuts.map(({ far, clear }) => `to ${far.toFixed(1)} of ${clear.toFixed(1)} clear`).join(', ')
+  check(cuts.length > 0 && r.longest > 0.2 && cuts.every(({ far, clear }) => far > clear - 0.5) && r.inside === 0, `hidden ${r.longest.toFixed(2)} s, then swung towards a built wall at ${hz} Hz: cut ${said || 'none'}, ${r.inside} frames in a wall`)
+}
 for (const view of ['wall', 'head', 'scoped']) {
   const kind = view === 'wall' ? world((_x, _y, z) => z >= 7) : world()
   let hidden = true
