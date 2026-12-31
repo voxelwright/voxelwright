@@ -17,7 +17,7 @@ import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-g
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
 import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
-import { PLAY_GATE_FLAGS, PLAY_GATE_USAGE, faultRecord, probeOwnerScreen, validatePlayGateArgs } from './play-gate.mjs'
+import { LAPS, PLAY_GATE_FLAGS, PLAY_GATE_USAGE, buildFrameSeries, faultRecord, probeOwnerScreen, validatePlayGateArgs, writeFrameSeries } from './play-gate.mjs'
 import { SCREEN } from './lib/screen165.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -711,6 +711,69 @@ test('the flags play-gate accepts are the ones its code reads, each of its kind 
     if (value || optional || eq) assert.deepEqual(validatePlayGateArgs([`--${name}=${name === 'shots' ? 'a' : 1}`]), { help: false }, name)
     if (!value && !eq) assert.deepEqual(validatePlayGateArgs([`--${name}`]), { help: false }, name)
   }
+})
+
+test('play-gate takes --frames-out with a file, and names it to a caller who guessed --laps-out (#3004)', (t) => {
+  for (const args of [['--frames-out', 'path/to/frames.json'], ['--frames-out=path/to/frames.json']]) assert.deepEqual(validatePlayGateArgs(args), { help: false }, args.join(' '))
+  const dir = scratch(t)
+  for (const args of [['--frames-out'], ['--frames-out='], ['--frames-out', '--json', 'a.json']]) {
+    const run = playGate(dir, args)
+    assert.equal(run.status, 2, String(run.error ?? run.stderr))
+    assert.match(run.stderr, /^play-gate: --frames-out requires a value \(file\)/, args.join(' '))
+  }
+  const guessed = playGate(dir, ['--laps-out', 'x.json'])
+  assert.equal(guessed.status, 2, String(guessed.error ?? guessed.stderr))
+  assert.match(guessed.stderr, /^play-gate: unknown flag --laps-out \(use --frames-out <file>\)\./)
+  const help = playGate(dir, ['--help'])
+  assert.equal(help.status, 0, String(help.error ?? help.stderr))
+  assert.match(help.stdout, /^ {2}--frames-out <file>$/m)
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+/** Two frames as the page hands them over, with a field the series leaves out. */
+const twoFrames = () => ({
+  openedPageMs: 1234.5678901, openedWallMs: 1767139200123.4567, windowMs: 33.333333333333336,
+  gaps: [16.666666666666668, 6.0606060606], gapAt: [1251.2345678, 1257.2951738], ticks: [1251.30000001, 1257.40000002],
+  frameGpu: [4.123456789, 0], queued: [2, -1], laps: Array.from({ length: LAPS.length * 2 }, (_, i) => i + 1 / 3), samples: [{ at: 1 }],
+})
+
+test('the --frames-out series is what the page gathered, unrounded, and whole when parts are missing (#3004)', () => {
+  const got = twoFrames(), { samples: _, ...kept } = got, series = buildFrameSeries(got)
+  assert.deepEqual(Object.keys(series), ['names', 'openedPageMs', 'openedWallMs', 'windowMs', 'gaps', 'gapAt', 'ticks', 'frameGpu', 'queued', 'laps'])
+  assert.deepEqual(series, { names: [...LAPS], ...kept })
+  assert.deepEqual(JSON.parse(JSON.stringify(series)), series)
+  assert.equal(series.laps.length, series.ticks.length * series.names.length)
+  assert.equal(series.laps[series.names.length + series.names.indexOf('draw')], LAPS.length + LAPS.indexOf('draw') + 1 / 3)
+
+  assert.ok(Object.isFrozen(LAPS))
+  const names = ['a', 'b'], named = buildFrameSeries(got, names)
+  named.names.push('c')
+  assert.deepEqual(names, ['a', 'b'])
+
+  const empty = { names: [...LAPS], openedPageMs: null, openedWallMs: null, windowMs: null, gaps: [], gapAt: [], ticks: [], frameGpu: [], queued: [], laps: [] }
+  for (const none of [undefined, null, {}]) assert.deepEqual(buildFrameSeries(none), empty)
+  assert.deepEqual(buildFrameSeries({ openedPageMs: 0, gaps: [1.25], laps: null, ticks: 'x' }), { ...empty, openedPageMs: 0, gaps: [1.25] })
+})
+
+test('--frames-out writes its file with the folders it needs, and nothing without a path (#3004)', (t) => {
+  const dir = scratch(t), file = join(dir, 'a', 'b', 'frames.json'), got = twoFrames()
+  for (const none of ['', undefined]) assert.equal(writeFrameSeries(none, got), null)
+  assert.deepEqual(readdirSync(dir), [])
+  assert.equal(writeFrameSeries(join(dir, 'a', '.', 'b', 'frames.json'), got), file)
+  const text = readFileSync(file, 'utf8')
+  assert.ok(text.endsWith('}\n'))
+  assert.deepEqual(JSON.parse(text), buildFrameSeries(got))
+})
+
+test('--frames-out is written once the window has closed and is no reason to void a run (#3004)', () => {
+  const gate = read('engine/test/play-gate.mjs'), readAt = gate.indexOf("const framesOut = arg('frames-out', '')"), main = gate.slice(readAt)
+  assert.ok(readAt > 0, "read as arg('frames-out', '')")
+  // Named twice, where it is read and where it is written: so no page call, `provesNothing` or `voided` takes it.
+  assert.equal([...gate.matchAll(/\bframesOut\b/g)].length, 2)
+  const order = ['G.on = true', 'G.on = false', 'await trace.stop()', 'const verdict = voided(', "const json = arg('json', '')", 'writeFrameSeries(framesOut, got, LAPS)', 'if (verdict.void) {'].map((text) => [text, main.indexOf(text)])
+  for (const [text, at] of order) assert.ok(at > 0, `${text} is not there`)
+  assert.deepEqual(order.map(([, at]) => at), order.map(([, at]) => at).sort((a, b) => a - b), order.map(([text]) => text).join(' < '))
+  assert.match(main, /^ {2}const framesKept = writeFrameSeries\(framesOut, got, LAPS\)$/m, 'whether or not --json is given')
 })
 
 /** The paths a rule's pattern spells out letter by letter: its branches with a wildcard or a class in them are left out. */
