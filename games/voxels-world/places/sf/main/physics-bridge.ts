@@ -390,7 +390,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     postMessage: (ask: Ask) => {
       const queued = ask.edit && pendingMoverEdit.get(ask.edit)
       if (queued) { queued.push(ask); return }
-      if (mover.localStrike && (ask.forget || ((ask.vanish ?? ask.place?.id) === getMe().id))) mover.localStrike.reset()
+      if (mover.localStrike && (ask.forget || (ask.vanish ?? ask.place?.id) === getMe().id)) mover.localStrike.reset()
       if (ask.forget) {
         // Both a local reset and Workbench stage clearing restart the
         // edit sequence. Reject old replies even during rehire backoff.

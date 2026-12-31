@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import { bindUseButton, input } from '../../../engine/page/input.ts'
+import { createAppHsm } from '../../../engine/runtime/app-hsm.ts'
+import { read } from '../../../engine/page/told.ts'
+import { localStrike, strikeEnabled } from '../../../games/voxels-world/places/sf/main/local-strike.ts'
 import { MAT } from '../../../engine/page/ray-hit.ts'
 import { poweredStrike, type Striker, type StrikeResult } from '../../combat/powered-strike.ts'
-import { START } from './course.mjs'
+import { course, START } from './course.mjs'
 import { rates, shots, strikeCourse } from './powered-strike.ts'
 
 for (const fps of rates) for (const shot of shots) {
@@ -150,4 +154,135 @@ test('losing footing cancels until a fresh press, glancing run only chips', () =
   step(0.1, true, runner)
   assert.equal(step(0.1, false, runner)?.outcome, 'hit')
   assert.deepEqual(blasts, [[3, 11, 0, 1, -1, 0]])
+})
+
+test('only an explicit local solo SF opt-in offers the extra tool', () => {
+  const on = new URLSearchParams('poweredStrike=1')
+  assert.ok(strikeEnabled(on, 'sf', false, false))
+  for (const flag of ['', 'poweredStrike=0', 'poweredStrike=true']) {
+    assert.equal(strikeEnabled(new URLSearchParams(flag), 'sf', false, false), false)
+  }
+  assert.equal(strikeEnabled(on, undefined, false, false), false)
+  assert.equal(strikeEnabled(on, 'sf', true, false), false)
+  assert.equal(strikeEnabled(on, 'sf', false, true), false)
+})
+
+// Real press/release ownership, including the synthetic release when the
+// tool wheel covers a mode. Only the DOM targets are stand-ins.
+function controlsFor(t: TestContext) {
+  const events = new EventTarget()
+  const saved = { document: globalThis.document, addEventListener: globalThis.addEventListener }
+  t.after(() => { Object.assign(globalThis, saved) })
+  Object.assign(globalThis, {
+    document: Object.assign(new EventTarget(), { documentElement: { dataset: {} } }),
+    addEventListener: events.addEventListener.bind(events),
+  })
+  const controls = input(new EventTarget() as HTMLCanvasElement, { storage: null, hsm: createAppHsm({ host: null, attach: false }) })
+  return { controls, events }
+}
+
+test('SF tap between replies and charge after the real walker sleeps', t => {
+  const { controls, events } = controlsFor(t)
+  const { me, core, put, step } = course({ fps: 60 })
+  put([[-15, 0, 6, 15, 32, 10]], MAT.GLASS)
+  const edits: unknown[] = []
+  const tool = localStrike(controls, me, core, (...args) => edits.push(args), () => false)
+  const walk = () => {
+    step([])
+    const { live } = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
+    tool.step(core.bodies_count() ? core.bodies_last_steps() / 120 : core.bodies_last_dt(), live)
+  }
+  for (let i = 0; i < 150; i++) walk()
+  assert.equal(core.bodies_count(), 0)
+  assert.equal(controls.press(true), false)
+  tool.pick(true)
+  controls.press(false)
+  controls.use()
+  walk()
+  assert.deepEqual(edits, [], 'equipping while held must not start a strike')
+  assert.ok(controls.live('fighting'), 'gamepad routes held triggers to this mode')
+  assert.ok(controls.press(true))
+  controls.press(false)
+  assert.ok(tool.wantsStep(), 'an idle mover needs a tick')
+  walk()
+  assert.equal(tool.wantsStep(), false)
+  controls.press(true)
+  for (let i = 0; i < 36; i++) walk()
+  assert.equal(edits.length, 1, 'still held')
+  controls.press(false)
+  walk()
+  walk()
+  const [x, y] = me.feet.at
+  const cell = [Math.floor(x), Math.floor(y + 11), START[1] - 7]
+  assert.deepEqual(edits, [[cell, 1, false], [cell, 5, false]])
+  assert.equal(core.world_kind(...cell), MAT.GLASS, 'only the bridge may edit')
+  // The use button translates both a release and a cancelled touch into
+  // press(false). The interrupted gesture must never reach the wall.
+  const button = new EventTarget()
+  bindUseButton(button as Element, controls)
+  button.dispatchEvent(new Event('pointerdown'))
+  walk()
+  events.dispatchEvent(new Event('pointercancel')) // window capture
+  button.dispatchEvent(new Event('pointercancel'))
+  walk()
+  assert.equal(edits.length, 2)
+  button.dispatchEvent(new Event('pointerdown'))
+  button.dispatchEvent(new Event('pointerup'))
+  walk()
+  assert.equal(edits.length, 3)
+})
+
+test('SF uses the matching live speed and current feet, cancellation survives re-equipping', async t => {
+  const { controls, events } = controlsFor(t)
+  const { me } = course({ fps: 60 })
+  const feet = { at: [0, 0, 11], yaw: 0, speed: 0 }
+  const player = Object.create(me, { feet: { value: feet }, aloft: { value: false } })
+  const edits: unknown[] = []
+  let blocked = false
+  const tool = localStrike(controls, player, {
+    world_stops: (_x, _y, z) => Number(z === 0), world_kind: () => MAT.GLASS,
+  }, (...args) => edits.push(args), () => blocked)
+  const live = { id: me.id, speed: 70, feet: 1, aloft: false }
+  const reply = (dt = 1 / 60) => tool.step(dt, [{ ...live, id: me.id + 1, speed: 0 }, live])
+  controls.hold('KeyW', true)
+  controls.hold('ShiftLeft', true)
+  tool.pick(true)
+  controls.press(true)
+  controls.press(false)
+  reply(0)
+  reply()
+  assert.equal(edits.length, 0)
+  feet.at = [2, 1, 7]
+  reply()
+  assert.deepEqual(edits, [[[2, 12, 0], 5, false]])
+  for (const stop of ['switch', 'air', 'blocked', 'reset', 'blur', 'gamepaddisconnected', 'wheel']) {
+    controls.press(true)
+    reply()
+    if (stop === 'switch') { tool.pick(false); tool.pick(true); assert.ok(controls.held('KeyW') && controls.held('ShiftLeft')) }
+    if (stop === 'air') { live.feet = 0; reply(); live.feet = 1 }
+    if (stop === 'blocked') { blocked = true; reply(); blocked = false }
+    if (stop === 'reset') tool.reset()
+    if (stop === 'blur' || stop === 'gamepaddisconnected') events.dispatchEvent(new Event(stop))
+    if (stop === 'wheel') { const close = controls.push({ name: 'choosing', solid: true }); await Promise.resolve(); close() }
+    reply()
+    controls.press(false)
+    reply()
+    assert.equal(edits.length, 1, stop)
+  }
+  feet.at = [2, 1, 14]
+  controls.press(true)
+  controls.press(false)
+  reply()
+  assert.ok(tool.wantsStep(), 'swing still open')
+  tool.pick(false)
+  tool.pick(true)
+  feet.at = [2, 1, 7]
+  reply()
+  assert.equal(edits.length, 1, 'a cancelled swing cannot hit on return')
+  feet.speed = 70
+  live.speed = 0
+  controls.press(true)
+  controls.press(false)
+  reply()
+  assert.deepEqual(edits, [[[2, 12, 0], 5, false], [[2, 12, 0], 1, false]])
 })

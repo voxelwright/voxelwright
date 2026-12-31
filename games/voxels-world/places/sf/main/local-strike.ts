@@ -37,7 +37,7 @@ export function localStrike(
   }
   const allowed = () => {
     if (!leave || !controls.live(mode.name) || controls.movementBlocked || !me.on || !me.id || me.isDown ||
-      me.aloft || me.can.fly || me.jet.on || me.canopy || me.swim.wet || me.carEntryPose || me.carry || me.emoting) return false
+      me.aloft || me.jet.on || me.canopy || me.swim.wet || me.carEntryPose || me.carry || me.emoting) return false
     const d = me.doings
     return !d.out && !d.down && !d.rising && !d.vaulting && !d.phone && !passiveMode()?.passive && !blocked()
   }
@@ -65,8 +65,15 @@ export function localStrike(
     tool: { name: 'Powered Strike', use: () => null },
     pick(selected: boolean) {
       cancel()
-      if (selected) leave ??= controls.push(mode)
-      else { leave?.(); leave = null }
+      if (!selected) { leave?.(); leave = null; return }
+      if (leave) return
+      const pop = controls.push(mode)
+      // Both devices report a release on interruption. Cancel before the
+      // next mover reply, including a touch cancelled by the browser.
+      const abort = new AbortController()
+      addEventListener('pointercancel', cancel, { capture: true, signal: abort.signal })
+      addEventListener('gamepaddisconnected', cancel, { signal: abort.signal })
+      leave = () => { pop(); abort.abort() }
     },
     cancel,
     reset() { grounded = 0; cancel() },
