@@ -216,6 +216,42 @@ test('default p95 gate tolerates a single outlier and --max-delta-e can fail it 
   assert.equal(cli(...args, '--min-ssim', '0').status, 1)
 })
 
+test('each shot is held to the noise measured for it, and both flags still override that', t => {
+  // The worst p95 ΔE and SSIM between captures of one build on an RTX 4090.
+  const noise: Record<string, [number, number]> = {
+    'clay-noon': [1.686, .983949], 'clay-golden': [2.036, .984728], 'clay-night': [2.113, .989333], 'clay-rain': [3.058, .981636],
+    'clay-headlights': [2.255, .986944], 'bay-underwater': [0, 1], 'tower-rubble': [3.341, .970919],
+  }
+  for (const { name, threshold: { maxDeltaEP95, minSsim } } of LOOK_DEV_SHOTS) {
+    const [p95, ssim] = noise[name]
+    assert.ok(maxDeltaEP95 > p95 && maxDeltaEP95 <= Math.max(.5, 1.35 * p95), name + ' p95')
+    assert.ok(minSsim < ssim && 1 - minSsim <= Math.max(.00101, 1.35 * (1 - ssim)), name + ' SSIM')
+  }
+
+  // One tenth of the picture is a little brighter: noise in the rubble, a change under water.
+  const dir = temporary(t), a = join(dir, 'a'), b = join(dir, 'b')
+  mkdirSync(a); mkdirSync(b)
+  const base = solid(80, 80, 120), cand = Buffer.from(base)
+  cand.fill(solid(80, 8, 127), 0, 4 * 80 * 8)
+  for (const { name } of LOOK_DEV_SHOTS) {
+    writeFileSync(join(a, name + '.png'), encodePng(base, 80, 80))
+    writeFileSync(join(b, name + '.png'), encodePng(cand, 80, 80))
+  }
+  const args = ['compare', '--base', a, '--cand', b, '--json']
+  const passed = (...more: string[]) => {
+    const { shots } = JSON.parse(cli(...args, ...more).stdout)
+    return shots.filter((s: { pass: boolean }) => s.pass).map((s: { name: string }) => s.name)
+  }
+  const { status, stdout } = cli(...args)
+  assert.equal(status, 1)
+  for (const { name, threshold } of JSON.parse(stdout).shots) assert.deepEqual(threshold, LOOK_DEV_SHOTS.find(s => s.name === name)?.threshold)
+  assert.deepEqual(passed(), ['clay-headlights', 'clay-rain', 'tower-rubble'])
+  assert.equal(passed('--max-err', '3').length, 7)
+  assert.equal(passed('--max-err', '1').length, 0)
+  assert.equal(passed('--max-err', '3', '--min-ssim', '1').length, 0)
+  assert.equal(passed('--max-err', '3', '--max-delta-e', '1').length, 0)
+})
+
 // Substitute only the page/kit boundary. Run the page functions in a fresh JS context,
 // including a fake frame clock, so a missing turn, wrong server or premature shot fails.
 function fakeCaptureKit() {
@@ -232,19 +268,25 @@ function fakeCaptureKit() {
   }
   let pageNumber = 0
   function newPage() {
-    const headlights = pageNumber++ === 0
-    let booting = true, settledAfterBlast = false
+    const headlights = pageNumber++ === 0, fail = !headlights && Boolean(process.env.FAIL_SHOT)
+    let booting = true, closed = false
     const body = { lamps: [0, 0, 0, 0] }, car = { id: 9, motor: { front: 0 }, parked: true }
     type Place = { x: number; y: number; z: number; yaw: number }
-    let mark: Place | undefined, epoch = 0, time = 0, rubble = false, frame = 0, ready = false
+    let mark: Place | undefined, epoch = 0, time = 0, wall = 0, frame = 0, drawnAt = 0, ready = false
+    // Frames since the blow. The heap falls for a while, then sleeps where it lies.
+    let fallen = -1, unanswered = 0
+    const painted: ((fresh: boolean) => void)[] = []
     const lights = {
       recordVehicleEmitters: false,
       vehicleEmitters: () => mark && body.lamps[2] ? [{ role: 'head', base: [mark.x, mark.y, mark.z] }] : [],
     }
     const engine = {
       seen: { whole: 1 }, pose: { yaw: 0 }, ground: () => 8, feet: () => 80, me: { walk() {} }, tempo: { rate: 1 },
-      runtime: { services: { env: { started: 0 } }, clock: { worldCursor: 13, setEpoch(value: number) { epoch = value } } },
-      march: { localLights: lights }, settling: false, dropping: 0, bodies: 0,
+      runtime: { services: { env: { started: 0 } },
+        clock: { worldCursor: 13, simTime: 17.3, setEpoch(value: number) { epoch = value } } },
+      march: { localLights: lights, shadeDrawn: { wanted: true }, sun: { undrawn: 0, spoiled: 0 } },
+      world: { noteTeleport() {}, stats: { wanted: 0, stale: 0 } },
+      settling: 0, dropping: 0, bodies: 0, burning: 0, resting: false, drawnFrames: () => frame,
       carSummon: { remake(spec: { model: string }, at: Place) {
         assert.equal(spec.model, 'valor_duelist')
         assert.ok(Math.abs(Math.hypot(at.x - 519925, at.z - 668910) - 100) < 1)
@@ -257,62 +299,96 @@ function fakeCaptureKit() {
         things: [car],
         heroStatus() { ready = true; return { status: 'ready' } },
       },
-      blast() { engine.settling = true; return true },
+      blast(_radius: number, spark: boolean) {
+        assert.equal(spark, false, 'a fire in the shops burns for minutes')
+        engine.settling = 1
+        fallen = 0
+        return Promise.resolve([1, 2, 3])
+      },
     }
+    // Answers a tick a little later, like the physics worker, and only then moves the rubble.
+    class Worker {
+      heard: ((event: { data: { step: boolean } }) => void)[] = []
+      addEventListener(_type: string, listener: (event: { data: { step: boolean } }) => void) { this.heard.push(listener) }
+      postMessage(message: object) {
+        assert.ok('tick' in message)
+        unanswered++
+        setImmediate(() => setImmediate(() => {
+          unanswered--
+          if (fallen >= 0) {
+            fallen++
+            engine.settling = fallen < 4 ? 1 : 0
+            engine.dropping = fallen < 4 ? 0 : 14
+            engine.bodies = fallen < 4 ? 0 : fail || fallen < 40 ? 3 : 0
+            engine.march.sun.spoiled = fallen >= 40 && fallen < 50 ? 2 : 0
+          }
+          for (const listener of this.heard) listener({ data: { step: true } })
+        }))
+      }
+    }
+    const physics = new Worker()
     const performance = { now: () => time }
-    const context = createContext({ engine, performance, localStorage: { setItem() {} },
+    const context = createContext({ engine, performance, Worker, localStorage: { setItem() {} },
+      Date: { now: () => wall }, setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms).unref(),
       document: { documentElement: { dataset: {} } },
-      requestAnimationFrame(fn: (ms: number) => void) { return setImmediate(() => { frame++; time += 37; fn(time) }) },
+      __vwMirrorFlush: () => new Promise<boolean>(resolve => painted.push(resolve)),
+      requestAnimationFrame(fn: (ms: number) => void) { return setImmediate(() => { time += 37; fn(time) }) },
       cancelAnimationFrame: clearImmediate })
-    function evaluate(fn: CallableFunction, arg?: unknown): unknown {
+    // Like the page's frame pacer, skip every third refresh unless frames are at least 33 ms apart.
+    let refreshes = 0, last = 0
+    function loop(at = 0) {
+      if (closed) return
+      context.requestAnimationFrame(loop)
+      const long = at - last > 33
+      last = at
+      if (engine.resting || (!long && ++refreshes % 3 === 0)) return
+      // The first frame after the blow may still run by itself.
+      if (fallen > 2) assert.equal(unanswered, 0, 'a frame was let go before the physics worker answered')
+      frame++
+      if (fail) wall += 1000
+      drawnAt = context.performance.now()
+      engine.runtime.clock.simTime += .04 * engine.tempo.rate
+      if (!unanswered) physics.postMessage({ tick: 1 })
+      for (const resolve of painted.splice(0)) resolve(true)
+    }
+    function run(fn: CallableFunction, arg?: unknown): unknown {
       const script: unknown = runInContext('(' + fn.toString() + ')', context)
       assert.ok(typeof script === 'function')
       return script(arg)
     }
     return {
-      on() {}, addInitScript: evaluate, addStyleTag() {}, evaluate,
-      goto(url: string) { assert.equal(new URL(url).searchParams.get('street'), '0') },
-      settle() {
-        assert.equal(engine.settling, false)
-        if (rubble) {
-          assert.equal(engine.dropping + engine.bodies, 0)
-          settledAfterBlast = true
-        }
+      on() {}, addInitScript: run, addStyleTag() {}, async evaluate(fn: CallableFunction, arg?: unknown) { return run(fn, arg) }, close() { closed = true },
+      goto(url: string) {
+        const query = new URL(url).searchParams
+        assert.equal(query.get('street'), '0')
+        assert.equal(query.get('hwui'), '0', 'the HUD plates are drawn on the canvas, where no style hides them')
+        loop()
       },
-      waitForFunction(fn: CallableFunction, arg: unknown, options: { timeout: number }) {
+      settle() { assert.equal(fallen, -1) },
+      waitForFunction(fn: CallableFunction, arg: unknown) {
         if (booting) {
           booting = false
           const summon = engine.carSummon
           Reflect.deleteProperty(engine, 'carSummon')
-          assert.equal(Boolean(evaluate(fn, arg)), !headlights)
+          assert.equal(Boolean(run(fn, arg)), !headlights)
           engine.carSummon = summon
         }
-        if (engine.settling) {
-          assert.ok(options.timeout > 0 && options.timeout <= 120000)
-          assert.ok(!evaluate(fn, arg), 'capture accepted zero counters before the physics worker replied')
-          engine.settling = false
-          rubble = true
-          engine.dropping = 1
-          engine.bodies = 1
-          assert.ok(!evaluate(fn, arg))
-          engine.dropping = 0
-          assert.ok(!evaluate(fn, arg))
-          engine.bodies = 0
-          if (process.env.FAIL_SHOT) {
-            assert.ok(process.env.OUT && existsSync(join(process.env.OUT, 'clay-headlights.png')))
-            throw Error('synthetic rubble timeout')
-          }
-        }
-        assert.ok(evaluate(fn, arg))
+        assert.ok(run(fn, arg))
       },
       verify() {
         assert.ok(locked && server)
         assert.equal(epoch + 13, 1800001200)
         assert.equal(engine.tempo.rate, 0)
-        assert.ok(Math.abs(performance.now() - 1201000) < .01)
-        assert.equal(frame, 60)
-        if (rubble) assert.ok(settledAfterBlast)
-        else {
+        assert.ok(engine.resting)
+        // The last pin, then 64 frames of 40 ms, ending where the noise of a frame repeats.
+        assert.ok(Math.abs(drawnAt - 1202560) < .01)
+        assert.equal(frame % 64, 0)
+        assert.ok(Math.abs(engine.runtime.clock.simTime - 300) < 1e-6)
+        if (!headlights) {
+          assert.ok(fallen >= 50 + 25, 'the picture was taken before the rubble and the shadows had settled')
+          assert.equal(engine.dropping, 14)
+        } else {
+          assert.equal(fallen, -1)
           assert.ok(mark && lights.recordVehicleEmitters && !car.parked)
           body.lamps = [0, 0, 0, 0]
           assert.equal(body.lamps[2], 1)
@@ -325,7 +401,10 @@ function fakeCaptureKit() {
     mirrorPage() {}, settleStreet(page: ReturnType<typeof newPage>) { page.settle() },
     launchChrome() {
       assert.ok(locked && server)
-      return { close() {}, newContext() { return { close() {}, newPage } } }
+      return { close() {}, newContext() {
+        const page = newPage()
+        return { close: page.close, newPage: () => page }
+      } }
     },
     shotBuffer(page: ReturnType<typeof newPage>) {
       page.verify()
@@ -337,8 +416,6 @@ function fakeCaptureKit() {
 
 const captureKit = `
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { createContext, runInContext } from 'node:vm'
 export const { here, turn, plain, overlay, mirrorPage, settleStreet, launchChrome, shotBuffer } = (${fakeCaptureKit.toString()})()
 `
@@ -365,7 +442,9 @@ function simulatedCapture(dir: string, overlay: boolean, fail: boolean, current:
 test('static capture takes a turn, stages the lamps and persists the first image before a failed rubble wait', t => {
   const { result, out, dist } = simulatedCapture(temporary(t), false, true)
   assert.equal(result.status, 2)
-  assert.match(result.stderr, /synthetic rubble timeout/)
+  // The message names the shot, what it waited for and the counters that did not come to rest.
+  assert.match(result.stderr, /tower-rubble: waiting for the rubble to rest: .*Timeout 90000ms exceeded/)
+  assert.match(result.stderr, /"settling":0,"dropping":14,"bodies":3,"burning":0/)
   assert.equal(result.stdout.trim(), join(out, 'clay-headlights.png'))
   assert.equal(decodePng(readFileSync(join(out, 'clay-headlights.png'))).width, 1)
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
@@ -376,7 +455,7 @@ test('static capture takes a turn, stages the lamps and persists the first image
   assert.deepEqual(manifest.paths, [join(out, 'clay-headlights.png')])
 })
 
-test('overlay capture waits for the physics reply and both rubble counters under a pinned clock', t => {
+test('overlay capture steps past the physics replies until the rubble sleeps, though some always lies loose', t => {
   const { result, out } = simulatedCapture(temporary(t), true, false)
   assert.equal(result.status, 0, result.stderr)
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
