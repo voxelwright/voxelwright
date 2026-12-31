@@ -444,23 +444,25 @@ export const OUTSIDE_RUNNERS = {
 
 const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']
 const stem = (f) => f.replace(/\.(mjs|ts)$/, '')
-/** The scripts directly under test/ whose text names `what`, the runners and this map aside. */
-const naming = (what, but = '') => {
-  const needles = Array.isArray(what) ? what : [what]
-  return [tests, join(here, '../kits/test'), join(here, '../games/voxels-world/test')].flatMap(dir => readdirSync(dir).filter(f => {
-    if (!/\.(mjs|ts)$/.test(f) || stem(f) === but || KIT.includes(f.replace(/ts$/, 'mjs'))) return false
-    const source = readFileSync(join(dir, f), 'utf8')
-    return needles.some(n => source.includes(n))
-  }))
-}
+/** Read each check once per dependency walk, even when a shared helper has many importers. */
+const testSources = () => [tests, join(here, '../kits/test'), join(here, '../games/voxels-world/test')].flatMap(dir =>
+  readdirSync(dir).filter(f => /\.(mjs|ts)$/.test(f) && !KIT.includes(f.replace(/ts$/, 'mjs')))
+    .map(f => ({ name: stem(f), source: readFileSync(join(dir, f), 'utf8') })))
+
 /** A script under test/: the check it is; and if other scripts there import it (a helper), their checks too. */
-const script = (name, seen = new Set()) => {
+const script = (name, sources = testSources(), seen = new Set()) => {
   if (seen.has(name)) return []
   seen.add(name)
-  return [name, ...naming(['mjs', 'ts'].flatMap((x) => [`'./${name}.${x}'`, `"./${name}.${x}"`, `../../engine/test/${name}.${x}`]), name).flatMap((f) => script(stem(f), seen))]
+  const imports = ['mjs', 'ts'].flatMap((x) => [`'./${name}.${x}'`, `"./${name}.${x}"`, `../../engine/test/${name}.${x}`])
+  const by = sources.filter((s) => !seen.has(s.name) && imports.some((text) => s.source.includes(text)))
+  return [name, ...by.flatMap((s) => script(s.name, sources, seen))]
 }
 /** A file under test/ that is not a script there (made-cars/hatchback.json, mind-kept.json): the checks of the scripts that name it; everything if none does. */
-const readers = (path) => { const by = naming(path); return by.length ? [...new Set(by.flatMap((f) => script(stem(f))))] : EVERY }
+const readers = (path) => {
+  const sources = testSources()
+  const by = sources.filter((s) => s.source.includes(path))
+  return by.length ? [...new Set(by.flatMap((s) => script(s.name, sources)))] : EVERY
+}
 
 /** The files changed against `base`, committed or not, from the repo's root; null where git cannot say. */
 export function changedFiles(base = 'origin/main') {
