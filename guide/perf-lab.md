@@ -99,10 +99,10 @@ node engine/perf/ceilings.mjs fuse --isa <dir>/isa.json --frame <dir>/scan/raw-f
 ```sh
 node engine/perf/spirv-liveness.ts --pass taa --pipeline taa-accumulate --top 8
 node engine/perf/spirv-liveness.ts --wgsl shader.wgsl --entry main --const SCALE=2 --json
-node engine/perf/spirv-liveness.ts --disasm saved.txt --wgsl shader.wgsl --contributors 5
+node engine/perf/spirv-liveness.ts --disasm saved.txt --entry main --wgsl shader.wgsl --contributors 5
 ```
 
-Each row shows the most live scalar components at a WGSL line in optimized SPIR-V. Use the contributor lines to find values held across that peak. Span is the distance between source lines, and line 0 means the debug location is missing. Hardware scheduling and register allocation can change the pressure. For offline analysis without compiler tools, save the output of `spirv-dis --no-color --raw-id` and supply the matching WGSL for source excerpts.
+Each row shows the most live scalar components at a WGSL line in optimized SPIR-V. Use the contributor lines to find values held across that peak. Span is the distance between source lines, and line 0 means the debug location is missing. Hardware scheduling and register allocation can change the pressure. For offline analysis without compiler tools, save the output of `spirv-dis --no-color --raw-id` and supply the matching WGSL for source excerpts. If the listing declares several entry points, choose one with `--entry`. The report covers only that function, so inline helpers before saving the listing to include their work.
 
 ## Shader statistics: `isa`
 

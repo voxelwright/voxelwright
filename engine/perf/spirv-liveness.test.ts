@@ -1,7 +1,7 @@
 // CPU only. All but the final integration test also run without the compiler tools.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -48,6 +48,67 @@ test('linear live sets, one maximum per source line, ranked spans and limits', (
       ] },
     ],
   })
+})
+
+const functions = types + `
+%20 = OpFunction %1 None %90
+%21 = OpLabel
+%22 = OpLoad %1 %80
+OpReturnValue %22
+OpFunctionEnd
+%30 = OpFunction %7 None %91
+%31 = OpLabel
+%32 = OpLoad %7 %81
+OpReturnValue %32
+OpFunctionEnd
+%40 = OpFunction %4 None %92
+%41 = OpLabel
+%42 = OpLoad %4 %82
+OpReturnValue %42
+OpFunctionEnd`
+const entries = `OpEntryPoint GLCompute %20 "small" %80
+OpEntryPoint Fragment %30 "large" %81
+` + functions
+
+test('select one function, excluding other entries and uninlined helpers', () => {
+  assert.throws(() => analyze(entries), /--entry.*small.*large/)
+  assert.throws(() => analyze(entries, '', { entry: 'missing' }), /missing.*small.*large/)
+  const small = analyze(entries, '', { entry: 'small' })
+  assert.equal(small.blockCount, 1)
+  assert.equal(small.instructionCount, 2)
+  assert.equal(small.peakLiveScalars, 1)
+  assert.equal(small.peakBlockId, '%21')
+  const large = analyze(entries, '', { entryPoint: 'large' })
+  assert.equal(large.peakLiveScalars, 2)
+  assert.equal(large.peakBlockId, '%31')
+  assert.deepEqual(analyze('OpEntryPoint Fragment %30 "large"\n' + functions), large)
+  assert.deepEqual(analyze(functions.split('%30 =')[0]), small)
+  assert.throws(() => analyze(functions), /%20.*%30.*%40/)
+})
+
+test('unmatched quotes in comments cannot swallow instructions or expose multiline source', () => {
+  const report = analyze(`; Generator: "test
+%1 = OpTypeFloat 32 ; type
+OpName %10 "main"
+OpSource WGSL 0 %99 "let a = 0;
+OpEntryPoint GLCompute %30 \\"fake\\"
+%10 = OpLabel
+"
+%10 = OpLabel
+%11 = OpLoad %1 %80
+OpReturnValue %11`)
+  assert.equal(report.peakLiveScalars, 1)
+  assert.equal(report.blockCount, 1)
+})
+
+test('OpLabel clears a location attached to the label itself', () => {
+  const report = analyze(types + `
+OpLine %99 17 1
+%10 = OpLabel
+%11 = OpLoad %1 %80
+OpReturnValue %11`)
+  assert.equal(report.peakLine, 0)
+  assert.equal(report.hotspots[0].topContributors[0].defLine, 0)
 })
 
 test('branch phi operands belong only to their predecessor, and only demanded components survive', () => {
@@ -142,6 +203,55 @@ OpReturnValue %17`)
   assert.equal(report.hotspots[0].topContributors[0].defLine, 2)
 })
 
+test('insert aliases only the replacement and retained lanes, leaving the original intact', () => {
+  const report = analyze(types + `
+%10 = OpLabel
+OpLine %99 1 1
+%11 = OpLoad %4 %80
+OpLine %99 2 1
+%12 = OpLoad %1 %81
+OpLine %99 3 1
+%13 = OpCompositeInsert %4 %12 %11 0
+%14 = OpCompositeExtract %1 %11 0
+%15 = OpCompositeExtract %1 %13 0
+%16 = OpCompositeExtract %1 %13 1
+%17 = OpFAdd %1 %15 %16
+%18 = OpFAdd %1 %17 %14
+OpReturnValue %18`)
+  assert.equal(report.peakLiveScalars, 3)
+  assert.deepEqual(report.hotspots[0].topContributors.map(c => [c.defLine, c.scalars]), [[1, 2], [2, 1]])
+})
+
+test('nested insert replaces a whole vector at the correct struct and array offset', () => {
+  const report = analyze(types + `
+%10 = OpTypeArray %7 %5
+%11 = OpTypeStruct %4 %10
+%12 = OpLabel
+OpLine %99 1 1
+%13 = OpLoad %11 %80
+OpLine %99 2 1
+%14 = OpLoad %7 %81
+%15 = OpCompositeInsert %11 %14 %13 1 2
+%16 = OpCompositeExtract %7 %15 1 2
+OpReturnValue %16`)
+  assert.equal(report.peakLiveScalars, 2)
+  assert.equal(report.hotspots[0].topContributors[0].defLine, 2)
+})
+
+test('extract and insert reject invalid indices at every nesting level', () => {
+  const listing = types + `
+%10 = OpTypeArray %7 %5
+%11 = OpTypeStruct %4 %10
+%12 = OpLabel
+%13 = OpLoad %11 %80
+%14 = OpLoad %1 %81
+`
+  for (const path of ['-1', '0.5', '2', '0 4', '1 3 0', '1 0 2', '0 1 0']) {
+    assert.throws(() => analyze(listing + `%15 = OpCompositeExtract %1 %13 ${path}`), /index/)
+    assert.throws(() => analyze(listing + `%15 = OpCompositeInsert %11 %14 %13 ${path}`), /index/)
+  }
+})
+
 test('a line containing only a copy still sees the live set without double-counting the copy', () => {
   const report = analyze(types + `
 %10 = OpLabel
@@ -225,6 +335,30 @@ fn main() {
   let d = data[3];
   data[4] = (a * b + c * d) * SCALE;
 }`
+
+test('saved multi-entry CLI lists choices on exit 2 and honors --entry', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-liveness-entry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'multi.txt')
+  writeFileSync(path, entries)
+  const ambiguous = run(['--disasm', path])
+  assert.equal(ambiguous.status, 2)
+  assert.match(ambiguous.stderr, /--entry.*small.*large/)
+  const selected = run(['--disasm', path, '--entry', 'large', '--json'])
+  assert.equal(selected.status, 0, selected.stderr)
+  assert.deepEqual(JSON.parse(selected.stdout), analyze(entries, '', { entry: 'large' }))
+})
+
+test('tool discovery skips executable directories on PATH', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-liveness-tools-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, process.platform === 'win32' ? 'spirv-opt.exe' : 'spirv-opt'))
+  const path = join(dir, 'input.wgsl')
+  writeFileSync(path, shader)
+  const result = run(['--wgsl', path, '--entry', 'main'], { ...process.env, PATH: dir, NAGA_BIN: process.execPath })
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /Missing spirv-opt/)
+})
 
 test('unified CLI reads saved disassembly without tools, writes JSON and gives installation errors for WGSL', t => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-liveness-test-'))

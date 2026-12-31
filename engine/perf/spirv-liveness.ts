@@ -2,7 +2,7 @@
 // Static scalar liveness of optimized SSA. A scalar is one component, regardless of bit width.
 // This describes the SPIR-V instruction order, before hardware scheduling and register allocation.
 import { execFileSync } from 'node:child_process'
-import { accessSync, constants, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -10,7 +10,7 @@ import {
   entryStages, extractEnginePassShaders, findNaga, materializeOverrides, parseOverrideAssignment, parseOverrideDecls,
 } from './shader-isa.mjs'
 
-interface Limits { top?: number; contributors?: number }
+interface AnalysisOptions { top?: number; contributors?: number; entry?: string; entryPoint?: string }
 interface Contributor { defLine: number; defSource: string; scalars: number; spanLines: number }
 interface Hotspot { line: number; source: string; liveScalars: number; topContributors: Contributor[] }
 export interface LivenessReport {
@@ -25,23 +25,47 @@ export interface LivenessReport {
 interface Instruction { id: string; op: string; args: string[]; line: number }
 interface Block { id: string; instructions: Instruction[]; successors: string[] }
 
-function parseModule(text: string) {
+// Strings (including multiline OpSource) and comments are opaque to each other.
+// Preserve quoted entry names as single tokens, even when they contain spaces.
+function* instructions(text: string) {
+  let tokens: string[] = []
+  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|;[^\n]*|\n|=|[^\s";=]+/gs)) {
+    if (token === '\n') {
+      if (tokens.length) yield tokens
+      tokens = []
+    } else if (!token.startsWith(';')) tokens.push(token)
+  }
+  if (tokens.length) yield tokens
+}
+
+function parseModule(text: string, entry?: string) {
   const defs = new Map<string, Instruction>()
-  const blocks: Block[] = []
+  const functions = new Map<string, Block[]>()
+  const entries: { name: string; id: string }[] = []
+  let functionId = '' // Bare blocks in a partial listing form one anonymous function.
   let current: Block | undefined
   let line = 0
-  // OpSource embeds the entire WGSL, including newlines and arbitrary comments.
-  for (const raw of text.replace(/"(?:[^"\\]|\\.)*"/gs, '""').split('\n')) {
-    const match = /^\s*(?:(%\d+)\s*=\s*)?(Op\w+)\b([^;]*)/.exec(raw)
-    if (!match) continue
-    const [, id = '', op, rest] = match
-    const args = rest.trim().split(/\s+/)
+  for (const tokens of instructions(text)) {
+    const id = tokens[1] === '=' ? tokens[0] : ''
+    const op = tokens[id ? 2 : 0]
+    const args = tokens.slice(id ? 3 : 1)
+    if (op === 'OpEntryPoint') {
+      const [, target, quoted] = args
+      if (!/^".*"$/s.test(quoted)) throw new Error('Invalid OpEntryPoint name')
+      entries.push({ id: target, name: quoted.slice(1, -1).replace(/\\(["\\])/g, '$1') })
+      continue
+    }
     if (op === 'OpLine' || op === 'OpNoLine') {
       line = op === 'OpLine' ? Number(args[1]) : 0
       if (!Number.isSafeInteger(line) || line < 0) throw new Error('Invalid OpLine')
       continue
     }
-    if (op === 'OpFunctionEnd') { current = undefined; line = 0; continue }
+    if (op === 'OpFunction' || op === 'OpFunctionEnd') {
+      functionId = id
+      current = undefined
+      line = 0
+    }
+    if (op === 'OpLabel') line = 0
     const instruction = { id, op, args, line }
     if (id) {
       if (defs.has(id)) throw new Error(`Duplicate SPIR-V ID ${id}`)
@@ -49,7 +73,9 @@ function parseModule(text: string) {
     }
     if (op === 'OpLabel' && id) {
       current = { id, instructions: [], successors: [] }
-      blocks.push(current)
+      const body = functions.get(functionId) ?? []
+      body.push(current)
+      functions.set(functionId, body)
     } else if (current) {
       current.instructions.push(instruction)
       if (op === 'OpBranch') current.successors = [args[0]]
@@ -58,7 +84,17 @@ function parseModule(text: string) {
       if (current.successors.length || /^Op(Return|Kill|Unreachable|TerminateInvocation)/.test(op)) line = 0
     }
   }
-  if (!blocks.length) throw new Error('No SPIR-V blocks. Use spirv-dis --no-color --raw-id.')
+  if (!functions.size) throw new Error('No SPIR-V blocks. Use spirv-dis --no-color --raw-id.')
+  // Select a single CFG. A helper's pressure cannot be combined with its caller's
+  // without first inlining it, which the WGSL path does in spirv-opt.
+  const choices = entries.length ? entries : [...functions.keys()].map(id => ({ name: id, id }))
+  const matches = entry === undefined ? choices : choices.filter(e => e.name === entry)
+  if (matches.length !== 1) {
+    const reason = matches.length ? 'Multiple entry points' : `Unknown entry point '${entry}'`
+    throw new Error(`${reason}. Choose --entry from ${choices.map(e => e.name || '(anonymous)').join(', ')}`)
+  }
+  const blocks = functions.get(matches[0].id)
+  if (!blocks) throw new Error(`No SPIR-V blocks for entry point '${matches[0].name}'`)
   return { defs, blocks }
 }
 
@@ -72,6 +108,16 @@ function scalarize(defs: Map<string, Instruction>) {
   const aliases = new Set<string>()
   const resolving = new Set<string>()
 
+  function memberCount(shape: Instruction): number {
+    const count = shape.args[1]
+    switch (shape.op) {
+      case 'OpTypeStruct': return shape.args.length
+      case 'OpTypeVector': case 'OpTypeMatrix': return Number(count)
+      case 'OpTypeArray': return Number(defs.get(count)?.args[1])
+      default: return 0
+    }
+  }
+
   function width(type: string): number {
     const known = widths.get(type)
     if (known !== undefined) return known
@@ -79,13 +125,11 @@ function scalarize(defs: Map<string, Instruction>) {
     if (!d) return 0
     if (sizing.has(type)) throw new Error(`Cyclic SPIR-V type ${type}`)
     sizing.add(type)
-    const [element, count] = d.args
     let n = 0
     switch (d.op) {
       case 'OpTypeBool': case 'OpTypeFloat': case 'OpTypeInt': n = 1; break
-      case 'OpTypeVector': case 'OpTypeMatrix': n = width(element) * Number(count); break
+      case 'OpTypeVector': case 'OpTypeMatrix': case 'OpTypeArray': n = width(d.args[0]) * memberCount(d); break
       case 'OpTypeStruct': n = d.args.reduce((sum, field) => sum + width(field), 0); break
-      case 'OpTypeArray': n = width(element) * Number(defs.get(count)?.args[1]); break
     }
     // Reject corrupt or impractically large aggregates before allocating their lane arrays.
     if (!Number.isSafeInteger(n) || n < 0 || n > 1_000_000) throw new Error(`Invalid or excessive scalar width for ${type}`)
@@ -95,12 +139,16 @@ function scalarize(defs: Map<string, Instruction>) {
   }
 
   function offset(value: string, indices: string[]) {
+    if (!indices.length) throw new Error(`Missing composite index for ${value}`)
     let type = defs.get(value)?.args[0]
     let start = 0
     for (const index of indices) {
       const shape: Instruction | undefined = type ? defs.get(type) : undefined
       if (!shape) throw new Error(`Unknown composite type for ${value}`)
       const i = Number(index)
+      if (!Number.isSafeInteger(i) || i < 0 || !(i < memberCount(shape))) {
+        throw new Error(`Invalid composite index '${index}' for ${type}`)
+      }
       if (shape.op === 'OpTypeStruct') {
         for (const member of shape.args.slice(0, i)) start += width(member)
         type = shape.args[i]
@@ -130,6 +178,11 @@ function scalarize(defs: Map<string, Instruction>) {
     } else if (d.op === 'OpCompositeExtract') {
       const start = offset(a, d.args.slice(2))
       result = components(a).slice(start, start + n)
+    } else if (d.op === 'OpCompositeInsert') {
+      const start = offset(b, d.args.slice(3))
+      result = components(b).slice()
+      const inserted = components(a)
+      for (let i = 0; i < inserted.length; i++) result[start + i] = inserted[i]
     } else if (d.op === 'OpVectorShuffle') {
       const pair = components(a).concat(components(b))
       result = d.args.slice(3).map(index => pair[Number(index)] ?? 0)
@@ -231,10 +284,10 @@ function positive(n: number, flag: string) {
 
 /** Line zero means no OpLine was in force. The peak samples both sides of each instruction,
  * without counting dead results or requiring inputs and outputs to coexist. */
-export function analyzeSpirvDisassembly(disasmText: string, wgslSource = '', opts: Limits = {}): LivenessReport {
+export function analyzeSpirvDisassembly(disasmText: string, wgslSource = '', opts: AnalysisOptions = {}): LivenessReport {
   const top = positive(opts.top ?? 10, 'top')
   const contributors = positive(opts.contributors ?? 12, 'contributors')
-  const { blocks, defs } = parseModule(disasmText)
+  const { blocks, defs } = parseModule(disasmText, opts.entryPoint ?? opts.entry)
   const scalar = scalarize(defs)
   const flows = solve(blocks, scalar)
   const peaks = new Map<number, { blockId: string; line: number; live: Live }>()
@@ -274,7 +327,10 @@ export function analyzeSpirvDisassembly(disasmText: string, wgslSource = '', opt
 function spirvTool(name: string) {
   for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
     const path = join(dir, process.platform === 'win32' ? name + '.exe' : name)
-    try { accessSync(path, constants.X_OK); return path } catch { /* try the next PATH entry */ }
+    try {
+      accessSync(path, constants.X_OK)
+      if (statSync(path).isFile()) return path
+    } catch { /* try the next PATH entry */ }
   }
   throw new Error(`Missing ${name}. Install SPIRV-Tools (spirv-tools) and add it to PATH.`)
 }
@@ -283,9 +339,7 @@ export function findLivenessTools() {
   return { naga: findNaga(), opt: spirvTool('spirv-opt'), dis: spirvTool('spirv-dis') }
 }
 
-interface ProfileOptions extends Limits {
-  entry?: string
-  entryPoint?: string
+interface ProfileOptions extends AnalysisOptions {
   stage?: string
   overrides?: Record<string, number | boolean>
 }
@@ -344,7 +398,7 @@ export function profileWgslLiveness(wgsl: string, opts: ProfileOptions = {}): Li
 const help = `Usage:
   node engine/perf/spirv-liveness.ts --wgsl <file> --entry <fn> [--stage compute|fragment|vertex]
   npm --prefix engine run -s perf -- liveness --pass <name> [--pipeline <label>] [--entry <fn>]
-  node engine/perf/spirv-liveness.ts --disasm <spirv-dis.txt> [--wgsl <source>]
+  node engine/perf/spirv-liveness.ts --disasm <spirv-dis.txt> [--entry <fn>] [--wgsl <source>]
 
   --const K=V, --override K=V   Specialize a WGSL override (repeatable)
   --top N                       Show the N busiest source lines (default 10)
@@ -389,8 +443,8 @@ async function main() {
   const overrides = Object.fromEntries(assignments.map(raw => parseOverrideAssignment(raw)))
   const reports: (LivenessReport & { label?: string; entryPoint?: string })[] = []
   if (v.disasm) {
-    if (v.entry || v.stage || assignments.length) throw new Error('--disasm accepts only --wgsl and output options')
-    reports.push(analyzeSpirvDisassembly(readFileSync(v.disasm, 'utf8'), v.wgsl ? readFileSync(v.wgsl, 'utf8') : '', limits))
+    if (v.stage || assignments.length) throw new Error('--disasm accepts only --entry, --wgsl and output options')
+    reports.push(analyzeSpirvDisassembly(readFileSync(v.disasm, 'utf8'), v.wgsl ? readFileSync(v.wgsl, 'utf8') : '', { ...limits, entry: v.entry }))
   } else if (v.pass) {
     const specs = await extractEnginePassShaders(v.pass, { pipeline: v.pipeline, entryPoint: v.entry, stage: v.stage, overrides })
     for (const spec of specs) {
