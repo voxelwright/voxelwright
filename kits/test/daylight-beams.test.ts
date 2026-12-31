@@ -2,6 +2,7 @@
 // street into the real light packer and reads the words both backends upload: the uniform grid's, and the clustered list
 // that the march and ReSTIR share. No GPU.
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 
 const bits = new Proxy({}, { get: (_, k) => (typeof k === 'string' ? 1 << (k.length % 16) : undefined) })
@@ -94,6 +95,14 @@ const street = (metres: readonly number[], dark: number, o: { roofed?: number; f
   return { uniform, clustered, head: models.carLampState(system.traffic[0], 0).head }
 }
 const tails = (all: Lamp[]) => all.filter((l) => l.focus !== 1)
+const headReds = (all: Lamp[]) => all.filter((l) => l.focus === 1).map((l) => l.red)
+/** One car on its own, lamps on, with a damage `mask` and its model's marked lamps. */
+const one = (player: boolean, dark: number, mask?: readonly [number, number, number, number], lampAt: any = null, brake = 0) => {
+  lights.beginFrame(view, 0, 0, 0, 'high', dark, 0)
+  lights.addVehicle(0, 0, -60, 0, 0, 1, 1, 0, 0, 0, 1, 0, 22, 9, 15, 1, brake, 0, 0, 0, player, mask, lampAt)
+  lights.finishFrame()
+  return packed()
+}
 const clusterHas = (words: number[], red: number, half: number) => words.some((v) => Math.abs(v - red * half * half) < 1e-3 * red * half * half)
 
 test('in daylight fog one near pair, and several together, put less light on a jacket than the day does', () => {
@@ -132,26 +141,60 @@ test('the beam returns smoothly as the sky darkens, never falling', () => {
   assert.ok(near(was, 1))
 })
 
-test('a flash, the player, a damaged car and a one-lamp car throw what they did, and tail lamps are untouched', () => {
+test('a street car with a broken or lone lamp gives way like the rest, and keeps its pattern', () => {
+  // [mask, marked lamps, full strength]: one lamp out leaves the other at its pair share, a lone marked lamp is a whole beam.
+  const cases = [
+    ['left lamp out', [0, 1, 1, 1], null, FULL], ['right lamp out', [1, 0, 1, 1], null, FULL],
+    ['one marked lamp', undefined, { head: [null, [20, 6, 0]], tail: null }, 8.4],
+  ] as const
+  for (const [what, mask, lampAt, full] of cases) {
+    const night = headReds(one(false, NIGHT, mask, lampAt)), fog = headReds(one(false, FOG, mask, lampAt))
+    assert.equal(night.length, 1, `${what}: one side stays dark by night`)
+    assert.ok(near(night[0], full), `${what}: ${night[0]} by night`)
+    assert.equal(fog.length, 1, `${what}: and by day`)
+    assert.ok(near(fog[0], full * 0.05), `${what}: ${fog[0]} in daylight fog`)
+    // The player's own damaged car is not touched.
+    assert.ok(near(headReds(one(true, FOG, mask, lampAt))[0], full), `${what}: the player's`)
+  }
+})
+
+// A car that is bumped or woken leaves the street's list for living/frame.ts, which emits every living car as the player's.
+// Its lamps are off from then on, so it throws no beam to dim. This holds that: were such a car ever lit, it would throw a
+// full beam in daylight fog and has to take the daylight share first.
+test('a woken street car that nobody drives throws no beam, and the ridden car throws its whole one', async () => {
+  const { createLivingFrame } = await import('../vehicles/living/frame.ts')
+  const car = (id: number, x: number) => ({ id, x, alive: true, size: [44, 15, 18], motor: { front: 0 } })
+  const ridden = car(1, 0), woken = car(2, 40)
+  const living = createLivingFrame({
+    riding: ridden, things: [ridden, woken], lampState: [0, 0, 1, 1], lampClock: 0, telemetryNow: null, looks: new Map(), dents: new Map(), dentId: () => '',
+    // As `follow`, skin.ts and leaving a car set them: no head, brake or reverse.
+    o: { piece: (id: number) => ({ lamps: id === 2 ? [0, 0, 0, 1] : [0, 0, 1, 1] }) },
+    where: (c: { x: number }) => ({ at: [c.x, 7, 60], rot: [0, 0, 0, 1] }), placeOf: (c: { x: number }) => [c.x, 0, 60], computeLampMask: () => undefined,
+  } as any)
+  lights.beginFrame(view, 0, 0, 0, 'high', FOG, 0)
+  living.lights(lights)
+  lights.finishFrame()
+  const reds = headReds(packed())
+  assert.equal(reds.length, 2, 'only the ridden car')
+  for (const red of reds) assert.ok(near(red, FULL), `ridden ${red}`)
+
+  // What keeps a woken car dark: the only lamps ever set on a living car are the ridden one's, and off.
+  const dir = new URL('../vehicles/living/', import.meta.url)
+  const code = readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n')
+  const literals = [...code.matchAll(/\.lamps = \[([^\]]*)\]/g)].map((m) => m[1])
+  assert.ok(literals.length >= 4 && literals.every((l) => l.startsWith('0, 0, 0,')), `lamps written: ${literals.join(' | ')}`)
+  assert.deepEqual([...code.matchAll(/(?<!\w)setLamps\((?!thing: )(.*)\)$/gm)].map((m) => m[1]), [
+    "was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined", 'ls.riding, ls.lampState',
+  ])
+})
+
+test('a flash and the player throw what they did, and tail lamps are untouched', () => {
   // A high beam is brighter and reaches 540 cells: 8.4 + 0.8 * 4.2, by the pair's share.
   const flash = street([9], FOG, { flash: true }).uniform.filter((l) => l.focus === 1)
   assert.equal(flash.length, 2)
   for (const l of flash) assert.ok(near(l.red, (8.4 + 0.8 * 4.2) * 0.76), `flash ${l.red}`)
-  const one = (player: boolean, mask?: readonly [number, number, number, number], lampAt: any = null, brake = 0) => {
-    lights.beginFrame(view, 0, 0, 0, 'high', FOG, 0)
-    lights.addVehicle(0, 0, -60, 0, 0, 1, 1, 0, 0, 0, 1, 0, 22, 9, 15, 1, brake, 0, 0, 0, player, mask, lampAt)
-    lights.finishFrame()
-    return packed()
-  }
-  const heads = (all: Lamp[]) => all.filter((l) => l.focus === 1).map((l) => l.red)
-  for (const red of heads(one(true))) assert.ok(near(red, FULL), `player ${red}`)
-  const damaged = heads(one(false, [1, 0, 1, 1]))
-  assert.equal(damaged.length, 1)
-  assert.ok(near(damaged[0], FULL), `one lamp out ${damaged[0]}`)
-  const lone = heads(one(false, undefined, { head: [null, [20, 6, 0]], tail: null }))
-  assert.equal(lone.length, 1)
-  assert.ok(near(lone[0], 8.4), `one marked lamp ${lone[0]}`)
+  for (const red of headReds(one(true, FOG))) assert.ok(near(red, FULL), `player ${red}`)
   // The same car as the player's and as the street's: only the head beams differ.
-  assert.deepEqual(tails(one(false, undefined, null, 1)).map((l) => l.rgb), tails(one(true, undefined, null, 1)).map((l) => l.rgb))
-  assert.ok(tails(one(false, undefined, null, 1)).length >= 2)
+  assert.deepEqual(tails(one(false, FOG, undefined, null, 1)).map((l) => l.rgb), tails(one(true, FOG, undefined, null, 1)).map((l) => l.rgb))
+  assert.ok(tails(one(false, FOG, undefined, null, 1)).length >= 2)
 })

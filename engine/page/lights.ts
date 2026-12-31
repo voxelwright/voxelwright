@@ -1067,9 +1067,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         // the pair threw for the same damage.
         const pairShare = twin && !lone ? 0.76 : 1.0
         // A street car's lamps come on by themselves in fog, under a sky far brighter than their beams (#3120). Only what
-        // they throw gives way: the lens and the tail lamps are lit by `head`. A flash (`hi`), the player's own lamps, a
-        // damaged car (`lampMask`) and a car with one marked lamp throw what they always did.
-        const sky = player || hi > 0 || lampMask || lone ? 1 : beamShare
+        // they throw gives way: the lens and the tail lamps are lit by `head`. A flash (`hi`) and the player's own lamps
+        // throw what they always did. A broken or lone lamp gives way like any other, or it would outshine every whole car.
+        const sky = player || hi > 0 ? 1 : beamShare
         const power = (low * 8.4 + hi * 4.2) * pairShare * sky
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
