@@ -230,14 +230,18 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 32u) == 0u) {
-  let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
-  albedo = bw.albedo;
-  if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 * lvInvScale); bwSmooth = true; bwAo = bw.ao; }
-  bwRough = bw.rough;
-  bwEmit = bw.emit;
-  // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
-  if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if (HAS_ROAD && !onWall && (paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
+  var bwSkipMarks = false;
+  if ((HAS_ROAD || HAS_MASONRY) && !TILE_SURVEYED) {
+    let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
+    albedo = bw.albedo;
+    if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 * lvInvScale); bwSmooth = true; bwAo = bw.ao; }
+    bwRough = bw.rough;
+    bwEmit = bw.emit;
+    bwSkipMarks = bw.skipMarks;
+    // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
+    if (HAS_MASONRY && stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
+  }
+  if (HAS_ROAD && !onWall && (paintKind & 0xff1fu) == 0x0607u && !bwSkipMarks && n.y > -0.1 &&
       (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || (roadMeta == 0.0 && tread && hit.level <= 1u))) {
     let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta, FAST_SHADE);
     albedo = walk.colour;
@@ -250,7 +254,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       walkRough = walkRoughness(walk, select(pagedSurf.roughness, classRough, classRough >= 0.0 && !bwSmooth));
     }
   }
-  if (HAS_ROAD && ((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
+  if (HAS_ROAD && ((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bwSkipMarks) {
     let railsOnly = stuff == 7u;
     let markings = marked(albedo, ro, rd, hit.t, railsOnly);
     albedo = markings.rgb;

@@ -73,8 +73,8 @@ const settle = (text, known) => {
 }
 const CONSTS = Object.fromEntries(SHADE_CLASS_NAMES.map((name, c) => [`CLASS_${name.toUpperCase()}`, c]))
 /** What the shader's own lines make of the switches: the gates are worked out from their WGSL, not from the table. */
-const knownFor = (cls, { exact = false, only = 0, discardCheck = true } = {}) => {
-  const known = { ...CONSTS, true: true, false: false, CLASS: cls, SHADE_ONLY: only, CLASS_EXACT: exact, CLASS_CHECK_DISCARD: discardCheck }
+const knownFor = (cls, { exact = false, only = 0, discardCheck = true, tileSurveyed = false } = {}) => {
+  const known = { ...CONSTS, true: true, false: false, CLASS: cls, SHADE_ONLY: only, CLASS_EXACT: exact, CLASS_CHECK_DISCARD: discardCheck, TILE_SURVEYED: tileSurveyed }
   for (const [, name, value] of SHADE_CLASS_GATES_WGSL.matchAll(/^override (\w+): bool = (.+);$/gm)) known[name] = settle(value, known)
   return known
 }
@@ -120,14 +120,14 @@ const PARTS = {
   ] },
   HAS_OPAQUE: { stuff: [7, 8, 9, 10, 12, 14], marks: [['surfaceOf', 'wallDetail('], ['litPrimary', 'stepWall(']] },
   HAS_CLEAR: { stuff: [5, 11], marks: [
-    ['fs', 'let hasPane ='], ['fs', 'let glass ='], ['fs', 'let isWater ='], ['fs', 'let seawallWater ='], ['litPrimary', 'let seawallWater ='], ['litPrimary', 'nightPanePattern('],
+    ['fs', 'let hasPane ='], ['fs', 'let glass =', 'HAS_GLASS'], ['fs', 'let isWater =', 'HAS_WATER'], ['fs', 'let seawallWater =', 'HAS_WATER'], ['litPrimary', 'let seawallWater =', 'HAS_WATER'], ['litPrimary', 'nightPanePattern(', 'HAS_GLASS'],
   ] },
   // (Whatever has a level top but water, glass and lamps.)
   HAS_TRAILS: { stuff: [1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14], marks: [['surfaceOf', 'evalGroundTrail(']] },
   HAS_PUDDLES: { stuff: [2, 6, 7, 8, 9, 10, 12, 14], marks: [['fs', 'surfaceWet(']] },
   HAS_NIGHT_FRONT: { stuff: Array.from({ length: 16 }, (_, i) => i), marks: [['litPrimary', 'lettered('], ['litPrimary', 'nightWall(']] },
 }
-const MARKS = Object.entries(PARTS).flatMap(([gate, { marks }]) => marks.map(([fn, text]) => ({ gate, fn, text })))
+const MARKS = Object.entries(PARTS).flatMap(([gate, { marks }]) => marks.map(([fn, text, guard = gate]) => ({ gate, guard, fn, text })))
 /** The classes whose code holds a part, by the shader's own guards. */
 const holders = (source, { fn, text }, exact) => CLASSES.filter((c) => {
   const known = knownFor(c, { exact })
@@ -146,7 +146,8 @@ test('the switches ship as the monolith, a line each', () => {
 
 test("the frame ledger's own swap finds them, and changes nothing else", () => {
   const ledger = readFileSync(new URL('../../scripts/frame-ledger.ts', import.meta.url), 'utf8')
-  const partLine = /const constsOf = .+/.exec(ledger)[0], swapLine = /const swap = \(w\) => .+/.exec(ledger)[0]
+  const partLine = /const constsOf = .+/.exec(ledger)[0].replace('(part: string | null): Record<string, string> =>', '(part) =>')
+  const swapLine = /const swap = \(w(?:: string)?\) => .+/.exec(ledger)[0].replace('(w: string)', '(w)')
   const constsOf = new Function('CUTS', `${partLine}; return constsOf`)({})
   const swapWith = (consts, wgsl) => { const met = new Set(); return { out: new Function('consts', 'met', `${swapLine}; return swap`)(consts, met)(wgsl), met: [...met] } }
   for (const c of CLASSES.slice(1)) {
@@ -184,7 +185,10 @@ test('the sky is all that a sky pipeline holds, and no surface has it', () => {
   const early = /if (\(CLASS == CLASS_SKY \|\| [^{]+\)) \{/.exec(fs)
   assert.equal(settle(early[1], knownFor(CLASS_SKY)), true, 'it always leaves here')
   assert.equal(settle(early[1], knownFor(CLASS_ALL)), undefined)
-  for (const c of [CLASS_GROUND, CLASS_WALL, CLASS_SOFT, CLASS_CLEAR]) assert.equal(settle(early[1], knownFor(c)), false)
+  for (const c of [CLASS_GROUND, CLASS_WALL, CLASS_SOFT, CLASS_CLEAR]) {
+    assert.equal(settle(early[1], knownFor(c)), false)
+    assert.equal(settle(early[1], knownFor(c, { exact: true, discardCheck: false })), undefined, `tiled CLASS ${c} keeps sky early-out for sky+solid mixed tiles`)
+  }
   assert.equal(guards(fs, early.index).length, 0)
   for (const work of ['litPane(', 'litPrimary(', 'sampleReflBilateral(', 'shadeTrace(', 'surfaceAirLazy(']) assert.ok(early.index < fs.indexOf(work), work)
   for (const gate of GATES) assert.equal(knownFor(CLASS_SKY, { exact: true })[gate], false, gate)
@@ -208,10 +212,10 @@ test('a guard taken out is caught', () => {
   for (const mark of MARKS) {
     const fn = body(built, mark.fn), at = fn.indexOf(mark.text)
     // The nearest use of the gate before the mark's end is the one that guards it.
-    const from = fn.lastIndexOf(mark.gate, mark.text.startsWith('let ') ? fn.indexOf(';', at) : at)
-    assert.ok(from >= 0, `${mark.gate} ${mark.text}`)
-    const broken = built.replace(fn, () => fn.slice(0, from) + 'true' + fn.slice(from + mark.gate.length))
-    assert.notDeepEqual(holders(broken, mark, false), wanted(mark.gate, false), `${mark.gate} ${mark.text}`)
+    const from = fn.lastIndexOf(mark.guard, mark.text.startsWith('let ') ? fn.indexOf(';', at) : at)
+    assert.ok(from >= 0, `${mark.guard} ${mark.text}`)
+    const broken = built.replace(fn, () => fn.slice(0, from) + 'true' + fn.slice(from + mark.guard.length))
+    assert.notDeepEqual(holders(broken, mark, false), wanted(mark.gate, false), `${mark.guard} ${mark.text}`)
   }
 })
 

@@ -183,6 +183,9 @@ const SHADE_ONLY: u32 = 0u;
 override CLASS_EXACT: bool = false;
 // Per-pixel class discard gate: true for full-screen CLASS != 0 draws (S6); false for disjoint tiled pure buckets (S7a/S7b).
 override CLASS_CHECK_DISCARD: bool = true;
+// Disjoint tiled bucket index for vsTile (0..5) and compile-time surveyed-wall tag for bucket 5 (#2855).
+override TILE_BUCKET: u32 = 0u;
+override TILE_SURVEYED: bool = false;
 override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;

@@ -952,7 +952,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let seam = wallJoint(across, 0.05, px.x / 1.5);
     v -= (bed.x * 0.18 + seam.x * 0.10) * seen;
     ${finish('base * max(v, 0.2)', 'STONE')}
-  } else if (HAS_SOFT && stuff == 10u) {
+  } else if ((HAS_SOFT || HAS_SURVEYED) && stuff == 10u) {
     if (ci != 0u) {
       // Painted wood siding: 14 cm lapped clapboards, calmed to subtle hand-finished relief.
       let row = y / 1.4;
@@ -973,7 +973,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
       let seam = wallJoint(across, 0.07, px.x / 1.4);
       ${finish('base * max(v - seam.x * 0.18 * seen, 0.2)', 'WOOD')}
     }
-  } else if (HAS_ROAD && stuff == 7u) {
+  } else if ((HAS_ROAD || HAS_SURVEYED) && stuff == 7u) {
     let row = y / 6.0;
     let across = u / 12.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
     let seen = (1.0 - smoothstep(0.35, 1.0, max(px.x / 12.0, px.y / 6.0))) * distFade;

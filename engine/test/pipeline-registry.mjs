@@ -39,6 +39,7 @@ const {
   markLoaderDismissed,
   onLatePipelineCompile,
   onPipelineFirstUse,
+  prioritizeUpgradeCompiles,
   runHiddenWarmupFrames,
   setPipelineRegistryMode,
   setPipelineRegistryTier,
@@ -1573,4 +1574,42 @@ test('pipelines without a label are named by shader module and entry point in co
       assert.deepEqual(getPipelineRegistrySnapshot(named).undrawnLabels, ['mine', 'id'])
     }
   }
+})
+
+test('prioritizeUpgradeCompiles promotes matching queued upgrades ahead of older upgrades while staying below idle/first5m (#2855)', async () => {
+  const gates = []
+  const started = []
+  const device = makeMockDevice({
+    asyncGate: (desc) => {
+      started.push(desc.label)
+      const g = Promise.withResolvers()
+      gates.push({ label: desc.label, resolve: g.resolve })
+      return g.promise
+    },
+  })
+  initPipelineRegistry(device, { activeTier: 'high', mode: 'play', upgrades: true, maxConcurrentCompiles: 1, maxHeavyCompiles: 1 })
+  const desc = (label) => ({ label, vertex: { module: { label }, entryPoint: 'vs' }, fragment: { module: { label }, entryPoint: 'fs', targets: [] } })
+  const p0 = createRenderPipelineAsync(device, desc('occupy-slot'), { warmPhase: 'boot' })
+  const pOld = createRenderPipelineAsync(device, desc('march day tile:fallback'), { warmPhase: 'upgrade' })
+  const pActive = createRenderPipelineAsync(device, desc('march night tile:fallback'), { warmPhase: 'upgrade' })
+  const pIdle = createRenderPipelineAsync(device, desc('idle-shader'), { warmPhase: 'idle' })
+  markLoaderDismissed(device)
+
+  assert.deepEqual(started, ['occupy-slot'])
+  prioritizeUpgradeCompiles(device, 'march night tile:')
+  gates.shift().resolve()
+  await p0
+  await new Promise((r) => setTimeout(r, 10))
+  // Idle (priority 3) still runs before promoted upgrade (priority 3.5), which runs before non-promoted upgrade (priority 4).
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader'])
+  gates.shift().resolve()
+  await pIdle
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader', 'march night tile:fallback'])
+  gates.shift().resolve()
+  await pActive
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader', 'march night tile:fallback', 'march day tile:fallback'])
+  gates.shift().resolve()
+  await pOld
 })

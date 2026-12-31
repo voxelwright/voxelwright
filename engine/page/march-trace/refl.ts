@@ -11,7 +11,7 @@ import { warmWindowWgsl, nightGlowAtWgsl } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN, WINDOW_UNLIT_CI } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
 import { SHADE_CLASS_WGSL } from '../march-shade/shade-class.ts'
-import { SHADE_TILE_BUCKET_WGSL } from '../march-shade/tile-lists.ts'
+import { SHADE_TILE_BUCKET_WGSL, SHADE_TILE_BUCKETS } from '../march-shade/tile-lists.ts'
 
 export interface ReflCodeDeps {
   GLOBALS: string
@@ -131,7 +131,7 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(18) var halfVelOut: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(19) var halfMatAlbedoOut: texture_storage_2d_array<rgba8unorm, write>;
 @group(1) @binding(20) var halfDepthOut: texture_storage_2d<r32float, write>;
-@group(1) @binding(28) var<storage, read_write> tileArgsRW: array<TileDrawArgsRW, 5>;
+@group(1) @binding(28) var<storage, read_write> tileArgsRW: array<TileDrawArgsRW, ${SHADE_TILE_BUCKETS}>;
 @group(1) @binding(29) var<storage, read_write> tileListsRW: array<u32>;
 @group(1) @binding(30) var<storage, read_write> tileGridRW: array<u32>;
 ${WET_LAMP_WGSL}
@@ -145,12 +145,12 @@ ${ASPHALT_WET_WGSL}
 override NIGHT: bool = false;
 override EMIT_TILE_LISTS: bool = true;
 
-const SHADE_TILE_SPAN_CACHE: u32 = 2560u;
+const SHADE_TILE_SPAN_CACHE: u32 = 2304u;
 var<workgroup> wgReflCount: atomic<u32>;
 var<workgroup> wgReflBase: u32;
 var<workgroup> wgTileMask: atomic<u32>;
-var<workgroup> wgSpanRows: array<u32, 1280>;
-var<workgroup> wgRowSpans: array<u32, 2560>;
+var<workgroup> wgSpanRows: array<u32, 1536>;
+var<workgroup> wgRowSpans: array<u32, 2304>;
 
 ${SHADE_CLASS_WGSL}
 ${SHADE_TILE_BUCKET_WGSL}
@@ -845,7 +845,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
 }
 
 // Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist,
-// half-res G-buffer from subpixel 0, and 16x16 disjoint shade-class tile lists (#2646, slice S5).
+// half-res G-buffer from subpixel 0, and 16x16 disjoint shade-class tile lists (#2646 slice S5, #2855).
 // Each 8x8 workgroup of half-res threads spans one exact 16x16 full-res tile (workgroup_id.xy).
 // With SURFACE_REFL off nothing is picked, so the reflection worklist is left alone.
 @compute @workgroup_size(8, 8, 1)
@@ -914,7 +914,7 @@ fn cs_refl_classify(
           if (rawIn) {
             let paneMet = needPaneV1 && v1.y >= 0.0;
             let hitT = select(select(-1.0, 1.0, hitValid), v1.x, needV1);
-            localClassMask |= 1u << shadeClassOf(packed, hitT, paneMet);
+            localClassMask |= 1u << shadeTileClassOf(packed, hitT, paneMet);
           }
         }
         if (sub == 0u) {
@@ -946,7 +946,7 @@ fn cs_refl_classify(
         if (emitTiles) {
           loadedSubs |= 1u;
           let paneMet0 = needPane0 && sub0V1.y >= 0.0;
-          localClassMask |= 1u << shadeClassOf(sub0V0.w, sub0V1.x, paneMet0);
+          localClassMask |= 1u << shadeTileClassOf(sub0V0.w, sub0V1.x, paneMet0);
         }
       }
       let hg = encodeHalfGbuf(fpx0, sub0V0, sub0V1);
@@ -957,8 +957,11 @@ fn cs_refl_classify(
       textureStore(halfDepthOut, vec2i(hpx), vec4f(hg.depth, 0.0, 0.0, 0.0));
     }
     if (emitTiles && loadedSubs != 15u) {
-      // Early out when this 2x2 block already forces bucket 0 (any CLASS_CLEAR pixel or 2+ distinct classes).
-      if ((localClassMask & (1u << CLASS_CLEAR)) == 0u && countOneBits(localClassMask) <= 1u) {
+      // Early out when this 2x2 block already forces bucket 0 (any CLASS_CLEAR pixel, or any solid mix outside pure / wall+surveyed).
+      let initSolid = localClassMask & ~(1u << CLASS_SKY);
+      let canBePure = (localClassMask & (1u << CLASS_CLEAR)) == 0u
+        && (countOneBits(initSolid) <= 1u || (initSolid & ~WALL_SURVEYED_MASK) == 0u);
+      if (canBePure) {
         for (var sub = 0u; sub < 4u; sub++) {
           if ((loadedSubs & (1u << sub)) != 0u) { continue; }
           let rawPx = hpx * 2u + bayerSubOffset(sub);
@@ -966,8 +969,10 @@ fn cs_refl_classify(
             let v0 = textureLoad(vis0Tex, vec2i(rawPx), 0);
             let hitValid = ((v0.w >> 23u) & 1u) != 0u;
             let paneMet = tileMirrors && ((v0.w >> 24u) & 1u) != 0u;
-            localClassMask |= 1u << shadeClassOf(v0.w, select(-1.0, 1.0, hitValid), paneMet);
-            if ((localClassMask & (1u << CLASS_CLEAR)) != 0u || countOneBits(localClassMask) > 1u) {
+            localClassMask |= 1u << shadeTileClassOf(v0.w, select(-1.0, 1.0, hitValid), paneMet);
+            let curSolid = localClassMask & ~(1u << CLASS_SKY);
+            if ((localClassMask & (1u << CLASS_CLEAR)) != 0u
+                || (countOneBits(curSolid) > 1u && (curSolid & ~WALL_SURVEYED_MASK) != 0u)) {
               break;
             }
           }
@@ -1018,11 +1023,11 @@ fn cs_refl_classify(
   }
 }
 
-// Stage 1b (#2646, slice S7b / Cut D): single-workgroup scanline horizontal row-span coalescer.
+// Stage 1b (#2646 slice S7b / Cut D, #2855): single-workgroup scanline horizontal row-span coalescer.
 // Runs right after cs_refl_classify in the same compute pass (1 workgroup of 256 row threads = up to 4096 px tall).
 // Scans each row of tileGridRW[ty * cols + tx] once in a flat loop, caching packed (tx0, spanLen, bucket) runs in
 // workgroup shared memory (wgRowSpans + wgSpanRows = 15,360 B <= 16 KiB) with an exact flat-rescan fallback when
-// a row exceeds its per-row cache cap, emitting strict top-to-bottom left-to-right spans into tileListsRW + tileArgsRW[0..4].
+// a row exceeds its per-row cache cap, emitting strict top-to-bottom left-to-right spans into tileListsRW + tileArgsRW[0..5].
 @compute @workgroup_size(256, 1, 1)
 fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
   let cols = rp.tileInfo.x;
@@ -1037,6 +1042,7 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
   var c2 = 0u;
   var c3 = 0u;
   var c4 = 0u;
+  var c5 = 0u;
   var rowTotal = 0u;
   var rowCap = 0u;
   if (valid && lidx < rows) {
@@ -1065,7 +1071,8 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
         else if (curB == 1u) { c1 += 1u; }
         else if (curB == 2u) { c2 += 1u; }
         else if (curB == 3u) { c3 += 1u; }
-        else { c4 += 1u; }
+        else if (curB == 4u) { c4 += 1u; }
+        else { c5 += 1u; }
         curB = nextB;
         tx0 = tx;
       }
@@ -1076,6 +1083,7 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
   wgSpanRows[512u + lidx] = c2;
   wgSpanRows[768u + lidx] = c3;
   wgSpanRows[1024u + lidx] = c4;
+  wgSpanRows[1280u + lidx] = c5;
   workgroupBarrier();
 
   if (lidx < SHADE_TILE_BUCKETS) {
@@ -1101,6 +1109,7 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
     var o2 = wgSpanRows[512u + lidx];
     var o3 = wgSpanRows[768u + lidx];
     var o4 = wgSpanRows[1024u + lidx];
+    var o5 = wgSpanRows[1280u + lidx];
     if (rowTotal <= rowCap) {
       let cacheBase = lidx * rowCap;
       for (var k = 0u; k < rowTotal; k++) {
@@ -1113,7 +1122,8 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
         else if (b == 1u) { slot = o1; o1 += 1u; }
         else if (b == 2u) { slot = o2; o2 += 1u; }
         else if (b == 3u) { slot = o3; o3 += 1u; }
-        else { slot = o4; o4 += 1u; }
+        else if (b == 4u) { slot = o4; o4 += 1u; }
+        else { slot = o5; o5 += 1u; }
         let outIdx = b * stride + slot;
         if (slot < stride && outIdx < listLen) {
           tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
@@ -1138,7 +1148,8 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
           else if (curB == 1u) { slot = o1; o1 += 1u; }
           else if (curB == 2u) { slot = o2; o2 += 1u; }
           else if (curB == 3u) { slot = o3; o3 += 1u; }
-          else { slot = o4; o4 += 1u; }
+          else if (curB == 4u) { slot = o4; o4 += 1u; }
+          else { slot = o5; o5 += 1u; }
           let outIdx = curB * stride + slot;
           if (slot < stride && outIdx < listLen) {
             tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
