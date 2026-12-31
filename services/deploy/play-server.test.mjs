@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -97,8 +97,8 @@ test('nothing that came over the net runs as root, or looks after itself', () =>
   assert.ok(run.update.includes(`ReadWritePaths=${HERE.servers}\n`), 'the updater writes the folder of versions alone')
   // Whoever could write what starts, watches or replaces a version could keep a bad one in place.
   const ops = HERE.servers.replace(/servers$/, 'ops')
-  assert.ok(run.play.includes(`\nExecStart=${ops}/node ${ops}/run.mjs `))
-  assert.ok(run.update.includes(`\nExecStart=${ops}/node ${ops}/update.mjs\n`))
+  assert.ok(run.play.includes(`\nExecStart=${ops}/node ${ops}/run.ts `))
+  assert.ok(run.update.includes(`\nExecStart=${ops}/node ${ops}/update.ts\n`))
   for (const unit of Object.values(run)) assert.match(unit, /^NoNewPrivileges=true$/m)
   const install = read('install.sh')
   assert.match(install, /install -d -m 0755 -o vwupdate -g vwupdate "\$servers"/)
@@ -119,6 +119,31 @@ test('the installer ends well only where all of it worked', () => {
   const refused = /grep -E "([^"]+)" \|\| true/.exec(install)[1].replace('${PLAY_PORTS/-/:}', '50000:50031').replace('$PLAY_PING_PORT', '50032'), against = (rule) => new RegExp(refused).test(rule)
   for (const rule of ['ufw deny to 203.0.113.9 port 50000:50031 proto udp', 'ufw reject 50032/udp', 'ufw limit in on eth0 to any port 50032 proto udp']) assert.equal(against(rule), true, `${rule}: somebody else's to change`)
   for (const rule of ["ufw allow to 203.0.113.9 port 50000:50031 proto udp comment 'voxelwright play'", 'ufw deny 150032/udp', 'ufw deny 22']) assert.equal(against(rule), false, rule)
+})
+
+test('what the units and the installer start is what the bundle brings, and the old names go last', () => {
+  const install = read('install.sh'), bundle = read('bundle.ts'), units = ['play', 'update'].map((u) => read(`voxelwright-${u}.service`)).join('\n')
+  const brought = (to) => [...new RegExp(`for \\(const f of \\[(.*)\\]\\) cpSync\\(join\\(here, f\\), join\\(out, ${to}f\\)\\)`).exec(bundle)[1].matchAll(/'([^']+)'/g)].map((m) => m[1])
+  const last = install.slice(install.indexOf('\nstarts=$(systemctl show')), before = install.slice(0, install.indexOf('\nstarts=$(systemctl show'))
+  const started = [...`${units}\n${before}`.matchAll(/\/ops\/([\w-]+\.m?[jt]s)\b/g)].map((m) => m[1])
+  assert.deepEqual([...new Set(started)].sort(), brought("'ops', ").sort())
+  for (const [, f] of before.matchAll(/"\$here\/([\w-]+\.m?[jt]s)"/g)) assert.ok(brought('').includes(f), f)
+  // The new files, then the units that name them, then the old files: nothing ever names one that is not there.
+  const order = ['install -m 0644 "$here"/ops/* "$opt/ops/"', 'install -m 0644 "$here"/units/* "$units/"', '\nsystemctl daemon-reload\n', '\nfinished=1\n', '\nstarts=$(systemctl show'].map((line) => install.indexOf(line))
+  assert.deepEqual(order, order.toSorted((a, b) => a - b))
+  assert.ok(order[0] > 0)
+  // Its last lines, with a systemctl that says what the units start.
+  const kept = (exec) => {
+    const opt = mkdtempSync(join(tmpdir(), 'voxelwright-ops-'))
+    try {
+      mkdirSync(join(opt, 'ops'))
+      for (const f of ['node', 'run.mjs', 'update.mjs', 'run.ts', 'update.ts']) writeFileSync(join(opt, 'ops', f), '')
+      execFileSync('bash', ['-euo', 'pipefail', '-c', `systemctl() { echo "${exec}"; }\n${last.slice(0, last.indexOf('\necho "up: '))}`], { env: { ...process.env, opt }, stdio: ['ignore', 'ignore', 'ignore'] })
+      return readdirSync(join(opt, 'ops')).sort()
+    } finally { rmSync(opt, { recursive: true, force: true }) }
+  }
+  assert.deepEqual(kept('$opt/ops/node $opt/ops/run.ts --world w; $opt/ops/node $opt/ops/update.ts'), ['node', 'run.ts', 'update.ts'])
+  assert.deepEqual(kept('$opt/ops/node $opt/ops/run.mjs --world w; $opt/ops/node $opt/ops/update.ts'), ['node', 'run.mjs', 'run.ts', 'update.mjs', 'update.ts'], 'a drop-in that names the old one still starts')
 })
 
 test('the walls stand before anything strangers reach, and let through what is needed', () => {
@@ -154,19 +179,30 @@ test('a deploy publishes its server where the updater looks for it', () => {
   assert.ok(packages.includes("core: readFileSync(join(engine, 'page', 'core.wasm'))") && packages.includes('JSON.stringify(offerOf(version, PROTO, one, one.core))'), 'and says which core is in it')
 })
 
-test('the packaged server holds the same files once its modules are renamed to TypeScript (#2877)', async (t) => {
+test('the packaged server holds server.ts and the small server.mjs that runs it, and the same files under other names (#2877)', async (t) => {
   const { serverFiles } = await import('../../scripts/packages.ts')
   const engine = fileURLToPath(new URL('../../engine', import.meta.url)), was = serverFiles()
-  const dir = mkdtempSync(join(tmpdir(), 'vw-packages-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const renamed = (f) => (f === 'server.mjs' || /^plugins\/[^/]+\/world\.mjs$/.test(f) ? f.replace(/mjs$/, 'ts') : f)
-  for (const f of was) {
-    if (f === 'page/core.wasm' || f === 'page/brotli.wasm') continue
-    mkdirSync(dirname(join(dir, renamed(f))), { recursive: true })
-    copyFileSync(join(engine, f), join(dir, renamed(f)))
+  assert.ok(was.includes('server.ts'), 'the server itself')
+  assert.ok(was.includes('server.mjs'), 'the name an updater from before the rename looks for')
+  assert.match(readFileSync(join(engine, 'server.mjs'), 'utf8'), /^await import\('\.\/server\.ts'\)$/m, 'which only runs it')
+  /** The files of an engine that holds these alone, each under the name `named` gives it. */
+  const filesOf = (held, named = (f) => f) => {
+    const dir = mkdtempSync(join(tmpdir(), 'vw-packages-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    for (const f of held) {
+      if (f === 'page/core.wasm' || f === 'page/brotli.wasm') continue
+      mkdirSync(dirname(join(dir, named(f))), { recursive: true })
+      copyFileSync(join(engine, f), join(dir, named(f)))
+    }
+    return serverFiles(dir, new Set(held.map(named)))
   }
-  assert.ok(was.some((f) => renamed(f) !== f), 'something was renamed')
-  assert.deepEqual(serverFiles(dir, new Set(was.map(renamed))), was.map(renamed).sort())
+  // Once no updater needs the small file and it is deleted, the server is packed from server.ts, and nothing else goes.
+  const without = was.filter((f) => f !== 'server.mjs')
+  assert.deepEqual(filesOf(without), without)
+  // A plugin's world is found under either extension.
+  const older = (f) => f.replace(/^(plugins\/[^/]+\/world)\.ts$/, '$1.mjs')
+  assert.ok(was.some((f) => older(f) !== f), 'something has another name')
+  assert.deepEqual(filesOf(was, older), was.map(older).sort())
 })
 
 test("the city's cache keys still hash a module renamed to TypeScript (#2877)", () => {

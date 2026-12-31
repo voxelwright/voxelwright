@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Streamed San Francisco landmark pack loader (`LNDB` / `LND1`, #1505).
 // Reads the pre-baked Brotli-compressed `engine/sf/landmarks/landmarks.bin.br`
 // produced by `engine/sf/landmark-baker` so `core.wasm` contains zero hardcoded
@@ -7,9 +6,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
-import type { LandmarkCore } from '../bay/landmark_lots.ts'
 import type { CoreSubset } from '../page/core-abi'
-import type { FacesCore } from './far/landmark-faces.ts'
+import type { PlacedLandmark } from './marks.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const LANDMARKS_BR_PATH = join(HERE, 'landmarks', 'landmarks.bin.br')
@@ -39,25 +37,31 @@ export function landmarksBrotliBin() {
   return new Uint8Array(readFileSync(LANDMARKS_BR_PATH))
 }
 
+/**
+ * A core to load the landmarks into, as its caller types it: often only by the exports that caller uses itself, so each
+ * may be missing here. A core that has `world_landmark_load` has the rest of these too; one from before it gets none.
+ */
+export type LandmarkLoader = Partial<CoreSubset<'bay_room' | 'bay_hero' | 'world_landmark_load' | 'hero_owns'>>
+
 /** Stages and loads SF's streamed `LNDB` landmarks into a Wasm core instance. */
-export function loadLandmarksInto(core, bytes?: Uint8Array<ArrayBufferLike> | NonSharedBuffer | Uint8Array<ArrayBuffer> | undefined) {
+export function loadLandmarksInto(core: LandmarkLoader, bytes?: Uint8Array): number {
   if (typeof core.world_landmark_load !== 'function') return 0
   bytes ??= landmarksBin()
-  const ptr = core.bay_room(bytes.length)
-  new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
+  const ptr = core.bay_room!(bytes.length)
+  new Uint8Array(core.memory!.buffer, ptr, bytes.length).set(bytes)
   const n = core.world_landmark_load()
   if (n < 0) throw new Error('world_landmark_load rejected SF LNDB pack')
   return n
 }
 
 /** Place the same authored volumes for survey clearance and bridge decks. */
-export async function placeLandmarks(api: import('../page/core-abi').CoreSubset<'bay_room' | 'bay_begin' | 'bay_bridges' | 'bay_bridge_y'> | import('../page/core-abi').CoreExports, heroes: readonly import('./marks.ts').PlacedLandmark[], bytes?: Uint8Array<ArrayBufferLike> | undefined) {
+export async function placeLandmarks(api: LandmarkLoader, heroes: readonly PlacedLandmark[], bytes?: Uint8Array): Promise<void> {
   const { place } = await import('../page/bay.ts')
   loadLandmarksInto(api, bytes)
   for (const h of heroes) {
     if (h.only === 'night') continue
     const p = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])
-    api.bay_hero(h.sort, Math.round(p.x), Math.round(p.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - p.z, toward.x - p.x) * 1e6))
+    api.bay_hero!(h.sort, Math.round(p.x), Math.round(p.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - p.z, toward.x - p.x) * 1e6))
   }
 }
 

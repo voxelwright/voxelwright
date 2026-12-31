@@ -71,7 +71,7 @@ Keep the same release and server core for the duration of a trial if players nee
 
 A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) does not open a world made in another city. The unit names one world file, so without a change the server would stop at its next start there. The server's `--separate-building-worlds` flag gives it [a world for each such city](../../../guide/hosting.md#a-world-for-each-rebuilt-city) and leaves the ordinary one closed. The unit does not have the flag, and no deploy or install adds it. Do all of this **before** `https://voxels.world/current.json` names a rebuilt release:
 
-1. **Install a bundle with the updater that reads cores and checks the flag.** No deploy changes `update.ts` or `run.ts`, only `install.sh` does. `grep -c APART /opt/voxelwright-play/ops/{update,run}.mjs` must not print 0 for either. An older updater would start whatever server it has on the rebuilt city.
+1. **Install a bundle with the updater that reads cores and checks the flag.** No deploy changes `update.ts` or `run.ts`, only `install.sh` does. `grep -c APART /opt/voxelwright-play/ops/{update,run}.ts` must not print 0 for either. An install from before these were TypeScript has `update.mjs` and `run.mjs` instead: grep those there. An older updater would start whatever server it has on the rebuilt city.
 2. **Stop the updater, then check the versions.** Stop its timer and its service: a look that has begun can still change what is in place.
 
    ```sh
@@ -84,6 +84,8 @@ A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildi
    grep -c separate-building-worlds /opt/voxelwright-play/servers/<commit>/engine/server.ts
    ```
 
+   A version from before the server was TypeScript has only `engine/server.mjs`: grep that there. Where both are present, `server.mjs` just starts `server.ts` and prints 0.
+
    If one is not set or prints 0, start the timer again, wait for a newer version to become the last good one, and repeat this step.
 3. **Copy the world**, with the updater still stopped:
 
@@ -92,7 +94,7 @@ A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildi
    sudo cp -a /var/lib/voxelwright-play /var/lib/voxelwright-play-before
    ```
 
-4. **Add the flag in a drop-in.** Run `sudo systemctl edit voxelwright-play` and write `[Service]`, an empty `ExecStart=`, then the unit's whole `ExecStart=` command with `--separate-building-worlds` at the end. `install.sh` leaves a drop-in alone, but the drop-in also hides any later change to that command, so compare the two after each install.
+4. **Add the flag in a drop-in.** Run `sudo systemctl edit voxelwright-play` and write `[Service]`, an empty `ExecStart=`, then the unit's whole `ExecStart=` command with `--separate-building-worlds` at the end. `install.sh` leaves a drop-in alone, but the drop-in also hides any later change to that command, so compare the two after each install. A drop-in from before `run.ts` names `ops/run.mjs`. It goes on working, because `install.sh` keeps the old `run.mjs` and `update.mjs` while a unit starts either, and says so. Change it to `ops/run.ts`, restart the server, and run `install.sh` again to remove them.
 5. **Start it on the ordinary city.** Run `sudo systemctl start voxelwright-play voxelwright-update.timer`. The journal must name `/var/lib/voxelwright-play/world.log` as the shared world, and what people built must be there.
 6. **Check that the updater sees the flag.** `--status` must print `"separateWorlds": true`. `false` means the last start did not have it, so go back to step 4. `null` means nothing has started since the service was last stopped.
 
@@ -119,7 +121,7 @@ Only then may the site change its release. The journal then says `rebuilt buildi
 ```sh
 sudo journalctl -u voxelwright-play -f              # who joins and leaves
 sudo journalctl -u voxelwright-update               # what it did about each deploy
-sudo -u vwupdate /opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.mjs --status
+sudo -u vwupdate /opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.ts --status
 ```
 
 - **Change the password**: write the new one to `/etc/voxelwright-play/password` and run `sudo systemctl restart voxelwright-play`. The file wins over one set in the game.
