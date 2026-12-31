@@ -4,7 +4,7 @@ import { controlsOf } from '../page/living.ts'
 import type { Controls } from '../page/living/types.ts'
 import type { ValetAsk } from '../rules/valet.ts'
 import type { Vec3 } from '../rules/records.ts'
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 import { ID, strangerControls, whole } from './protocol.ts'
 
 /** The id of a car the valet brought: nothing else in a world may be called so. */

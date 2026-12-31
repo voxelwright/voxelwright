@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reproducible Blender re-binning and door-trim clearance pipeline for Valor Duelist (#2164).
 
-Run via heavy.mjs (never raw Blender outside heavy.mjs):
-  node engine/heavy.mjs cpu --label valor-rebin -- \\
+Run via heavy.ts (never raw Blender outside heavy.ts):
+  node engine/heavy.ts cpu --label valor-rebin -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/rebin_valor_parts.py
 

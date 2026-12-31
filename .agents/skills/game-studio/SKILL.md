@@ -23,8 +23,8 @@ Call `game_session_list`:
 
 Call `game_session_spawn` (pass `realm: "workbench"` for the bare Asset Workbench without traffic/HUD, plus optional `worktreePath`, `at`, `look`, `hour`, `weather`, or `url`):
 - Omitting `worktreePath` and `url` defaults `worktreePath` to the MCP server's own checkout and reports `servedFrom`.
-- Passing `realm: "sf"` in a worktree without `engine/dist-sf` throws instead of silently serving main's build — link via `node scripts/worktree-link.mjs`, build with `node engine/sf/build.ts` (or `--fast --out /tmp/sf-qa`), or pass `url` explicitly.
-- If no Studio Bridge is running locally, `mcp.mjs` boots an embedded Bridge and private `serve.mjs`, acquires a GPU turn from `engine/test/kit.mjs`, and gives Chrome a short private `TMPDIR` automatically when the harness `TMPDIR` exceeds 60 bytes.
+- Passing `realm: "sf"` in a worktree without `engine/dist-sf` throws instead of silently serving main's build — link via `node scripts/worktree-link.ts`, build with `node engine/sf/build.ts` (or `--fast --out /tmp/sf-qa`), or pass `url` explicitly.
+- If no Studio Bridge is running locally, `mcp.mjs` boots an embedded Bridge and private `serve.ts`, acquires a GPU turn from `engine/test/kit.mjs`, and gives Chrome a short private `TMPDIR` automatically when the harness `TMPDIR` exceeds 60 bytes.
 
 ### 3. Inspect, drive, and verify
 
@@ -44,7 +44,7 @@ Headless sessions idle for 90 s (`VW_STUDIO_TURN_IDLE_MS`) automatically pause r
 ## Local interactive development
 
 ```sh
-npm run dev          # from repo root (runs engine/serve.mjs --studio on :5740 + Studio Bridge on :5764)
+npm run dev          # from repo root (runs engine/serve.ts --studio on :5740 + Studio Bridge on :5764)
 ```
 
 Opening `http://127.0.0.1:5740/city` loads the native in-game T3 Studio IDE automatically and connects to your local T3 Code server (`127.0.0.1:3773`):
@@ -57,4 +57,4 @@ Opening `http://127.0.0.1:5740/city` loads the native in-game T3 Studio IDE auto
 
 - Plugins (`engine/plugins/*/page.ts`) may call `engine.studio?.registerExtension({ id, panels, collectors, gameTools, actions })` to add IDE Lab panels, `F9`/`F10` context records, and `game_ext_<ext>_<tool>` MCP tools.
 - Public static builds (`engine/sf/build.ts`, `./world`, `voxels.world`) never bundle Studio (`!LOCAL` + computed dynamic import).
-- Automated checks (`engine/test/all.mjs`, `npm run check`) run `serve.mjs` without `--studio`, so Studio DOM never interferes with HUD or gameplay tests.
+- Automated checks (`engine/test/all.mjs`, `npm run check`) run `serve.ts` without `--studio`, so Studio DOM never interferes with HUD or gameplay tests.

@@ -10,7 +10,7 @@
 //     hour/weather and simulated `folkClock`) so a given `--seed` repeats its route and distance
 //     independent of frame rate, wall-clock time, or streaming order (#304).
 //   - Records every anomaly's full record and files the session into the local inbox (`saveSession`)
-//     so `node engine/scan.mjs --since 1h` clusters it immediately after the soak ends.
+//     so `node engine/scan.ts --since 1h` clusters it immediately after the soak ends.
 //
 //   node test/drive-soak.mjs [--dist dist-sf] [--minutes 5] [--seed 1] [--guard] [--out DIR] [--inbox DIR | --no-inbox] [--capture-anomalies] [--heap] [--headed]
 //

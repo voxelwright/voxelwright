@@ -1,7 +1,7 @@
 // What the hands' weapons do in a shared world (#2447), as it goes over the wire: `{"by", "shots": [...]}`, a few of
 // these a second from whoever holds a trigger down, each with all they fired since the last. One place for its shape,
 // read by the page that sends it (page/fired.ts), the server that checks it (serve/protocol.ts), the world's process
-// that does it (rules/shooting.ts), the door that counts it (door.mjs) and the pages that draw it for everyone else.
+// that does it (rules/shooting.ts), the door that counts it (door.ts) and the pages that draw it for everyone else.
 //
 // Every shot is a list, its kind first. Places are the world's finest cells.
 //   [0, calibre, from x3, way x3, flown, after]   a round: how far its own page saw it go (0: it met nothing), and how long after the ask's first
@@ -75,7 +75,7 @@ export function shotsTold(list: unknown): Shot[] | string {
   if (list.reduce((s, x) => s + (x[0] === LASER ? x[7] : 0), 0) > LASER_MOST) return `an ask has at most ${LASER_MOST} seconds of laser`
   return list
 }
-/** What an ask's shots cost of what one visitor may break in a second (door.mjs `shotCost`), before anything of them is checked: eight rounds are one shot. */
+/** What an ask's shots cost of what one visitor may break in a second (door.ts `shotCost`), before anything of them is checked: eight rounds are one shot. */
 const COST: Partial<Record<number, number>> = { [ROUND]: 1 / 8, [WAVE]: 1 / 2, [LASER]: 1 / 4, [FIRE]: 1 / 4, [CUT]: 1 / 4, [BLADE]: 1 / 8, [DENT]: 1 / 16, [PANE]: 1 / 16, [TYRE]: 1 / 16 }
 /** Of a hit the world looks along the way it came, as of a round: it costs as much. */
 const HIT_COST = 1 / 8

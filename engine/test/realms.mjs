@@ -23,7 +23,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const until = async (ready, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end && !(await ready()); ) await wait(50) }
 /** The server, keeping home in one file and the other realms in a folder, resting a realm after `idle` seconds. */
 async function serve(idle, extra = []) {
-  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms'), '--idle', String(idle), ...extra], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+  const server = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms'), '--idle', String(idle), ...extra], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   const port = await new Promise((resolve, reject) => {
     server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))

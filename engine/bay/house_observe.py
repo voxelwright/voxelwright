@@ -16,7 +16,7 @@ the same crops give the same bytes even though a model on a GPU may not.
         --out ~/.village/ws4/priors/observations/clay_powell --backend mock
 
 `--backend vllm` or `transformers` needs an environment with that runtime and the weights already on this disk: nothing
-is downloaded. Run it through `engine/heavy.mjs` as an `ml` job, in short pieces with `--limit` and `--resume`.
+is downloaded. Run it through `engine/heavy.ts` as an `ml` job, in short pieces with `--limit` and `--resume`.
 
 The answers are derived from private photographs of real houses (Mapillary, CC BY-SA 4.0). They stay out of git: the
 program refuses to write inside a repository.

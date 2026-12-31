@@ -1,4 +1,4 @@
-// Wire framing, guide prose, ask/record/rule/stranger validation, and log compaction extracted from engine/serve.mjs (#1500).
+// Wire framing, guide prose, ask/record/rule/stranger validation, and log compaction extracted from engine/serve.ts (#1500).
 import { readFileSync } from "node:fs"
 import { readPillarAsk } from "../page/link.ts"
 import { CHANNELS, KEYS_MOST, NAMED as MOVES } from "../page/moves.ts"
@@ -6,7 +6,7 @@ import { CARRIED, WORN } from "../page/wear.ts"
 import { OWN } from "../page/keys.ts"
 import { RULES_MOST, SOURCE_MOST } from "../rules/run.ts"
 import { hitsTold, inHand, shotsTold, type Shot } from "../rules/shots.ts"
-import { text } from "../text.mjs"
+import { text } from "../text.ts"
 import { isBulletGlassEvent } from "../page/vehicle-damage.ts"
 import { controlsOf } from "../page/living.ts"
 import { ballCovers, blocksOf, compactLogEntries, worldRows } from "../anchor-zones.ts"
@@ -102,7 +102,7 @@ POST /world/ask           {"by": name, "edit": [1, rows, ...], "release": [x, y,
 A thing lives once its controls have a motor (engine/page/living.ts \`Controls\`: {scheme: "drive" | "fly" | "hover" | "ride", motor: {...}}): its cells leave the world and it is a body that the world's own process moves, stood on its feet, asleep until told something. Set them as any field of a thing is set. It breaks what it hits; a hard enough hit or a blast breaks it, and then its record is gone and its pieces are cells where they lie. Its look may be in finer cells (\`controls.fine\`: [{size: [w, h, d], per: 4 or 8 of them along one of its cells, low: [x, y, z] in its own cells, kept}]): send each part's cells first to POST /world/fine as bytes (16-bit kinds, laid (y * d + z) * w + x), which answers {"kept": name} (HEAD /world/fine/<name> says whether it is kept already); every page then draws that in place of its cells of 10 cm. \`controls.eye\`: [x, y, z], the driver's eye in its own cells.
 POST /world/drive         {"by": name, "id": id, "go": -1 to 1, "turn": -1 to 1, "rise": -1 to 1, "roll": false, "jump": false}   what a living thing is to do, held for one second: say it again four times a second while it is wanted. Never kept, but the first time a thing is got on or driven (here or by a rule) the world writes controls.driven: true into its record. 409 if nothing of that id lives.
 POST /world/passive       {"by": name, "on": true | false}   goes passive, or leaves it: other players cannot hurt a passive player, nor the car they drive, and a passive player hurts none of them. Leaving takes 10 seconds, and nobody goes passive within 30 of a blow between them and another player. {"by": name, "back": true}: back from the hospital, and safe for 5 seconds. Answers {passive: true | false, ends: seconds until it is over, wait: seconds until it may be asked again}
-GET  /world/stream        everything that happens, as it happens (binary frames: see engine/serve.mjs)
+GET  /world/stream        everything that happens, as it happens (binary frames: see engine/serve.ts)
 
 RULES
 A rule is a script (JavaScript) that says what the people of this world do and what a game in it is. It is kept with the world and run by the world's own process, in an interpreter that can reach nothing: no timers, no network, no files, no import. It listens for what happens and answers with what it wants done.
@@ -475,7 +475,7 @@ export function strangerControls(c: ControlsSent | null | undefined, body: reado
   if (c.size !== undefined && !(Array.isArray(c.size) && c.size.length === 3 && c.size.every((v) => within(v, [1, most])))) return `a living thing's size is at most ${most} cells a side`
   return null
 }
-/** A visitor from outside, as the door says them (door.mjs): how many things of how many cells they may have standing here, where they are (what they said, so looked at before it is used), and how far they reach, cells. */
+/** A visitor from outside, as the door says them (door.ts): how many things of how many cells they may have standing here, where they are (what they said, so looked at before it is used), and how far they reach, cells. */
 export interface Stranger { own: true; things: number; cells: number; readonly at: number[] | null; reach: number }
 /** Why a stranger may not ask this, or null. `was`: the record of the thing it is to change. */
 export function stranger(ask: Ask, as: Stranger, was: ThingKept | null | undefined): string | null {

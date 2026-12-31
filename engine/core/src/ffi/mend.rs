@@ -1,4 +1,4 @@
-//! What a world's process asks when it puts holes back (#2447, engine/mends.mjs).
+//! What a world's process asks when it puts holes back (#2447, engine/mends.ts).
 
 use super::{INSTANCE, begin_out, moving};
 

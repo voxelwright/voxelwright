@@ -905,7 +905,7 @@ test('actual SF street graph: Mission St (16th-18th) & 17th St (Hoff-Capp) verif
   assert.ok(corSum.byKind.repair >= 5)
   assert.deepEqual(corSum.pci, { count: corSum.byKind.laneWear, min: 31, max: 84 })
 
-  // Test default marksIn() signature used by sf/build.ts & serve.mjs on a temp directory with 550.7_4179.5.json
+  // Test default marksIn() signature used by sf/build.ts & serve.ts on a temp directory with 550.7_4179.5.json
   const tmp = mkdtempSync(join(tmpdir(), 'vw-marks-1418-'))
   try {
     copyFileSync(MISSION_SQ, join(tmp, '550.7_4179.5.json'))

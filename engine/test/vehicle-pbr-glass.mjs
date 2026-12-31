@@ -23,7 +23,7 @@
 //      when partially off-screen, off-screen/empty mask suppression, 3D `projectWindshieldMask` (including near-plane
 //      clipping & rear-look culling), `setWindshieldShattered(true/false)` W3.2 hook, and `reset({ preserveWindshield })`.
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-pbr-glass.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-pbr-glass.mjs --gpu`):
 //   Compiles and executes the UNMODIFIED `VEHICLE_PBR_GLASS_WGSL` (via `SCULPTED_CAR_COLOR_WGSL`) directly on Dawn
 //   WebGPU (including real `one / one-minus-src-alpha` two-pane overlap on `rg11b10ufloat` when renderable) and
 //   verifies GPU readback outputs across UV clamping, Snell refraction shift, two-pane preservation, Beer-Lambert

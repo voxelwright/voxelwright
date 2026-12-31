@@ -17,9 +17,9 @@ Non-negotiables: units (`1 cell = 10 cm`, `G = 98 cells/s²`, `STEP = 1/120 s`, 
 ## Ground truth
 
 - **Two homes for mechanics:**
-  - *World process (`engine/world.mjs`, `engine/rules/*.ts`):* shared authoritative core; rules emit wants validated field-by-field by `obey` (`refused` on failure), bounded by `TUNE`, `CAN`, `SPEED`, `PUSH_MOST`, `BLAST_MOST`, `STRIKES`, `RULES_MOST` (`things.ts`, `blows.ts`, `hands.ts`, `bodies.ts`, `run.ts`).
+  - *World process (`engine/world.ts`, `engine/rules/*.ts`):* shared authoritative core; rules emit wants validated field-by-field by `obey` (`refused` on failure), bounded by `TUNE`, `CAN`, `SPEED`, `PUSH_MOST`, `BLAST_MOST`, `STRIKES`, `RULES_MOST` (`things.ts`, `blows.ts`, `hands.ts`, `bodies.ts`, `run.ts`).
   - *Page-local:* stunts, DoorSmash delivery, solo combat tools, and Easter eggs run locally (`engine/page/link.ts` forwards `blast`, `ignite`, `ball`, `edit`; weapons forward via `far.shots`).
-- **Clocks & gates:** Rules hear `tick` at 2 Hz (`dt <= 2 s`, scaled by `world.clock`); `world.mjs` runs its own 100 ms loop (`simNow()`). Page frame `dt <= 0.1 s` (paused/map freezes gameplay except `watchers`). Always check gates (`far`, `paused`, `resetInProgress`, `LOCAL`) before judging reachability.
+- **Clocks & gates:** Rules hear `tick` at 2 Hz (`dt <= 2 s`, scaled by `world.clock`); `world.ts` runs its own 100 ms loop (`simNow()`). Page frame `dt <= 0.1 s` (paused/map freezes gameplay except `watchers`). Always check gates (`far`, `paused`, `resetInProgress`, `LOCAL`) before judging reachability.
 - **Material table (`engine/core/src/kinds.rs`):** Single owner of `weighs`, `breaks_at`, `burns`, `bears`, `spans`, `carries`, `gives`, `crumbles`, `leans`, and flag bits (`RUBBLE`, `CHARGED`, `FINE`, `POLISHED`).
 - **Not game modes:** `modes.ts` (sky), `runs.ts` (decoder), `scenarios.ts` (QA presets).
 
@@ -27,7 +27,7 @@ Non-negotiables: units (`1 cell = 10 cm`, `G = 98 cells/s²`, `STEP = 1/120 s`, 
 
 1. **Spec before numbers (in the header comment or PR).** Name verbs, states and every exit path, numbers with units/reasons, interruptions, authority, system meetings, and invariants. Never leave a state reachable with no explicit exit or only a timer hack.
 2. **Handle every interruption explicitly:** pause, hidden tab, reload, vehicle exit, reset/teleport, frame spike, same-frame double events, shared world (`far`), and rule removal. Advance gameplay timers on `frame` `dt` or `simNow()`, never wall-clock `performance.now()`/`Date.now()` that ticks through pause.
-3. **One authority, decided once.** Anything visible to other players or rules is decided by `engine/world.mjs` (clients propose). Flag page-computed outcomes sent as facts or un-gated shared edits under `far`.
+3. **One authority, decided once.** Anything visible to other players or rules is decided by `engine/world.ts` (clients propose). Flag page-computed outcomes sent as facts or un-gated shared edits under `far`.
 4. **Drive behaviour from material properties, never raw IDs.** Query `kinds.rs` (`burns`, `breaks_at`, `gives`, etc.) rather than testing magic numbers (`kind & 15 === n`) or duplicating private material arrays. Where a specific material check is truly cosmetic (e.g. sound choice), use named constants (`WATER`, `GLASS`), never bare digits.
 5. **Account for every system interaction pair.** For any new verb/tool, specify how it meets `blast`, `burn`, `held`, `built`, and `far` (handled, refused, or impossible by design) and update [references/facts.md](references/facts.md#interaction-matrix).
 6. **Prove sampling detection bounds mathematically.** Compute `max_speed × sample_interval` vs target radius (`world.line` uses swept segment tests; point-in-radius checks at 100 ms / `400 cells/s` miss anything `< 20 cells`). Never track ring-buffered events by raw array length (track references like `lastIndexOf`).

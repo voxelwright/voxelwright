@@ -1,16 +1,16 @@
-// Shared world worker host & HTTP/stream endpoints extracted from engine/serve.mjs (#1500).
+// Shared world worker host & HTTP/stream endpoints extracted from engine/serve.ts (#1500).
 import { randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { Worker } from "node:worker_threads"
 import { dirname, join } from "node:path"
-import { MIME_TYPES } from "../http-util.mjs"
+import { MIME_TYPES } from "../http-util.ts"
 import { PILLAR } from "../page/link.ts"
 import { RULES_MOST } from "../rules/run.ts"
 import { actTold, skinTold } from "../rules/figure.ts"
 import { radioOf, SEATS } from "../rules/car-seats.ts"
 import { type Hit, seenShots, type Shot } from "../rules/shots.ts"
 import { door } from "../mind/door.ts"
-import { text } from "../text.mjs"
+import { text } from "../text.ts"
 import { zoneOf } from "../anchor-zones.ts"
 import { type CheckedValetAsk, valetAsk, VALET_ID, VALET_MOST, type ValetSent } from "./valet.ts"
 import { Reader } from "./newest.ts"
@@ -38,24 +38,24 @@ import type { AskSent, Stranger } from './protocol.ts'
 import type { Send } from './studio.ts'
 import type { Ask, Box, Frame, RealmKept, RuleKept, ThingKept } from './asks.ts'
 
-// ── What a host is given (serve.mjs) ─────────────────────────────────────
+// ── What a host is given (serve.ts) ─────────────────────────────────────
 
 /** A core: the sha256 of its bytes, and the bytes. */
 export interface CoreBuild { core: string; bytes: Buffer<ArrayBuffer> }
-/** A plugin as it is on the disk (plugins.mjs `found`): `world` and `page` are the hash of each side, '' without one; `error` is why it is not to be loaded. */
+/** A plugin as it is on the disk (plugins.ts `found`): `world` and `page` are the hash of each side, '' without one; `error` is why it is not to be loaded. */
 export interface PluginFound { name: string; world: string; page: string; guide: string; error?: string }
 /** How a plugin's world side was taken in by a world's process: the version that is in, what rules may ask of it, how long it took (ms), and why a newer one was not taken. */
 export interface PluginLoad { v: string; does: string[]; ms: number; error: string }
 /** Where one arrives and the way one faces, radians. */
 export interface Arrival { at: number[]; yaw: number; pitch?: number }
-/** What this file reads of the server's ground (ground.mjs `ground`): the pinned release, the packs that lie beside it (null: it has none), and its host. */
+/** What this file reads of the server's ground (ground.ts `ground`): the pinned release, the packs that lie beside it (null: it has none), and its host. */
 export interface ServerGround {
   release: string; /** The address of its pointer, and what that says. */ pointer: string; bytes: Buffer
   cache: string; /** It is read from an address, not from this disk. */ remote: boolean
   heroes: Uint8Array; landmarks: Uint8Array; tunnels: Uint8Array; rules: Uint8Array
   squares: Uint8Array | null; marks: Uint8Array | null; kerbs: Uint8Array | null; bridges: Uint8Array | null
   arrive: Arrival
-  /** An object of its host's, asked for once however many worlds want it. */ fetchOnce: (url: string) => Promise<{ status: number; body: Uint8Array | null }>
+  /** An object of its host's, asked for once however many worlds want it. */ fetchOnce: (url: string) => Promise<{ status: number; body: Uint8Array<ArrayBuffer> | null }>
 }
 /** What a page is told of the ground: all null in the generated town. */
 export interface GroundWord { release: string | null; pointer: string | null; arrive: Arrival | null }
@@ -64,7 +64,7 @@ export interface AnchorsKept { policy: { enabled: boolean; regenTtlMs: number; m
 /** A part of a look that a visitor sent and no thing has yet: it is thrown away at `until`, ms. */
 export interface Staged { path: string; bytes: number; until: number }
 
-/** What serve.mjs gives the host of its worlds. */
+/** What serve.ts gives the host of its worlds. */
 export interface WorldHostContext {
   /** The id of the shared world itself, among the realms. */ HOME?: string
   /** The core as this server runs it now. */ getActiveBuild: () => CoreBuild
@@ -97,7 +97,7 @@ interface Asking { ask: WorldAsk; rows?: number[]; id?: number; then?: { ask: Wo
 interface Reviving { id: string; name: string; controls: Controls; rows: number[] }
 /** Where a page says its body is. `judged`: it is a stranger's, and held to how fast anybody can go. */
 interface HereTold { by: string; name: string; at: Vec3; yaw: number; judged?: boolean; travel?: number; skin?: string; act?: Act; seq?: number; emote?: { n: number; name: string; over?: number }; frame?: number[] }
-/** What a seat does or asks (world.mjs `seat`). */
+/** What a seat does or asks (world.ts `seat`). */
 interface SeatAsk { op: string; by: string; at?: number[]; to?: number[]; yaw?: number; text?: string; since?: number; within?: number }
 /** What a rider says: that they get on or off, what the radio plays, or what the thing is to do. */
 type DriveTold = { id: string; by?: string } & (
@@ -108,7 +108,7 @@ type DriveTold = { id: string; by?: string } & (
 interface AnchorZone { id: string; name: string; owner: string; center: number[]; radius: number; createdAt: number }
 type AnchorsAsk = { op: 'stats' } | { op: 'remove'; remove: string | undefined } | { op: 'add'; zone: AnchorZone }
 
-/** What a world's process hears (world.mjs `handle`), each known by its first key. With an `id` it is a question, and is answered under that number. */
+/** What a world's process hears (world.ts `handle`), each known by its first key. With an `id` it is a question, and is answered under that number. */
 export type ToWorld = Asking
   /** An edit that was done before the process began. `loose`: it is damage, and may be mended. */
   | { replay: ArrayLike<number>; built?: BuiltTag; loose: boolean }
@@ -119,7 +119,7 @@ export type ToWorld = Asking
   | { rule: RuleKept; kept?: unknown } | { talked: unknown }
   | { thought: Thought } | { voiced: boolean }
   /** An object of the release's host that it asked for (`wants`). */
-  | { got: { n: number; status: number; body: Uint8Array | null } }
+  | { got: { n: number; status: number; body: Uint8Array<ArrayBuffer> | null } }
   | { mends: { n: number | undefined; built: Box[] } } | { mends: { /** How far its clock is moved on first, ms. */ on: number }; id: number }
   | { hits: { by: string; list: Hit[] } } | { nudge: true } | { drive: DriveTold; id?: number } | { here: HereTold; id: number | undefined }
   | { plugins: { name: string; v: string }[]; id: number } | { swap: Buffer; id: number } | { swapped: true; id: number } | { flushDamage: true; id: number }
@@ -162,7 +162,7 @@ interface Waiting extends Omit<Map<number, (m: Answer) => void>, 'set'> { set(id
 
 /** Each of some records, with the keys of all the others as ones it has not: which it is can then be asked by any key. */
 type Apart<Each, Keys extends PropertyKey = Each extends unknown ? keyof Each : never> = Each extends unknown ? Each & { [K in Exclude<Keys, keyof Each>]?: undefined } : never
-/** What a world's process says by itself (world.mjs `parentPort.postMessage`), each known by its first key; and its answers, known by their number, which is looked at first: what was asked for stands beside it (`Answers`). */
+/** What a world's process says by itself (world.ts `parentPort.postMessage`), each known by its first key; and its answers, known by their number, which is looked at first: what was asked for stands beside it (`Answers`). */
 export type FromWorld = Apart<
   | (Answer & { id: number })
   | { wants: { n: number; url: string } }
@@ -221,7 +221,7 @@ type Left = [was: number, f: Frame]
 interface Posted extends Record<string, unknown>, Voiced {
   /** An object, if it is there: anything else has none of its names either. */ emote?: Record<string, unknown> | null
 }
-/** The same of an ask, with what the door says of a stranger (door.mjs): what they may have here, and where they are. */
+/** The same of an ask, with what the door says of a stranger (door.ts): what they may have here, and where they are. */
 type AskPosted = AskSent & { as?: Record<string, unknown> | null }
 /** What a page made of the core it was told of. */
 type CoreState = 'unconfirmed' | 'retrying' | 'applied' | 'failed'
@@ -266,8 +266,8 @@ export interface OpenWorld {
 }
 
 /**
- * What a world's process is handed of the server's ground (ground.mjs), or null for the generated town: the pinned
- * release, and everything that lies beside it for a core (world.mjs gives it to bay.ts `hold`). What is not named here
+ * What a world's process is handed of the server's ground (ground.ts), or null for the generated town: the pinned
+ * release, and everything that lies beside it for a core (world.ts gives it to bay.ts `hold`). What is not named here
  * never reaches the world, which then stands on another city than its pages: test/world-packs.mjs.
  */
 export const groundHanded = (ground: ServerGround | null, { wait, most, players }: { /** How long ground is waited for, ms. */ wait: number; /** Tiles held beside the players'. */ most: number; players: number }) => ground && {
@@ -296,9 +296,9 @@ function open(of: RealmOpened): OpenWorld {
   let questions = 0
   const anchorZones = anchorsFor(worldFile)
   let announcedBuild = getActiveBuild()
-  // Mending (#2447, ../mends.mjs): how long after, and when what the file holds was done at the latest.
+  // Mending (#2447, ../mends.ts): how long after, and when what the file holds was done at the latest.
   const mends = mendsAfter && !anchorZones ? { minutes: mendsAfter, since: existsSync(worldFile) ? statSync(worldFile).mtimeMs : Date.now() } : null
-  const thread: WorldThread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, mends, ground: groundHanded(ground, { wait: GROUND_WAIT, most: TILES_MOST, players: MOST }) } })
+  const thread: WorldThread = new Worker(new URL('../world.ts', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, mends, ground: groundHanded(ground, { wait: GROUND_WAIT, most: TILES_MOST, players: MOST }) } })
   // What was kept: the edits go back into the core in order, and the file is written again as those alone (bodies
   // that were in the air when the world last stopped are lost; where they came from is as they left it).
   const log: Frame[] = []
@@ -313,7 +313,7 @@ function open(of: RealmOpened): OpenWorld {
    */
   const stays = new Map<string, Stood[]>()
   const staying = (key: string, edit: number[]) => { const boxes: Box[] = shapeOf(edit), is: Stood = { box: boxes.reduce(grow, none()), boxes }, has = stays.get(key); if (has) has.push(is); else stays.set(key, [is]) }
-  /** Living things a rider has told something since this process started (#245): until the world's process writes `controls.driven` into the record, which is what lasts (make.mjs `asPut`). */
+  /** Living things a rider has told something since this process started (#245): until the world's process writes `controls.driven` into the record, which is what lasts (make.ts `asPut`). */
   const ridden = new Set<string>()
   /** Ids taken by asks the world has not yet done: two asks may not make the same thing. Each with who asked and how many cells it is, counted against what they may have (`as`). */
   const coming = new Map<string, Coming>()
@@ -670,7 +670,7 @@ function open(of: RealmOpened): OpenWorld {
       await thread.terminate()
     },
     guide: async (res) => { await plugging; send(res, 200, guide()) },
-    /** The sky everyone here is under: as it is now, or changed (the door lets only an admin ask, door.mjs `sky`). */
+    /** The sky everyone here is under: as it is now, or changed (the door lets only an admin ask, door.ts `sky`). */
     async sky(req, res) {
       if (!sky) return send(res, 404, 'this world has no sky of its own')
       if (req.method === 'POST') {
@@ -829,7 +829,7 @@ function open(of: RealmOpened): OpenWorld {
       if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', MIME_TYPES['.json'])
     },
-    /** Something a body does or asks (world.mjs `seat`): the world answers. */
+    /** Something a body does or asks (world.ts `seat`): the world answers. */
     // (Not JSON, `from` is undefined: it has no `by` either, and goes no further than that.)
     async seat(op, from: Posted | null, res) {
       if (down) return send(res, 503, 'the world has stopped')
@@ -1065,7 +1065,7 @@ function open(of: RealmOpened): OpenWorld {
         if (living.has(ask.gone)) delete ask.release
         // A thing with a motor that the world's process has not yet said is alive (the world has only just woken): its
         // cells are a body in a moment, and emptying where it was made would leave the body alive with no record. In a
-        // released world it may sleep instead (#526): the world's process takes its record out and empties nothing (world.mjs `unplace`).
+        // released world it may sleep instead (#526): the world's process takes its record out and empties nothing (world.ts `unplace`).
         else if (t.record.controls?.motor && !ground) return send(res, 409, 'that thing is waking: ask again in a moment')
       }
       if (ask.gone && ask.release) Object.assign(ask, emptying(things.get(ask.gone)!))
@@ -1101,7 +1101,7 @@ function open(of: RealmOpened): OpenWorld {
       if (body.wait === true && (ask.edit || (ask.gone && !ask.release))) {
         const id = questions++, timer = setTimeout(() => { waiting.delete(id); send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }, WAIT_MOST)
         waiting.set(id, (m: Answered<'ask'>) => { clearTimeout(timer); if (m.error) return send(res, 503, m.error); send(res, 202, JSON.stringify({ asked: true, laid: true, loose: m.loose, ...(m.alive !== undefined ? { alive: m.alive } : {}) }), MIME_TYPES['.json']) })
-        // The two as one message: the world's process does both on their ground, or neither (world.mjs `step`).
+        // The two as one message: the world's process does both on their ground, or neither (world.ts `step`).
         return thread.postMessage(replaced ? { ask: replaced, then: { ask, id } } : { ask, id })
       }
       if (replaced) return tell({ ask: replaced, then: { ask } })

@@ -47,7 +47,7 @@ cat > "$HYMOTION_ROOT/batch.sh" <<'EOF'
 OMP_NUM_THREADS=8 exec "$HYMOTION_ROOT/.venv/bin/python" tools/animation-colab/hymotion_colab.py --skip-setup --cpu-text \
   --batch '[{"name":"wave","prompt":"A person waves.","duration":3,"seeds":[11,22,33]}]'
 EOF
-node engine/heavy.mjs gpu --label 1812-hymotion -- bash "$HYMOTION_ROOT/batch.sh"
+node engine/heavy.ts gpu --label 1812-hymotion -- bash "$HYMOTION_ROOT/batch.sh"
 ```
 
 On a shared RTX 4090 (Python 3.13, PyTorch 2.14.1+cu130), `auto` selected Lite. Loading everything on CUDA failed with 952 MiB free and a 1.16 GiB allocation pending. `--cpu-text` starts the upstream runtime on CPU, moves the motion pipeline to CUDA and transfers the encoded prompt tensors for each take. It leaves prompt rewriting off and guidance at 5 by default. The full model remains untested on this card.

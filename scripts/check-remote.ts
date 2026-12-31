@@ -82,7 +82,7 @@ export function buildPlan({ host, only, full = false, dist = null, name, keep = 
   const sshCmd = [...sshArgv, ...sshOpts]
 
   // The filter reads every .gitignore, so node_modules, build output and logs stay out; engine/dist-sf is excluded by
-  // name because a symlink to a local build (scripts/worktree-link.mjs) is not matched by the `dist-sf*/` ignore and
+  // name because a symlink to a local build (scripts/worktree-link.ts) is not matched by the `dist-sf*/` ignore and
   // would arrive pointing at a path that is not on the box. `--delete` removes only what is not excluded, so the box's
   // own node_modules, core build and dist-sf survive a re-sync.
   const rsync = ['rsync', '-az', '--delete', '--info=stats1', '--filter=:- .gitignore', '--exclude=/.git', '--exclude=/engine/dist-sf', '--exclude=/.check', '-e', sshCmd.join(' '), './', `${host}:${dir}/`]

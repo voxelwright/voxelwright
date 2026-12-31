@@ -1,10 +1,10 @@
 // What a dedicated server's answer tells whoever asks to join (#2353): with --ice-address, that address and no other.
 // A server with a public address also has private ones (a VPN's, a container bridge's), and without the flag every
-// answer names them all to anyone, before any password. No network: the function door.mjs answers through.
+// answer names them all to anyone, before any password. No network: the function door.ts answers through.
 //
 //   node test/door-address.mjs
 import assert from 'node:assert/strict'
-import { onlyAddresses } from '../door.mjs'
+import { onlyAddresses } from '../door.ts'
 
 const line = (n, address, port = 50000 + n) => `a=candidate:${n} 1 UDP 2122317823 ${address} ${port} typ host`
 const PUBLIC = '203.0.113.9', SIX = '2001:db8::9', VPN = '100.64.0.7', BRIDGE = '172.17.0.1'

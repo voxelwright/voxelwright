@@ -54,7 +54,7 @@
   },
   "workerPolicy": {
     "timeBoxMinutes": 30,
-    "worktreeLinkCommand": "node scripts/worktree-link.mjs",
+    "worktreeLinkCommand": "node scripts/worktree-link.ts",
     "codeRabbitEnabled": true,
     "autoMergeWhenGreenAndClean": true,
     "closeIssueKeyword": "Closes #<issue>"

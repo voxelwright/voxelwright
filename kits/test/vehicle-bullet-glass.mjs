@@ -16,7 +16,7 @@
 //   3. Verifies WGSL single-exit `vehicleDamageGlassBulletHole`, zero `discard`, one shared damage evaluation per
 //      fragment, `decals.ts` bare-metal ring on `metalSlag`, and that the photo bounds follow from their samples.
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs submit gpu -- node kits/test/vehicle-bullet-glass.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts submit gpu -- node kits/test/vehicle-bullet-glass.mjs --gpu`):
 //   Draws the decoded windscreen with `vs_sculpted` + `fs_sculpted_glass` after 0, 1 and 3 real hits at one fixed
 //   crash severity, measures the rendered hole with `bullet-hole-measure.mjs` against the photo bounds in
 //   `vehicle-bullet-glass-photo-bounds.json`, and fails if the same frame with the bullet-hole term off still passes.

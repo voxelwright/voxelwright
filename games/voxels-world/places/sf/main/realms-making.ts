@@ -256,7 +256,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     if (!RULES.models) return over.notice('Nothing is made from words in this realm', 5000)
     // Things are made in a world that is kept and shared; and by a helper on the asker's own machine.
     if (!far) return over.notice('Things are made in a shared world: open this page with ?shared=1', 7000)
-    if (!wishes.known) return over.notice('To make things, run node helper.mjs on your machine and open the address it prints', 9000)
+    if (!wishes.known) return over.notice('To make things, run node helper.ts on your machine and open the address it prints', 9000)
     void wish(ask)
   }
   // ── Realms (#264) ───────────────────────────────────────────────────────
@@ -478,7 +478,7 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
       }
     })
     // Shown on a desktop too, small in the corner: they say that there are keys for these. Not in a lobby (#526): a
-    // door keeps realms for its admins (door.mjs `ROUTES`), who have the keys, and a visitor is shown nothing they
+    // door keeps realms for its admins (door.ts `ROUTES`), who have the keys, and a visitor is shown nothing they
     // would only be refused; on a phone the two lay over the Charge key there.
     if (!joined) buttons.append(button, realmsButton)
     deps.compat.attach({ wheel: currentRing, enterRealm: (id: string) => getEnterRealm()(id) })

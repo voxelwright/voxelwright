@@ -1,6 +1,6 @@
 ---
 title: Check runner
-description: Every option of the root check runner, generated from scripts/check.mjs.
+description: Every option of the root check runner, generated from scripts/check.ts.
 ---
 
 Run `npm run check --` with the following options.

@@ -7,7 +7,7 @@
 //
 // When deployed alongside the Studio Worker (`voxels.world/studio/*`), Hub, Finish, and UI Kit can
 // adopt their published same-origin semantic HTML + module entry while wiring all navigation back
-// through `shell.navigate()` and keeping the VWS-01 Map-Zoom Launch active. On local dev (`serve.mjs`)
+// through `shell.navigate()` and keeping the VWS-01 Map-Zoom Launch active. On local dev (`serve.ts`)
 // or offline, built-in hardware-crafted modes mount directly from the engine and kit primitives.
 //
 // Touches no DOM/window globals at import time; strictly erasable TypeScript so Node tests import it.

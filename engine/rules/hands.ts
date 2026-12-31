@@ -53,7 +53,7 @@ const COLOUR = /^#[0-9a-f]{6}$/
  * @param tell    says something to the server (the offers as they stand, for pages)
  * @param hear    tells one rule something happened: (rule id, event, e)
  * @param using   what someone holds (rules/holding.ts): {thing, name}, or nothing
- * @param clock   the world's clock, ms, that `p.down` is written on (world.mjs `simNow`)
+ * @param clock   the world's clock, ms, that `p.down` is written on (world.ts `simNow`)
  */
 export function hands({ folk, tall, look, text, tell, hear, using = () => undefined, clock = () => Date.now() }: HandsOptions) {
   /** By rule and id: what is offered. */

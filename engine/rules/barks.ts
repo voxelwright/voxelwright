@@ -4,7 +4,7 @@
 // neighborhood-modulated Greet/Antagonize sequences resolve deterministically in 0 ms at $0 cost,
 // while deeper conversations or escalated confrontations set `escalateToMind: true` to hand off
 // seamlessly to `engine/mind`.
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 import type { Memory, MemoryTag, Transfer } from './memory.ts'
 
 /** How the people of a neighbourhood speak. */

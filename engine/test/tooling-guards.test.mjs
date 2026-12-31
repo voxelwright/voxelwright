@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
-import { found, moduleOf, plugger } from '../plugins.mjs'
+import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
@@ -150,20 +150,20 @@ test('the root check ends by saying it ran no engine code, passed or failed, unl
   // The real script over checks of its own: the repository's would clear the .check logs of a run in progress.
   const dir = scratch(t)
   mkdirSync(join(dir, 'scripts'))
-  copyFileSync(join(ROOT, 'scripts/check.mjs'), join(dir, 'scripts/check.mjs'))
+  copyFileSync(join(ROOT, 'scripts/check.ts'), join(dir, 'scripts/check.ts'))
   writeFileSync(join(dir, 'scripts/json-merge.mjs'), 'export const installMergeDriver = () => {}')
-  writeFileSync(join(dir, 'scripts/worktree-link.mjs'), 'export const linkNodeModules = () => []')
+  writeFileSync(join(dir, 'scripts/worktree-link.ts'), 'export const linkNodeModules = () => []')
   writeFileSync(join(dir, 'scripts/checks.mjs'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
 export const ENGINE_PROFILES = {}, PROFILES = { fast: {}, car: {} }, engineCheckNames = () => [], profileProblems = () => [], failureExcerpt = () => ''`)
   mkdirSync(join(dir, 'test'))
   writeFileSync(join(dir, 'test/all.mjs'), '')
   for (const slice of [['--profile=car'], ['--only', 'engine-car']]) {
-    const r = node([join(dir, 'scripts/check.mjs'), ...slice], { cwd: dir })
+    const r = node([join(dir, 'scripts/check.ts'), ...slice], { cwd: dir })
     assert.equal(r.status, 0, r.stdout + r.stderr)
     assert.doesNotMatch(r.stdout, /no engine code/, slice.join(' '))
   }
   for (const [args, status] of [[['--only', 'good'], 0], [['--only', 'bad'], 1], [['--profile=fast'], 0]]) {
-    const r = node([join(dir, 'scripts/check.mjs'), ...args], { cwd: dir })
+    const r = node([join(dir, 'scripts/check.ts'), ...args], { cwd: dir })
     assert.equal(r.status, status, r.stdout + r.stderr)
     assert.equal(r.stdout.trimEnd().split('\n').at(-1), 'note: root check covers docs, skills, hygiene and lints only (no engine code). For engine changes run: npm --prefix engine run check -- --changed')
   }
@@ -573,4 +573,39 @@ test('the flags play-gate accepts are the ones its code reads, each of its kind 
     if (value || optional || eq) assert.deepEqual(validatePlayGateArgs([`--${name}=${name === 'shots' ? 'a' : 1}`]), { help: false }, name)
     if (!value && !eq) assert.deepEqual(validatePlayGateArgs([`--${name}`]), { help: false }, name)
   }
+})
+
+/** The paths a rule's pattern spells out letter by letter: its branches with a wildcard or a class in them are left out. */
+function spelled(source) {
+  let at = 0
+  const branches = () => {
+    const all = [...branch()]
+    while (source[at] === '|') { at++; all.push(...branch()) }
+    return all
+  }
+  const branch = () => {
+    let said = ['']
+    while (at < source.length && source[at] !== '|' && source[at] !== ')') {
+      let part
+      if (source[at] === '(') { at += source.startsWith('(?:', at) ? 3 : 1; part = branches(); at++ }
+      else if (source[at] === '[') { at = source.indexOf(']', at) + 1; part = [null] }
+      else if (source[at] === '\\') { part = [/\w/.test(source[at + 1]) ? null : source[at + 1]]; at += 2 }
+      else if (source[at] === '^' || source[at] === '$') { part = ['']; at++ }
+      else part = [source[at] === '.' ? null : source[at]], at++
+      if (source[at] === '?') { part = [...part, '']; at++ }
+      else if (/[*+{]/.test(source[at] ?? '')) { at = source[at] === '{' ? source.indexOf('}', at) + 1 : at + 1; part = [null] }
+      said = said.flatMap((a) => part.map((b) => (a === null || b === null ? null : a + b)))
+    }
+    return said
+  }
+  return branches().filter((path) => path !== null)
+}
+
+test('every engine/test/changed.mjs rule names a renamed file by the name it has (#2877)', () => {
+  assert.deepEqual(spelled('^engine\\/(?:a|b-(c|d))(-e)?\\.ts$|^kits\\/[a-z]+\\.ts$|^x\\/.*$|^y\\/z'), ['engine/a-e.ts', 'engine/a.ts', 'engine/b-c-e.ts', 'engine/b-c.ts', 'engine/b-d-e.ts', 'engine/b-d.ts', 'y/z'])
+  const old = RULES.flatMap(([pattern]) => spelled(pattern.source)).filter((path) => {
+    const typed = path.replace(/\.m?js$/, '.ts')
+    return typed !== path && !existsSync(join(ROOT, path)) && existsSync(join(ROOT, typed))
+  })
+  assert.deepEqual(old, [], 'each is TypeScript now: a change to it runs none of the checks its rule names')
 })

@@ -1,10 +1,10 @@
 // Anchor zones (#226), after Enshrouded's Flame Altar: what is done to a world inside a zone someone keeps there
 // lasts; what is done outside every zone is healed back, a bounded batch at a time, once nobody has touched it for a
-// while. A realm has none of this unless its server turns it on (serve.mjs --anchor-regen-ttl).
+// while. A realm has none of this unless its server turns it on (serve.ts --anchor-regen-ttl).
 //
 // This module keeps the rules and nothing of the engine's: which cells are protected, which are on their way back
 // and to what, and which entries of a world's history say nothing any more. It reads no clock and no world: the
-// time and the cells are given to it. world.mjs gives them; serve.mjs keeps what it says.
+// time and the cells are given to it. world.ts gives them; serve.ts keeps what it says.
 //
 // A row of cells is [x0, x1, y, z, kind], x1 not included, in the world's cells of 10 cm, as the core's edits are.
 import type { Vec3 } from './rules/records.ts'

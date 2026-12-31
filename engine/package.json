@@ -11,8 +11,8 @@
   "scripts": {
     "core": "node core/build.ts",
     "core:browser": "node core/build.ts --release --browser",
-    "serve": "node serve.mjs",
-    "dev": "node serve.mjs --studio",
+    "serve": "node serve.ts",
+    "dev": "node serve.ts --studio",
     "audio": "node sound/workbench/server.mjs",
     "character": "node sf/character-pack.ts",
     "studio": "node studio/bridge.ts",

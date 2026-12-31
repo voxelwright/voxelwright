@@ -5,7 +5,7 @@
 //
 // Nothing here knows what any note means: a rule names its notes and says what each may be, and gets back values
 // of that kind or null.
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 
 /** What a note may be: yes or no, a few words, one of some choices, or a number from low to high. */
 export type NoteKind = 'yes/no' | 'words' | readonly string[] | readonly [number, number]

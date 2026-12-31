@@ -1,7 +1,7 @@
 // Takes the front page's stills (#2288): the live view's own picture of San Francisco from Ina Coolbrith Park, at the
 // hours static/home/sky.ts names, wide and upright, and where each sign stands in them (stills/signs.json).
 //
-//   node ../../engine/heavy.mjs gpu --label stills -- node scripts/stills.ts <engine's landing folder> [night day ...]
+//   node ../../engine/heavy.ts gpu --label stills -- node scripts/stills.ts <engine's landing folder> [night day ...]
 //
 // The view is opened as the page opens it, at rest and without its banner planes (they would be where they were), at
 // the full sharpness. Take them again whenever the city, its light or its signs change: `check:home` holds the page to

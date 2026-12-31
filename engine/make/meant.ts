@@ -115,7 +115,7 @@ export function meant<E extends Named>(text: string, shelves: E[]): { entry: E; 
 }
 
 /**
- * How a kept entry is made again (make.mjs `make`'s `how`, `model` and `proved`): from the cells it came to if it has
+ * How a kept entry is made again (make.ts `make`'s `how`, `model` and `proved`): from the cells it came to if it has
  * them, with what was proved of them; else from its reply. No model is run.
  */
 export const recalled = (entry: Recalled) => ({

@@ -3,7 +3,7 @@
 // the palm is from the door it holds, how far open the door is as the hips pass it, how far the head goes through the
 // roof, and how far each part of the body jumps from one drawn frame to the next; and it makes a strip of pictures.
 //
-//   node heavy.mjs submit gpu --label doors -- node test/car-doors.mjs [--cars toro_furia_60,saloon,suv] [--out <dir>] [--built] [--side right,left] [--near] [--bare] [--dir <build>]
+//   node heavy.ts submit gpu --label doors -- node test/car-doors.mjs [--cars toro_furia_60,saloon,suv] [--out <dir>] [--built] [--side right,left] [--near] [--bare] [--dir <build>]
 //
 // `--near`: pictures from close by, over the bonnet, in place of the game's own view. `--bare`: pictures only, for a
 // build that does not tell what it does (what the game did before).

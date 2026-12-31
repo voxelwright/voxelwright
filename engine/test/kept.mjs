@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper } from '../helper.mjs'
+import { helper } from '../helper.ts'
 import { arg, chrome, serve } from './kit.mjs'
 
 /** The bounds, from what was measured (November 15, 2026, this machine, a shared world on its own server): a key to its ghost 56 to 77 ms, Enter to the car standing 336 to 465 ms (three runs). */

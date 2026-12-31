@@ -13,7 +13,7 @@ Five checks run in `npm run check -- --ci`:
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 
-Run `node scripts/worktree-link.mjs` for the repository’s TypeScript parser. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root. Then, from the root:
+Run `node scripts/worktree-link.ts` for the repository’s TypeScript parser. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.ts` from the repository root. Then, from the root:
 
 ```sh
 node scripts/skills.ts check       # skill frontmatter and symlinks

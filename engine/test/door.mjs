@@ -1,4 +1,4 @@
-// A dedicated server strangers join (#526): `server.mjs` keeps a released world and opens its door (door.mjs) with the
+// A dedicated server strangers join (#526): `server.mjs` keeps a released world and opens its door (door.ts) with the
 // real master server (master/, built here if it is not); pages served by a plain host of files on another port (the
 // static realm, `node sf/build.ts`) join it through the master and data channels, as strangers to the world's server.
 //

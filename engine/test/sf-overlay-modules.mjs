@@ -37,7 +37,7 @@ test('every module the page imports is served', async (t) => {
   }
   assert.ok(seen.size > 200, `only ${seen.size} modules were walked`)
   assert.deepEqual(missing, [])
-  // The checkout's own server (serve.mjs: `npm run dev`, and every check that opens the city) lets each of them out too,
+  // The checkout's own server (serve.ts: `npm run dev`, and every check that opens the city) lets each of them out too,
   // but for the maker in the page and what only it asks for: a realm with a world's server is made in by that.
   const engine = new URL('..', import.meta.url).pathname, refused = [], asked = new Set(['page/maker.js']), ways = [new URL(src, html.url).pathname.slice(1)]
   for (let path = ways.shift(); path; path = ways.shift()) {

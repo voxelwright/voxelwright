@@ -1,5 +1,5 @@
 // A reader that falls behind is sent the newest of where things are and all of what is said once (#2387): serve/newest.ts,
-// through the real door (door.mjs `flush`) and as a world's own reader. The line is played by hand: channels that hold
+// through the real door (door.ts `flush`) and as a world's own reader. The line is played by hand: channels that hold
 // what SCTP would (`room` bytes nobody sees, then `bufferedAmount`) and deliver at the speed the test says. No network.
 //
 //   node --test --test-force-exit --experimental-test-module-mocks test/newest-pose.mjs

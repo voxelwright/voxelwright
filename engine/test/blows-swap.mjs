@@ -1,4 +1,4 @@
-// Issue #334 item 2: `world.mjs` passes `core` as a getter to `blows(...)` and re-registers ghosts on hot swap.
+// Issue #334 item 2: `world.ts` passes `core` as a getter to `blows(...)` and re-registers ghosts on hot swap.
 // Verifies that a throw/collision after a core hot swap reaches the new core and fires `struck`.
 //
 //   node engine/test/blows-swap.mjs
@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 const corePath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
-const worldUrl = new URL('../world.mjs', import.meta.url)
+const worldUrl = new URL('../world.ts', import.meta.url)
 
 const failures = []
 const check = (ok, what) => {
@@ -196,7 +196,7 @@ try {
   const heldB = messages.find((m) => m.echo?.thing?.id === 'thing-b')
   check(!!refusedHold && !heldB, `pickup refused when currently held thing cannot be put down (refused=${JSON.stringify(refusedHold?.refused ?? null)})`)
 
-  // 7. #398 item 1 (world.mjs half): An ask that throws while applying does NOT emit an echo before failing.
+  // 7. #398 item 1 (world.ts half): An ask that throws while applying does NOT emit an echo before failing.
   const w2 = new Worker(worldUrl, { workerData: { core: corePath } })
   const echoes2 = []
   await new Promise((res) => {

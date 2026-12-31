@@ -9,7 +9,7 @@
 //   3. Blackbody thermal rotor ramp monotonicity, Wien shift, role gating, and NaN safety (pinned to WGSL constants).
 //   4. Geometric Specular AA & energy-conservation invariants (pinned to WGSL constants).
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-pbr-wheels.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-pbr-wheels.mjs --gpu`):
 //   Compiles and executes the UNMODIFIED `VEHICLE_PBR_WHEELS_WGSL` hooks directly in a WebGPU fragment
 //   render pass with real `SculptedPose` bone matrices (`pivotBoneMatrix`) and hardware `dpdx`/`dpdy`
 //   derivatives, verifying GPU readback across tires, lettering, rotors, spokes, calipers, and specular AA.

@@ -19,7 +19,7 @@ import type { BodyTrack } from './body-track.ts'
 import type { Someone } from './link.ts'
 import { eased, FAR_OUT, lateness } from './lateness.ts'
 
-/** Between two places of someone who moves, ms (presence.ts, and the world's own steps, world.mjs). */
+/** Between two places of someone who moves, ms (presence.ts, and the world's own steps, world.ts). */
 export const GAP = 100
 /** Drawn at least this far in the past, a gap and a half, and at most this far, ms. */
 export const LEAST = 1.5 * GAP, MOST = 300

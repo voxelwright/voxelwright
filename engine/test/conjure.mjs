@@ -9,7 +9,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper } from '../helper.mjs'
+import { helper } from '../helper.ts'
 import { arg, chrome, serve } from './kit.mjs'
 
 const failures = []

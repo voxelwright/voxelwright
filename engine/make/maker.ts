@@ -1,10 +1,10 @@
 // Making (#220): a wish made into a thing of the world's own cells, by a model or from what is kept, and stood in a
-// world. The one maker for every place that makes: make.mjs (the CLI) and helper.mjs in Node, and a page that runs a
+// world. The one maker for every place that makes: make.ts (the CLI) and helper.ts in Node, and a page that runs a
 // realm alone (page/maker.ts). Nothing here imports anything of Node: what it needs is handed in.
 //
 //   world     what it is made in (`World`, below): a world's server by its address (make/served.ts), or a page's own
 //   journal   where each thing is written down before and after it is sent: { note(line), lines() } (`NOWHERE` keeps
-//             nothing; make.mjs keeps a file)
+//             nothing; make.ts keeps a file)
 //   model     how a reply is got: ({ system, prompt, pictures }) to { text, model, ms, cost }
 //   core      the core, for whether a thing stands (make/place.ts `stands`): a path, a URL, bytes, or a function
 //   program   a reply that is a program (make/program.ts) is run only where one is given (`useProgram`): not in a page
@@ -31,7 +31,7 @@ import { OWN_FRONT, bodyOf, driven, type Driven } from './drivable.ts'
 import { CORE, type CoreSource } from './core.ts'
 import { emptied, middle, outOf, probePlacement, site, stands, towards } from './place.ts'
 import { inferAffordances, validateAffordances } from './affordances.ts'
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 import type { Thing as Recorded } from '../page/things.ts'
 import type { Vec3 } from '../rules/records.ts'
 
@@ -137,7 +137,7 @@ type Failure = Error & { aborted?: boolean; place?: boolean; form?: boolean }
 
 /** A journal that keeps nothing. */
 export const NOWHERE: Journal = { note: async () => {}, lines: async () => [] }
-/** How a reply that is a program is run (make/program.ts: { made, refused }), where one may be: make.mjs gives it. */
+/** How a reply that is a program is run (make/program.ts: { made, refused }), where one may be: make.ts gives it. */
 let runner: Runner | null = null
 export const useProgram = (p: Runner) => { runner = p }
 
@@ -374,7 +374,7 @@ async function settle(world: World, core: CoreFor, thing: Thing, found: Place, f
 
 /**
  * Sends a thing that stands at its place, written down before and after. `clear`: the cells of its box are emptied
- * first. `replaces`: the id of a thing it is sent in place of, taken out on the same ask (serve.mjs: both or neither).
+ * first. `replaces`: the id of a thing it is sent in place of, taken out on the same ask (serve.ts: both or neither).
  */
 async function deliver({ out, thing, placed, world, by, journal, wish, facing, clear, replaces, say, lap = () => {}, signal = null }: {
   out: Making; thing: Thing; placed: Settled; world: World; by: string; journal: Journal; wish: string; facing: Facing
@@ -686,7 +686,7 @@ const FACED: Facing[] = ['east', 'west', 'south', 'north']
  * The made thing the asker's eye meets (`from`: { eye, toward }, its box and half a metre round it, the nearest), or
  * the one of that `id`; and whether it is `mine`: made by `by` (the name it was made under, as undo goes by), not
  * alive and in nobody's hand. Words that point at a thing ("make it drivable") are for the maker only then
- * (helper.mjs, page/making.ts by way of the helper's POST /drivable): one rule for both. `things`: the world's
+ * (helper.ts, page/making.ts by way of the helper's POST /drivable): one rule for both. `things`: the world's
  * records, if they were asked for already.
  */
 export async function aimed({ world, from, id, by, things }: { world: World; from?: { eye: number[]; toward: number[] }; id?: string; by?: string; things?: Standing[] }) {
@@ -704,7 +704,7 @@ export async function aimed({ world, from, id, by, things }: { world: World; fro
  * (`aimed`). Its cells are what the world keeps of it; what makes it live is worked out from them (make/drivable.ts):
  * its wheels, then its front from what its cells say (its lamps), from the way it was made to face only when they do
  * not, and the place is told when nothing says. The living thing is sent in its place on one ask that also takes the
- * old one out (`gone`, serve.mjs): the world does both or neither, so an answer that is lost or late leaves one of
+ * old one out (`gone`, serve.ts): the world does both or neither, so an answer that is lost or late leaves one of
  * them standing, never two and never none, and nothing is ever put back. It is an act on that thing: nothing kept
  * for its words changes. Resolves as `make` does, with `note`: what was done, in a few words for the place to say,
  * and `said`: what was worked out.

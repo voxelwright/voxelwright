@@ -1,4 +1,4 @@
-// How a motor and a mass reach the core (#2017). The page's worker (mover.ts), the shared world (world.mjs) and the
+// How a motor and a mass reach the core (#2017). The page's worker (mover.ts), the shared world (world.ts) and the
 // handling checks all tell the core through these two, so a check cannot drive a car the game does not.
 import type { MassSpec, Motor } from './types.ts'
 

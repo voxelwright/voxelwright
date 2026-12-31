@@ -448,7 +448,7 @@ export async function hold(o: {
   taken?: (core: object, x0: number, z0: number, size: number) => void
   most?: number
 }): Promise<Source> {
-  // A server asks for a tile once, then lets it rest after a miss (world.mjs).
+  // A server asks for a tile once, then lets it rest after a miss (world.ts).
   requests.useServer(o.read, o.passed)
   owns = true
   residency.useServer(o.taken, o.most)

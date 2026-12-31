@@ -1,6 +1,6 @@
 // Durable vehicle damage snapshot + shared spawn parity regression gate (#1151). The HMS1 skins this once mounted were
 // retired (#2239); the `hero` controls still ride along and are validated, but nothing draws them.
-//   1. Real `serve.mjs --world` + `world.mjs` + `core.wasm`: a car spawned with `hero` + HSK1 `husk` controls takes both
+//   1. Real `serve.ts --world` + `world.ts` + `core.wasm`: a car spawned with `hero` + HSK1 `husk` controls takes both
 //      crash dents (`STRUCK`) and structural cuts (`SKIN_CLIP`). Verifies:
 //      - `controls.damage` records compact durable revision (`rev`, `impacts`, `partMask`, `wheel_health`, `charred`,
 //        `glassCrack`, `planes`, `cuts`, `hull_crush`).
@@ -567,7 +567,7 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   console.log('  ok   direct core.wasm + living.ts round-trip (plane cleave, partMask, wheel_health, charred, glassCrack, HMS1/HSK1-only, partial STATE loss, >48 impacts, CWE-409 bound)')
 }
 
-// ── 3. End-to-end real `serve.mjs --world` + `world.mjs` server round-trip ──
+// ── 3. End-to-end real `serve.ts --world` + `world.ts` server round-trip ──
 const scratch = mkdtempSync(join(tmpdir(), 'engine-vehicle-damage-snap-'))
 const worldLog = join(scratch, 'world.log')
 let server = await serve('/dev/null', ['--world', worldLog])
@@ -909,10 +909,10 @@ try {
   assert.deepEqual(
     tireAfterRetune?.controls?.damage?.tire_pressure?.map((v) => +v.toFixed(2)),
     [0, 1, 1, 0],
-    'motor retune preserved tire_pressure in world.mjs',
+    'motor retune preserved tire_pressure in world.ts',
   )
-  assert.equal(tireAfterRetune?.controls?.damage?.tire_punctured, 0b1001, 'motor retune preserved tire_punctured in world.mjs')
-  assert.equal(tireAfterRetune?.controls?.damage?.tire_shredded, 0b1000, 'motor retune preserved tire_shredded in world.mjs')
+  assert.equal(tireAfterRetune?.controls?.damage?.tire_punctured, 0b1001, 'motor retune preserved tire_punctured in world.ts')
+  assert.equal(tireAfterRetune?.controls?.damage?.tire_shredded, 0b1000, 'motor retune preserved tire_shredded in world.ts')
 
   const clientRestored = makeHeadlessClient({ baseUrl: server.url })
   const streamRestored = new AbortController()

@@ -1,7 +1,7 @@
 // The interpreter a rule runs in (#264): QuickJS, as wasm, with nothing bound into it. A rule is text that a person
 // or their model wrote, so it is given nothing: no host function, no timers, no files, no network, no way to post
 // anything. One string goes in (what happened and who is there) and one string comes out (what the rule wants
-// done). What comes out is data: the world checks every field of it (world.mjs `obey`), and nothing in here is
+// done). What comes out is data: the world checks every field of it (world.ts `obey`), and nothing in here is
 // trusted to have done so.
 //
 // This runs in a thread of the rule's own (thread.ts), never in the world's. What holds a rule, in the order a

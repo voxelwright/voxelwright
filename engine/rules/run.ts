@@ -51,7 +51,7 @@ export interface Running extends RuleRef {
   errors: { why: string; at: number; n: number }[]
   strikes: number; calls: number; ms: number; worst: number
   stopped: boolean; /** Another was put in its place, or it was taken out. */ replaced: boolean
-  /** The world's own count of what the rule's people say, and since when (world.mjs). */ says: number; since: number
+  /** The world's own count of what the rule's people say, and since when (world.ts). */ says: number; since: number
 }
 
 /** What `rules` is made with. */

@@ -38,7 +38,7 @@ export function devCoreProblem(distDir, core = inspectDistCore(distDir)) {
 const BUILT_FROM = ['engine/page', 'engine/core', 'engine/sf', 'engine/kit', 'engine/runtime', 'kits', 'games/voxels-world', ':(exclude)kits/test', ':(exclude)games/voxels-world/test']
 
 /**
- * Why a linked `dist` cannot show this checkout's code, or null: the folder is a symlink (scripts/worktree-link.mjs
+ * Why a linked `dist` cannot show this checkout's code, or null: the folder is a symlink (scripts/worktree-link.ts
  * makes one) and what a city is built from has edits not committed, or a commit newer than the build.
  */
 export function staleLinkedDist(dist, repo) {

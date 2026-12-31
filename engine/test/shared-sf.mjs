@@ -1,5 +1,5 @@
-// A shared world on San Francisco (#526): `serve.mjs --world file --release <where>` keeps one world whose ground is
-// the pinned release's city, held by the world's process (world.mjs) as a page's cores hold it. Two pages in it
+// A shared world on San Francisco (#526): `serve.ts --world file --release <where>` keeps one world whose ground is
+// the pinned release's city, held by the world's process (world.ts) as a page's cores hold it. Two pages in it
 // stand on the same real ground at three places of the release (the same as the world says from /world/at and
 // /world/tops), see each other's blasts, bricks and bodies there; a page pinned to another release is refused with
 // the reason shown; and the world lets go of tiles nobody is near. A server without --release is the town

@@ -1,15 +1,15 @@
-// Studio instrument asset builder & router extracted from engine/serve.mjs (#1500).
+// Studio instrument asset builder & router extracted from engine/serve.ts (#1500).
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
-import { MIME_TYPES } from '../http-util.mjs'
+import { MIME_TYPES } from '../http-util.ts'
 
-/** serve.mjs's `send`: answers a request whole, with the server's own headers and then `extra`. */
+/** serve.ts's `send`: answers a request whole, with the server's own headers and then `extra`. */
 export type Send = (res: import('node:http').ServerResponse, code: number, body: string | Uint8Array, type?: string, extra?: Record<string, string>) => void
 
-/** What the `/studio/*` handler takes from serve.mjs. */
+/** What the `/studio/*` handler takes from serve.ts. */
 export interface StudioContext {
   root: string
   send: Send

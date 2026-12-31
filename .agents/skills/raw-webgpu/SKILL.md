@@ -45,9 +45,9 @@ The engine's pages use WebGPU directly: no wrapper engine, no bundler (`@webgpu/
 
 ## Serving TypeScript with no bundler
 
-- `engine/serve.mjs` serves `.ts` files via Node's `stripTypeScriptTypes` so visits run what is on disk and imports name `.ts` files.
+- `engine/serve.ts` serves `.ts` files via Node's `stripTypeScriptTypes` so visits run what is on disk and imports name `.ts` files.
 - Keep code `erasableSyntaxOnly` (no parameter properties, no enums; verified by `tsc --noEmit`). `queue.writeBuffer` expects `Uint32Array<ArrayBuffer>`, not `ArrayBufferLike`.
-- `engine/serve.mjs` sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so `SharedArrayBuffer`, Wasm threads, and module workers (`new Worker('/page/worker.ts', { type: 'module' })`) work locally and over `tailscale serve`.
+- `engine/serve.ts` sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` so `SharedArrayBuffer`, Wasm threads, and module workers (`new Worker('/page/worker.ts', { type: 'module' })`) work locally and over `tailscale serve`.
 
 ## Driving browsers on `knz-omarchy`
 

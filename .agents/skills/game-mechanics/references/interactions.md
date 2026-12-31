@@ -70,7 +70,7 @@ Anything tested by comparing two samples misses what starts and ends between the
   edits "at once and in order") or the second is refused. Then make the merge idempotent: `heed` in `blows.ts`
   strikes each person once per thrown thing and the same pair again only after `AGAIN = 400` ms.
 - An ask that fails must say so to whoever asked. `obey` answers an ask whose answer comes later "at once, as
-  failed". The opposite case today: `lay` in `world.mjs` returns without a word when `grasp.put` gives a reason.
+  failed". The opposite case today: `lay` in `world.ts` returns without a word when `grasp.put` gives a reason.
 
 ### State that outlives its owner
 
@@ -78,7 +78,7 @@ Every piece of state has an owner whose end must take it away or hand it on. Lis
 
 | Owner ends by | What must go with it | Where ours is handled |
 |---|---|---|
-| A rule is taken out | its actors, things, builds, tuning, offers, clock, looks | `drop` in `world.mjs`; each module's `dropped`. `blows.ts` has none |
+| A rule is taken out | its actors, things, builds, tuning, offers, clock, looks | `drop` in `world.ts`; each module's `dropped`. `blows.ts` has none |
 | Someone leaves or is away | what they hold, their ghost, their seat | `grasp.left`; `seen` in `blows.ts` drops the ghost of one `gone` |
 | The core is swapped | ghosts, body ids, rule ticks | `blows.ts` re-registers ghosts (`engine/test/blows-swap.mjs`); ticks skip while `swapping` |
 | The world restarts | held things, builds | `grasp.settle`; `built.ts` replays its edits |

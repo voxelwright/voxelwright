@@ -28,7 +28,7 @@
 //      wires measured aperture corners into `syncCockpitWindshieldDamage` with real `cockpit.ts` (projection,
 //      rear-cull, shatter, repair, exit reset) plus fallback manifest derivation.
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-damage-glass.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-damage-glass.mjs --gpu`):
 //   Compiles `SCULPTED_CAR_COLOR_WGSL` & `SCULPTED_CAR_SHADOW_WGSL` on Dawn, executes real WebGPU fragment
 //   readback directly invoking the UNMODIFIED `vehicleDamageGlassCrack` across 19 test cases (including
 //   inward-normal inner-shell windshield & backlight parity for B1, intact, sub-epsilon, monotonic crack

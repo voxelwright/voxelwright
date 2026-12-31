@@ -41,7 +41,7 @@ Give each artist a separate normal worktree off `origin/main` (no throwaway stri
 | 2 | Interior & merge | `xhigh` | After Stage 1 | `<run>/interior.blend`, `<run>/car.blend`, `<run>/car.glb` |
 
 - **No visual reviewers and no fix passes.** When Stage 2 finishes, render one studio contact sheet from `car.blend` directly for the owner.
-- Check `node engine/heavy.mjs status` before launch when GPU jobs are active. Record elapsed time and token use in the local dispatch log.
+- Check `node engine/heavy.ts status` before launch when GPU jobs are active. Record elapsed time and token use in the local dispatch log.
 
 ## 4. Additive variants and mods
 

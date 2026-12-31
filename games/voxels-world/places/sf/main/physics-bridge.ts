@@ -167,7 +167,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // body that falls, turns and strikes things, drawn as faces while it moves, and cells of the world again where
   // it comes to rest (bodies.rs). The worker makes edits of its own (cells out, cells back); they are applied here
   // in the order it made them, and it is told how many of them a blast came after.
-  // `?shared=1`: the world is the one the page server keeps for everyone (world.mjs), and this page is a view of
+  // `?shared=1`: the world is the one the page server keeps for everyone (world.ts), and this page is a view of
   // it. It applies nothing of its own: what it asks comes back in the world's stream, in the world's order, with
   // what everyone else asked.
   // `?realm=id`: another realm that the server keeps (#264), in place of home.

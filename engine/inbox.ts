@@ -7,20 +7,71 @@
 //   POST /api/session    stores sessions/<id>.json & index.jsonl
 //   GET  /api/inbox      lists recent feedback and session summaries (?limit=50)
 import { randomBytes } from 'node:crypto'
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { existsSync, readFileSync } from 'node:fs'
+import { appendFile, mkdir, readFile, writeFile, type FileHandle } from 'node:fs/promises'
+import { existsSync, readFileSync, type PathLike } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+
+/** A picture as bytes, and the ending its file gets. */
+interface Shot { ext: string; bytes: Buffer }
+/** What a page left of a session that never said it ended (page/recorder.ts `CrashBreadcrumb`), as far as it is read here. */
+export interface SentCrumb {
+  sessionId?: unknown; uptimeS?: unknown; mode?: unknown; street?: unknown
+  ui?: { settings?: unknown } | null; perf?: { graphics?: unknown; scale?: unknown } | null
+  memory?: { totalWasm?: unknown; gpu?: { totalBytes?: unknown; peakBytes?: unknown } | null; jsHeap?: { used?: unknown } | null } | null
+  events?: ({ kind?: unknown } | null)[] | null
+}
+/** An anomaly as it was sent (page/recorder.ts `Anomaly`). `screenshot` is a data URL; the stored one names a file beside it. */
+export interface SentAnomaly {
+  id?: unknown; kind?: unknown; summary?: unknown; screenshot?: unknown; screenshotFile?: string
+  where?: { street?: unknown } | null; detail?: { breadcrumb?: SentCrumb | null; previousSessionId?: unknown } | null
+  [more: string]: unknown
+}
+/**
+ * A bundle as it was sent. The page's recorder wrote it (page/recorder.ts `SessionTrace`, `FeedbackPayload`), but
+ * whoever sends may leave out any of it or put anything there: a list is asked whether it is one, and words and
+ * numbers are cleaned where they are read. That what holds other things is an object is taken on trust.
+ */
+export interface SentBundle {
+  sessionId?: unknown; reason?: unknown; category?: unknown; message?: unknown; pin?: unknown; tags?: unknown; screenshot?: unknown
+  feedback?: { category?: unknown; message?: unknown; pin?: unknown } | null
+  meta?: { tags?: unknown } | null
+  pick?: { geo?: { tile?: unknown; street?: unknown } | null } | null
+  summary?: { durationS?: unknown; frames?: unknown; fpsP50?: unknown; criticalCount?: unknown; highCount?: unknown } | null
+  anomalies?: (SentAnomaly | null)[] | null
+  previousCrash?: SentCrumb | null
+  /** Never read: no sender may give a picture this way. It is left out of what is kept. */ _binaryShot?: unknown
+  [more: string]: unknown
+}
+/** An `unclean_exit` in short: what was cleaned out of its breadcrumb, and null for what that did not say. */
+export interface CrashSummary {
+  previousSessionId: string | null; uptimeS: number | null; mode: string | null; street: string | null; settingsOpen: boolean
+  graphics: string | null; scale: number | null; gpuBytes: number | null; gpuPeakBytes: number | null; wasmBytes: number | null; jsHeapUsed: number | null
+  lastEvent: string | null; summary: string | null
+}
+/** A line of an index: what every stored bundle has there. `file` is from the inbox's folder. */
+interface Indexed { id: string; receivedAt: string; sessionId: string; file: string; anomalies: number; uncleanExit: boolean; crash?: CrashSummary }
+export interface FeedbackEntry extends Indexed {
+  kind: 'feedback'; message: string; category: string | null; screenshot: string | null; tile: string | null; street: string | null; reason?: undefined
+}
+export interface SessionEntry extends Indexed {
+  kind: 'session'; reason: string; tags?: string[]; durationS: number; frames: number; fpsP50: number; critical: number; high: number
+}
+/** A body that was not taken, with the status to say so. */
+interface NotTaken { status: 400 | 413; error: string }
+/** A body that was read. `shot`: a form's own picture, named by this server; a body sent as JSON has none here. */
+interface Taken { status: 200; body: SentBundle; shot?: Shot | null }
 
 export const DEFAULT_INBOX = join(homedir(), '.village', 'engine', 'inbox')
 export const INBOX_BODY_MAX = 4 << 20 // 4 MiB
 
-const cleanText = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim().slice(0, max) : '')
+const cleanText = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim().slice(0, max) : '')
 
 /** Extracts compact unclean_exit crash summary from a session or feedback bundle, or null when clean. */
-export function extractUncleanExit(body) {
+export function extractUncleanExit(body: SentBundle | null | undefined): CrashSummary | null {
   const anomalies = Array.isArray(body?.anomalies) ? body.anomalies : []
   const anomaly = anomalies.find((a) => a?.kind === 'unclean_exit') ?? null
   const crumb = anomaly?.detail?.breadcrumb ?? body?.previousCrash ?? null
@@ -28,28 +79,29 @@ export function extractUncleanExit(body) {
   const lastEv = Array.isArray(crumb?.events) && crumb.events.length ? crumb.events[crumb.events.length - 1] : null
   return {
     previousSessionId: cleanText(crumb?.sessionId ?? anomaly?.detail?.previousSessionId, 64) || null,
-    uptimeS: Number.isFinite(Number(crumb?.uptimeS)) ? Number(crumb.uptimeS) : null,
+    // (A number that is finite was there, and so was what it is in: a missing one is NaN.)
+    uptimeS: Number.isFinite(Number(crumb?.uptimeS)) ? Number(crumb!.uptimeS) : null,
     mode: cleanText(crumb?.mode, 20) || null,
     street: cleanText(crumb?.street ?? anomaly?.where?.street, 100) || null,
     settingsOpen: Boolean(crumb?.ui?.settings),
     graphics: cleanText(crumb?.perf?.graphics, 20) || null,
-    scale: Number.isFinite(Number(crumb?.perf?.scale)) ? Number(crumb.perf.scale) : null,
-    gpuBytes: Number.isFinite(Number(crumb?.memory?.gpu?.totalBytes)) ? Number(crumb.memory.gpu.totalBytes) : null,
-    gpuPeakBytes: Number.isFinite(Number(crumb?.memory?.gpu?.peakBytes)) ? Number(crumb.memory.gpu.peakBytes) : null,
-    wasmBytes: Number.isFinite(Number(crumb?.memory?.totalWasm)) ? Number(crumb.memory.totalWasm) : null,
-    jsHeapUsed: Number.isFinite(Number(crumb?.memory?.jsHeap?.used)) ? Number(crumb.memory.jsHeap.used) : null,
+    scale: Number.isFinite(Number(crumb?.perf?.scale)) ? Number(crumb!.perf!.scale) : null,
+    gpuBytes: Number.isFinite(Number(crumb?.memory?.gpu?.totalBytes)) ? Number(crumb!.memory!.gpu!.totalBytes) : null,
+    gpuPeakBytes: Number.isFinite(Number(crumb?.memory?.gpu?.peakBytes)) ? Number(crumb!.memory!.gpu!.peakBytes) : null,
+    wasmBytes: Number.isFinite(Number(crumb?.memory?.totalWasm)) ? Number(crumb!.memory!.totalWasm) : null,
+    jsHeapUsed: Number.isFinite(Number(crumb?.memory?.jsHeap?.used)) ? Number(crumb!.memory!.jsHeap!.used) : null,
     lastEvent: cleanText(lastEv?.kind, 40) || null,
     summary: cleanText(anomaly?.summary, 240) || null,
   }
 }
 
-const stampId = (prefix) => {
+const stampId = (prefix: string) => {
   const iso = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-')
   return `${prefix}-${iso}-${randomBytes(3).toString('hex')}`
 }
 
-async function readRawBody(req, limit = INBOX_BODY_MAX) {
-  const parts = []
+async function readRawBody(req: IncomingMessage, limit = INBOX_BODY_MAX): Promise<NotTaken | { status: 200; buf: Buffer<ArrayBuffer> }> {
+  const parts: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
@@ -59,7 +111,7 @@ async function readRawBody(req, limit = INBOX_BODY_MAX) {
   return { status: 200, buf: Buffer.concat(parts) }
 }
 
-async function readJsonBody(req, limit = INBOX_BODY_MAX) {
+async function readJsonBody(req: IncomingMessage, limit = INBOX_BODY_MAX): Promise<NotTaken | Taken> {
   const raw = await readRawBody(req, limit)
   if (raw.status !== 200) return raw
   let parsed
@@ -68,12 +120,12 @@ async function readJsonBody(req, limit = INBOX_BODY_MAX) {
   return { status: 200, body: parsed }
 }
 
-async function readFeedbackBody(req, limit = INBOX_BODY_MAX) {
+async function readFeedbackBody(req: IncomingMessage, limit = INBOX_BODY_MAX): Promise<NotTaken | Taken> {
   const ct = String(req.headers['content-type'] || '').toLowerCase()
   if (!ct.includes('multipart/form-data')) return readJsonBody(req, limit)
   const raw = await readRawBody(req, limit)
   if (raw.status !== 200) return raw
-  let form
+  let form: FormData
   try {
     form = await new Response(raw.buf, { headers: { 'content-type': req.headers['content-type'] } }).formData()
   } catch {
@@ -104,7 +156,7 @@ async function readFeedbackBody(req, limit = INBOX_BODY_MAX) {
       return { status: 400, error: 'malformed gzipped trace' }
     }
   }
-  let binaryShot = null
+  let binaryShot: { ext: string; bytes: Buffer<ArrayBuffer> } | null = null
   const shotField = form.get('screenshot')
   if (shotField instanceof Blob && shotField.size >= 32 && shotField.size <= 3 << 20) {
     const type = String(shotField.type || '').toLowerCase()
@@ -115,7 +167,7 @@ async function readFeedbackBody(req, limit = INBOX_BODY_MAX) {
 }
 
 /** Extracts a base64 JPEG, WebP or PNG data URL into raw bytes + extension. */
-function decodeScreenshot(raw) {
+function decodeScreenshot(raw: unknown): Shot | null {
   if (typeof raw !== 'string') return null
   const m = /^data:image\/(jpeg|webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
   if (!m) return null
@@ -128,7 +180,7 @@ function decodeScreenshot(raw) {
  * Saves one feedback bundle (and extracted screenshot file) under `<inboxDir>/feedback/`. `body` is what the sender
  * wrote: nothing in it may name a file. A picture sent as a form's own field comes in `meta.shot`, named by this server.
  */
-export async function saveFeedback(inboxDir, body, meta = {}) {
+export async function saveFeedback(inboxDir: string, body: SentBundle, meta: { userAgent?: string; shot?: Shot | null } = {}) {
   const dir = join(inboxDir, 'feedback')
   await mkdir(dir, { recursive: true })
   const id = stampId('fb')
@@ -143,7 +195,7 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
   const message = rawMessage || (rawCategory === 'spot' ? 'This spot looks wrong' : rawCategory === 'bug' ? 'Bug / glitch' : rawCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
 
   const shot = meta.shot ?? decodeScreenshot(body.screenshot)
-  let screenshotFile = null
+  let screenshotFile: string | null = null
   if (shot) {
     screenshotFile = `${id}${shot.ext}`
     await writeFile(join(dir, screenshotFile), shot.bytes)
@@ -171,7 +223,7 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
   await writeFile(jsonPath, JSON.stringify(stored, null, 2))
 
   const crash = extractUncleanExit(body)
-  const indexEntry = {
+  const indexEntry: FeedbackEntry = {
     id,
     kind: 'feedback',
     receivedAt,
@@ -191,9 +243,9 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
 }
 
 /** Normalizes an optional list of session tags (e.g. `['fault-injection']`). */
-const cleanTags = (raw) => {
+const cleanTags = (raw: unknown): string[] => {
   if (!Array.isArray(raw)) return []
-  const out = []
+  const out: string[] = []
   for (const t of raw) {
     const c = cleanText(t, 64)
     if (c && !out.includes(c)) out.push(c)
@@ -202,14 +254,14 @@ const cleanTags = (raw) => {
 }
 
 /** Saves one play session black-box trace under `<inboxDir>/sessions/`. */
-export async function saveSession(inboxDir, body, meta = {}) {
+export async function saveSession(inboxDir: string, body: SentBundle, meta: { userAgent?: string } = {}) {
   const dir = join(inboxDir, 'sessions')
   await mkdir(dir, { recursive: true })
   const id = stampId('sess')
   const receivedAt = new Date().toISOString()
 
   const rawAnomalies = Array.isArray(body.anomalies) ? body.anomalies : []
-  const storedAnomalies = []
+  const storedAnomalies: SentAnomaly[] = []
   let shotIndex = 0
   for (const a of rawAnomalies) {
     if (!a || typeof a !== 'object') continue
@@ -243,7 +295,7 @@ export async function saveSession(inboxDir, body, meta = {}) {
   await writeFile(jsonPath, JSON.stringify(stored, null, 2))
 
   const crash = extractUncleanExit(stored)
-  const indexEntry = {
+  const indexEntry: SessionEntry = {
     id,
     kind: 'session',
     receivedAt,
@@ -265,8 +317,9 @@ export async function saveSession(inboxDir, body, meta = {}) {
 }
 
 /** Reads recent feedback and session index entries from `<inboxDir>`, surfacing `unclean_exit` crashes separately too. */
-export function listInbox(inboxDir, { limit = 50 } = {}) {
-  const readIdx = (sub) => {
+export function listInbox(inboxDir: string, { limit = 50 }: { limit?: number } = {}) {
+  // (Only this file writes an index: a line that can be read is taken to be one of its own.)
+  const readIdx = <E extends FeedbackEntry | SessionEntry>(sub: string): E[] => {
     const file = join(inboxDir, sub, 'index.jsonl')
     if (!existsSync(file)) return []
     try {
@@ -279,11 +332,11 @@ export function listInbox(inboxDir, { limit = 50 } = {}) {
       return []
     }
   }
-  const feedback = readIdx('feedback').reverse().slice(0, limit)
-  const sessions = readIdx('sessions').reverse().slice(0, limit)
+  const feedback = readIdx<FeedbackEntry>('feedback').reverse().slice(0, limit)
+  const sessions = readIdx<SessionEntry>('sessions').reverse().slice(0, limit)
   // Deduplicate unclean_exit crashes by previousSessionId so multi-flush sessions & feedback reports count once (#395).
-  const seenCrashes = new Set()
-  const crashes = []
+  const seenCrashes = new Set<string>()
+  const crashes: (FeedbackEntry | SessionEntry)[] = []
   for (const e of [...sessions, ...feedback]
     .filter((x) => x.uncleanExit || x.reason === 'unclean_exit')
     .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1))) {
@@ -300,8 +353,11 @@ export function listInbox(inboxDir, { limit = 50 } = {}) {
  * Returns an HTTP request handler for `/api/feedback`, `/api/session`, and `/api/inbox`.
  * Returns `true` if it handled the request, `false` otherwise.
  */
-export function createInboxRoutes(inboxDir, { send, foreign }) {
-  return (req, res, url) => {
+export function createInboxRoutes(inboxDir: string, { send, foreign }: {
+  send: (res: ServerResponse, code: number, body: string, type?: string) => void
+  foreign?: (req: IncomingMessage) => boolean
+}) {
+  return (req: IncomingMessage, res: ServerResponse, url: URL): boolean => {
     const path = url.pathname
     if (path !== '/api/feedback' && path !== '/api/session' && path !== '/api/inbox') return false
     if (foreign && foreign(req)) {
@@ -330,7 +386,7 @@ export function createInboxRoutes(inboxDir, { send, foreign }) {
       const saved = await saveSession(inboxDir, read.body, meta)
       if (saved.indexEntry.uncleanExit) {
         const c = saved.indexEntry.crash
-        const mb = (b) => (typeof b === 'number' && b > 0 ? `${Math.round(b / 1048576)} MB` : '-')
+        const mb = (b: number | undefined | null) => (typeof b === 'number' && b > 0 ? `${Math.round(b / 1048576)} MB` : '-')
         console.log(`session ${saved.id}: UNCLEAN_EXIT prev=${c?.previousSessionId ?? '?'} uptime=${c?.uptimeS ?? '?'}s mode=${c?.mode ?? '?'} settings=${c?.settingsOpen ? 'open' : 'closed'} gpu=${mb(c?.gpuBytes)} wasm=${mb(c?.wasmBytes)} last=${c?.lastEvent ?? '-'}`)
       } else {
         console.log(`session ${saved.id}: ${saved.indexEntry.durationS}s, ${saved.anomalies} anomalies (${saved.indexEntry.reason})`)
@@ -344,15 +400,15 @@ export function createInboxRoutes(inboxDir, { send, foreign }) {
   }
 }
 
-/** Reads a stored JSON bundle by path (helper shared by scan.mjs and replay.ts). */
-export async function readBundle(filePath) {
+/** Reads a stored JSON bundle by path (helper shared by scan.ts and replay.ts). */
+export async function readBundle(filePath: PathLike | FileHandle): Promise<unknown> {
   return JSON.parse(await readFile(filePath, 'utf8'))
 }
 
 /** Formats a single-line human summary of an `unclean_exit` crash entry for CLI tools. */
-export function formatCrashLine(entry) {
-  const c = entry?.crash || {}
-  const mb = (b) => (typeof b === 'number' && b > 0 ? `${Math.round(b / 1048576)} MB` : '-')
+export function formatCrashLine(entry: Pick<Indexed, 'id' | 'receivedAt' | 'file' | 'crash'>) {
+  const c: Partial<CrashSummary> = entry?.crash || {}
+  const mb = (b: number | null | undefined) => (typeof b === 'number' && b > 0 ? `${Math.round(b / 1048576)} MB` : '-')
   const bits = [
     `prev=${c.previousSessionId ?? '?'}`,
     `uptime=${c.uptimeS ?? '?'}s`,
@@ -368,8 +424,8 @@ export function formatCrashLine(entry) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
-  const has = (name) => process.argv.includes(`--${name}`)
+  const arg = (name: string, fallback: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+  const has = (name: string) => process.argv.includes(`--${name}`)
   const inboxDir = resolve(arg('inbox', DEFAULT_INBOX))
   const limit = Math.max(1, Math.min(200, Number(arg('limit', '50')) || 50))
   const listed = listInbox(inboxDir, { limit })

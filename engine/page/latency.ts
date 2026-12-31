@@ -1,5 +1,5 @@
 // How far a server is, in ms (#2386). A page can send no datagram of its own making, but it can ask any STUN server for
-// its own address, and a dedicated server answers that on a port of its own (engine/ping.mjs): one round trip to the
+// its own address, and a dedicated server answers that on a port of its own (engine/ping.ts): one round trip to the
 // machine the game would run on, by the path it would use. No answer is null: the list shows a dash.
 //
 // Where to ask comes from the master, so it is read as an IP address and a port and nothing else: no name to look up,

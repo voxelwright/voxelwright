@@ -15,7 +15,7 @@
 //   dropped   (ruleId) => {}   a rule was taken out: forget what was its
 //   state     () => any        what to hand the next version of this plugin when it is picked up again (`world.was`)
 //   close     () => {}         it is being replaced or taken away: stop timers
-//   recored   () => {}         the core was swapped for another build (serve.mjs `coreLook`): set again what was set in it
+//   recored   () => {}         the core was swapped for another build (serve.ts `coreLook`): set again what was set in it
 // The doors (`world`): builds (rules/built.ts), core() (the core's exports, as they are now: ask each time, never keep it), folk (everyone with a body, by name), living(id) (a living thing's current position, or null), text (cleans what someone wrote), tell (says where a
 // body is to pages), release (lets a taken resident go), look and stand (the world's cells), tall, happen(event, e)
 // (every rule that listens hears it), hear(ruleId, event, e) (one rule hears it), pages.state(any) (this plugin's
@@ -30,30 +30,32 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { Does, World, WorldPlugin } from './plugins/doors.ts'
+import type { CoreBuild, OpenWorld, PluginFound, PluginLoad } from './serve/world-host.ts'
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/, DOES = /^[a-z][a-zA-Z0-9]{0,23}$/
 /** The most plugins a server looks at, and the most guide text one may add (characters). */
 const PLUGINS_MOST = 64, GUIDE_MOST = 6000
-const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
+const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 12)
 
 /** A plugin folder's module by its stem, `.mjs` or `.ts`; null without one. Both at once is a mistake: throws. */
-export function moduleOf(folder, stem) {
+export function moduleOf(folder: string, stem: string): string | null {
   const there = [`${stem}.mjs`, `${stem}.ts`].filter((file) => existsSync(join(folder, file)))
   if (there.length > 1) throw new Error(`it has both ${there.join(' and ')}: delete one`)
   return there[0] ?? null
 }
 
 /** For the server: the plugins in a folder as they are on disk now: [{name, world, page, guide}], world and page the hash of each side's text ('' if it has none). */
-export function found(dir) {
-  const out = []
+export function found(dir: string): PluginFound[] {
+  const out: PluginFound[] = []
   if (!existsSync(dir)) return out
   let active = 0
   for (const name of readdirSync(dir).sort()) {
     if (name.startsWith('.') || !statSync(join(dir, name)).isDirectory()) continue
-    const read = (file) => { try { return readFileSync(join(dir, name, file), 'utf8') } catch { return null } }
-    let module = null, both = ''
-    try { module = moduleOf(join(dir, name), 'world') } catch (e) { both = e.message }
-    const world = read(module ?? 'world.mjs'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
+    const read = (file: string) => { try { return readFileSync(join(dir, name, file), 'utf8') } catch { return null } }
+    let module: string | null = null, both = ''
+    try { module = moduleOf(join(dir, name), 'world') } catch (e) { both = (e as Error).message }
+    const world = read(module ?? 'world.ts'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
     if (world === null && page === null) continue
     if (!NAME.test(name)) {
       out.push({ name: name.slice(0, 48), world: '', page: '', guide: '', error: 'a plugin folder name is lower-case letters, digits and dashes, up to 24' })
@@ -76,45 +78,59 @@ export function found(dir) {
   return out
 }
 
+/** What a plugin's world side says to its page side: its state (the latest wins), something said once, or that the plugin is gone. */
+export interface PluginSays { plugin: string; state?: unknown; once?: unknown; gone?: true }
+/** What a rule may ask for, by name. It is the world's own table, whose entries may ask more of a rule than a plugin's do: here names are only put in and taken out. */
+export interface DoesTable { keys(): Iterable<string>; set(name: string, does: Does[string]): unknown; delete(name: string): unknown }
+/** What `plugger` is given of the world. */
+export interface PluggerOptions { does: DoesTable; dir: string; doors: Omit<World, 'pages' | 'was'>; post: (said: { page: PluginSays }) => void }
+/** A plugin's default export (`world.ts`). */
+type Factory = (world: World) => WorldPlugin | null | undefined
+/** What a plugin answered with, and the names it adds to `does`. */
+interface Made { api: WorldPlugin; names: string[] }
+/** A plugin that is in: its version, and how it was made. */
+interface Loaded extends Made { v: string; factory: Factory }
+
 /**
  * For a world's process: what loads plugins into it and swaps them while it runs.
- * @param does   the table of what a rule may ask for (world.mjs): plugins add to it, and may not take a name that is there
+ * @param does   the table of what a rule may ask for (world.ts): plugins add to it, and may not take a name that is there
  * @param dir    the plugins folder
  * @param doors  what a plugin is given of the world (above), but for `pages` and `was`
  * @param post   says something to the server
  */
-export function plugger({ does, dir, doors, post }) {
+export function plugger({ does, dir, doors, post }: PluggerOptions) {
   /** By name: the version, how it was made, what it answered with, and the names it added to `does`. */
-  const loaded = new Map()
+  const loaded = new Map<string, Loaded>()
   const builtin = new Set(does.keys())
-  const make = (name, factory, was) => {
-    const api = factory({ ...doors, was, pages: { state: (state) => post({ page: { plugin: name, state } }), once: (once) => post({ page: { plugin: name, once } }) } }) ?? {}
+  const make = (name: string, factory: Factory, was: unknown): Made => {
+    const api = factory({ ...doors, was, pages: { state: (state: unknown) => post({ page: { plugin: name, state } }), once: (once: unknown) => post({ page: { plugin: name, once } }) } }) ?? {}
     const names = Object.keys(api.does ?? {})
     for (const n of names) {
-      if (!DOES.test(n) || typeof api.does[n] !== 'function') throw new Error(`"${String(n).slice(0, 24)}" is not a name and a function: does is {name: (rule, want, now, wrong) => {}}`)
+      if (!DOES.test(n) || typeof api.does![n] !== 'function') throw new Error(`"${String(n).slice(0, 24)}" is not a name and a function: does is {name: (rule, want, now, wrong) => {}}`)
       if (builtin.has(n) || [...loaded].some(([other, l]) => other !== name && l.names.includes(n))) throw new Error(`"${n}" is already something a rule can do here`)
     }
     return { api, names }
   }
-  const put = (name, v, factory, made) => { for (const n of made.names) does.set(n, made.api.does[n]); loaded.set(name, { v, factory, ...made }) }
-  const take = (name) => { const old = loaded.get(name); if (!old) return undefined; let was; try { was = old.api.state?.(); old.api.close?.() } catch { /* its own trouble */ } for (const n of old.names) does.delete(n); loaded.delete(name); return was }
+  const put = (name: string, v: string, factory: Factory, made: Made) => { for (const n of made.names) does.set(n, made.api.does![n]); loaded.set(name, { v, factory, ...made }) }
+  const take = (name: string): unknown => { const old = loaded.get(name); if (!old) return undefined; let was: unknown; try { was = old.api.state?.(); old.api.close?.() } catch { /* its own trouble */ } for (const n of old.names) does.delete(n); loaded.delete(name); return was }
   return {
     /** The plugins as they should now be: [{name, v}]. What changed is imported and swapped in, what is gone is taken out. Answers how each went: [{name, v, does, ms, error}]. */
-    async load(list) {
-      const out = []
+    async load(list: readonly { name: string; v: string }[]): Promise<(PluginLoad & { name: string })[]> {
+      const out: (PluginLoad & { name: string })[] = []
       for (const name of [...loaded.keys()]) if (!list.some((p) => p.name === name)) { take(name); post({ page: { plugin: name, gone: true } }) }
       for (const { name, v } of list) {
         const old = loaded.get(name), began = performance.now()
         if (old?.v === v) { out.push({ name, v, does: old.names, ms: 0, error: '' }); continue }
         let error = ''
         try {
-          const file = moduleOf(join(dir, name), 'world') ?? 'world.mjs'
-          const factory = (await import(`${pathToFileURL(join(dir, name, file)).href}?v=${v}`)).default
+          const file = moduleOf(join(dir, name), 'world') ?? 'world.ts'
+          // (Any module may be there: that this is a function is seen on the next line, and what it answers with by `make`.)
+          const factory: Factory = (await import(`${pathToFileURL(join(dir, name, file)).href}?v=${v}`)).default
           if (typeof factory !== 'function') throw new Error(`${file} has no default export that is a function`)
           // The old one hands on what it has and makes way; if the new one cannot be made, the old one is made again.
           const was = take(name)
           try { put(name, v, factory, make(name, factory, was)) } catch (e) { if (old) put(name, old.v, old.factory, make(name, old.factory, was)); throw e }
-        } catch (e) { error = String(e?.message ?? e).slice(0, 300) }
+        } catch (e) { error = String((e as Error | null)?.message ?? e).slice(0, 300) }
         const now = loaded.get(name)
         out.push({ name, v: now?.v ?? '', does: now?.names ?? [], ms: Number((performance.now() - began).toFixed(1)), error })
       }
@@ -123,14 +139,17 @@ export function plugger({ does, dir, doors, post }) {
     /** The core was swapped for another build: each plugin that set something in the old one sets it in the new. */
     recored() { for (const l of loaded.values()) try { l.api.recored?.() } catch { /* its own trouble */ } },
     /** A rule was taken out: each plugin forgets what was its. */
-    dropped(ruleId) { for (const l of loaded.values()) try { l.api.dropped?.(ruleId) } catch { /* its own trouble */ } },
+    dropped(ruleId: string) { for (const l of loaded.values()) try { l.api.dropped?.(ruleId) } catch { /* its own trouble */ } },
   }
 }
 
+/** How the swap of the core went in one realm: `error` says why it was not done. */
+export interface RealmSwapped extends Omit<Awaited<ReturnType<OpenWorld['swap']>>, 'all'> { realm: string; all?: number }
+
 // Swapping drops moving bodies. On retry or rollback, leave each realm
 // already running these bytes alone, including its pending page receipts.
-export async function swapChangedRealms(realms, build) {
-  const worlds = []
+export async function swapChangedRealms(realms: ReadonlyMap<string, { id: string; world: Pick<OpenWorld, 'coreVersion' | 'swap' | 'notifyCore'> | null }>, build: CoreBuild) {
+  const worlds: RealmSwapped[] = []
   for (const r of realms.values()) if (r.world && r.world.coreVersion !== build.core) {
     const world = r.world, went = await world.swap(build.bytes)
     worlds.push({ realm: r.id, ...went })

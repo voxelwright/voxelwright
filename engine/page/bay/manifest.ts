@@ -18,7 +18,7 @@ import type { Requests } from './requests.ts'
 //     pointer once, checks the manifest against the pointer's hash, and from then on asks only for what that one
 //     manifest lists, until it is loaded again. A key in its `sea` list, or one it does not list, is open water and
 //     takes no request. A listed tile that does not come is a load error, never water.
-//   - the page server (`?bay=1` under serve.mjs): the baked tiles its index lists, else the planet's tile, made on
+//   - the page server (`?bay=1` under serve.ts): the baked tiles its index lists, else the planet's tile, made on
 //     asking (bay/earth.py). A 404 there is a place nobody made, and sea.
 /** A tile's record in a release manifest. */
 interface Record { path: string; bytes: number; sha256: string }

@@ -1,6 +1,6 @@
-// A shared world stands on the whole of its release (#2580): the landmarks, tunnels and place rules that ground.mjs read
-// reach the core in the world's process, by the way a server really takes: serve.mjs, serve/world-host.ts, the
-// worker's workerData, world.mjs, bay.ts `hold` and `prepare`. Two small made-up releases of one tile: one has a
+// A shared world stands on the whole of its release (#2580): the landmarks, tunnels and place rules that ground.ts read
+// reach the core in the world's process, by the way a server really takes: serve.ts, serve/world-host.ts, the
+// worker's workerData, world.ts, bay.ts `hold` and `prepare`. Two small made-up releases of one tile: one has a
 // tunnel, a landmark and a rules pack that repaints its building, the other has none of them. The world is asked what its cells
 // are; no page and no GPU. The core must be built (npm run core).
 // And a world on a release with rebuilt buildings is replayed on that release only: its file, and each realm's, is bound
@@ -17,7 +17,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AnchorZoneManager } from '../anchor-zones.ts'
-import { ground } from '../ground.mjs'
+import { ground } from '../ground.ts'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { place } from '../runtime/utm.ts'
 import { ECHO, frame } from '../serve/protocol.ts'
@@ -96,7 +96,7 @@ const ruled = { [`rules-${sha(RULES)}.bin`]: RULES }, rebuilt = { buildings: 1, 
 /** A server's flags: a release (or none: the town), and what it keeps. */
 const flags = (dir, keeps) => [...keeps, ...(dir ? ['--release', dir, '--release-cache', join(scratch, 'kept'), '--arrive', `${X + 1250},${GROUND + 1},${Z + 1250},0`, '--ground-wait', '30000'] : [])]
 /** The server's file: this engine's, or one in a folder of links to it, where Node must go by the links' own places since the core beside them is another. */
-const served = (engine, main = 'serve.mjs') => engine ? ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, main)] : [main]
+const served = (engine, main = 'serve.ts') => engine ? ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, main)] : [main]
 /** Such a folder of links, with no core in it yet. */
 function linked(name) {
   const repo = join(scratch, name), engine = join(repo, 'engine'), page = join(engine, 'page'), source = join(here, '..')
@@ -107,9 +107,9 @@ function linked(name) {
 /** The engine's core, and one that does the same and is another. */
 const cores = () => { const core = readFileSync(join(here, 'page', 'core.wasm')); return [core, Buffer.concat([core, Buffer.from([0, 5, 4]), Buffer.from('next')])] }
 /** A dedicated server asks its own world by its port, so it is given one that is free. */
-const portFor = async (main) => main === 'serve.mjs' ? '0' : new Promise((resolve) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(String(port))) }) })
+const portFor = async (main) => main === 'serve.ts' ? '0' : new Promise((resolve) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(String(port))) }) })
 /** What a server that must not start says. */
-const refusal = (dir, keeps, engine = null, main = 'serve.mjs') => portFor(main).then((port) => new Promise((resolve, reject) => {
+const refusal = (dir, keeps, engine = null, main = 'serve.ts') => portFor(main).then((port) => new Promise((resolve, reject) => {
   const server = spawn('node', [...served(engine, main), '--port', port, '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   let said = '', started = false
   const late = setTimeout(() => server.kill(), 30_000)
@@ -124,7 +124,7 @@ const until = async (ready, what) => { for (const end = Date.now() + 20_000; !(a
 const HOLE = [Math.round(X + 1250), GROUND - 4, Math.round(Z + 1250)]
 /** A server to be asked things; `stop` waits for its files. One still up when a check fails is ended with the test. */
 const up = new Set()
-async function running(dir, keeps, engine = null, main = 'serve.mjs', cwd = here) {
+async function running(dir, keeps, engine = null, main = 'serve.ts', cwd = here) {
   const server = spawn('node', [...served(engine, main), '--port', await portFor(main), '--reports', '/dev/null', ...flags(dir, keeps)], { cwd, stdio: ['ignore', 'pipe', 'inherit'] })
   up.add(server)
   const ended = new Promise((resolve) => server.on('exit', (code) => { up.delete(server); resolve(code) }))
@@ -273,7 +273,7 @@ async function boundWorlds() {
     const work = join(scratch, `${name}-unkept`); mkdirSync(work)
     // (Each folder's own names: the engine's are links, and a walk of them would be the whole checkout.)
     const names = () => [work, scratch, repo, engine, page].map((at) => readdirSync(at).sort()), before = names()
-    s = await running(on, [], engine, 'serve.mjs', work)
+    s = await running(on, [], engine, 'serve.ts', work)
     const handed = async () => { const got = []; for (const at of ['/page/core.wasm', '/engine/page/core.wasm', `/page/core.wasm?v=${own}`]) { const r = await s.fetch(at); got.push(r.ok ? sha(Buffer.from(await r.arrayBuffer())) : r.status) } return got }
     assert.equal((await s.ask('/realms')).status, 404, 'no realms are kept here')
     assert.deepEqual(await handed(), on === A ? [own, own, own] : [own, own, 410], name)
@@ -505,8 +505,8 @@ async function apartWorlds() {
   await refused(A, apart, /this server runs core/, 'a different core cannot make another archive of the same release')
   put(core)
   await refused(A, keeps, /holds changes and names no release/, 'without the flag')
-  await refused(A, [...apart, '--realms', join(dir, 'world.realms')], /--separate-building-worlds/, 'one folder of realms for every city', 'serve.mjs')
-  await refused(A, ['--realms', join(dir, 'world.realms'), FLAG], /--separate-building-worlds/, 'realms alone', 'serve.mjs')
+  await refused(A, [...apart, '--realms', join(dir, 'world.realms')], /--separate-building-worlds/, 'one folder of realms for every city', 'serve.ts')
+  await refused(A, ['--realms', join(dir, 'world.realms'), FLAG], /--separate-building-worlds/, 'realms alone', 'serve.ts')
   const own = join(scratch, 'apart-own'), taken = ['--world', join(own, 'world.log')]; mkdirSync(own)
   s = await start(A, taken); await s.dig(); await s.stop()
   await refused(A, [...taken, FLAG], /was made on the rebuilt buildings of release/, 'a world on rebuilt buildings where the ordinary one is to be', 'server.mjs', own)
@@ -523,10 +523,10 @@ async function apartWorlds() {
 
 try {
   // A pack the worker reads and the host does not name is lost without a word: every one of them is named.
-  const reads = new Set([...readFileSync(new URL('../world.mjs', import.meta.url), 'utf8').matchAll(/\bGROUND\??\.(\w+)/g)].map((m) => m[1]))
+  const reads = new Set([...readFileSync(new URL('../world.ts', import.meta.url), 'utf8').matchAll(/\bGROUND\??\.(\w+)/g)].map((m) => m[1]))
   const hands = groundHanded({}, { wait: 1, most: 1, players: 1 })
-  assert.deepEqual([...reads].filter((k) => !(k in hands)), [], 'world.mjs reads these of its ground and the host does not hand them over')
-  check(reads.size > 10, `the host names all ${reads.size} things world.mjs reads of its ground`)
+  assert.deepEqual([...reads].filter((k) => !(k in hands)), [], 'world.ts reads these of its ground and the host does not hand them over')
+  check(reads.size > 10, `the host names all ${reads.size} things world.ts reads of its ground`)
   assert.equal(groundHanded(null, {}), null, 'a generated town is handed no ground')
 
   const has = await cells('has', release('has', { [`rules-${sha(RULES)}.bin`]: RULES, 'tunnels.bin': encodeTunnels([TUNNEL]), 'heroes.json': JSON.stringify([HERO]) }, { buildings: 1, rulesSha256: sha(RULES) }))
@@ -537,7 +537,7 @@ try {
   check(not.bore.material !== 0 && has.bore.kind === 0, 'its tunnel is open under the ground, and solid earth where it has none')
   check(not.tower.kind === 0 && has.tower.material !== 0, 'its landmark stands 100 m up, and air is there where it has none')
 
-  // Rules that are not the ones the pointer names never reach a world: the server's start fails (ground.mjs).
+  // Rules that are not the ones the pointer names never reach a world: the server's start fails (ground.ts).
   const named = { rulesSha256: sha(RULES) }, refused = /place rules do not match release/
   await assert.rejects(ground(release('missing', {}, named)), refused)
   await assert.rejects(ground(release('cut', { [`rules-${sha(RULES)}.bin`]: RULES.subarray(0, 40) }, named)), refused)

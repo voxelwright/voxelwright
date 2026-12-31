@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// One command for a statistically judged A/B on the GPU (#2862). Each capture is its own `heavy.mjs gpu --alone` job
-// running the unmodified play gate; the rules and the verdict are ab-lib.mjs. Do not wrap this file in heavy.mjs or a
+// One command for a statistically judged A/B on the GPU (#2862). Each capture is its own `heavy.ts gpu --alone` job
+// running the unmodified play gate; the rules and the verdict are ab-lib.mjs. Do not wrap this file in heavy.ts or a
 // lock: its captures would then wait for the job that is waiting for them.
 //
 //   node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6]
@@ -78,7 +78,7 @@ const count = (value, fallback, name) => {
 /** The exact command of one capture: the queue runs it with nothing else on the machine's heavy queue. */
 export function heavyCommand(preset, source, jsonFile) {
   const [script, ...args] = captureArgs(preset, source, jsonFile)
-  return [process.execPath, 'engine/heavy.mjs', 'gpu', '--alone', '--label', `ab-${preset.name}`, '--', process.execPath, `engine/${script}`, ...args]
+  return [process.execPath, 'engine/heavy.ts', 'gpu', '--alone', '--label', `ab-${preset.name}`, '--', process.execPath, `engine/${script}`, ...args]
 }
 
 export function plan({ preset, base, cand, out, attempts }) {
@@ -268,7 +268,7 @@ export function main(argv) {
     return 0
   }
 
-  if (process.env.VW_HEAVY_JOB) throw new UsageError('do not run ab.mjs inside heavy.mjs: it queues each capture itself')
+  if (process.env.VW_HEAVY_JOB) throw new UsageError('do not run ab.mjs inside heavy.ts: it queues each capture itself')
   const devCores = [['--base', base], ['--cand', cand]].flatMap(([flag, dist]) => {
     const problem = isUrl(dist) ? null : devCoreProblem(dist)
     return problem ? [`${flag} ${problem}`] : []

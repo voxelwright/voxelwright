@@ -1022,7 +1022,7 @@ impl Bodies {
         if self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
             self.release_burnt_support();
             self.fire.owed = 0.0;
-            // Out (burnt out, put out, carved off, gone): told once, so whoever keeps the last flames told (`world.mjs`
+            // Out (burnt out, put out, carved off, gone): told once, so whoever keeps the last flames told (`world.ts`
             // `fireSeen`, lit again on a swap of the core) lets them go.
             if std::mem::take(&mut self.fire.told_some) {
                 self.record(FIRE, &[0]);
@@ -1229,7 +1229,7 @@ impl Bodies {
     }
 
     /// Emits the current static + dynamic flame positions as a `FIRE` record without stepping fire clocks.
-    /// Emits `FIRE [0]` when `n == 0` so callers (such as `world.mjs` core swap) clear stale flames on burnout.
+    /// Emits `FIRE [0]` when `n == 0` so callers (such as `world.ts` core swap) clear stale flames on burnout.
     pub(crate) fn tell_fire(&mut self) {
         let n_static = self.fire.alight.len();
         let n_dyn = self.fire.dynamic_flames.len();
@@ -1625,7 +1625,7 @@ mod tests {
         assert!(bodies.fire.alight.contains_key(&d));
     }
 
-    /// The turn that puts the last fire in the standing world out tells `FIRE [0]`, so `world.mjs` clears `fireSeen`
+    /// The turn that puts the last fire in the standing world out tells `FIRE [0]`, so `world.ts` clears `fireSeen`
     /// while other bodies keep the world awake and burnt-out cells do not light again across a workshop core swap.
     /// `burn` has always told this; flames on a moving body are `a_body_burning_out_in_the_air_tells_the_fire_is_out`.
     #[test]
@@ -1664,12 +1664,12 @@ mod tests {
         }
         assert!(
             saw_empty_fire,
-            "the turn that extinguishes the last flame must emit FIRE [0] so world.mjs clears fireSeen"
+            "the turn that extinguishes the last flame must emit FIRE [0] so world.ts clears fireSeen"
         );
     }
 
     /// #334: flames on a moving body that go out with nothing alight in the standing world still tell `FIRE [0]` on
-    /// that call. `burn` says nothing once both are empty, so without `advance`'s own check the page and `world.mjs`
+    /// that call. `burn` says nothing once both are empty, so without `advance`'s own check the page and `world.ts`
     /// kept the last flames of a body that burnt out in the air.
     #[test]
     fn a_body_burning_out_in_the_air_tells_the_fire_is_out() {

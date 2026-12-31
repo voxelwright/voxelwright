@@ -79,7 +79,7 @@ the cost that "Every test requires a rebuild and rerun" and applied subsets can 
 
 When many traces show a failure and many do not, correlate. Zeller's Ochiai ranking scores an event by how often
 it appears in failing against passing runs, and "any data item a collector can extract from the execution can be
-used for correlation analysis". Our cheap version: `scan.mjs` clusters by signature; compare the keyframe fields
+used for correlation analysis". Our cheap version: `scan.ts` clusters by signature; compare the keyframe fields
 (`perf`, `mode`, car speed, graphics setting, device) of traces in a cluster against traces without it. A field
 that separates them is a lead, never a cause.
 

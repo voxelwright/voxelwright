@@ -1,6 +1,6 @@
 // A realm's director, written (#264, the MAKER lane). A director is a rule like any other, kept under the id
 // "director": it watches how the people at pages play and stirs things up for them. The world keeps it at rest
-// unless the realm's record says it has one and someone's model answers (world.mjs). Nothing here is the director:
+// unless the realm's record says it has one and someone's model answers (world.ts). Nothing here is the director:
 // this asks the same writer every rule comes from (rules.ts) for one that fits the realm it is for, with the
 // realm's own rules in front of it, tries it as every rule is tried, and puts it in.
 //
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { reply as ask } from './model.ts'
 import type { Ask } from './model.ts'
 import { CANNOT, write } from './rules.ts'
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 
 /** What living-city.ts `directorSummary()` gives: every field is checked before it is used, and may be missing. */
 export interface CitySummary {
@@ -39,7 +39,7 @@ export interface Directing {
   trial?: unknown; cannot?: string; say?: (s: string) => void
 }
 
-/** The id a realm's director is kept under: the world knows it by this (world.mjs). */
+/** The id a realm's director is kept under: the world knows it by this (world.ts). */
 export const ID = 'director'
 /** How much of the realm's other rules the writer is shown, in characters: of each, and of all. */
 const RULE_MOST = 14_000, RULES_MOST = 36_000

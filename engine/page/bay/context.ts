@@ -2,9 +2,9 @@ import type { CoreSubset } from '../core-abi.d.ts'
 import { releaseBuffer } from '../wasm.ts'
 
 /**
- * What a world the page server keeps says of its ground (#526, serve.mjs `--release`): the release it holds (its
+ * What a world the page server keeps says of its ground (#526, serve.ts `--release`): the release it holds (its
  * digest, sf/release.md), where the page reads its pointer, and where one arrives; or `release: null`, the generated
- * town. Its process (world.mjs) holds the same tiles as every core of a page in it, from the same pin.
+ * town. Its process (world.ts) holds the same tiles as every core of a page in it, from the same pin.
  */
 export interface Ground { core?: string; release: string | null; pointer: string | null; arrive: { at: [number, number, number]; yaw: number; pitch: number } | null }
 

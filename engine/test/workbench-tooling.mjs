@@ -1,6 +1,6 @@
 // Fast unit & integration checks for iteration-speedup tooling:
 //   1. `sf/workbench.ts` (`reload` arg parsing, URL construction, CLI help/error handling)
-//      + `serve.mjs` fresh no-cache serving (`Cache-Control: no-store`, zero stale JSON/.ts cache)
+//      + `serve.ts` fresh no-cache serving (`Cache-Control: no-store`, zero stale JSON/.ts cache)
 //   2. `sf/cars.ts` (`--primary-only` flag parsing, cabin extraction/reuse, missing-file fallback)
 //   3. `sf/trim-guard.ts` (`LINING_KIND` & `TRIM_KIND` exterior seam / detail-atlas leakage guard)
 
@@ -179,7 +179,7 @@ function buildSyntheticShell({
 
 async function startEphemeralServe(wbDir) {
   return await new Promise((resolveStart, rejectStart) => {
-    const child = spawn(process.execPath, ['serve.mjs', '--port', '0', '--workbench', '--workbench-dir', wbDir], {
+    const child = spawn(process.execPath, ['serve.ts', '--port', '0', '--workbench', '--workbench-dir', wbDir], {
       cwd: engineRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -189,7 +189,7 @@ async function startEphemeralServe(wbDir) {
       if (!done) {
         done = true
         child.kill('SIGTERM')
-        rejectStart(new Error(`ephemeral serve.mjs timed out: ${out.slice(0, 250)}`))
+        rejectStart(new Error(`ephemeral serve.ts timed out: ${out.slice(0, 250)}`))
       }
     }, 15_000)
     const onData = (chunk) => {
@@ -207,14 +207,14 @@ async function startEphemeralServe(wbDir) {
       if (!done) {
         done = true
         clearTimeout(timer)
-        rejectStart(new Error(`ephemeral serve.mjs exited ${code}: ${out.slice(0, 250)}`))
+        rejectStart(new Error(`ephemeral serve.ts exited ${code}: ${out.slice(0, 250)}`))
       }
     })
   })
 }
 
 try {
-  // ── 1. workbench.ts reload CLI parsing, URL building, error handling & serve.mjs no-cache ──
+  // ── 1. workbench.ts reload CLI parsing, URL building, error handling & serve.ts no-cache ──
   {
     const parsed = parseWorkbenchArgs(['reload', '--wait', '--restore', '--timeout', '15000', '--state', join(tmp, 'st.json')])
     assert.equal(parsed.cmd, 'reload', 'parses reload subcommand')
@@ -263,13 +263,13 @@ try {
     assert.notEqual(reloadErrRun.status, 0, 'reload fails cleanly when daemon state file is missing')
     assert.match(`${reloadErrRun.stdout}\n${reloadErrRun.stderr}`, /Workbench daemon not running/, 'clear daemon-not-running error message')
 
-    // Live serve.mjs fresh no-cache verification (ephemeral port + isolated temp dir).
+    // Live serve.ts fresh no-cache verification (ephemeral port + isolated temp dir).
     const wbDir = join(tmp, 'wb-serve')
     mkdirSync(wbDir, { recursive: true })
     const srv = await startEphemeralServe(wbDir)
     try {
       const tsRes = await fetch(`${srv.url}/page/fine.ts`)
-      assert.equal(tsRes.status, 200, 'serve.mjs serves engine/page/fine.ts')
+      assert.equal(tsRes.status, 200, 'serve.ts serves engine/page/fine.ts')
       assert.equal(tsRes.headers.get('cache-control'), 'no-store', '.ts served with Cache-Control: no-store')
       assert.equal(tsRes.headers.get('pragma'), 'no-cache', '.ts served with Pragma: no-cache')
 
@@ -288,7 +288,7 @@ try {
     } finally {
       srv.child.kill('SIGTERM')
     }
-    console.log('  ok   workbench.ts reload CLI/URL parsing + serve.mjs fresh no-cache serving')
+    console.log('  ok   workbench.ts reload CLI/URL parsing + serve.ts fresh no-cache serving')
   }
 
   // ── 2. cars.ts --primary-only parsing & cabin-reuse schema preservation ──
@@ -1108,7 +1108,7 @@ try {
     assert.doesNotThrow(() => assertStagedVariant(null, undefined))
     console.log('  ok   assertStagedVariant (a shot wears the paint it asked for)')
 
-    // A custom asset baked in a hero's style takes that hero's shape and paints, but is not that hero (serve.mjs).
+    // A custom asset baked in a hero's style takes that hero's shape and paints, but is not that hero (serve.ts).
     const suvStyle = bakeDefaults('my-suv', 'suv')
     assert.deepEqual([suvStyle.fitTall, suvStyle.fitWide, suvStyle.bilateralIters, suvStyle.tail, suvStyle.cabin], [0.357, 0.4013, 5, 'loop', 'suv'])
     assert.ok(suvStyle.colours.includes('beige') && !('hero' in suvStyle) && !('name' in suvStyle))
@@ -1133,15 +1133,15 @@ try {
       stamp(join(pageDir, name), sec)
       assert.equal(latestPageSourceMtimeMs(pageDir), sec * 1000, `${name} counts as a page source`)
     }
-    stamp(join(root, 'serve.mjs'), 100)
+    stamp(join(root, 'serve.ts'), 100)
     stamp(join(root, 'sf', 'workbench.ts'), 200)
     stamp(join(root, 'sf', 'workbench-suites.ts'), 300)
     stamp(join(root, 'sf', 'notes.md'), 9999)
     stamp(join(root, 'sf', 'cars.json'), 9999)
     stamp(join(root, 'sf', 'cars', 'notes.md'), 9999)
     assert.equal(latestDaemonSourceMtimeMs(root), 300_000, 'tracks workbench*.mjs and ignores non-module sf files')
-    stamp(join(root, 'serve.mjs'), 400)
-    assert.equal(latestDaemonSourceMtimeMs(root), 400_000, 'serve.mjs edits mark the daemon stale')
+    stamp(join(root, 'serve.ts'), 400)
+    assert.equal(latestDaemonSourceMtimeMs(root), 400_000, 'serve.ts edits mark the daemon stale')
     stamp(join(root, 'sf', 'workbench.ts'), 500)
     assert.equal(latestDaemonSourceMtimeMs(root), 500_000, 'workbench.ts edits mark the daemon stale')
     // The daemon bakes in-process with the bake modules it imported once: editing one must restart it (#584).
@@ -1162,7 +1162,7 @@ try {
     }
     assert.equal(latestDaemonSourceMtimeMs(join(tmp, 'no-such-engine')), 0, 'missing sources read as 0')
     assert.ok(latestDaemonSourceMtimeMs() > 0 && latestPageSourceMtimeMs() > 0, 'real engine sources are found')
-    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs, sf/cars/*.mjs)')
+    console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.ts, sf/*.mjs, sf/cars/*.mjs)')
   }
 
   {

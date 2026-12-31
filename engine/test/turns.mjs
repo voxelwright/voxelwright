@@ -38,7 +38,7 @@ const exited = (child) => (child.exitCode !== null || child.signalCode !== null 
   } finally { rmSync(home, { recursive: true, force: true }) }
 }
 
-// heavy.mjs holds one slot for the child. The child's quiet() takes the rest.
+// heavy.ts holds one slot for the child. The child's quiet() takes the rest.
 // Change only the inherited reference so the live parent and its heartbeat stay untouched.
 const loan = run(`const back = await turn({ mine: false })
 const child = begin(\`

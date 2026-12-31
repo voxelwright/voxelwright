@@ -806,7 +806,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   applyMainBudget(getInner())
   if (podiumActive) getInner().world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
-  // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
+  // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.ts).
   setTaken((c, x0, z0, size) => {
     ;(c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
     grassGroundArrived(x0, z0, size)

@@ -2,7 +2,7 @@
 
 Part of `game-design`. Sources in [../sources.md](../sources.md). Who decides what, in code, is
 [game-mechanics facts: authority](../../game-mechanics/references/facts.md#authority). The transport is
-`lobby-transport` and `seat-transport`; the door's code is `engine/door.mjs`; the rules sandbox is `quickjs-sandbox`.
+`lobby-transport` and `seat-transport`; the door's code is `engine/door.ts`; the rules sandbox is `quickjs-sandbox`.
 
 ## Players and populations
 
@@ -20,7 +20,7 @@ review of a realm's rules can ask which of the four it gives something to do, an
 
 - "Never trust the client. Never put anything on the client. The client is in the hands of the enemy."
 - "Ideal community size is no larger than 250", and "administrative problems increase EXPONENTIALLY instead of
-  linearly". Ours: `PEOPLE_MOST` = 256 bodies a world (`world.mjs`).
+  linearly". Ours: `PEOPLE_MOST` = 256 bodies a world (`world.ts`).
 - "You're going to have violence done to people no matter what the facilities for it in the game are."
 - Lambert: "A bored player is a potential and willing subversive."
 - Ownership: "If they can build their own buildings, build a character, own possessions, hold down a job … then you
@@ -38,7 +38,7 @@ players." Design for what players give each other: a made thing others use, a ru
 
 The facts (each in code, see facts.md):
 
-- In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its records.
+- In a shared world `engine/world.ts` runs the one core everyone sees; pages apply its records.
 - A page moves its own player's body, because over a relay every step from the world would arrive late; the world
   still judges what strikes that body (a ghost box, `BOX` in `engine/rules/blows.ts`) and tells the page the push.
 - `engine/page/link.ts` forwards `blast`, `ignite`, `ball` and `edit` asks, and what weapons fire as `shots`
@@ -47,7 +47,7 @@ The facts (each in code, see facts.md):
 
 What follows for design:
 
-- A page-local mode is a single-player mode. Turning stunts into a shared contest means a rule (or `world.mjs`)
+- A page-local mode is a single-player mode. Turning stunts into a shared contest means a rule (or `world.ts`)
   that judges what counts, from what the world knows (`crossed`, `struck`, `world.things` speeds), not a page that
   reports its own score.
 - A shared verb must be one the world can judge. If only a page can tell whether it happened (a page-only
@@ -59,7 +59,7 @@ What follows for design:
 
 Schell's Lens of Griefing: "What systems in my game are easy to grief?", "How can I make my game boring to grief?",
 "Am I ignoring any loopholes?" In a world of destructible cells, every verb is a griefing verb. What bounds it today
-(`guide/multiplayer.md`, `door.mjs`, `serve.mjs`):
+(`guide/multiplayer.md`, `door.ts`, `serve.ts`):
 
 | Who | May |
 |---|---|
@@ -70,7 +70,7 @@ Schell's Lens of Griefing: "What systems in my game are easy to grief?", "How ca
 
 - A stranger makes at most 6 things a minute, keeps 40 standing and 4,000,000 cells, within 1200 cells of where
   their page says they are (`LIMITS`).
-- Another person's thing is theirs and an admin's to change, take out or pick up (`stranger` in `serve.mjs`).
+- Another person's thing is theirs and an admin's to change, take out or pick up (`stranger` in `serve.ts`).
 - A stranger's blast, fire or ball that would reach what another person has built is refused ("that could damage
   someone else's thing", `engine/serve/blast-reach.ts`): a blast by its box, sparks and fire with 3 m to run on, a
   ball along its way through the air. Living things (cars, whoever's) stop none of them and can be destroyed (#2447).

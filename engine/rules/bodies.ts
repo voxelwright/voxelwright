@@ -37,7 +37,7 @@ export interface BodiesWorld {
  * @param limbs  takes a look, a move and an aim for a body as a rule gave them (the world's own, as for an actor)
  * @param shown  says a body again to every page, as it now is
  * @param seated  who a rule has seated on what living thing, by person at a page (rules/things.ts)
- * @param kept  whether someone who is not here is kept their place: a page that is loading again (world.mjs `away`)
+ * @param kept  whether someone who is not here is kept their place: a page that is loading again (world.ts `away`)
  */
 export function bodies({ folk, tell, limbs, shown, seated = () => ({}), kept = () => false }: BodiesWorld) {
   /** By person: Map<ruleId, numbers> so dropping one rule preserves another's powers. */

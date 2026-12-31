@@ -1,11 +1,11 @@
-// Every engine plugin's own check (#264, plugins.mjs), one after another: `plugins/<name>/check.ts` for each
+// Every engine plugin's own check (#264, plugins.ts), one after another: `plugins/<name>/check.ts` for each
 // folder that has one. A plugin with a world side and no check fails here: nothing goes in unchecked.
 //
 //   node test/plugged.mjs [--only look,gone]
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { found, moduleOf } from '../plugins.mjs'
+import { found, moduleOf } from '../plugins.ts'
 import { arg, here } from './kit.mjs'
 
 const only = arg('only', '').split(',').filter(Boolean), failed = []

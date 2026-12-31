@@ -31,9 +31,9 @@ pub const TILE_COL_COUNT: usize = TILE_COLS * TILE_COLS;
 pub const AGENT_TALL: i32 = 18;
 /// Maximum height change for ordinary walking (<= 2 cells = 20 cm).
 pub const STEP_MAX: i32 = 2;
-/// Maximum step-up for vaulting with hands (3..=10 cells = 0.3..1.0 m, matching `about.mjs` `HANDS`).
+/// Maximum step-up for vaulting with hands (3..=10 cells = 0.3..1.0 m, matching `about.ts` `HANDS`).
 pub const VAULT_MAX: i32 = 10;
-/// Maximum safe drop-down (3..=30 cells = 0.3..3.0 m, matching `about.mjs`).
+/// Maximum safe drop-down (3..=30 cells = 0.3..3.0 m, matching `about.ts`).
 pub const DROP_MAX: i32 = 30;
 /// Maximum climbable vertical rise for climbing-capable agents (11..=64 cells = 1.1..6.4 m).
 pub const CLIMB_MAX: i32 = 64;

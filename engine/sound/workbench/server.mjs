@@ -9,13 +9,13 @@
 //   node engine/sound/workbench/server.mjs [--port 5750]
 
 import { randomBytes } from 'node:crypto'
-import { readBody as readHttpBody, safeEqual as timingSafeEqualStr } from '../../http-util.mjs'
+import { readBody as readHttpBody, safeEqual as timingSafeEqualStr } from '../../http-util.ts'
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreign, named } from '../../guard.mjs'
+import { foreign, named } from '../../guard.ts'
 import { engineModules } from '../../kit/browser.mjs'
 import {
   AudioLibraryService,

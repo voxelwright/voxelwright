@@ -9,7 +9,7 @@ flowchart LR
   Card -- "POST /workshop/brief" --> Brief["the brief, shown whole"]
   Brief -- "POST /workshop/send" --> T3["t3 thread start<br/>a session in its own worktree"]
   T3 --> PR["a pull request"]
-  PR -- "merged, then plug.mjs" --> Game["the game picks up the plugin"]
+  PR -- "merged, then plug.ts" --> Game["the game picks up the plugin"]
   Game -- "if the owner said yes" --> Again["the rules that wanted it, asked again"]
 ```
 
@@ -36,15 +36,15 @@ All three answer only through the helper's own door on this machine: its own hos
 - **Two steps.** "Send to the workshop" only shows the brief. "Start the session" sends that very brief.
 - **Fixed words.** The brief's instructions are `briefFor`'s own, the same every time. What a player typed and what a model said are four quoted lines under a line that says they are data, cleaned of control characters and of the quote's own marks.
 - **Nothing anyone wrote reaches the command.** The title and the branch (`feature/264-plugin-<gap id>`) come from the gap's id. The command is `t3 thread start --json --title ... --worktree origin/main --branch ... <project> -`, with the brief on its input.
-- **Nothing loads until merged.** A session works in a worktree of its own and opens a pull request. No game loads its code until that pull request is merged to main and the game is told to look (`node plug.mjs`). Merging stays a person's act.
+- **Nothing loads until merged.** A session works in a worktree of its own and opens a pull request. No game loads its code until that pull request is merged to main and the game is told to look (`node plug.ts`). Merging stays a person's act.
 
 ## Run it
 
 Run commands from `engine/`:
 
 ```sh
-node serve.mjs --port 5801 --world ~/.village/engine/workshop/try.log
-node helper.mjs --world http://127.0.0.1:5801 --workshop-provider claudeAgent --workshop-model claude-opus-5-5
+node serve.ts --port 5801 --world ~/.village/engine/workshop/try.log
+node helper.ts --world http://127.0.0.1:5801 --workshop-provider claudeAgent --workshop-model claude-opus-5-5
 ```
 
 Open the address the helper prints. The "Workshop" chip in the game counts what is waiting.
@@ -54,7 +54,7 @@ Open the address the helper prints. The "Workshop" chip in the game counts what 
 | `--workshop-project` | The T3 Code project a session starts in. Default: the checkout this repository's worktrees hang from. |
 | `--t3` | T3 Code's command. Default: `~/.t3/bin/t3`. |
 | `--workshop-provider`, `--workshop-model` | Which provider and model a session runs on. Needed when the project in T3 Code has no default. |
-| `--workshop-checkout` | The checkout the game's server runs from. When a session's pull request is merged, that checkout's plugins are brought to main first, as `node plug.mjs --at` does. |
+| `--workshop-checkout` | The checkout the game's server runs from. When a session's pull request is merged, that checkout's plugins are brought to main first, as `node plug.ts --at` does. |
 
 ## Where a sent gap is
 

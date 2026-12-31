@@ -2,7 +2,7 @@
 //
 // Deterministic, zero-dependency ESM subsystem composing the classical AI
 // runtime (#168) and systemic witness/memory/bark/LLM bridge (#169) into one
-// cohesive engine coordinator ready for `world.mjs` and rules to drive:
+// cohesive engine coordinator ready for `world.ts` and rules to drive:
 //   - Hierarchical StateTree + Utility AI + Blackboard (`statetree.ts`)
 //   - Spatial Smart Object Registry + geometric voxel scanner + made-thing slots (`smart-objects.ts`, `make/affordances.ts`)
 //   - Acoustic & visual Stimulus Bus (`stimulus.ts`)
@@ -25,7 +25,7 @@ import { createDispatch } from './dispatch.ts'
 import { cityBulletin, createBarkEngine, generateBark } from './barks.ts'
 import { inferAffordances, validateAffordances } from '../make/affordances.ts'
 import { BEHAVIOR_NOTES, noted, sanitizeContext } from '../mind/form.ts'
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 import type { Context } from '../mind/form.ts'
 import type { Bark, BarkEngine, Bulletin, Mood, PlayerState } from './barks.ts'
 import type { Bystander, CctvNode, Dispatch, DispatchOptions, IncidentResult, InterceptResult, ObservationResult, SecondaryWitness, WitnessChain } from './dispatch.ts'

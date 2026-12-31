@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { about } from '../about.mjs'
+import { about } from '../about.ts'
 import { arg, chrome, serve, still } from './kit.mjs'
 
 const out = arg('out', '')
@@ -14,7 +14,7 @@ if (out) mkdirSync(out, { recursive: true })
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
-// ── Unit checks for about.mjs (#400 items 2, 3, 5, 6, 7, 8 & #410 item 18) ──
+// ── Unit checks for about.ts (#400 items 2, 3, 5, 6, 7, 8 & #410 item 18) ──
 {
   // Helper: flat floor at y = 0 (standing feet at y = 1) with an optional solid predicate.
   const makeWorld = (solid = () => false, extra = {}) => {

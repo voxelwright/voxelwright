@@ -44,7 +44,7 @@ export interface Turned {
   look: LookPart[]
 }
 
-/** The most a living body is along a side (world.mjs `grid`), how far outside its box a place on it may be (cells), and the most JSON its facts are. */
+/** The most a living body is along a side (world.ts `grid`), how far outside its box a place on it may be (cells), and the most JSON its facts are. */
 export const BODY_MOST = 96, OUT_MOST = 8, FACTS_MOST = 1024
 const KEYS = ['scheme', 'motor', 'seats', 'eye', 'look', 'facts'], PART_KEYS = ['size', 'per', 'low', 'palette', 'runs']
 const no: (why: string) => never = (why: string) => { throw new Error(why) }
@@ -127,7 +127,7 @@ function kindsOf(p: Laid): Uint16Array<ArrayBuffer> {
 }
 
 // ── Turned to face (#245) ───────────────────────────────────────────────
-// A thing made faces whoever asked (make.mjs `towards`). A living thing is turned for that whole, by quarter turns
+// A thing made faces whoever asked (make.ts `towards`). A living thing is turned for that whole, by quarter turns
 // about the up, as a body is turned: its cells, its motor's front and feet, its seats, its eye and its look. (The
 // placing's own turn, form.ts FACINGS, mirrors what it lays as well: a car so laid would be driven from the
 // wrong side.) Its look's cells are big, so each part is turned once for each way and kept.

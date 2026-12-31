@@ -215,7 +215,7 @@ test('the page says a leap of its own as travel, and asks again once it hears th
   assert.equal(line.refused.at, null)
 })
 
-// ── A real world (serve.mjs) behind a real door (door.mjs), whose peer connection is played by hand (as in newest-pose.mjs). ──
+// ── A real world (serve.ts) behind a real door (door.ts), whose peer connection is played by hand (as in newest-pose.mjs). ──
 const PRINT = Array.from({ length: 32 }, () => 'AB').join(':')
 const SDP = ['v=0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', `a=fingerprint:sha-256 ${PRINT}`, 'a=ice-ufrag:abcd', 'a=ice-pwd:abcdefgh', ''].join('\r\n')
 class Channel extends EventTarget {
@@ -235,7 +235,7 @@ class Peer extends EventTarget {
 mock.module('node-datachannel/polyfill', { namedExports: { RTCPeerConnection: Peer } })
 mock.module('node-datachannel', { namedExports: { setSctpSettings() {} } })
 globalThis.WebSocket = class { static last; readyState = 1; constructor() { globalThis.WebSocket.last = this; setTimeout(() => this.onopen?.()) } send() {} close() { this.onclose?.() } }
-const { door } = await import('../door.mjs')
+const { door } = await import('../door.ts')
 const { KEPT, rowsOf } = await import('../rules/kept.ts')
 
 test('a real world behind its door holds a stranger where they were, and the door goes by the same place', async (t0) => {

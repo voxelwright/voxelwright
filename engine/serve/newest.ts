@@ -1,14 +1,14 @@
 // What a reader of a world's stream that is behind is sent (#2387): all that is said once, in order, and of where
 // things are only the newest. Old places used to wait in line with everything else, and on a poor line all of them
 // still arrived, seconds late. Here the newest place of each body and person waits outside the line until there is room.
-// Used by the world's own stream (world-host.ts) and by the door's (door.mjs).
+// Used by the world's own stream (world-host.ts) and by the door's (door.ts).
 import type { Writable } from 'node:stream'
 import { HERE, LOG, REPLACED, SAID, SHOWN, STATE } from '../page/frames.ts'
 import { BORN, BROKE, FIRE, FLOW, GONE, LIVE, MOVES, SCRAPE, WHEELS } from '../page/told.ts'
 import type { Frame } from './asks.ts'
 import { frame } from './protocol.ts'
 
-/** A frame's head, and the counts a STATE or LOG frame's words begin with (world.mjs `told`): bodies, burning, flowing, released. */
+/** A frame's head, and the counts a STATE or LOG frame's words begin with (world.ts `told`): bodies, burning, flowing, released. */
 const HEAD = 12, COUNTS = 4
 
 /** The newest row of each body: fixed runs of words, the first the body's id. */

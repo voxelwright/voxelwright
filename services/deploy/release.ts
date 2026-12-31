@@ -527,7 +527,7 @@ export function classifyTopic(files: string[] | null | undefined, title = ''): s
     else if (/^engine\/page\/(?:march|broadway|gi|far|water|restir|gtao|taa|dynamic-shadows|sky|volumetric|fog|sun|lights|glow|puffs|grass|crumbs|billows|tracks|weather|under|cockpit|gpu-particles|smoke|upscal)/i.test(file)) addScore('rendering')
     else if (/^engine\/(?:core\/src\/(?:bay|city|heroes|nav|eqs)|bay\/|page\/(?:street|bay|neighborhood|walkin|minimap)|sf\/(?:build|pilot))/i.test(file)) addScore('city')
     else if (/^engine\/(?:kit\/|page\/(?:hud|play-hud|input|gamepad|keys|menus|settings|explore|neon|boards|entry|eggs|making|maker|ask|connect|delivery|combat|spells|wand|screens|logos|feedback|social))/i.test(file)) addScore('ui')
-    else if (/^engine\/(?:core\/src\/lib\.rs|probe\/|page\/(?:worker|mover|pack|edits|wasm|world|recorder|main\.ts)|serve\.mjs)/i.test(file)) addScore('stability')
+    else if (/^engine\/(?:core\/src\/lib\.rs|probe\/|page\/(?:worker|mover|pack|edits|wasm|world|recorder|main\.ts)|serve\.ts)/i.test(file)) addScore('stability')
   }
 
   let best = files?.length ? 'stability' : (area === 'realm' ? 'stability' : area)

@@ -213,7 +213,7 @@ node $J --manifest $V --out $O --dist DIST
 node $J --manifest $V --out $O --score-only
 ```
 
-The second command draws on the GPU: queue it through `engine/heavy.mjs` as a `gpu` job. It opens one headless browser, waits at each view until the city and its light have settled, and saves `renders/<view>.png` at the size of the photograph's context picture. `DIST` must be a build of the release the views were cut from, or the run stops before the browser starts. The page's code and core come from `--code`, this checkout's `engine/` by default, so build the core there first. The hour is 13 without rain (`--hour`, `--rain`). `--building ID` and `--limit N` draw fewer buildings. A frame from any other place, direction, lens, size or hour is refused.
+The second command draws on the GPU: queue it through `engine/heavy.ts` as a `gpu` job. It opens one headless browser, waits at each view until the city and its light have settled, and saves `renders/<view>.png` at the size of the photograph's context picture. `DIST` must be a build of the release the views were cut from, or the run stops before the browser starts. The page's code and core come from `--code`, this checkout's `engine/` by default, so build the core there first. The hour is 13 without rain (`--hour`, `--rain`). `--building ID` and `--limit N` draw fewer buildings. A frame from any other place, direction, lens, size or hour is refused.
 
 The third command scores the renders again without a browser. The render is unrolled onto the wall and compared with the rectified crop, and that score decides the order. The score against the context picture is recorded beside it. **scorecard.md** lists the worst kinds of fault and the worst buildings first, and **scorecard.json** has every number. Doubtful views have their own list and never move a building's place; `--skip-doubtful` leaves them out altogether. A view without a usable render is listed with the reason.
 
@@ -232,7 +232,7 @@ A field is kept only where two views see it and agree (`min_views=2`, the strict
 
 The model's first answer is frozen under the digests of the crop, the model, the prompt and the schema, so a rerun gives the same bytes and asks nothing twice. `--limit` caps how many buildings a run asks about, `--resume` goes on from there, and `--shard 0/4` takes a fixed quarter of the buildings.
 
-`--backend mock` invents answers to test the plumbing. `vllm` and `transformers` load a local image-text model (`unsloth/gemma-4-31B-it-unsloth-bnb-4bit` by default, overridable via `--model`; `transformers` uses `AutoModelForImageTextToText` with `xgrammar`). They need a Python environment that has the runtime as well as `numpy`, `shapely` and `pillow`, and weights already on disk: the program never downloads them. Queue such a run through `engine/heavy.mjs`.
+`--backend mock` invents answers to test the plumbing. `vllm` and `transformers` load a local image-text model (`unsloth/gemma-4-31B-it-unsloth-bnb-4bit` by default, overridable via `--model`; `transformers` uses `AutoModelForImageTextToText` with `xgrammar`). They need a Python environment that has the runtime as well as `numpy`, `shapely` and `pillow`, and weights already on disk: the program never downloads them. Queue such a run through `engine/heavy.ts`.
 
 ### Rules for buildings without a photograph
 

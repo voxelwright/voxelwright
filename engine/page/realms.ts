@@ -1,4 +1,4 @@
-// Realms on the page (#264): the server keeps many worlds (serve.mjs "The realms"), and a page steps from the one
+// Realms on the page (#264): the server keeps many worlds (serve.ts "The realms"), and a page steps from the one
 // it is in to another without being loaded again. The line to the world (link.ts) is made ready for the other
 // while this one goes on, and then goes over at once: what this page holds of the old world is put away, the
 // sectors that either world's edits reach are made again (world.ts `swap`), one arrives where the realm says and

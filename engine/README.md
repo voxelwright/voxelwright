@@ -1,10 +1,10 @@
 # The engine
 
-Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw WebGPU by marching rays. The core is Rust built to WebAssembly, the page is TypeScript with no framework, and a shared world runs in a world server (`serve.mjs --world`) beside it. How a frame is made and how the parts fit: [the engine](../guide/engine.md). Live `4³` Sparse Brick Volume (SBV) WebGPU architecture, research citations, `min`–`ultra` scaling matrix, and out-of-scope native frontier path: [engine architecture](../guide/engine-architecture.md).
+Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw WebGPU by marching rays. The core is Rust built to WebAssembly, the page is TypeScript with no framework, and a shared world runs in a world server (`serve.ts --world`) beside it. How a frame is made and how the parts fit: [the engine](../guide/engine.md). Live `4³` Sparse Brick Volume (SBV) WebGPU architecture, research citations, `min`–`ultra` scaling matrix, and out-of-scope native frontier path: [engine architecture](../guide/engine-architecture.md).
 
 ## Run it
 
-Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
+Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.ts` from the repository root.
 
 ```sh
 rustup target add wasm32-unknown-unknown   # once
@@ -39,7 +39,7 @@ To play San Francisco, run `./world` from the repository root instead. It builds
 
 The controls and every address option are on [gameplay](../guide/gameplay.md).
 
-`node serve.mjs` takes these flags:
+`node serve.ts` takes these flags:
 
 | Flag | Default | What it sets |
 | --- | --- | --- |
@@ -96,22 +96,22 @@ The servers and tools at the top level:
 
 | File | What it does |
 | --- | --- |
-| `serve.mjs` | The page server: serves the page's TypeScript with types stripped and keeps device reports. Run with `--world`, it is also the world server, which keeps shared worlds and realms. |
-| `world.mjs` | The world process: one core in a thread behind the world server, which orders every change |
-| `ground.mjs` | What a shared world stands on: the generated town or a pinned San Francisco release |
+| `serve.ts` | The page server: serves the page's TypeScript with types stripped and keeps device reports. Run with `--world`, it is also the world server, which keeps shared worlds and realms. |
+| `world.ts` | The world process: one core in a thread behind the world server, which orders every change |
+| `ground.ts` | What a shared world stands on: the generated town or a pinned San Francisco release |
 | `anchor-zones.ts` | The rules of [anchor zones](../guide/engine.md#anchor-zones): which cells are kept, which heal, and what a world's history no longer needs |
-| `server.mjs`, `door.mjs` | The dedicated server (a world server and its door in one process) and the door strangers' pages reach it through |
-| `guard.mjs` | Who may ask a server on this machine for anything |
-| `helper.mjs` | The helper on a person's own machine, which runs their model to make things |
-| `make.mjs` | Make a thing in a shared world from the command line |
-| `voice.mjs`, `instrument.mjs` | Ask a model for a thing's sounds; stand a kept instrument in a world |
-| `plugins.mjs`, `plug.mjs` | Load engine plugins; have a running world pick them up again |
-| `about.mjs` | How a body the world moves finds its way round things |
-| `text.mjs` | The one rule for showing text people or models wrote |
-| `inbox.mjs` | Same-origin `/api/feedback` (JSON or `multipart/form-data` with gzipped trace), `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
-| `scan.mjs` | Scans recent feedback and play sessions in the local inbox (skipping `fault-injection`-tagged test sessions unless `--include-fault-injection` is passed), clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
+| `server.mjs`, `door.ts` | The dedicated server (a world server and its door in one process) and the door strangers' pages reach it through |
+| `guard.ts` | Who may ask a server on this machine for anything |
+| `helper.ts` | The helper on a person's own machine, which runs their model to make things |
+| `make.ts` | Make a thing in a shared world from the command line |
+| `voice.ts`, `instrument.ts` | Ask a model for a thing's sounds; stand a kept instrument in a world |
+| `plugins.ts`, `plug.ts` | Load engine plugins; have a running world pick them up again |
+| `about.ts` | How a body the world moves finds its way round things |
+| `text.ts` | The one rule for showing text people or models wrote |
+| `inbox.ts` | Same-origin `/api/feedback` (JSON or `multipart/form-data` with gzipped trace), `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
+| `scan.ts` | Scans recent feedback and play sessions in the local inbox (skipping `fault-injection`-tagged test sessions unless `--include-fault-injection` is passed), clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
 | `replay.ts` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
-| `live.mjs` | Serves main from a checkout of its own after each merge |
+| `live.ts` | Serves main from a checkout of its own after each merge |
 
 ## Checks and tools
 
@@ -127,12 +127,12 @@ npm run lobby                     # every check of playing in someone else's ser
 npm run typecheck
 # A worktree's shortcuts (the root's scripts):
 npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
-node ../scripts/worktree-link.mjs    # share the main SF build and link read-only packages by lockfile hash
+node ../scripts/worktree-link.ts    # share the main SF build and link read-only packages by lockfile hash
 # Heavy jobs, one machine-wide VRAM-aware queue (#584): up to 3 GPU + 2 CPU jobs by default (RTX 4090), each in a fresh process of this worktree
-node heavy.mjs submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--ram <mb>, --vram <mb>: what it needs; for what is timed, --exclusive: no other job of its class, --alone: no other job at all)
-node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
-node heavy.mjs status                           # running, waiting, free VRAM and main memory, lanes still on flock, GPU turn holders (4 turns default), last jobs
-node heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
+node heavy.ts submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--ram <mb>, --vram <mb>: what it needs; for what is timed, --exclusive: no other job of its class, --alone: no other job at all)
+node heavy.ts wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
+node heavy.ts status                           # running, waiting, free VRAM and main memory, lanes still on flock, GPU turn holders (4 turns default), last jobs
+node heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 node test/core-time.mjs --paged    # release Wasm on a resident SF tile, separating generation, packet encoding and copies
 node test/core-time.mjs --paged --wasm /path/to/previous.wasm  # alternate builds and require identical sector sizes and output bytes
 node test/bench.mjs               # how fast the march is against test/baseline.json
@@ -160,7 +160,7 @@ node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with 
 node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 9 fixed SF anchor cameras, patch metrics, run-to-run spread (--query, --only, --plates, --self-check)
 node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --far-hill <hill-day-car.png> --fog <fog-dawn.png>  # SF pier roof, Bay water, far water, distant hillside & foliage detector (--self-check)
 node test/read.mjs                # the device reports the server kept
-node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)
+node scan.ts --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)
 node replay.ts <bundle.json>     # deterministically replay a saved feedback or session bundle
 ```
 

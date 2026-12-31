@@ -21,24 +21,24 @@ Non-negotiables: units are **cells (10 cm), seconds, and kilograms**; judge what
 
 - **Units:** `1 m = 10 cells`; walking `1.1–1.5 m/s` = `11–15 cells/s` (`residents.ts`, `sf-walks.mjs`). Traffic (`kits/open-world/street/`): `GATHER = 18 cells/s²`, `BRAKE = 30 cells/s²`, `followGapCells = 18–38`; MOBIL `b_safe = 40 cells/s²`. Nav (`engine/core/src/nav/heightfield.rs`): `NAV_STEP = 4`, `PED_RVO_RADIUS = 3.05`, `AGENT_TALL = 18` (1.8 m). SF sits near `x ≈ 516k, z ≈ 664k` (`f32` `ULP = 0.0625 cells`).
 - **What runs where (`far` in `games/voxels-world/places/sf/main/physics-bridge.ts`):**
-  | Piece | Solo SF page | Shared world (`engine/world.mjs`) |
+  | Piece | Solo SF page | Shared world (`engine/world.ts`) |
   |---|---|---|
   | Traffic, robotaxis, SF walkers, panic (`kits/open-world/street/`) | Yes | Off |
   | Procedural town walkers (`residents.ts`) | Outside SF | Outside SF (same rule on server & pages) |
-  | Rule actors: path, A*, ORCA (`about.mjs`), rule vehicles (`rules/things.ts`), sight (`rules/sight.ts`) | No | Yes (10 Hz actors) |
+  | Rule actors: path, A*, ORCA (`about.ts`), rule vehicles (`rules/things.ts`), sight (`rules/sight.ts`) | No | Yes (10 Hz actors) |
   | Living city (`rules/living-city.ts`, `statetree.ts`, `stimulus.ts`, `memory.ts`, `dispatch.ts`, `barks.ts`) | No (`social.ts` inline barks) | Lazy-built observer |
   | Model replies (`engine/mind/think.ts`) | No | Requested by rules, executed off-tick by helper |
-  | `perception.rs`, `eqs.rs`, `about.mjs` `setThreats`/`fleeVector` | Tests only | Tests only |
+  | `perception.rs`, `eqs.rs`, `about.ts` `setThreats`/`fleeVector` | Tests only | Tests only |
 - **Three walker stacks (name which before judging):** (1) SF walkers: deterministic place/time rule (`engine/sf-walks.mjs`) + ORCA + panic flow field in rings 1–2 (no path search); (2) Town walkers: place/time rule + analytic sidestep; (3) Rule actors: `nav_find_path`/JS A* + ORCA.
-- **Clocks:** Page AI steps on frame `dt` (`<= 0.1 s`), plus `performance.now()` for some street timers and `folkClock` for synced signals/walkers. `world.mjs` steps actors every 100 ms; `living-city.ts`/`sight.ts` take ms while `memory.ts`/`dispatch.ts`/`barks.ts` take seconds — guard every ms/s boundary.
+- **Clocks:** Page AI steps on frame `dt` (`<= 0.1 s`), plus `performance.now()` for some street timers and `folkClock` for synced signals/walkers. `world.ts` steps actors every 100 ms; `living-city.ts`/`sight.ts` take ms while `memory.ts`/`dispatch.ts`/`barks.ts` take seconds — guard every ms/s boundary.
 
 ## Rules
 
-1. **Trace live callers before tuning.** Verify whether a module runs in solo SF (`main/street-kept.ts`, `kits/open-world/street/`), shared world (`world.mjs`, `about.mjs`), or tests only (`perception.rs`, `eqs.rs`). Keep comments honest about what is wired.
+1. **Trace live callers before tuning.** Verify whether a module runs in solo SF (`main/street-kept.ts`, `kits/open-world/street/`), shared world (`world.ts`, `about.ts`), or tests only (`perception.rs`, `eqs.rs`). Keep comments honest about what is wired.
 2. **Keep choose, steer, and move separated.** Decisions pick goals/intents; steering outputs preferred velocity; locomotion enforces kinematic/physical limits. Never let decisions write `at` directly or hide high-level decisions inside ORCA.
 3. **One clock per simulation; mind ms vs s.** Never mix pausable/scaled sim `dt` with wall-clock `Date.now()`/`performance.now()` in the same timer (pauses/slow-mo will expire timers invisibly), and convert explicitly at every ms/s boundary.
 4. **Rule-driven crowds must rejoin their rule.** Ambient walkers computed from place + time (`chance`, `Math.imul`) stay aligned across clients only if any temporary local state (ORCA/panic/shelter) has a deterministic return path (e.g. `1.7×` catch-up).
-5. **In multiplayer, one server decides.** State-synced shared worlds require `world.mjs` as sole gameplay authority; never let page-only simulations (`kits/open-world/street/` when `far` is set) hit, block, or witness players.
+5. **In multiplayer, one server decides.** State-synced shared worlds require `world.ts` as sole gameplay authority; never let page-only simulations (`kits/open-world/street/` when `far` is set) hit, block, or witness players.
 6. **Cap steering velocity and damp arrival.** Truncate steering force/speed, ramp speed down inside arrival radius (`<= dist / dt`), and keep stateful wander rather than per-frame random jitter.
 7. **Tell ORCA who does not reciprocate.** Standard reciprocal avoidance breaks on players, cars, and scripted actors (entering them as static obstacles/walls or `CROWD_FLAG_IGNORE_WORLD`); pair ORCA with stuck detection and an underlying route/flow field.
 8. **Simulate crowds in local coordinates, not SF world `f32`.** At `z ≈ 664k`, `1 ULP = 0.0625 cells` quantizes slow walking at 120 Hz; pass origin-relative coordinates into Wasm crowd/nav/flow calls (`simulation-numerics`).

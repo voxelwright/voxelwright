@@ -67,9 +67,9 @@ Add the stages along the path from a press to the first thing that changes on sc
 |---|---|---|
 | A page-local verb (walking, a page's own tools, stunts) | input → next frame | about one frame |
 | Moving one's own body in a shared world | the page's own core (`person.ts`) | about one frame; the world learns of it later through `here` |
-| A shared ask (blast, ignite, ball, edit) | page → world (`link.ts`) → core → echo to every page | the network both ways (a ping to a phone by relay was 127 to 429 ms, `cell-engine`), and the world does asks "one after another. A big blast takes up to a second" (`serve.mjs` guide) |
+| A shared ask (blast, ignite, ball, edit) | page → world (`link.ts`) → core → echo to every page | the network both ways (a ping to a phone by relay was 127 to 429 ms, `cell-engine`), and the world does asks "one after another. A big blast takes up to a second" (`serve.ts` guide) |
 | An `act` on a rule's offer | page → world → the rule's thread (one call, up to `CALL_MOST` = 1000 ms) → wants → `obey` → stream → page | the network both ways plus the rule's call |
-| Anything a rule does on time | waits for `tick`, every 500 ms (`world.mjs`) | up to 500 ms more, before the network |
+| Anything a rule does on time | waits for `tick`, every 500 ms (`world.ts`) | up to 500 ms more, before the network |
 
 So: what a player presses must show on the page at once, and the world's or the rule's answer follows. Today:
 

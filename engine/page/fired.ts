@@ -21,7 +21,7 @@ export const FOLD = 250, UNANSWERED = 2, FORGOTTEN = 2000
 /**
  * With somebody hit it goes sooner, and over more that is unanswered: the world looks for them where they were, and does
  * not remember that for long (rules/hits.ts). No more of them than leave room at the door beside where a page says it is
- * (door.mjs INFLIGHT_MOST), should a line that stood still bring them all at once. The laser, which goes on, is told of
+ * (door.ts INFLIGHT_MOST), should a line that stood still bring them all at once. The laser, which goes on, is told of
  * half as often: each ask of it has its lines too, and they cost the most.
  */
 export const HIT_FOLD = 80, HIT_UNANSWERED = 5, LASER_FOLD = 160

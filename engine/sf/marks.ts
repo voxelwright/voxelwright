@@ -1,6 +1,6 @@
 // The paint and rails on San Francisco's roads (#450), from the city run's street graphs, its street tags (sf/street-tags.json) and
 // the colours OSM gives crossings (sf/crossing-colours.ts); sf/build.ts writes them as `bay/marks.bin` beside the
-// tiles, and the page server (serve.mjs) the same for its own. The march draws them as lines (page/marks.ts); the core
+// tiles, and the page server (serve.ts) the same for its own. The march draws them as lines (page/marks.ts); the core
 // uses them for road contact. Terrain workers read only the coverage squares to suppress baked paint.
 //
 //   node sf/marks.ts <graph dir> <out.bin> [--tags sf/street-tags.json] [--colours sf/crossing-colours.json]

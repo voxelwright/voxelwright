@@ -710,7 +710,7 @@ export function createLivingSkin(ls: LivingShared) {
 
   /**
    * Reconciles a living vehicle's visual + hero + structural state against an authoritative durable
-   * `VehicleDamageSnapshot` from `world.mjs` (#1151). Idempotent across live fast clients, slow clients that
+   * `VehicleDamageSnapshot` from `world.ts` (#1151). Idempotent across live fast clients, slow clients that
    * dropped transient `STATE`/`STRUCK` frames, late-joining clients, sleep/wake, and full server restarts.
    */
   const reconcileDamage = (thing: Thing, snap: VehicleDamageSnapshot) => {

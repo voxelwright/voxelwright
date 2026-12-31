@@ -4,7 +4,7 @@
 // a suspect's internal ID. Memory stays bounded per actor (LRU), district reputation decays over time, and
 // gossip spreads only between nearby calm/conversing actors within a strict hop limit (never globally).
 import type { Look } from '../page/wear.ts'
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 import type { Context } from '../mind/form.ts'
 
 /** A place in the world: [x, z] or [x, y, z]. */

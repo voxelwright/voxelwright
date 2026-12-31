@@ -843,7 +843,7 @@ export async function chrome(opts) {
 
 /** Starts the page server on a port of its own; reports it is sent are thrown away unless a file is named. */
 export async function serve(reports = '/dev/null', more = []) {
-  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', reports, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+  const server = spawn('node', ['serve.ts', '--port', '0', '--reports', reports, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   const port = await new Promise((resolve, reject) => {
     server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))
@@ -857,7 +857,7 @@ export async function serve(reports = '/dev/null', more = []) {
  * a word of its own, if nothing failed).
  */
 export async function start(opts) {
-  // ENGINE_SHARED: the check is run in a shared world (world.mjs), on a server of its own that keeps one in a file
+  // ENGINE_SHARED: the check is run in a shared world (world.ts), on a server of its own that keeps one in a file
   // of its own, and every page it opens is in that world. The checks that break things are run this way too
   // (test/shared.mjs): what holds for the worker in the page must hold for the world behind the server.
   const world = process.env.ENGINE_SHARED ? join(tmpdir(), `engine-world-${process.pid}-${Date.now()}.log`) : null

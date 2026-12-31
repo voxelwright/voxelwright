@@ -28,7 +28,7 @@ A world in [the engine](/engine) is a function plus a history, fronted by the pl
 
 An edit is a run of `Int32` words: a ball, a blast, or rows of cells. The table is in [the core's edit format](/engine-core#the-edit-format). Every core that applies the same edits in the same order makes the same cells.
 
-A shared world started with `node serve.mjs --world FILE` (in `engine/`) appends the frames it keeps to `FILE`. They use the stream's binary layout: a 12-byte little-endian header (kind, number, payload length as `u32`), then the payload. The kinds are in `engine/page/frames.ts`. Two kinds are kept: `LOG` (the core's words for what changed) and `ECHO` (each ask as JSON, at the moment the world did it). Reading the file again rebuilds the world. Realms are kept the same way, one `.log` file each, in a folder beside it.
+A shared world started with `node serve.ts --world FILE` (in `engine/`) appends the frames it keeps to `FILE`. They use the stream's binary layout: a 12-byte little-endian header (kind, number, payload length as `u32`), then the payload. The kinds are in `engine/page/frames.ts`. Two kinds are kept: `LOG` (the core's words for what changed) and `ECHO` (each ask as JSON, at the moment the world did it). Reading the file again rebuilds the world. Realms are kept the same way, one `.log` file each, in a folder beside it.
 
 ## San Francisco from tiles
 

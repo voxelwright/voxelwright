@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import {
   buildSanitizedTraceSummary,
@@ -20,7 +22,7 @@ import {
   saveState,
   syncReportBlobs,
   withStateLock,
-} from './report-triage.mjs'
+} from './report-triage.ts'
 
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -518,4 +520,15 @@ test('Findings 3, 4 & single-target low: reports filed before resolve still reop
   } finally {
     rmSync(stateDir, { recursive: true, force: true })
   }
+})
+
+test('the scheduled tasks can still call the script by its old name', () => {
+  const runs = ['report-triage.ts', 'report-triage.mjs'].map((name) => ['--help', 'no-such-command'].map((word) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL(name, import.meta.url)), word], { encoding: 'utf8' })
+    return { status, stdout, stderr }
+  }))
+  assert.equal(runs[0][0].status, 0)
+  assert.match(runs[0][0].stdout, /can-merge/)
+  assert.notEqual(runs[0][1].status, 0)
+  assert.deepEqual(runs[1], runs[0])
 })

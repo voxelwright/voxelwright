@@ -1,6 +1,6 @@
 // What the cells of a city with rebuilt buildings are made of besides its tiles (#2580), and the cores that make them.
 // Its manifest names every one by digest, so its release digest covers them: change one and it is another city, with other
-// saves. The server (ground.mjs), the page and its offline copy all read it here. No build makes such a city any more (#2847).
+// saves. The server (ground.ts), the page and its offline copy all read it here. No build makes such a city any more (#2847).
 
 /** The files beside the release that every core takes (`prepare`), as the build writes them in `bay/`. The rules are named by `rulesSha256`. */
 export const BUILDING_INPUTS = ['heroes.json', 'marks-squares.bin', 'marks.bin', 'kerbs.bin', 'bridges.bin', 'landmarks.bin', 'tunnels.bin'] as const

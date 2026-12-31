@@ -30,8 +30,8 @@ Companion classical modules in `engine/rules/` feed into and pair with `engine/m
 Run commands from `engine/`. Start a world, then a helper that voices it:
 
 ```sh
-node serve.mjs --port 5795 --world ~/.village/engine/talk/try.log
-node helper.mjs --world http://127.0.0.1:5795 --port 5796
+node serve.ts --port 5795 --world ~/.village/engine/talk/try.log
+node helper.ts --world http://127.0.0.1:5795 --port 5796
 ```
 
 | Helper flag | Default | What it sets |

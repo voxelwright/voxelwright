@@ -114,7 +114,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = <F extends string | null | undefined = undefined>(name: string, fallback?: F): string | F => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback as F }
 // (A relative --out is taken from where the command is run, as --reuse and --from are.)
 const out = arg('out', null) ? resolve(arg('out')!) : join(root, 'dist-sf')
-// A linked worktree's dist-sf is the main checkout's own build (scripts/worktree-link.mjs): writing through the link replaces it (#2872).
+// A linked worktree's dist-sf is the main checkout's own build (scripts/worktree-link.ts): writing through the link replaces it (#2872).
 if (lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink()) { console.error(`refusing to build into linked symlink ${out}; pass --out <dir> (e.g. node engine/sf/build.ts --fast --out /tmp/sf-qa)`); process.exit(1) }
 const VILLAGE = join(homedir(), '.village', 'engine')
 const PUBLICATION = join(VILLAGE, 'bay', '450-accuracy', 'publication')

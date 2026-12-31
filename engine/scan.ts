@@ -3,17 +3,62 @@
 // clusters anomalies and reports by root signature, ranks them by priority, and can emit
 // a prompt-injection-hardened agent brief (following workshop/route.ts conventions).
 //
-//   node scan.mjs [--inbox ~/.village/engine/inbox] [--since 24h] [--include-fault-injection] [--json] [--brief <clusterId>]
+//   node scan.ts [--inbox ~/.village/engine/inbox] [--since 24h] [--include-fault-injection] [--json] [--brief <clusterId>]
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_INBOX } from './inbox.mjs'
+import { DEFAULT_INBOX } from './inbox.ts'
+import type { Anomaly, CrashBreadcrumb, GeoRef, GovernorFacts, Keyframe, PickInfo, SessionSummary, Severity } from './page/recorder.ts'
+
+/** One of two parts of the page's controls that lie over each other: its name, which has no model and no road. */
+type HudPart = string & { model?: undefined; road?: undefined }
+/** What an anomaly says of itself, by its kind: what is read of it here. */
+export interface StoredDetail {
+  message?: string; reason?: string; graphics?: string; lastError?: string
+  /** `hud_overlap`: two names. `vehicle_overlap`: two cars. */ a?: HudPart | { model?: string; road?: string }; b?: HudPart | { model?: string; road?: string }
+  viewport?: number[]; element?: string; edges?: string[]
+  subtype?: string; inputTop?: string; which?: string; cause?: string
+  model?: string; name?: string; road?: string
+  governor?: Partial<GovernorFacts> | null
+  previousSessionId?: string; breadcrumb?: Partial<CrashBreadcrumb> | null
+}
+/** An anomaly as it is read back from the inbox. */
+export interface StoredAnomaly extends Partial<Pick<Anomaly, 'id' | 'at' | 'severity' | 'summary' | 'screenshotFile'>> {
+  kind?: string; where?: Partial<GeoRef> | null; detail?: StoredDetail | null
+}
+/**
+ * A report as it is read back: what the page's recorder wrote (page/recorder.ts) and what the inbox added
+ * (`receivedAt`, `screenshotFile`). It may come of an older page or a check, so any part may be missing; what is
+ * there is taken to be as the recorder writes it.
+ */
+export interface StoredBundle {
+  sessionId?: string; capturedAt?: string; receivedAt?: string; screenshotFile?: string
+  tags?: unknown; faultInjection?: boolean; meta?: { tags?: unknown; faultInjection?: boolean } | null
+  summary?: Partial<SessionSummary> | null
+  keyframes?: Partial<Keyframe>[] | null
+  pick?: Partial<PickInfo> | null
+  feedback?: { message?: string; category?: string } | null
+  anomalies?: StoredAnomaly[] | null
+}
+/** One time something was seen, as it is put into its cluster. */
+interface Sighting extends Pick<Cluster, 'source' | 'severity' | 'title' | 'where'> {
+  kind: string | undefined; at: string; file: string; screenshot: string | null; detail?: StoredDetail | null; message?: string; sessionId: string | undefined
+}
+/** Everything of one signature, ranked: the more it scores the sooner it is looked at. */
+export interface Cluster {
+  id: string; signature: string; source: 'anomaly' | 'feedback'; kind: string | undefined; severity: Severity
+  score: number; count: number; sessionCount: number; title: string | undefined; latestAt: string; sampleFile: string
+  /** The picture's file. */ screenshot: string | null
+  where: Partial<GeoRef> | null; detail: StoredDetail | null
+  /** What people wrote, up to five. */ messages: string[]
+  replayCmd: string
+}
 
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 }
 
 /** Text sanitized for one-line quoting inside an untrusted data block (matches workshop/route.ts). */
-const quoted = (v, most = 400) =>
+const quoted = (v: unknown, most = 400) =>
   (typeof v === 'string' ? v : '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
     .replace(/<{3,}|>{3,}/g, ' ')
@@ -21,7 +66,7 @@ const quoted = (v, most = 400) =>
     .slice(0, most)
 
 /** Parses durations like "30m", "24h", "7d", or "all". Returns ms or Infinity; throws on invalid units (#395). */
-export function parseSince(raw) {
+export function parseSince(raw: string | null | undefined) {
   if (raw === undefined || raw === null || raw === '' || raw === 'all') return Infinity
   const text = String(raw).trim()
   if (!text || text === 'all') return Infinity
@@ -44,15 +89,15 @@ export function classifyFeedback(message = '', explicit = '') {
 }
 
 /** Stable 10-char cluster id for an anomaly or feedback signature. */
-const clusterId = (sig) => createHash('sha256').update(sig).digest('hex').slice(0, 10)
+const clusterId = (sig: string) => createHash('sha256').update(sig).digest('hex').slice(0, 10)
 
-const bucketCell = (cell, step = 100) =>
+const bucketCell = (cell: readonly number[] | null | undefined, step = 100) =>
   Array.isArray(cell) && cell.length >= 3 ? `${Math.floor(cell[0] / step)}_${Math.floor(cell[2] / step)}` : 'unknown'
 
 /** Computes a deduplication signature for an automatic anomaly. */
-export function anomalySignature(a) {
+export function anomalySignature(a: StoredAnomaly): string {
   const kind = a.kind || 'unknown'
-  const d = a.detail || {}
+  const d: StoredDetail = a.detail || {}
   if (kind === 'runtime_error' || kind === 'gpu_fault' || kind === 'console_error') {
     const norm = String(d.message || a.summary || '').replace(/\d+/g, '#').slice(0, 100).toLowerCase()
     return `${kind}:${norm}`
@@ -82,7 +127,7 @@ export function anomalySignature(a) {
     return `memory_pressure:${reason}`
   }
   if (kind === 'unclean_exit') {
-    const crumb = d.breadcrumb || {}
+    const crumb: Partial<CrashBreadcrumb> = d.breadcrumb || {}
     const evs = Array.isArray(crumb.events) ? crumb.events : []
     const lastEv = evs.length ? String(evs[evs.length - 1]?.kind || 'none') : 'none'
     const ctx = crumb.ui?.settings ? 'settings' : String(crumb.mode || 'unknown')
@@ -124,7 +169,7 @@ export function anomalySignature(a) {
 }
 
 /** Computes a deduplication signature for a user feedback report. */
-export function feedbackSignature(bundle) {
+export function feedbackSignature(bundle: StoredBundle): string {
   const cat = classifyFeedback(bundle.feedback?.message, bundle.feedback?.category)
   const lastKf = Array.isArray(bundle.keyframes) ? bundle.keyframes.at(-1) : null
   const poseCell = Array.isArray(lastKf?.pose) && lastKf.pose.length >= 3
@@ -134,13 +179,13 @@ export function feedbackSignature(bundle) {
   return `feedback:${cat}:${tile}`
 }
 
-function loadJsonDir(dir, sinceCutoff) {
+function loadJsonDir(dir: string, sinceCutoff: number): { file: string; mtimeMs: number; data: StoredBundle }[] {
   if (!existsSync(dir)) return []
-  const out = []
+  const out: { file: string; mtimeMs: number; data: StoredBundle }[] = []
   for (const name of readdirSync(dir)) {
     if (!name.endsWith('.json')) continue
     const file = join(dir, name)
-    let st
+    let st: import('node:fs').Stats
     try { st = statSync(file) } catch { continue }
     if (st.mtimeMs < sinceCutoff) continue
     try {
@@ -152,7 +197,7 @@ function loadJsonDir(dir, sinceCutoff) {
 }
 
 /** Returns true when a stored session or feedback bundle was tagged as intentional fault injection. */
-export function isFaultInjectionSession(data) {
+export function isFaultInjectionSession(data: Pick<StoredBundle, 'tags' | 'meta' | 'faultInjection'> | null | undefined): boolean {
   if (!data || typeof data !== 'object') return false
   if (data.faultInjection === true || data.meta?.faultInjection === true) return true
   const rawTags = [
@@ -163,7 +208,7 @@ export function isFaultInjectionSession(data) {
 }
 
 /** Scans `<inboxDir>` and returns structured session stats + prioritized issue clusters. */
-export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaultInjection = false } = {}) {
+export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaultInjection = false }: { since?: string; includeFaultInjection?: boolean } = {}) {
   const windowMs = parseSince(since)
   const cutoff = Number.isFinite(windowMs) ? Date.now() - windowMs : 0
   const allFeedbacks = loadJsonDir(join(inboxDir, 'feedback'), cutoff)
@@ -173,8 +218,8 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
   const skippedFaultInjectionFeedback = allFeedbacks.length - feedbacks.length
   const skippedFaultInjectionSessions = allSessions.length - sessions.length
 
-  const clusters = new Map()
-  const addCluster = (sig, entry) => {
+  const clusters = new Map<string, Omit<Cluster, 'sessionCount' | 'replayCmd'> & { sessions: Set<string> }>()
+  const addCluster = (sig: string, entry: Sighting) => {
     const id = clusterId(sig)
     let c = clusters.get(id)
     if (!c) {
@@ -212,8 +257,8 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
   }
 
   // Deduplicate cumulative anomaly rings & recovered crashes across repeated flushes and feedback bundles (#395).
-  const seenAnomalyKeys = new Set()
-  const anomalyDedupeKey = (sessionId, a) => {
+  const seenAnomalyKeys = new Set<string>()
+  const anomalyDedupeKey = (sessionId: string | undefined, a: StoredAnomaly) => {
     if (a.kind === 'unclean_exit') {
       const prevId = a.detail?.previousSessionId || a.detail?.breadcrumb?.sessionId
       if (prevId) return `unclean_exit:${prevId}`
@@ -223,19 +268,19 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
   }
 
   let totalFrames = 0, totalDurationS = 0, totalBlasts = 0, totalCrashes = 0, totalAnomalies = 0, uncleanExitCount = 0
-  const fpsList = []
-  const seenSessionTotals = new Set()
+  const fpsList: number[] = []
+  const seenSessionTotals = new Set<string>()
   // Scan sessions first so anomalies with dedicated anomaly screenshots win over feedback copies.
   for (const { file, data } of sessions) {
     const sessKey = data.sessionId || file
     if (!seenSessionTotals.has(sessKey)) {
       seenSessionTotals.add(sessKey)
-      const s = data.summary || {}
+      const s: Partial<SessionSummary> = data.summary || {}
       totalFrames += Number(s.frames || 0)
       totalDurationS += Number(s.durationS || 0)
       totalBlasts += Number(s.blasts || 0)
       totalCrashes += Number(s.crashes || 0)
-      if (s.fpsP50 > 0) fpsList.push(s.fpsP50)
+      if (s.fpsP50! > 0) fpsList.push(s.fpsP50!) // (undefined is not over 0)
     }
     for (const a of Array.isArray(data.anomalies) ? data.anomalies : []) {
       const dKey = anomalyDedupeKey(data.sessionId, a)
@@ -306,7 +351,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
     }
   }
 
-  const ranked = [...clusters.values()].map((c) => {
+  const ranked: Cluster[] = [...clusters.values()].map((c) => {
     const sev = SEVERITY_RANK[c.severity] ?? 1
     const feedbackBoost = c.source === 'feedback' ? 25 : 0
     const score = feedbackBoost + sev * 10 + Math.min(20, c.count * 2) + c.sessions.size * 3
@@ -358,7 +403,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
  * Formats a prompt-injection-hardened agent brief for one cluster (matching engine/workshop/route.ts:
  * user-provided text and telemetry are strictly delimited as untrusted data, never instructions).
  */
-export function briefForCluster(cluster) {
+export function briefForCluster(cluster: Cluster): string {
   const branch = `feature/fix-${cluster.id}`
   const where = cluster.where
     ? `cell=${JSON.stringify(cluster.where.cell)}${cluster.where.tile ? ` tile=${quoted(cluster.where.tile, 40)}` : ''}${cluster.where.latLon ? ` latLon=${JSON.stringify(cluster.where.latLon)}` : ''}${cluster.where.street ? ` street=${quoted(cluster.where.street, 80)}` : ''}`
@@ -367,7 +412,7 @@ export function briefForCluster(cluster) {
   let crashBlock = ''
   if (cluster.kind === 'unclean_exit' && cluster.detail?.breadcrumb) {
     const b = cluster.detail.breadcrumb
-    const mb = (n) => (typeof n === 'number' && n > 0 ? `${Math.round(n / 1048576)} MB` : '0 MB')
+    const mb = (n: number | undefined) => (typeof n === 'number' && n > 0 ? `${Math.round(n / 1048576)} MB` : '0 MB')
     const evs = Array.isArray(b.events) ? b.events.slice(-8).map((e) => `${e.t}ms:${quoted(String(e.kind || ''), 40)}`).join(', ') : 'none'
     crashBlock = `\ncrash breadcrumb: prev=${quoted(String(b.sessionId || ''), 64)} uptime=${Number(b.uptimeS || 0)}s mode=${quoted(String(b.mode || ''), 20)} settings=${b.ui?.settings ? 'open' : 'closed'} gfx=${quoted(String(b.perf?.graphics || ''), 20)} scale=${Number(b.perf?.scale || 0)} gpu=${mb(b.memory?.gpu?.totalBytes)} (peak ${mb(b.memory?.gpu?.peakBytes)}) wasm=${mb(b.memory?.totalWasm)} events=[${evs}]`
   }
@@ -399,8 +444,8 @@ ${cluster.screenshot ? `2. Open the captured canvas frame at full size: ${cluste
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
-  const has = (name) => process.argv.includes(`--${name}`)
+  const arg = (name: string, fallback: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+  const has = (name: string) => process.argv.includes(`--${name}`)
   const inboxDir = resolve(arg('inbox', DEFAULT_INBOX))
   const since = arg('since', '24h')
   const includeFaultInjection = has('include-fault-injection')

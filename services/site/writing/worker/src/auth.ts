@@ -13,6 +13,37 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse,
 } from "@simplewebauthn/server";
+import type { webcrypto } from "node:crypto";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import type { AccessEnv, Bucket, Database } from "../../../../deploy/bindings.ts";
+
+/** What this Worker is given: the bindings of cloudflare.config.ts, and the settings of `.dev.vars`. */
+export interface EditorEnv extends Pick<AccessEnv, "ACCESS_AUD" | "OWNER_EMAIL"> {
+  DB: Database;
+  FILES: Bucket;
+  /** The editor's own origin, such as `https://example.org`. */
+  ORIGIN: string;
+  /** The domain passkeys are made for, and the name the browser shows with it. */
+  RP_ID: string;
+  RP_NAME?: string;
+  /** "access" for Cloudflare Access. Anything else means passkeys. */
+  AUTH_MODE?: string;
+  /** Without them nobody can register the first passkey, or read the export. */
+  SETUP_TOKEN?: string;
+  BUILD_TOKEN?: string;
+  ACCESS_ISSUER?: string;
+  /** The team's keys as JSON, for local tests only. */
+  ACCESS_JWKS?: string;
+}
+/** An answer before it is a Response: its status, its JSON and the headers it adds. */
+export type Answer = [status: number, body: object, headers?: Record<string, string>];
+
+type ChallengeKind = "register" | "login";
+/** A token's two JSON parts, as anyone can write them: each field is checked before it is used. */
+interface JwtHeader { alg?: unknown; kid?: unknown }
+interface JwtClaims { iss?: unknown; aud?: unknown; exp?: unknown; nbf?: unknown; email?: unknown }
+/** One of an Access team's public keys. */
+type AccessKey = webcrypto.JsonWebKey & { kid?: string };
 
 const SESSION_COOKIE = "__Host-edit";
 const CHALLENGE_COOKIE = "__Host-chal";
@@ -23,24 +54,24 @@ const CHALLENGE_SECONDS = 5 * 60;
 export const MAX_PENDING_CHALLENGES = 32;
 
 export const b64url = {
-  encode(bytes) {
+  encode(bytes: Uint8Array<ArrayBuffer>) {
     let s = "";
     for (const b of bytes) s += String.fromCharCode(b);
     return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   },
-  decode(text) {
+  decode(text: string) {
     const s = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4));
     return Uint8Array.from(s, (c) => c.charCodeAt(0));
   },
 };
 
 const random = (n = 32) => b64url.encode(crypto.getRandomValues(new Uint8Array(n)));
-async function sha256(text) {
+async function sha256(text: string) {
   return b64url.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
 }
 
 /** Constant-time comparison of two strings, via their hashes. */
-export async function same(a, b) {
+export async function same(a: string | undefined, b: string | undefined) {
   if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
   const [x, y] = await Promise.all([sha256(a), sha256(b)]);
   let diff = 0;
@@ -48,23 +79,23 @@ export async function same(a, b) {
   return diff === 0 && x.length === y.length;
 }
 
-export function cookie(req, name) {
+export function cookie(req: Request, name: string) {
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
     if (k === name) return v.join("=");
   }
   return null;
 }
-const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+const setCookie = (name: string, value: string, maxAge: number) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 
 /** State-changing requests must come from the editor's own origin. */
-export function originOk(req, env) {
+export function originOk(req: Request, env: Pick<EditorEnv, "ORIGIN">) {
   return req.headers.get("origin") === env.ORIGIN;
 }
 
 // ---- challenges: single use, five minutes ------------------------------------
 
-async function newChallenge(env, kind, challenge) {
+async function newChallenge(env: EditorEnv, kind: ChallengeKind, challenge: string) {
   const id = random(16);
   // Expired challenges are swept on every new one, so unauthenticated calls cannot grow the table.
   await env.DB.batch([
@@ -74,21 +105,24 @@ async function newChallenge(env, kind, challenge) {
   return setCookie(CHALLENGE_COOKIE, id, CHALLENGE_SECONDS);
 }
 
-async function takeChallenge(req, env, kind) {
+async function takeChallenge(req: Request, env: EditorEnv, kind: ChallengeKind) {
   const id = cookie(req, CHALLENGE_COOKIE);
   if (!id) return null;
-  const row = await env.DB.prepare("DELETE FROM challenges WHERE id = ? AND kind = ? RETURNING challenge, expires_at").bind(id, kind).first();
+  const row = await env.DB.prepare("DELETE FROM challenges WHERE id = ? AND kind = ? RETURNING challenge, expires_at").bind(id, kind).first<{ challenge: string; expires_at: number }>();
   if (!row || row.expires_at < Date.now()) return null;
   return row.challenge;
 }
 
 // ---- passkeys ------------------------------------------------------------------
 
-async function credentialCount(env) {
-  return (await env.DB.prepare("SELECT COUNT(*) AS n FROM credentials").first()).n;
+/** A row of `credentials`. D1 gives a BLOB back as a list of bytes, and `transports` is a JSON list. */
+interface CredentialRow { id: string; public_key: number[]; counter: number; transports: string }
+
+async function credentialCount(env: EditorEnv) {
+  return (await env.DB.prepare("SELECT COUNT(*) AS n FROM credentials").first<{ n: number }>())!.n; // a count always gives its row
 }
 
-export async function registerOptions(req, env) {
+export async function registerOptions(req: Request, env: EditorEnv): Promise<Answer> {
   if (!(await same(req.headers.get("x-setup-token") ?? "", env.SETUP_TOKEN ?? ""))) return [403, { error: "setup token required" }];
   if ((await credentialCount(env)) > 0) return [409, { error: "a passkey already exists; registration is closed" }];
   const options = await generateRegistrationOptions({
@@ -102,15 +136,15 @@ export async function registerOptions(req, env) {
   return [200, options, { "set-cookie": await newChallenge(env, "register", options.challenge) }];
 }
 
-export async function registerVerify(req, env, body) {
+export async function registerVerify(req: Request, env: EditorEnv, body: unknown): Promise<Answer> {
   if (!(await same(req.headers.get("x-setup-token") ?? "", env.SETUP_TOKEN ?? ""))) return [403, { error: "setup token required" }];
   const challenge = await takeChallenge(req, env, "register");
   if (!challenge) return [400, { error: "no live challenge; start again" }];
   let result;
   try {
-    result = await verifyRegistrationResponse({ response: body, expectedChallenge: challenge, expectedOrigin: env.ORIGIN, expectedRPID: env.RP_ID, requireUserVerification: true });
+    result = await verifyRegistrationResponse({ response: body as RegistrationResponseJSON /* the page's word: this checks it, and throws */, expectedChallenge: challenge, expectedOrigin: env.ORIGIN, expectedRPID: env.RP_ID, requireUserVerification: true });
   } catch (e) {
-    return [400, { error: `passkey not accepted: ${e.message}` }];
+    return [400, { error: `passkey not accepted: ${(e as Error).message}` }];
   }
   if (!result.verified) return [400, { error: "passkey not accepted" }];
   const c = result.registrationInfo.credential;
@@ -124,8 +158,8 @@ export async function registerVerify(req, env, body) {
   return [200, { registered: true }];
 }
 
-export async function loginOptions(req, env) {
-  const pending = await env.DB.prepare("SELECT COUNT(*) AS n FROM challenges WHERE expires_at >= ?").bind(Date.now()).first();
+export async function loginOptions(req: Request, env: EditorEnv): Promise<Answer> {
+  const pending = await env.DB.prepare("SELECT COUNT(*) AS n FROM challenges WHERE expires_at >= ?").bind(Date.now()).first<{ n: number }>();
   if ((pending?.n ?? 0) >= MAX_PENDING_CHALLENGES) {
     return [429, { error: "too many sign-ins started; try again in a few minutes" }, { "retry-after": String(CHALLENGE_SECONDS) }];
   }
@@ -133,15 +167,16 @@ export async function loginOptions(req, env) {
   return [200, options, { "set-cookie": await newChallenge(env, "login", options.challenge) }];
 }
 
-export async function loginVerify(req, env, body) {
+/** `body` is taken for the browser's answer: its id is checked here, and the rest by the library. */
+export async function loginVerify(req: Request, env: EditorEnv, body: AuthenticationResponseJSON | null): Promise<Answer> {
   const challenge = await takeChallenge(req, env, "login");
   if (!challenge) return [400, { error: "no live challenge; start again" }];
-  const row = typeof body?.id === "string" ? await env.DB.prepare("SELECT id, public_key, counter, transports FROM credentials WHERE id = ?").bind(body.id).first() : null;
+  const row = typeof body?.id === "string" ? await env.DB.prepare("SELECT id, public_key, counter, transports FROM credentials WHERE id = ?").bind(body.id).first<CredentialRow>() : null;
   if (!row) return [401, { error: "unknown passkey" }];
   let result;
   try {
     result = await verifyAuthenticationResponse({
-      response: body,
+      response: body!, // the row was found by its id
       expectedChallenge: challenge,
       expectedOrigin: env.ORIGIN,
       expectedRPID: env.RP_ID,
@@ -149,7 +184,7 @@ export async function loginVerify(req, env, body) {
       credential: { id: row.id, publicKey: new Uint8Array(row.public_key), counter: row.counter, transports: JSON.parse(row.transports) },
     });
   } catch (e) {
-    return [401, { error: `sign-in not accepted: ${e.message}` }];
+    return [401, { error: `sign-in not accepted: ${(e as Error).message}` }];
   }
   if (!result.verified) return [401, { error: "sign-in not accepted" }];
   await env.DB.prepare("UPDATE credentials SET counter = ? WHERE id = ?").bind(result.authenticationInfo.newCounter, row.id).run();
@@ -161,7 +196,7 @@ export async function loginVerify(req, env, body) {
   return [200, { signedIn: true }, { "set-cookie": setCookie(SESSION_COOKIE, token, SESSION_SECONDS) }];
 }
 
-export async function logout(req, env) {
+export async function logout(req: Request, env: EditorEnv): Promise<Answer> {
   const token = cookie(req, SESSION_COOKIE);
   if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(token)).run();
   return [200, { signedOut: true }, { "set-cookie": setCookie(SESSION_COOKIE, "", 0) }];
@@ -169,21 +204,21 @@ export async function logout(req, env) {
 
 // ---- Cloudflare Access ------------------------------------------------------------
 
-let jwksCache = null;
-async function accessKeys(env) {
+let jwksCache: { keys: AccessKey[]; /** In milliseconds. */ until: number } | null = null;
+async function accessKeys(env: Pick<EditorEnv, "ACCESS_ISSUER" | "ACCESS_JWKS">): Promise<AccessKey[]> {
   if (env.ACCESS_JWKS) return JSON.parse(env.ACCESS_JWKS).keys; // local tests only
   if (jwksCache && jwksCache.until > Date.now()) return jwksCache.keys;
   const res = await fetch(`${env.ACCESS_ISSUER}/cdn-cgi/access/certs`);
   if (!res.ok) throw new Error(`Access certs: HTTP ${res.status}`);
-  jwksCache = { keys: (await res.json()).keys, until: Date.now() + 10 * 60 * 1000 };
+  jwksCache = { keys: (await res.json() as { keys: AccessKey[] }).keys /* the team's own list */, until: Date.now() + 10 * 60 * 1000 };
   return jwksCache.keys;
 }
 
 /** Verifies an Access JWT. Returns the email, or null. */
-export async function verifyAccessJwt(token, env, now = Date.now() / 1000) {
+export async function verifyAccessJwt(token: string | null, env: Pick<EditorEnv, "ACCESS_AUD" | "ACCESS_ISSUER" | "ACCESS_JWKS" | "OWNER_EMAIL">, now = Date.now() / 1000) {
   const parts = (token ?? "").split(".");
   if (parts.length !== 3) return null;
-  let header, claims;
+  let header: JwtHeader | null, claims: JwtClaims;
   try {
     header = JSON.parse(new TextDecoder().decode(b64url.decode(parts[0])));
     claims = JSON.parse(new TextDecoder().decode(b64url.decode(parts[1])));
@@ -208,14 +243,14 @@ export async function verifyAccessJwt(token, env, now = Date.now() / 1000) {
 }
 
 /** The writer for this request, or null. */
-export async function who(req, env) {
+export async function who(req: Request, env: EditorEnv) {
   if (env.AUTH_MODE === "access") {
     const email = await verifyAccessJwt(req.headers.get("cf-access-jwt-assertion"), env);
     return email ? `access:${email}` : null;
   }
   const token = cookie(req, SESSION_COOKIE);
   if (!token) return null;
-  const row = await env.DB.prepare("SELECT credential_id, expires_at FROM sessions WHERE token_hash = ?").bind(await sha256(token)).first();
+  const row = await env.DB.prepare("SELECT credential_id, expires_at FROM sessions WHERE token_hash = ?").bind(await sha256(token)).first<{ credential_id: string; expires_at: number }>();
   if (!row || row.expires_at < Date.now()) return null;
   return `passkey:${row.credential_id.slice(0, 8)}`;
 }

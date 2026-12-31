@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Single repo SF verification and Gate 1 CLI for sculpted vehicles (#2213).
 // Serves directly from this repository checkout (zero private engine forks),
-// routes GPU captures through `node engine/heavy.mjs` (never private locks),
+// routes GPU captures through `node engine/heavy.ts` (never private locks),
 // and runs exact skinned-driver-vs-exported-GLB-triangle fit checks with hard zero-match guards.
 //
 // Usage:
@@ -57,7 +57,7 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const ENGINE_ROOT = resolve(HERE, '../..')
 export const REPO_ROOT = resolve(ENGINE_ROOT, '..')
-const HEAVY_SCRIPT = join(ENGINE_ROOT, 'heavy.mjs')
+const HEAVY_SCRIPT = join(ENGINE_ROOT, 'heavy.ts')
 const WORKBENCH_SCRIPT = join(ENGINE_ROOT, 'sf', 'workbench.ts')
 const DEFAULT_DRIVER_CHR = join(ENGINE_ROOT, 'sf', 'characters', 'style-c.chr')
 
@@ -3088,7 +3088,7 @@ export function formatUsage() {
     '  --night                            Include SF night captures in --full (default; kept as alias)',
     '  --skip-gpu                         Skip WebGPU browser captures in --full (disallowed with --gate1)',
     '  --dry-run                          Validate inputs, compute hashes & capture plan without GPU',
-    '  --no-queue                         Run directly without routing through node engine/heavy.mjs gpu',
+    '  --no-queue                         Run directly without routing through node engine/heavy.ts gpu',
     '  --viewport <W,H>                   Capture viewport size (default: 1280,720)',
     '  -h, --help                         Show this help text',
     '',
@@ -3220,7 +3220,7 @@ export function shouldRouteThroughHeavyQueue(opts: SfVerifyOptions, env = proces
 
 const PATH_FLAGS = new Set(['--gate1', '--full', '--spec', '--out'])
 
-/** Resolves all CLI file/directory paths relative to `cwd` before forwarding to `heavy.mjs` (which runs in REPO_ROOT). */
+/** Resolves all CLI file/directory paths relative to `cwd` before forwarding to `heavy.ts` (which runs in REPO_ROOT). */
 export function buildHeavyForwardArgs(rawArgv: string[], mode: SfVerifyOptions['mode'], cwd = process.cwd()) {
   const resolved: string[] = []
   for (let i = 0; i < rawArgv.length; i++) {

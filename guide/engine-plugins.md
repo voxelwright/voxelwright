@@ -8,9 +8,9 @@ A shared world (see [the engine](/engine)) changes while it runs, in two ways. A
 ## Concepts
 
 - **Rule.** Source text of at most `SOURCE_MOST` characters, kept with the world under an id. It listens with `on(name, fn)`. The handler receives a copy of the world and returns what it wants done.
-- **Want.** One thing a rule asks for, such as `world.actor(id, {...})`. Wants are data. The world process checks every field (`obey` in `engine/world.mjs`, then the handler for that want) and refuses what is wrong. The rule hears `refused`.
+- **Want.** One thing a rule asks for, such as `world.actor(id, {...})`. Wants are data. The world process checks every field (`obey` in `engine/world.ts`, then the handler for that want) and refuses what is wrong. The rule hears `refused`.
 - **Actor.** A body the world moves for a rule. Everyone sees it. See [living things and people](/living).
-- **Guide.** The text served at `GET /world/`. It lists every event a rule hears and every want it may make, with limits. It is `GUIDE` in `engine/serve.mjs` plus the `guide.txt` of each plugin that loaded. Models that write rules are shown this text, so it is the rule API.
+- **Guide.** The text served at `GET /world/`. It lists every event a rule hears and every want it may make, with limits. It is `GUIDE` in `engine/serve.ts` plus the `guide.txt` of each plugin that loaded. Models that write rules are shown this text, so it is the rule API.
 - **Plugin.** A folder `engine/plugins/<name>/` with up to four files, below.
 - **Realm.** A world with its own record. One server keeps many, each with its own file, rules and people, and one of them is home. A static page runs a realm of its own with no server ([below](#realms)).
 
@@ -18,7 +18,7 @@ A shared world (see [the engine](/engine)) changes while it runs, in two ways. A
 
 ```mermaid
 flowchart LR
-  subgraph Proc["world.mjs (one thread per world)"]
+  subgraph Proc["world.ts (one thread per world)"]
     Obey["obey: checks every want"]
     Does["does: name to handler"]
   end
@@ -40,7 +40,7 @@ Put a rule into a running world with one ask, then read how it is doing:
 
 ```sh
 cd engine
-node serve.mjs --port 5741 --world ~/.village/engine/world/try.log   # then open /city?shared=1
+node serve.ts --port 5741 --world ~/.village/engine/world/try.log   # then open /city?shared=1
 curl -s -X POST http://127.0.0.1:5741/world/ask -d '{"by": "me", "rule": {"id": "greeter", "name": "A greeter", "source": "on(\"said\", (world, e) => world.actor(\"guide\", {name: \"Odile\", at: [700, 4009], say: \"Hello, \" + e.name}))"}}'
 curl -s http://127.0.0.1:5741/world/rules   # running, calls, ms, what it got wrong
 curl -s http://127.0.0.1:5741/world/         # the guide: everything a rule hears and may do
@@ -54,15 +54,15 @@ The full list of events and wants is the guide itself. [engine/test/whole.mjs](h
 
 | Area | A rule hears | A rule may ask | Lives in |
 | --- | --- | --- | --- |
-| Talk and time | `start`, `said`, `spoke`, `tick`, `near` | `actor`, `mark`, `gone` | `world.mjs`, `plugins/gone` |
+| Talk and time | `start`, `said`, `spoke`, `tick`, `near` | `actor`, `mark`, `gone` | `world.ts`, `plugins/gone` |
 | Minds | `thought`, `read` | `think`, `read` | `engine/mind` ([living](/living)) |
 | Bodies | `struck`, `landed`, `ride`, `crossed`, `arrived`, `broke` | `person`, `clock`, `throw`, `push`, `down`, `drive`, `seat`, `thing`, `line` | `engine/rules` |
 | Hands | `act`, `pick`, `held`, `put`, `thrown` | `offer`, `show`, `give`, `take` | `rules/hands.ts`, `rules/holding.ts` |
 | The world | `built`, `ground`, `seen` | `blast`, `ignite`, `build`, `ground`, `look`, `matter`, `paint` | `rules/blows.ts`, plugins |
-| Living city | | `stimulus`, `social`, `smartObject` | `world.mjs`, `rules/living-city.ts` |
+| Living city | | `stimulus`, `social`, `smartObject` | `world.ts`, `rules/living-city.ts` |
 | Sound | | `sound`, `music` | `plugins/sound`, `plugins/music` |
 | Other rules and models | `asked`, `answered` | `ask`, `answer`, `make`, `write` | `plugins/ask`, `plugins/make`, `plugins/write` |
-| Anything refused | `refused` | | `obey` in `world.mjs` |
+| Anything refused | `refused` | | `obey` in `world.ts` |
 
 `world.people`, `world.near`, `world.residents`, `world.things`, `world.city` and `world.keep` are read from the copy each call gets. `world.city` carries a bounded read-only snapshot (`{now, heat, districts, witnesses, mood, smartObjects, recentEvents, directorBrief}`) from the world's `createLivingCity` coordinator, and the server exposes the same live state at `GET /world/city` and 0 ms Greet/Antagonize/Defuse/Intimidate/Apologize/Bribe interactions at `POST /world/social`.
 
@@ -85,8 +85,8 @@ The limits are constants in `engine/rules/run.ts` and `engine/rules/box.ts`:
 | Answer size | `ANSWER_MOST` = 256 KB | `box.ts` |
 | Kept memory (`world.keep`) | `KEEP_MOST` = 64 KB of JSON | `run.ts` |
 | Failures | `STRIKES` = 5; a good call takes `MENDS` = 0.25 off. At the limit the rule is stopped. | `run.ts` |
-| Actors per rule | `ACTORS_MOST` = 64 | `world.mjs` |
-| Wants per answer | `WANTS_MOST` = 64 | `world.mjs` |
+| Actors per rule | `ACTORS_MOST` = 64 | `world.ts` |
+| Wants per answer | `WANTS_MOST` = 64 | `world.ts` |
 
 Nothing is bound into the interpreter: it has no timers, network, files or imports. One string goes in and one comes out. The memory limit is the WebAssembly maximum, not QuickJS's own setting, which a rule can outgrow. Interrupts count steps rather than time, so a busy machine does not stop a rule a quiet one would let run. The wall clock ends what the count does not see, such as a regex that backtracks. A stopped rule stays in the world's file and `GET /world/rules` says why. Putting it again starts it afresh.
 
@@ -117,7 +117,7 @@ Alongside sandboxed rules, `engine/rules/` and `engine/make/` provide determinis
 | `engine/make/affordances.ts` | Pure-data affordance validator (`validateAffordances`, allowlisting `sit`, `shelter`, `browse`, `cover`, `spectacle`, `queue`, clamping coordinates inside bounds, capping at 8 slots and stripping unknown fields) and geometric + label auto-tagger (`inferAffordances`). |
 | `engine/rules/stimulus.ts` | Spatial-hashed Acoustic & Visual Stimulus Event Bus (`createStimulusBus`) with propagation radius, voxel material wall attenuation (`rayAttenuation`), decay and deterministic divergent crowd reactions (`chooseReaction`: `flee`, `shelter`, `film`, `confront`, `call_help`, `glance`). |
 | `engine/rules/sight.ts` | Line-of-sight engine (`sight`) with XZ spatial-hash bucketing, opt-in `actorToActor: true` NPC-to-NPC witness detection (default `false`), and per-actor LOD throttling (Ring 1 every `KEPT`, Ring 2 every `3 * KEPT`, Ring 3 skipped). |
-| `engine/rules/living-city.ts` | Unified living-city coordinator (`createLivingCity`) wired lazily into `engine/world.mjs` (~3.3 Hz tick cadence when active): auto-registers player-made `affordances` as Smart Objects, emits stimuli on blasts, crashes, shouts, and creations, serves `GET /world/city` and `POST /world/social`, and feeds `world.city` plus bounded `world.stimulus`, `world.social`, and `world.smartObject` wants. |
+| `engine/rules/living-city.ts` | Unified living-city coordinator (`createLivingCity`) wired lazily into `engine/world.ts` (~3.3 Hz tick cadence when active): auto-registers player-made `affordances` as Smart Objects, emits stimuli on blasts, crashes, shouts, and creations, serves `GET /world/city` and `POST /world/social`, and feeds `world.city` plus bounded `world.stimulus`, `world.social`, and `world.smartObject` wants. |
 
 ## Realms
 
@@ -125,7 +125,7 @@ One server keeps many worlds. Each realm is the same planet by the same rule, wi
 
 ```sh
 cd engine
-node serve.mjs --port 5770 --world ~/.village/engine/realms/try/home.log --idle 300
+node serve.ts --port 5770 --world ~/.village/engine/realms/try/home.log --idle 300
 curl -s -X POST http://127.0.0.1:5770/realms -d '{"by": "me", "name": "A grey dawn", "arrive": {"at": [9000, 4070], "yaw": 1.57}, "look": {"hour": 6.2, "rain": 0.3}}'
 curl -s http://127.0.0.1:5770/realms
 ```
@@ -152,7 +152,7 @@ A static page also has a realm of its own, with no server: a `realm.json` that t
 
 ## A plugin
 
-`engine/plugins.mjs` defines the form. `found` reads the folder and `plugger` loads it into a world process.
+`engine/plugins.ts` defines the form. `found` reads the folder and `plugger` loads it into a world process.
 
 | File | Contract |
 | --- | --- |
@@ -161,7 +161,7 @@ A static page also has a realm of its own, with no server: a `realm.json` that t
 | `guide.txt` | The plugin's lines of the guide. No blank lines, no lines in capitals only, and no lines that start with `GET` or `POST`. At most `GUIDE_MOST` characters. |
 | `check.ts` | Its check against a real server, built on `engine/test/plugkit.mjs`. |
 
-The `world` argument holds the doors a plugin may use: `builds`, `core()` (call it each time, because the core can be swapped), `folk`, `living`, `hasRule`, `during`, `duringMeta`, `lookRange`, `text`, `tell`, `release`, `look`, `stand`, `tall`, `happen`, `hear`, `pages.state`, `pages.once` and `was`. `pages.state(v)` reaches the page side's `state` on every page, including pages that join later. `pages.once(v)` reaches only pages there now. A plugin that needs another door adds it to `doors` in `engine/world.mjs`.
+The `world` argument holds the doors a plugin may use: `builds`, `core()` (call it each time, because the core can be swapped), `folk`, `living`, `hasRule`, `during`, `duringMeta`, `lookRange`, `text`, `tell`, `release`, `look`, `stand`, `tall`, `happen`, `hear`, `pages.state`, `pages.once` and `was`. `pages.state(v)` reaches the page side's `state` on every page, including pages that join later. `pages.once(v)` reaches only pages there now. A plugin that needs another door adds it to `doors` in `engine/world.ts`.
 
 A folder name must match `NAME`: a lower-case letter or digit, then up to 23 more of those or dashes. Each entry of `does` must match `DOES`: a lower-case letter, then up to 23 letters or digits. A plugin may not take a name that the engine or another plugin already has. When a new version fails to load, the old one stays and `GET /plugins` says why.
 
@@ -170,7 +170,7 @@ A folder name must match `NAME`: a lower-case letter or digit, then up to 23 mor
 ## Loading while the world runs
 
 1. Change a folder under `engine/plugins`.
-2. `node plug.mjs --port PORT` (in `engine/`) sends `POST /plugins/look`. The request carries nothing; the server reads its own folder again. With `--at <checkout>` it first brings that checkout to `origin/main`, or only its plugins folder when main changed more than plugins.
+2. `node plug.ts --port PORT` (in `engine/`) sends `POST /plugins/look`. The request carries nothing; the server reads its own folder again. With `--at <checkout>` it first brings that checkout to `origin/main`, or only its plugins folder when main changed more than plugins.
 3. Each world process imports each changed `world.ts` by the hash of its text, passes the old version's `state()` to the new one as `was`, and swaps the entries of `does`.
 4. Pages get a `PLUGGED` frame on the stream and import `/plugins/<name>/page.ts?v=<hash>`.
 
@@ -205,5 +205,5 @@ node test/realms.mjs            # realms start, rest, survive a restart and stay
 node ../games/voxels-world/test/frame-worker-fixes.mjs # retry missing tiles and supersede a pending reload
 node test/whole.mjs             # every event and want is still in the guide
 node test/ai-statetree.mjs      # StateTree, Smart Objects, affordances, stimulus bus and upgraded sight
-node test/world-living-city.mjs # live serve.mjs + world.mjs living-city API, blasts, social barks and rule wants
+node test/world-living-city.mjs # live serve.ts + world.ts living-city API, blasts, social barks and rule wants
 ```

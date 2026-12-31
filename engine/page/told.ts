@@ -126,7 +126,7 @@ export function fits(tag: number, n: number, at: number, length: number, words?:
 }
 
 /**
- * The records that say how things are now. A shared world's server sends them on and never logs them (world.mjs): whoever joins
+ * The records that say how things are now. A shared world's server sends them on and never logs them (world.ts): whoever joins
  * later is told how things are then. What is logged is kept for good, and is told again to each who joins.
  */
 export const PASSING: ReadonlySet<number> = new Set([MOVES, FIRE, FLOW, STRUCK, LIVE, WHEELS, SCRAPE, DRAWN])

@@ -57,7 +57,7 @@ done
 if [[ -d "$ROOT/engine/node_modules/typescript" ]]; then
   node "$ROOT/scripts/pipeline-registry-lint.ts"
 else
-  echo "pre-push: skipping pipeline-registry-lint (engine/node_modules/typescript not installed; run node scripts/worktree-link.mjs or npm --prefix engine ci)" >&2
+  echo "pre-push: skipping pipeline-registry-lint (engine/node_modules/typescript not installed; run node scripts/worktree-link.ts or npm --prefix engine ci)" >&2
 fi
 
 node "$ROOT/engine/test/pre-push-shader-gate.mjs" --base "$BASE_REF"

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Automated geometry, partId, wheel-rotor, mesh-integrity, and door-clearance verifier + Cycles GPU renderer (#2164).
 
-Run via heavy.mjs (never raw Blender outside heavy.mjs):
+Run via heavy.ts (never raw Blender outside heavy.ts):
   # Geometry checks only (CPU):
-  node engine/heavy.mjs cpu --label valor-check-cpu -- \\
+  node engine/heavy.ts cpu --label valor-check-cpu -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/check_valor_parts.py -- --no-render
 
   # Full verification + Cycles OptiX PNG proof shots (GPU):
-  node engine/heavy.mjs gpu --label valor-check-gpu -- \\
+  node engine/heavy.ts gpu --label valor-check-gpu -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/check_valor_parts.py
 """

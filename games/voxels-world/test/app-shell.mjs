@@ -966,11 +966,11 @@ await check('scope.track() on an aborted scope immediately destroys the late GPU
   assert.equal(await going, 'cancelled')
 })
 
-await check('main.ts wires default-on app shell, cold Studio skip, real SF release, and serve.mjs routes /studio/*', () => {
+await check('main.ts wires default-on app shell, cold Studio skip, real SF release, and serve.ts routes /studio/*', () => {
   const main = readFileSync(new URL('../places/sf/main.ts', import.meta.url), 'utf8')
   const appPlugin = readFileSync(new URL('../places/sf/main/app-shell-plugin.ts', import.meta.url), 'utf8')
   const launch = readFileSync(new URL('../../../engine/page/app-shell-boot.ts', import.meta.url), 'utf8')
-  const serve = readFileSync(new URL('../../../engine/serve.mjs', import.meta.url), 'utf8')
+  const serve = readFileSync(new URL('../../../engine/serve.ts', import.meta.url), 'utf8')
   const gate = main.indexOf('createKeyGate(window'), controls = main.indexOf('= input(canvas')
   assert.ok(gate > 0 && controls > gate, 'the gate is the first keydown listener')
   assert.match(main, /COLD_STUDIO_PATH/)

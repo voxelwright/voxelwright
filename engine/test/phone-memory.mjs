@@ -13,8 +13,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { CHROME, here, holders, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { DEFAULT_INBOX, saveSession } from '../inbox.mjs'
-import { anomalySignature } from '../scan.mjs'
+import { DEFAULT_INBOX, saveSession } from '../inbox.ts'
+import { anomalySignature } from '../scan.ts'
 import { plain } from '../player/serve.ts'
 import { overlay } from './sf-overlay.mjs'
 
@@ -788,7 +788,7 @@ export async function launchPhoneSession(options = {}) {
   /**
    * Captures the full `SessionTrace` + every anomaly record (with ring context) observed during the soak,
    * writes `anomalies.jsonl` and `session.json` to `outDir`, and files the session into the local inbox
-   * so `node engine/scan.mjs --since 1h` clusters it immediately.
+   * so `node engine/scan.ts --since 1h` clusters it immediately.
    */
   const saveSessionTrace = async ({ reason = 'soak', inbox = options.inbox, soakMeta = {}, tags = [] } = {}) => {
     recordGpuPeers()

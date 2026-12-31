@@ -19,4 +19,4 @@ else
   fi
 fi
 [ "$missing" = 0 ] || exit 1
-exec node scripts/world.mjs
+exec node scripts/world.ts

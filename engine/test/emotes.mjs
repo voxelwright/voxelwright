@@ -241,7 +241,7 @@ await check('a name is read once: trimmed, lower case, and refused when long', (
 await check('the world names every donor pack in full', async () => {
   const { sfDonorSkins, sfPackedRoster } = await import('../page/sf-resident-roster.ts')
   const engine = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
-  const packed = sfPackedRoster(JSON.parse(engine('sf/characters/manifest.json'))), source = engine('world.mjs')
+  const packed = sfPackedRoster(JSON.parse(engine('sf/characters/manifest.json'))), source = engine('world.ts')
   for (const slug of sfDonorSkins(packed.residents, new Set(packed.specialists))) assert.ok(source.includes(`new URL('./sf/characters/${slug}.chr', import.meta.url)`), slug)
 })
 await check('the first eight have a bay each, the rest share', () => {

@@ -2,7 +2,7 @@
 //
 //   node blocks/serve.ts [--port 5990] [--reports ~/.village/engine/blocks/reports.jsonl]
 //
-// It sends the engine's files with the types stripped from each .ts as the page server does (../serve.mjs), the kit
+// It sends the engine's files with the types stripped from each .ts as the page server does (../serve.ts), the kit
 // (engine/kit, #434) under /kit/, and keeps what a page posts to /report, one line each: real Safari can be opened but
 // not driven, so a page that measures says what it found itself. The kit's pages import the engine's renderer
 // themselves (kit/src/engine.ts), so they run here as they are: /kit/showcase/.
@@ -12,13 +12,13 @@ import type { AddressInfo } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreign, named } from '../guard.mjs'
-import { mimeOf, readStrippedTs } from '../http-util.mjs'
+import { foreign, named } from '../guard.ts'
+import { mimeOf, readStrippedTs } from '../http-util.ts'
 
 const arg = (name: string, fallback: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const reports = resolve(arg('reports', join(homedir(), '.village', 'engine', 'blocks', 'reports.jsonl')))
-// Only these kinds of file are sent; their types come from the engine servers' table (http-util.mjs).
+// Only these kinds of file are sent; their types come from the engine servers' table (http-util.ts).
 const SENT = new Set(['.html', '.js', '.mjs', '.ts', '.css', '.json', '.woff2', '.wav', '.png', '.svg', '.wasm', '.jpg', '.mp4'])
 const typeOf = (file: string) => { const ext = extname(file); return !SENT.has(ext) ? undefined : ext === '.mp4' ? 'video/mp4' : mimeOf(file) }
 

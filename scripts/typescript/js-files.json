@@ -2,12 +2,12 @@
   "stays": {
     "engine/mind/talk.rule.js": "a creator's rule: read as text, sent to pages and run in the QuickJS sandbox, which knows no types",
     "engine/test/made-cars/roadster.js": "a creator's car program: read as text and run in the same sandbox, as a creator's own would be",
-    ".agents/skills/trailer/rig/example/shots/": "camera scripts: pasted together as text (`// with places.inc.js`) and evaluated in the page"
+    ".agents/skills/trailer/rig/example/shots/": "camera scripts: pasted together as text (`// with places.inc.js`) and evaluated in the page",
+    "scripts/report-triage.mjs": "the scheduled report tasks, kept outside this repository, call report-triage.ts by its old name: this runs it"
   },
   "counts": {
     ".agents/skills/trailer/rig": 1,
-    ".claude/hooks": 1,
-    "engine": 24,
+    "engine": 2,
     "engine/bay": 2,
     "engine/bay/recon": 6,
     "engine/factory/sculpt": 5,
@@ -32,7 +32,7 @@
     "games/voxels-world/test/unit": 3,
     "kits/test": 89,
     "kits/test/motion": 9,
-    "scripts": 28,
+    "scripts": 24,
     "services/deploy": 23,
     "services/deploy/play-server": 6,
     "services/deploy/yt-egg-server": 1,
@@ -46,7 +46,6 @@
     "services/site/test": 25,
     "services/site/test/fixtures": 1,
     "services/site/writing": 1,
-    "services/site/writing/worker/src": 3,
     "tools/animation-colab": 1
   }
 }

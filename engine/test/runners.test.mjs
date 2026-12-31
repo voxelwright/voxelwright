@@ -272,7 +272,7 @@ const isScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures
 test('a check renamed to TypeScript is still found, mapped and listed as it was (#2877)', () => {
   for (const f of ['falls.ts', 'unit/a.ts', 'feature-cuts/compatibility.test.ts']) assert.ok(isScript(f), f)
   for (const f of ['fixtures/a.ts', 'kit.d.ts', 'lib/a.ts']) assert.ok(!isScript(f), f)
-  for (const file of ['engine/sf/landing.ts', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.mjs']) {
+  for (const file of ['engine/sf/landing.ts', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.ts']) {
     assert.deepEqual([...covering([file.replace(/mjs$/, 'ts')]).names], [...covering([file]).names], file)
   }
   const player = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.ts' })
@@ -379,7 +379,7 @@ test('changed.mjs narrows server/rules/make files and covers car checks on engin
     assert.ok(cars.names.has(want), `engine/sf/cars.ts should cover ${want}`)
   }
 
-  for (const narrow of ['engine/world.mjs', 'engine/serve.mjs', 'engine/plugins.mjs', 'engine/rules/blows.ts', 'engine/make/rules.ts']) {
+  for (const narrow of ['engine/world.ts', 'engine/serve.ts', 'engine/plugins.ts', 'engine/rules/blows.ts', 'engine/make/rules.ts']) {
     const cov = covering([narrow])
     assert.ok(!cov.names.has(EVERY), `${narrow} should not expand to EVERY`)
     assert.ok(cov.names.size > 0, `${narrow} should select targeted checks`)

@@ -59,7 +59,7 @@ export function known(text: string, library: readonly Spell[] = LIBRARY): Spell 
   return best
 }
 
-/** The most rows one edit may hold (serve.mjs EDIT_MOST: 16,384 numbers, five a row and two to say how many). */
+/** The most rows one edit may hold (serve.ts EDIT_MOST: 16,384 numbers, five a row and two to say how many). */
 export const ROWS_MOST = 3276
 /** Bit 7 of a kind: polished (kinds.rs). Bit 6 is the mark of finer cells, which the core takes off every edit. */
 export const POLISHED = 128

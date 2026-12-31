@@ -37,7 +37,7 @@ throttled watchers, never a soak.
   if `sendBeacon` returns `false`); `report` (F8, `/bug`) posts a `FeedbackPayload` with a JPEG of the canvas
   through `recorder.submitFeedback` to `${endpointBase}/api/feedback` (logging the `feedback` event only on submit,
   not on preview/cancel). When no endpoint is configured or delivery fails, `/bug` opens the F8 dialog with the
-  captured bundle and a Download button rather than discarding it. `engine/inbox.mjs` keeps them under
+  captured bundle and a Download button rather than discarding it. `engine/inbox.ts` keeps them under
   `~/.village/engine/inbox/` and deduplicates `crashes` by `previousSessionId`. Static `LOCAL` builds send nothing
   unless `?telemetry=1`.
 - **Memory pressure on all browsers.** `checkMemory` reads Chromium `performance.memory` when available *and*
@@ -47,9 +47,9 @@ throttled watchers, never a soak.
   critical anomaly ensure ring eviction (`ANOMALIES_MAX = 120`) never hides criticals from `summary()` or
   `game_assert`.
 
-## Clustering and replay (`engine/scan.mjs`, `engine/replay.ts`)
+## Clustering and replay (`engine/scan.ts`, `engine/replay.ts`)
 
-- `scan.mjs` reads the inbox (`--since 24h` by file mtime, `--json`, `--brief <clusterId>`), signs each anomaly by
+- `scan.ts` reads the inbox (`--since 24h` by file mtime, `--json`, `--brief <clusterId>`), signs each anomaly by
   kind (messages with digits replaced by `#`; places bucketed to 100 to 200 cells), hashes the signature to a
   10-hex cluster id, and ranks clusters by severity, count, sessions and whether a person reported it. Sessions
   tagged `fault-injection` (`recorder.tag`, or `?fault-injection=1`) are skipped unless
@@ -58,7 +58,7 @@ throttled watchers, never a soak.
 - `replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--inspect]` boots the bundle's place in
   headless Chrome, checks `meta.release` against `servedRelease` (flagging `releaseMismatch`), applies recorded edits (preserving in-window `reset` edits at their timestamp), teleports to the camera with the recorder paused, screenshots, re-picks (`viewRestored`), drives the last 8 s of keyframes via `replayKeyframes` (handling keyboard `held`, touch `stick`, and `riding` mode while counting `failedSteps`/`firstError`), and for traffic faults polls past the `vehicle_stuck` thresholds (13.5 s, or 46.5 s for `obstruction-no-bypass`) across all five vehicle anomaly kinds. `reproduced` is `true` only when a targeted physics or traffic anomaly actually re-fires (`viewRestored` is reported separately).
 - **Replay is not deterministic.** Inputs are 5 Hz, timing is wall clock, page modules call `Math.random()`
-  unseeded, no state hash is compared, and `scan.mjs --brief` describes it as best-effort rather than deterministic. A replay that does not reproduce proves nothing.
+  unseeded, no state hash is compared, and `scan.ts --brief` describes it as best-effort rather than deterministic. A replay that does not reproduce proves nothing.
   A replay that does is a lead, not a minimal case.
 
 ## Rewind (`engine/page/rewind.ts`)
@@ -141,14 +141,14 @@ How to drive them is in `game-studio`. For debugging:
 
 ## Multiplayer
 
-`engine/world.mjs` runs one authoritative core and streams frames (`frames.ts`: `LOG`, `STATE`, `BODIES`, ...);
+`engine/world.ts` runs one authoritative core and streams frames (`frames.ts`: `LOG`, `STATE`, `BODIES`, ...);
 inside them `told.ts` records (`EDIT`, `BORN`, `GONE`, `MOVES`, `LIVE`, ...). `STATE` frames can be skipped when a
 reader is over 1 MiB behind. **There is no state checksum** comparing a client with the world process; the only
 join check compares the SF release string. A desync today is found by eye.
 
 ## Checks
 
-- `npm run check` (`scripts/check.mjs`, manifest `scripts/checks.mjs`): repo-level checks; `--only`, `--ci`,
+- `npm run check` (`scripts/check.ts`, manifest `scripts/checks.mjs`): repo-level checks; `--only`, `--ci`,
   `--webgl`, `--list`. It does not run the engine's checks.
 - `cd engine && npm run check` (`engine/test/all.mjs`): `cargo test`, `tsc`, and the `test/*.mjs` list;
   `--changed` picks checks from `engine/test/changed.mjs` `RULES`; `--only a,b`. Drawing checks take a machine-wide
@@ -162,7 +162,7 @@ join check compares the SF release string. A desync today is found by eye.
 
 ## Units when you read a trace
 
-`engine.pose` and keyframe poses are metres; core, recorder vehicles, picks, rewind and `world.mjs` are cells
+`engine.pose` and keyframe poses are metres; core, recorder vehicles, picks, rewind and `world.ts` are cells
 (10 cm, `M = 10`). `G = 98.0` cells/s², `STEP = 1/120` s (`bodies.rs`). San Francisco's arrival is
 `[516466.6, 859.8, 664022.6]` cells (`engine/sf/realm.json`), where an `f32` world coordinate moves in steps of
 1/32 cell in x and 1/16 in z; bodies count from a floating `Origin` kept within `NEAR = 512` cells of what is
@@ -179,7 +179,7 @@ grep -rnE "set_hook|panic_hook" engine/core/src
 # WebGPU error scopes at run time (two tests use them; the page and probe should not appear)
 grep -rln pushErrorScope engine/page engine/probe
 # A state checksum between client and world
-grep -rniE "checksum|state_?hash" engine/world.mjs engine/page/link.ts engine/page/told.ts
+grep -rniE "checksum|state_?hash" engine/world.ts engine/page/link.ts engine/page/told.ts
 # 3D debug draw (wireframes, colliders, contacts)
 grep -rniE "debug_?draw|wireframe|drawLine" engine/page --include=*.ts
 # memory_pressure on Safari: main.ts gives the recorder no memory sampler

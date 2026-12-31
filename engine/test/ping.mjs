@@ -1,10 +1,10 @@
-// The dedicated server's ping port (ping.mjs, #2386): RFC 5769's own examples byte for byte, nothing said to anything
+// The dedicated server's ping port (ping.ts, #2386): RFC 5769's own examples byte for byte, nothing said to anything
 // that is not a Binding request, one answer to a real datagram, and no more than its budget to one address.
 //
 //   node test/ping.mjs
 import assert from 'node:assert/strict'
 import { createSocket } from 'node:dgram'
-import { answerPings, pong } from '../ping.mjs'
+import { answerPings, pong } from '../ping.ts'
 
 const id = Buffer.from('b7e7a701bc34d686fa87dfae', 'hex')
 const ask = (more = '', length = more.length / 2) => { const b = Buffer.concat([Buffer.from('000100002112a442', 'hex'), id, Buffer.from(more, 'hex')]); b.writeUInt16BE(length, 2); return b }

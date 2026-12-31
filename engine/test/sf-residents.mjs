@@ -4,7 +4,7 @@
 //      and zero red-light crossings across hundreds of timestamps.
 //   2. District-clocked daily routines across morning commute, workday, evening commute, nightlife, late quiet, and rain shelter.
 //   3. Three-Ring AI LOD classification, ring budget caps, seamless Ring 3 -> Ring 2 -> Ring 1 materialization, and `taken` suppression.
-//   4. Live SF World Process (`world.mjs` under `serve.mjs --release`): `world.residents` populated, zero-teleport `take()`,
+//   4. Live SF World Process (`world.ts` under `serve.ts --release`): `world.residents` populated, zero-teleport `take()`,
 //      `/world/stream` `was` broadcast for page duplicate suppression, smooth `release()`/`goingBack()`, and default `talk.rule.js`
 //      conversing with an SF pedestrian.
 //
@@ -217,7 +217,7 @@ check(
   `taken suppression hides promoted seed ${suppressTarget?.seed} cleanly (suppressedTaken=${afterSuppress.stats.suppressedTaken})`,
 )
 
-// ── 4. Authoritative SF World Process (`world.mjs` + `take`/`release` + `talk.rule.js`) ──
+// ── 4. Authoritative SF World Process (`world.ts` + `take`/`release` + `talk.rule.js`) ──
 console.log('4. Live SF world process: residents, zero-teleport take/release, and talk.rule.js')
 const defaultStaged = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf')
 const releaseDir = arg('release', '') ? resolve(here, arg('release', '')) : (existsSync(join(defaultStaged, 'current.json')) ? defaultStaged : '')

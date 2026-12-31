@@ -44,7 +44,7 @@ const run = (cmd: string, argv: string[]) => {
   const r = spawnSync(cmd, argv, { stdio: 'inherit' })
   if (r.status !== 0) process.exit(r.status ?? 1)
 }
-const queued = (label: string, ram: number, argv: string[]) => run(process.execPath, [join(ENGINE, 'heavy.mjs'), 'cpu', '--label', `people-${label}`, '--ram', String(ram), '--', py, ...argv])
+const queued = (label: string, ram: number, argv: string[]) => run(process.execPath, [join(ENGINE, 'heavy.ts'), 'cpu', '--label', `people-${label}`, '--ram', String(ram), '--', py, ...argv])
 // Hair is measured from the finished head, so the head comes first.
 if (only.includes('head')) queued('head', 5000, [join(HERE, 'head.py'), file, work])
 if (only.includes('hair')) queued('hair', 5000, [join(HERE, 'hair.py'), file, work])

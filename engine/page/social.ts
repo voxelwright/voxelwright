@@ -196,7 +196,7 @@ export interface SocialController {
 
 // ── Neighborhood Tone & Browser-Safe 0 ms Bark Engine ────────────────────────
 // Mirrors `engine/rules/barks.ts` with zero Node/server imports so it runs natively
-// in browsers under `serve.mjs` (`OPEN = ['probe', 'page']`) and offline SF builds.
+// in browsers under `serve.ts` (`OPEN = ['probe', 'page']`) and offline SF builds.
 
 const DISTRICT_TONES: Readonly<Record<string, NeighborhoodTone>> = {
   'financial district': 'aloof',

@@ -2,7 +2,7 @@ import { fetchStored } from '../stored.ts'
 
 export function createRequests() {
   /**
-   * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.mjs,
+   * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.ts,
    * `hold`) reads files on disk and an address's copies kept on disk with the same calls, through this.
    */
   let get: (url: string | URL, init?: RequestInit) => Promise<Response> = fetchStored

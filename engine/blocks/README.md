@@ -13,7 +13,7 @@ at rest. How it works, what it costs and who uses it: [Blocks and the Vox fonts]
 | `stage.ts` | The page stage: one device, the block pass, sheets drawn once a turn and copied to each part's canvas. Recovers a lost device. |
 | `renderer.ts` | `renderer()`: the kit's renderer on the page stage, or `null` without WebGPU. |
 | `world.ts` | `stand(on, kit, where)`: a panel of kit parts drawn inside a 3D world. |
-| `serve.mjs` | A local server for the kit's showcase on this renderer and for `proof/`. |
+| `serve.ts` | A local server for the kit's showcase on this renderer and for `proof/`. |
 | `proof/check.html` | Parts made by hand, for the check below. |
 
 The kit loads `renderer.ts` by its TypeScript name (`../kit/src/engine.ts`). Every engine

@@ -1,5 +1,5 @@
 // Pictures of the Bay (#373) from a page server that holds its packs, for looking at.
-//   node serve.mjs --port 5920 &   then
+//   node serve.ts --port 5920 &   then
 //   node bay/shot.ts --name first [--views "x,y,z,yaw,pitch;..."] [--hour 15] [--size 1280x720] [--where] [--query "&walk=1"]      (metres, degrees)
 // A height written `+1.7` is that far over the ground there (read from the first square's pack).
 // Pictures go to ~/.village/engine/bay/shots/<name>-<n>.png, with what the page said of each.

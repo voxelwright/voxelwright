@@ -16,7 +16,7 @@ import type { CoreNow, Folk, Stand, TellPerson, Vec3 } from './records.ts'
 
 /** An edit is cut into tiles of this many columns a side: what comes loose is asked about in a box 160 across (core `SETTLE`), and a page makes again only the sectors a tile's box reaches. */
 const TILE = 128
-/** The most rows in one edit: serve.mjs takes 65,536 whole numbers an edit, five a row and two before them. */
+/** The most rows in one edit: serve.ts takes 65,536 whole numbers an edit, five a row and two before them. */
 const ROWS_AN_EDIT = 13_000
 /** Round someone at a page, in cells: nothing is put or taken within this of their column, from the cell under their feet to over their head. */
 const ROUND = 3, UNDER = 1, OVER = 20

@@ -85,7 +85,7 @@ parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('
   for (const m of heard) parts[`JSON ${m.name.text}`] = text(m.type, line.get('Link').getSourceFile())
 
   // What the door says: the fields of whatever it sends on a channel, and of its answers to an admin.
-  const door = parse('door.mjs'), said = new Set()
+  const door = parse('door.ts'), said = new Set()
   const walk = (node, each) => { each(node); ts.forEachChild(node, (n) => walk(n, each)) }
   const fields = (o, under) => {
     for (const p of o.properties) {
@@ -106,7 +106,7 @@ parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('
     if (what && ts.isObjectLiteralExpression(what)) fields(what, to === 'tell' ? 'ctl ' : 'up ')
     if (to === 'refuse' && n.arguments[2]) fields(n.arguments[2], 'ctl refuse.')
   })
-  assert.ok(said.has('ctl pong') && said.has('ctl refuse.proto') && said.has('ctl welcome.you') && said.has('ctl people[].name') && said.has('op bans[].at') && said.has('becomeAdmin ok') && said.has('up stream'), `what the door says was not found in door.mjs: ${[...said].join(', ')}`)
+  assert.ok(said.has('ctl pong') && said.has('ctl refuse.proto') && said.has('ctl welcome.you') && said.has('ctl people[].name') && said.has('op bans[].at') && said.has('becomeAdmin ok') && said.has('up stream'), `what the door says was not found in door.ts: ${[...said].join(', ')}`)
   parts['what the door says'] = [...said].sort()
 }
 
@@ -190,8 +190,8 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =
   parts['a hello'] = Object.fromEntries(Object.entries(hello).map(([k, v]) => [k, typeof v]))
 }
 // The master is another program with a protocol of its own: raising PROTO must not cost every server its place on the list.
-const masters = /hello\.proto != (\d+)/.exec(source('../services/master/src/host.rs'))?.[1], ours = /const MASTER_PROTO = (\d+)/.exec(source('door.mjs'))?.[1]
-assert.ok(masters && masters === ours, `door.mjs says protocol ${ours} to a master that speaks ${masters}`)
+const masters = /hello\.proto != (\d+)/.exec(source('../services/master/src/host.rs'))?.[1], ours = /const MASTER_PROTO = (\d+)/.exec(source('door.ts'))?.[1]
+assert.ok(masters && masters === ours, `door.ts says protocol ${ours} to a master that speaks ${masters}`)
 
 // ── The stamp ──
 const now = { proto: PROTO, parts: Object.fromEntries(Object.entries(parts).map(([name, v]) => [name, createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16)])) }

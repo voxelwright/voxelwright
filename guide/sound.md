@@ -407,11 +407,11 @@ node games/voxels-world/test/intro-sound.mjs        # the clips, their peaks, th
 
 <Steps>
 <Step title="Write the patch">
-A material or world sound goes in `kinds.ts`, a word rules can ask for goes in `likes.ts`, and a made thing's sounds go in its record's `sounds`. To have a model write a thing's sounds, `voice.mjs` asks your own Claude Code with the brief in `brief.ts` and checks the reply with `sounds()`:
+A material or world sound goes in `kinds.ts`, a word rules can ask for goes in `likes.ts`, and a made thing's sounds go in its record's `sounds`. To have a model write a thing's sounds, `voice.ts` asks your own Claude Code with the brief in `brief.ts` and checks the reply with `sounds()`:
 
 ```sh
 cd engine
-node voice.mjs "a kalimba" --out kalimba.json
+node voice.ts "a kalimba" --out kalimba.json
 ```
 </Step>
 <Step title="Play it from where it happens">

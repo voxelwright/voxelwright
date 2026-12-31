@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { build } from "../generator/build.ts";
 import { setupGit, publishGit } from "./store-git.ts";
+import type { ExportedPost } from "./worker/src/index.ts";
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright-core") as typeof import("playwright");
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -21,9 +22,6 @@ const vars = Object.fromEntries(fs.readFileSync(path.join(import.meta.dirname, "
 const SITE = { ...(await import("../site.config.mjs")).default, title: "Bench", author: "Bench" };
 const session = fs.readFileSync(path.join(ROOT, "posts/ai-sessions-as-blocks/decision-sample.session.json"), "utf8");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-
-/** A post as the Worker's /api/export tells it (worker/src/index.mjs), as far as it is read here. */
-interface ExportedPost { slug: string; index_md: string; files: Record<string, { sha256: string }> }
 
 const post = (slug: string, n: number) => ({
   slug,

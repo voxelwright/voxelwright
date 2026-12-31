@@ -47,7 +47,7 @@ Macklin et al. (*Small Steps in Physics Simulation*, SCA 2019) proved why splitt
 ## Fixed timestep, accumulator and spiral of death (Fiedler)
 
 ```text
-frameTime = min(rawFrameTime, MAX_FRAME_TIME)   // Fiedler: 0.25 s; ours: 0.1 s in main.ts / world.mjs
+frameTime = min(rawFrameTime, MAX_FRAME_TIME)   // Fiedler: 0.25 s; ours: 0.1 s in main.ts / world.ts
 accumulator += frameTime
 while accumulator >= STEP:
     prevState = currState

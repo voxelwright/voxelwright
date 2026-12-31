@@ -8,43 +8,67 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+// What the harness sends, as far as this reads it. Nothing checks it: a field that is not what is said here is
+// logged as it came, or throws and is reported at the end of this file.
+type Options = Record<string, unknown> | { id: string; value: unknown }[];
+interface Model { provider?: string; instanceId?: string; model?: string; options?: Options }
+interface Target { driverKind?: string; providerInstanceId?: string; model?: string; options?: Options }
+interface ToolInput {
+  title?: string; description?: string; task?: string; prompt?: string; role?: string; subagent_type?: string;
+  model?: string; options?: Options; target?: Target; modelSelection?: Model;
+}
+interface Block { type: string; text?: string }
+interface Reply {
+  content?: Block[]; providerInstanceId?: string; model?: string; options?: Options; taskId?: string; threadId?: string;
+  link?: string; modelSelection?: Model;
+}
+type Response = string | Block[] | Reply | null | undefined;
+interface Hook { tool_name?: string; tool_input?: ToolInput; tool_response?: Response; session_id?: string; cwd?: string }
+
+// A row of the log.
+interface Row {
+  ts: string; via: string; role: string | null; issue: number | null; task: string | null;
+  provider?: string | null; model?: string | null; effort?: unknown; taskId?: string | null; threadId?: string | null;
+  link?: string | null; session?: string | null; cwd?: string | null;
+}
+
 // The MCP result may arrive as a JSON string, a content-block array, or an
 // object with `content`; return the parsed object in every case.
-function parseResponse(r) {
+function parseResponse(r: Response): Reply {
   if (typeof r === "string") {
     try { return JSON.parse(r); } catch { return {}; }
   }
   const blocks = Array.isArray(r) ? r : Array.isArray(r?.content) ? r.content : null;
   if (blocks) return parseResponse(blocks.filter((b) => b?.type === "text").map((b) => b.text).join(""));
-  return r ?? {};
+  return (r as Reply | null | undefined) ?? {}; // (an array has gone the way above)
 }
 
 // Options come as {effort: "high"}, {thought_level: "high"}, or [{id: "thought_level", value: "high"}].
-function effortOf(options) {
-  const list = Array.isArray(options)
+function effortOf(options: Options | null | undefined): unknown {
+  const list: { id: string; value: unknown }[] = Array.isArray(options)
     ? options
     : Object.entries(options ?? {}).map(([id, value]) => ({ id, value }));
   return list.find((o) => /effort|thought[_-]?level/i.test(o.id))?.value ?? null;
 }
 
-const firstLine = (text) => {
+const firstLine = (text: unknown) => {
   if (typeof text !== "string") return null;
   const line = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
   return line ? line.slice(0, 120) : null;
 };
 
 // "codex_2440..." -> "codex"; "claudeAgent" stays as it is.
-const providerOf = (instance) => (instance ? String(instance).split("_")[0] : null);
+const providerOf = (instance: string | undefined) => (instance ? String(instance).split("_")[0] : null);
 
 try {
-  const hook = JSON.parse(readFileSync(0, "utf8"));
+  const hook: Hook = JSON.parse(readFileSync(0, "utf8"));
   const input = hook.tool_input ?? {};
   const out = parseResponse(hook.tool_response);
   const tool = String(hook.tool_name ?? "").replace(/^mcp__t3-code__/, "");
   const title = input.title ?? input.description ?? firstLine(input.task ?? input.prompt) ?? null;
   const issueSource = [input.title, input.description, input.task, input.prompt].filter((s) => typeof s === "string").join("\n");
   const issue = Number(/#(\d+)/.exec(issueSource)?.[1]) || null;
-  const row = {
+  const row: Row = {
     ts: new Date().toISOString(),
     via: tool,
     role: input.role ?? input.subagent_type ?? null,
@@ -84,5 +108,5 @@ try {
   mkdirSync(dirname(logPath), { recursive: true });
   appendFileSync(logPath, JSON.stringify(row) + "\n");
 } catch (err) {
-  console.error(`dispatch-log hook: ${err.message}`);
+  console.error(`dispatch-log hook: ${(err as Error).message}`);
 }

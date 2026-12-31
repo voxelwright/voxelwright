@@ -29,7 +29,7 @@ try {
   ts = createRequire(new URL('../engine/package.json', import.meta.url))('typescript')
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error
-  console.error('Install the docs parser with node scripts/worktree-link.mjs')
+  console.error('Install the docs parser with node scripts/worktree-link.ts')
   process.exit(1)
 }
 export { ts }
@@ -78,7 +78,7 @@ export function options(file: string, source: string, fs?: SourceReader): string
           if (decl.name.text === node.text) table(decl.initializer, seen)
         }
       }
-    } else if (ts.isAsExpression(node)) table(node.expression, seen)
+    } else if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) table(node.expression, seen)
     else for (const prop of node.properties ?? []) {
       if (ts.isSpreadAssignment(prop)) table(prop.expression, seen)
       else {

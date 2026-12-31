@@ -110,7 +110,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 
 If you first used an empty ordinary world for a rebuilt city without the switch, even an empty log can now have a release record. Stop the server and back up the whole folder. Keep that folder intact for the rebuilt world and choose a fresh ordinary world path, or restore the ordinary folder from the backup made before the switch. Deleting a record from a world with changes can put those edits into the wrong buildings.
 
-A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves walls and floors. Changes made in one such city do not fit another, so a world on one stays on it. This holds for `server.mjs` and `serve.mjs`, and for each realm as well as the world. Ordinary releases and the generated town write no such record and open their files as before.
+A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves walls and floors. Changes made in one such city do not fit another, so a world on one stays on it. This holds for `server.mjs` and `serve.ts`, and for each realm as well as the world. Ordinary releases and the generated town write no such record and open their files as before.
 
 - **A new or empty world** gets `world.log.release.json` before any change is kept. It holds two SHA-256 digests:
     - `release` covers the survey, the building rules, the skyline, both cores and every file beside the release;
@@ -147,7 +147,7 @@ Give `--realms` a new folder too if you set it. The new world starts with nothin
 
 #### A world for each rebuilt city
 
-`--separate-building-worlds` lets one always-on server follow an address from an ordinary city to rebuilt ones and back. It is off unless you give it. `server.mjs` and `serve.mjs` both take it, `serve.mjs` only with `--world` and without `--realms`.
+`--separate-building-worlds` lets one always-on server follow an address from an ordinary city to rebuilt ones and back. It is off unless you give it. `server.mjs` and `serve.ts` both take it, `serve.ts` only with `--world` and without `--realms`.
 
 - **On an ordinary release** nothing changes: the server opens `--world`.
 - **On a rebuilt release** it leaves `--world` closed and opens `world.rebuilt/<release>/<core>/world.log` beside it. The two folder names are the whole digests that `world.log.release.json` holds. The first time, that world is new and empty. Each later start on the same release and core opens the same one.
@@ -155,7 +155,7 @@ Give `--realms` a new folder too if you set it. The new world starts with nothin
 - **The server stays the same server.** `world.log.door.json` is shared, so its phrase, password, bans and admin settings hold in every city. Reports and the city's pieces stay beside `--world` too.
 - **It still refuses** a file with a missing, unreadable or foreign record. It also refuses to start on a rebuilt release if the `--world` file is itself bound to one, because the flag would hide that world. Start that one without the flag, or name the ordinary world.
 
-**Before you turn it on,** check that every server version that could be started with it knows it: `grep -c separate-building-worlds engine/server.mjs` must not print 0. If something updates the server by itself, stop that before you check. An older `server.mjs` stops with `Unknown option '--separate-building-worlds'` and opens nothing. That is the safe outcome: a server from before the records existed would open your ordinary world on the rebuilt city. So do not take the flag off to get an older version running while the address names a rebuilt release. An older `serve.mjs` ignores flags it does not know, so check `engine/serve.mjs` the same way if you run that. Then stop the server and copy the whole folder.
+**Before you turn it on,** check that every server version that could be started with it knows it: `grep -c separate-building-worlds engine/server.mjs` must not print 0. If something updates the server by itself, stop that before you check. An older `server.mjs` stops with `Unknown option '--separate-building-worlds'` and opens nothing. That is the safe outcome: a server from before the records existed would open your ordinary world on the rebuilt city. So do not take the flag off to get an older version running while the address names a rebuilt release. An older `serve.ts` ignores flags it does not know, so check `engine/serve.ts` the same way if you run that. Then stop the server and copy the whole folder.
 
 **What to expect:**
 

@@ -1,5 +1,5 @@
-// A dedicated server (#526): one world, kept in a file, that strangers' pages join through a door (door.mjs) found
-// through a master server. The world's own server (serve.mjs) runs in this same process, bound to this machine only;
+// A dedicated server (#526): one world, kept in a file, that strangers' pages join through a door (door.ts) found
+// through a master server. The world's own server (serve.ts) runs in this same process, bound to this machine only;
 // nothing reaches it from outside but what the door passes.
 //
 //   node server.mjs --world file --release <folder or address> --master <address> --name "..." --about "..."
@@ -14,29 +14,29 @@
 //
 // --release is a built static realm (node sf/build.ts) or the address of its current.json: pages join only a
 // world on their own release. Without it the world is the generated town (pin "town"). --private keeps the lobby off
-// the master's list: it is joined by its phrase or its code. --ping-port answers pings there (ping.mjs), and the list then
+// the master's list: it is joined by its phrase or its code. --ping-port answers pings there (ping.ts), and the list then
 // shows how far the server is; it also shows the server's address. What one person who is not an admin may make: things a minute, changes
 // to things a minute, things standing and their cells all told, and how far from where their page says they are (cells
 // of 10 cm); admins are held to none of it. Passwords are read from their files, never from the command line.
 // Everyone here is under one sky (serve/sky.ts): a day of --day-minutes (0: the hour stands still) from --hour, and a
 // --weather of its own (auto), or one that stays: clear, overcast, fog, rain. What is not given is as it was last, and
 // an admin may change it from the game.
-// A hole closes --mends minutes after it was made, once nobody is near (0: never; mends.mjs).
+// A hole closes --mends minutes after it was made, once nobody is near (0: never; mends.ts).
 // SIGHUP ends the server once nobody plays, and SIGUSR2 after --leave-wait seconds at most: a newer one is in its place.
-// --most, --mends and the last eight go to serve.mjs as they are (a value that starts with "-" is given with "=").
+// --most, --mends and the last eight go to serve.ts as they are (a value that starts with "-" is given with "=").
 // What the server keeps lies beside the world's file unless a flag says otherwise (the release's objects in
-// <world>.releases/, named as serve.mjs names <world>.realms/, and reports in <world>.log.reports.jsonl), so a host
+// <world>.releases/, named as serve.ts names <world>.realms/, and reports in <world>.log.reports.jsonl), so a host
 // names one folder and nothing is written outside it (#526: the package a host runs).
 // --separate-building-worlds is for a server that follows an address: on a release with rebuilt buildings it has a world
 // of its own for that release and this server's core, in <world>.rebuilt/, and --world is left alone until an ordinary
 // release is back (#2580). The door's file, reports and the release's objects stay beside --world: it is one server, with
-// one phrase, whichever world it has. Without the flag such a release refuses a world made on another, as serve.mjs says.
+// one phrase, whichever world it has. Without the flag such a release refuses a world made on another, as serve.ts says.
 import { existsSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { parseArgs } from 'node:util'
-import { door } from './door.mjs'
-import { onlyRelease } from './ground.mjs'
-import { answerPings } from './ping.mjs'
+import { door } from './door.ts'
+import { onlyRelease } from './ground.ts'
+import { answerPings } from './ping.ts'
 import { readSkyAsk } from './page/world-sky.ts'
 import { partingWords } from './serve/world-file.ts'
 
@@ -72,11 +72,11 @@ if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch
 
 // The world's server, in this process: what it reads from the command line is set here, so one process is all
 // there is to stop.
-process.argv = [process.argv[0], new URL('./serve.mjs', import.meta.url).pathname, '--world', a.world, '--port', a.port, '--sky', JSON.stringify(sky),
+process.argv = [process.argv[0], new URL('./serve.ts', import.meta.url).pathname, '--world', a.world, '--port', a.port, '--sky', JSON.stringify(sky),
   ...(a['separate-building-worlds'] ? ['--separate-building-worlds'] : []),
-  // The most players is the door's and the world's alike: the world holds the ground of that many (world.mjs `owners`).
+  // The most players is the door's and the world's alike: the world holds the ground of that many (world.ts `owners`).
   ...['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait', 'mends', 'valet-left', 'valet-idle', 'valet-minute'].flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
-const { endings, shutdown } = await import('./serve.mjs')
+const { endings, shutdown } = await import('./serve.ts')
 const at = `http://127.0.0.1:${a.port}`
 let ground = null
 for (let i = 0; !ground; i++) {
@@ -106,7 +106,7 @@ try {
 console.log(`a dedicated server on ${pin === 'town' ? 'the generated town' : `San Francisco release ${pin.slice(0, 12)}`}`)
 if (!master) console.log('no --master: nobody can find this server. A page joins a lobby the master lists; give the address of one (node server.mjs ... --master https://<a master>).')
 else void opened.lobby.then(({ id, code, phrase }) => console.log(`lobby ${id}, code ${code}${phrase ? `, phrase ${phrase}` : ''}: a page joins with ?lobbies=1&master=${encodeURIComponent(master)}&lobby=${a.private ? code : id}`))
-// However it is told to stop (serve.mjs answers SIGINT and SIGTERM), those here hear why, with half a second for it to
+// However it is told to stop (serve.ts answers SIGINT and SIGTERM), those here hear why, with half a second for it to
 // reach them, while the worlds put what they hold into their files.
 let ending
 endings.push(() => { opened.close(ending); return new Promise((r) => setTimeout(r, 500)) })

@@ -121,7 +121,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes(
   const flag = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
   const world = flag('world'), into = flag('dir') ?? SHIPPED
   if (!world) { console.error('say which world to stand them in: --world http://127.0.0.1:port'); process.exit(2) }
-  const { make } = await import('../make.mjs')
+  const { make } = await import('../make.ts')
   let x = 700
   for (const name of (await readdir(into)).filter((n) => n.endsWith('.json')).sort()) {
     const path = join(into, name), e = JSON.parse(await readFile(path, 'utf8'))

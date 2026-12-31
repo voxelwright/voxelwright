@@ -14,9 +14,9 @@ flowchart LR
   P["A visitor's page"]
   M["Master<br/>village-master"]
   subgraph H["The host's machine: one process"]
-    D["The door<br/>door.mjs"]
-    S["The world server<br/>serve.mjs on 127.0.0.1"]
-    W["The world<br/>world.mjs"]
+    D["The door<br/>door.ts"]
+    S["The world server<br/>serve.ts on 127.0.0.1"]
+    W["The world<br/>world.ts"]
   end
   P -- "HTTPS: the list, one offer, one answer" --> M
   D -- "WebSocket: hello, offers, answers" --> M
@@ -28,10 +28,10 @@ flowchart LR
 | Piece | What it does |
 | --- | --- |
 | [engine/server.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/server.mjs) | Starts the world server and the door in one process. Stop it and both stop. |
-| [engine/door.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/door.mjs) | Answers each page's offer, checks who it is, and passes a fixed list of requests to the world. Nothing else from outside reaches the world. |
-| [engine/ping.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/ping.mjs) | With `--ping-port`, answers STUN Binding requests on a UDP port of its own, so a page can time a round trip before it joins. |
-| [engine/serve.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.mjs) with `--world` | Keeps the world in a file and streams what happens in it. It listens on `127.0.0.1` only. |
-| [engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) | The one copy of the core that decides what happens. Pages apply only what it says, in its order. |
+| [engine/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/door.ts) | Answers each page's offer, checks who it is, and passes a fixed list of requests to the world. Nothing else from outside reaches the world. |
+| [engine/ping.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/ping.ts) | With `--ping-port`, answers STUN Binding requests on a UDP port of its own, so a page can time a round trip before it joins. |
+| [engine/serve.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.ts) with `--world` | Keeps the world in a file and streams what happens in it. It listens on `127.0.0.1` only. |
+| [engine/world.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/world.ts) | The one copy of the core that decides what happens. Pages apply only what it says, in its order. |
 | [services/master/](https://github.com/voxelwright/voxelwright/tree/main/services/master) | Lists lobbies and passes one whole offer and one whole answer for each join. See [the master](/master). |
 | [engine/page/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door.ts) | The page's end: joins a lobby and gives the rest of the page a `fetch` that goes through the door. |
 | [engine/page/lobbies.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lobbies.ts) | The **Servers** screens: the list, the card a friend's link opens, the invite, and coming back after a dropped line. An admin's controls are in `lobbies-admin.ts`. |
@@ -46,7 +46,7 @@ flowchart LR
 
 A page can't host a world yet. (The master can [take one that does](/master#a-page-that-hosts), where its operator allows it.) The **Host a server** view in the Servers panel shows the command that starts a dedicated server. The game offers it only where the master takes servers from players. [Host a server](/hosting) covers running one from an archive.
 
-There is a second, trusted way to share: `serve.mjs --world <file>` alone keeps one shared world that any page it serves joins with `?shared=1`. Those pages come from the same machine (or the owner's tailnet) and talk to the world server directly, with no door. Everything below is about strangers.
+There is a second, trusted way to share: `serve.ts --world <file>` alone keeps one shared world that any page it serves joins with `?shared=1`. Those pages come from the same machine (or the owner's tailnet) and talk to the world server directly, with no door. Everything below is about strangers.
 
 ## A join
 
@@ -101,7 +101,7 @@ A name is text someone typed. The door removes invisible and direction-changing 
 
 ## The door
 
-The door decides everything a stranger's page can do. It is [engine/door.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/door.mjs), and its header describes the wire.
+The door decides everything a stranger's page can do. It is [engine/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/door.ts), and its header describes the wire.
 
 ### Before the hello
 
@@ -160,7 +160,7 @@ A page gets places about 30 times a second through the door (`PLACES_EVERY`). Th
 
 Each frame of places carries the time of the world's step it is of: the second word of its head is the server's clock in ms, its low 32 bits, and never 0. What was held and is sent together carries the time of the newest in it. The solver goes in whole steps of 1/120 s, so the time is that of its last whole step (`leftOver` in `engine/rules/sampled.ts`). [Cars](#where-cars-are-drawn) are drawn by it.
 
-The door closes a page that takes nothing for 15 s, and one that sends nothing for 15 s (`SILENT` in `engine/door.mjs`). The world's server lets go of a reader once 64 MB have gathered for it beyond what it was sent on joining (one ask may be 8 MB, and is told twice at once), and the door then tells that page it fell too far behind. Pages ping every 2 s (`engine/page/door.ts`).
+The door closes a page that takes nothing for 15 s, and one that sends nothing for 15 s (`SILENT` in `engine/door.ts`). The world's server lets go of a reader once 64 MB have gathered for it beyond what it was sent on joining (one ask may be 8 MB, and is told twice at once), and the door then tells that page it fell too far behind. Pages ping every 2 s (`engine/page/door.ts`).
 
 ### How far a place is believed
 
@@ -176,7 +176,7 @@ What it holds is for a line that stood still: the tellings of 2.3 s may come all
 
 - **Going far at once is said.** Each telling carries `travel`, a number the page changes when its person is set down elsewhere: by the map, by the hospital or the police, by loading the page again. The page finds this out from its own last two tellings, so nothing that moves a player has to say it. The world grants it once in 10 s. What it knows the reason of is not counted: the arrival, the first place after it (within 30 s), and the hospital after a fall that the world saw. So a player who is taken to the hospital and goes straight back to their car by the map can get in.
 - **Held.** A place that is not taken leaves the person where they were for everyone. The answer to `here` says where that is (`{at, held: true}`), and the door measures `--reach` from there. The player is not moved. Their page says `travel` next, so someone whose line stood still for longer is back in step at the next telling. If they had travelled in the last 10 s, it is when those are over at the latest. Until then a seat is refused, and the page says that the city is still catching up with where they are. `engine.refused` on a page counts these.
-- **Nearness.** For 3 s after an arrival or a travel, and while someone is held, `places.honest(by, now)` in `engine/world.mjs` is false. Whatever grants something for being near should ask it. A hit on another player does.
+- **Nearness.** For 3 s after an arrival or a travel, and while someone is held, `places.honest(by, now)` in `engine/world.ts` is false. Whatever grants something for being near should ask it. A hit on another player does.
 - **Not judged:** admins, pages of a world with no door, and whoever the world moves itself. A rider is where the world has their car.
 - A page from before this says no `travel`: a far jump of its is taken for one. While the eye comes down from the map, a page says its person is where they last stood.
 - **Not a bound on a throw.** Somebody thrown at 184 m/s was believed for 529 m: the bucket holds the first two seconds of it, and the `travel` that follows a held place grants the rest. It is against somebody who says they are far away, with room for a poor line. What may throw a person is bounded where it is given, below.
@@ -189,7 +189,7 @@ The page has a bound of its own as well. However it is told, all the pushes of o
 
 ### Making, and whose things are whose
 
-For anyone who is not an admin, the door puts `as` on each ask, and the world server (`stranger` in `serve.mjs`) holds the ask to it. Another person's thing is not theirs to take out, change, remake, bring to life or pick up. The door counts by `you`, so joining again starts nothing afresh.
+For anyone who is not an admin, the door puts `as` on each ask, and the world server (`stranger` in `serve.ts`) holds the ask to it. Another person's thing is not theirs to take out, change, remake, bring to life or pick up. The door counts by `you`, so joining again starts nothing afresh.
 
 | What one person may make | Default |
 | --- | --- |
@@ -204,7 +204,7 @@ For anyone who is not an admin, the door puts `as` on each ask, and the world se
 
 Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Picking up, putting down and throwing a thing count as changes, because the world keeps each for good.
 
-A blast, a fire or a ball counts as a shot, and a big blast as more than one: up to 12 cells in radius it is one, 24 is four, and 40, the most there is, is twelve (`shotCost` in `door.mjs`). They must start within reach.
+A blast, a fire or a ball counts as a shot, and a big blast as more than one: up to 12 cells in radius it is one, 24 is four, and 40, the most there is, is twelve (`shotCost` in `door.ts`). They must start within reach.
 
 **Cars stop no blast.** Whatever lives, whoever's it is and wherever it stands, is a body in the street: a blast throws it and hurts it. **What someone else has built is not yours to break.** A blast is refused (403) where it would reach their recorded cells, and so are a fire and a ball. The reach has a margin: sparks and fires are taken to run on 30 cells (3 m) from where they are lit, and a ball is followed along its whole way through the air (`engine/serve/blast-reach.ts`, checked by `node engine/test/all.mjs --only blast-reach`). The margin is a rule of thumb, not a wall: a fire that finds its way along wood or leaves, or a building brought down beside someone's thing, can still reach it.
 
@@ -248,7 +248,7 @@ Not covered yet: debris that a passive player threw up can still push a car some
 
 A hole, a crater or a cut closes 12 minutes after it was made, once nobody has been within 200 m of it for a minute. What people built stays, and so does what they dug or carved by hand: only damage closes, from blasts, fire, crashes, shots and what falls. Nobody sees it happen, and nobody ends up inside a wall because of it. Every shared world does this without being asked. A world played alone doesn't.
 
-`--mends 15` (on `server.mjs` or `serve.mjs`) makes it 15 minutes, and `--mends 0` turns it off, for a test server that needs its damage to stay.
+`--mends 15` (on `server.mjs` or `serve.ts`) makes it 15 minutes, and `--mends 0` turns it off, for a test server that needs its damage to stay.
 
 Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belongs to the place it fell from. So a building that came down stands again whole, and what lies on the ground around it goes. Street lamps and the like stand again with their foot. A place is left, and tried again after a minute, then two, then four, up to an hour, while:
 
@@ -256,7 +256,7 @@ Holes less than 1.6 m apart are one place, up to 250 m wide, and what falls belo
 - a person, in passive mode or not, is in it;
 - anything burns within 1.6 m of it, for what is put back would burn as well.
 
-Other things keep only the 6.4 m cubes broken that they are in, and the rest of the place is mended round them (`engine/spared.mjs`). Those cubes are tried again in the same way:
+Other things keep only the 6.4 m cubes broken that they are in, and the rest of the place is mended round them (`engine/spared.ts`). Those cubes are tried again in the same way:
 
 - a car is in the damage there or within 1 m of it, or a body or loose piece still moving is;
 - the damage there reaches what someone built or dug, or goes into it;
@@ -265,7 +265,7 @@ Other things keep only the 6.4 m cubes broken that they are in, and the rest of 
 
 All of that is asked again before every step. So whoever comes, builds or shoots there half way stops it, and the rest is mended later. What someone built is known by its shape, so a crater between four pillars closes. A thing whose record is taken out without its cells stays as well, and a rule's building counts until the rule takes it down.
 
-Nothing is remembered of what a cell was. The server keeps one box for each 6.4 m cube of the world where something was changed (`engine/mends.mjs`, at most 50,000 of them), which says when and where. To mend, it makes the ground there again from the released city, or the town's rules, and puts back what differs (`engine/put-back.mjs`, `engine/core/src/bodies/mend.rs`). There is one call between the two, `putBack`, so something else can decide when and where later. Pages are told of it as of any other change, but slowly: 150 KB a second for the whole world, so that a slow line still carries where everyone is. A step takes about 5 ms by the clock. Tiles of the city that nobody is near are loaded one a second, each at least 100 ms away from other mending.
+Nothing is remembered of what a cell was. The server keeps one box for each 6.4 m cube of the world where something was changed (`engine/mends.ts`, at most 50,000 of them), which says when and where. To mend, it makes the ground there again from the released city, or the town's rules, and puts back what differs (`engine/put-back.ts`, `engine/core/src/bodies/mend.rs`). There is one call between the two, `putBack`, so something else can decide when and where later. Pages are told of it as of any other change, but slowly: 150 KB a second for the whole world, so that a slow line still carries where everyone is. A step takes about 5 ms by the clock. Tiles of the city that nobody is near are loaded one a second, each at least 100 ms away from other mending.
 
 Once a place is mended, the world's file no longer carries the hole or its mending (`engine/serve/mended.ts`). It is written again beside the old one, in slices, at most once a minute, and takes its place when all of it is on the disk. A long file is folded in between, however many places are being mended: the fold takes out what was mended before it began, and a place mended while it is under way goes out after it. After a restart, what the file still holds counts as made when the file was last written.
 
@@ -310,13 +310,13 @@ Each channel keeps its own order, and nothing orders one against another: a stre
 
 A message is at most 64 KiB (`CHUNK`). A peer whose largest message is under 16 KiB (`CHUNK_LEAST`) is refused. The door sends `down` in pieces and waits when more than 1 MiB is buffered.
 
-The stream is the world's own: frames of a 12-byte header (kind, number, length, each a little-endian uint32) and a body. The kinds are listed in [engine/page/frames.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/frames.ts) and described in the header of [engine/serve.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.mjs). The door reads two of them: `bodies`, to learn what this person rides, and `echo`, to strip a rule's source before it goes to the page.
+The stream is the world's own: frames of a 12-byte header (kind, number, length, each a little-endian uint32) and a body. The kinds are listed in [engine/page/frames.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/frames.ts) and described in the header of [engine/serve.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.ts). The door reads two of them: `bodies`, to learn what this person rides, and `echo`, to strip a rule's source before it goes to the page.
 
 A page joins a whole world or none. It checks the frames' own numbers, from a door or from its own server: `ground` first, then everything kept, counted from 0 with none missing, then one `now` with the count. If something is missing, or nothing comes for 30 s before `now`, the stream ends with the reason, and through a door the door closes and the page says it. A slow line that keeps bringing some of a long history is waited for, however long it takes.
 
-**A wreck keeps its car for whoever comes later.** A car that breaks is no thing of the world any more, so its record goes, and the log a new page reads holds only the pieces. The world remembers what the car was for as long as a piece of it exists ([engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) `wrecks`), and the server says it to each page that joins, as a `wreck` on a `living` frame after the bodies. The page then draws the pieces as that car, burnt.. The server does not keep this in its file: after a restart, whoever joins sees an old wreck as dark blocks.
+**A wreck keeps its car for whoever comes later.** A car that breaks is no thing of the world any more, so its record goes, and the log a new page reads holds only the pieces. The world remembers what the car was for as long as a piece of it exists ([engine/world.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/world.ts) `wrecks`), and the server says it to each page that joins, as a `wreck` on a `living` frame after the bodies. The page then draws the pieces as that car, burnt.. The server does not keep this in its file: after a restart, whoever joins sees an old wreck as dark blocks.
 
-**A blast finds a car that sleeps.** A living thing with nobody within about 170 m has no body in the solver (#526), and stood through a rocket fired from further off. The world now wakes what sleeps within the blast's reach just before it goes off (`rouse` in `engine/world.mjs`, #2590), so it is struck as any other car is, passive mode included, and it sleeps again if nobody comes.
+**A blast finds a car that sleeps.** A living thing with nobody within about 170 m has no body in the solver (#526), and stood through a rocket fired from further off. The world now wakes what sleeps within the blast's reach just before it goes off (`rouse` in `engine/world.ts`, #2590), so it is struck as any other car is, passive mode included, and it sleeps again if nobody comes.
 
 The page treats everything from the host as data. A reply's type is read as JSON, bytes or plain text, never markup. A reply or a frame over 64 MB closes the door. A page in a lobby takes no plugins' page sides and no new core while it runs ([engine/page/link.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/link.ts)).
 
@@ -432,7 +432,7 @@ The world decides, not the page. `POST /world/drive` with `{id, on: true, seat}`
 - A seat is one person's: the first to ask. Without a `seat` it is the driver's, under the rules it always had.
 - Any seat is taken from within 4.5 m of the car's body, and a passenger seat only while the car goes slower than 3 m/s.
 - Someone already in the car may move to another free seat at any speed, so a passenger can take the wheel when the driver is gone.
-- What a passenger's page says the car should do is not heard. The door asks this too (`seatConflict` in `engine/door.mjs`).
+- What a passenger's page says the car should do is not heard. The door asks this too (`seatConflict` in `engine/door.ts`).
 - Getting out, leaving the server, and the end of the car each free the seat. If a page falls silent for five seconds, the world frees its seat and tells the other pages. A passenger can then press R to drive. A page that falls silent and is back gets its seat again, unless someone else has sat in it meanwhile: then the returning player stands beside it, though the seat be free again. If they were still on their way through the door, they stop there. A page whose line is cut (after fifteen seconds of silence, or a reload) has left its seat for good.
 
 Where someone is (`here`) carries `sits`, the name of the seat, for a passenger. It is absent for a driver. On a page, `engine.alive.seat` is the player's own seat, `alive.driving` whether they have the wheel, `alive.seats(thing)` the seats a car has, `alive.company(thing)` who else is in it, and `alive.board(thing, seat)` asks for one.
@@ -456,7 +456,7 @@ Everyone in the car hears one radio (`engine/page/sound/car-radio.ts`). While so
 
 A deploy leaves open pages behind, and a server follows it later, so pages and servers of different commits meet every day. Most can read each other, and nobody is refused for a commit. `PROTO` is raised only when a page and a server on either side of a change would misread each other. The door then refuses the hello with what to do, and its own number (`proto`) beside it: an older page is told to reload, and a newer one that the server is about to update.
 
-`node engine/test/wire-compat.mjs` asks the question. It holds a hash of each part of what crosses, in `engine/test/wire-compat.json`: how the page reads each solver record, how it reads a frame's head and a stream's number, the frame kinds, what the page asks, what the door says and the JSON in frames. When one changes the check fails and names it. Decide whether to raise `PROTO`, then run it with `--stamp`. Comments and code that reads the same don't count. What the check can't see, such as a value whose meaning changes and not its shape, is listed at the top of the file. The master's protocol has a number of its own (`MASTER_PROTO` in `door.mjs`), so raising `PROTO` leaves the list alone.
+`node engine/test/wire-compat.mjs` asks the question. It holds a hash of each part of what crosses, in `engine/test/wire-compat.json`: how the page reads each solver record, how it reads a frame's head and a stream's number, the frame kinds, what the page asks, what the door says and the JSON in frames. When one changes the check fails and names it. Decide whether to raise `PROTO`, then run it with `--stamp`. Comments and code that reads the same don't count. What the check can't see, such as a value whose meaning changes and not its shape, is listed at the top of the file. The master's protocol has a number of its own (`MASTER_PROTO` in `door.ts`), so raising `PROTO` leaves the list alone.
 
 ## Lobbies
 

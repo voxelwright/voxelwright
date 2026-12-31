@@ -11,14 +11,14 @@ speed in cells/s × 0.36 is km/h.
   asker's own Claude Code). It runs in QuickJS in wasm on a thread of its own (`engine/rules/box.ts`, `run.ts`,
   `thread.ts`): one string in (an event and a copy of the world), one string out (wants). Nothing else is bound in:
   no timers, network or files.
-- **The world never runs a rule's code.** `obey` in `engine/world.mjs` checks every want and hands it to its entry
+- **The world never runs a rule's code.** `obey` in `engine/world.ts` checks every want and hands it to its entry
   in `does`; a want that fails is left, and the rule hears `refused` (at most `REFUSED_MOST = 8` listed per answer,
   `REFUSALS_A_SECOND = 4`). `obey` is called with `Date.now()`, a wall clock.
 - **Limits** (`engine/rules/run.ts`): `RULES_MOST = 16` rules a world, `SOURCE_MOST = 65536` characters,
   `START_MOST = 30_000` ms to start, `CALL_MOST = 1000` ms a call, `STRIKES = 5` failures with `MENDS = 0.25` taken
-  off per good call, `KEEP_MOST` 64 KB kept. `engine/world.mjs`: `ACTORS_MOST = 64`, `WANTS_MOST = 64` an answer,
+  off per good call, `KEEP_MOST` 64 KB kept. `engine/world.ts`: `ACTORS_MOST = 64`, `WANTS_MOST = 64` an answer,
   `PEOPLE_MOST = 256`. `engine/rules/box.ts`: `PAGES_MOST = 512` pages of 64 KB.
-- **The guide** at `GET /world/` (`GUIDE` in `engine/serve.mjs` plus each plugin's `guide.txt`) is what models are
+- **The guide** at `GET /world/` (`GUIDE` in `engine/serve.ts` plus each plugin's `guide.txt`) is what models are
   shown. `engine/test/whole.mjs` holds every event and want in `HEARS` and `DOES`.
 - **Events** a rule hears include `tick`, `near`, `crossed`, `struck`, `landed`, `ride`, `arrived`, `broke`, `act`,
   `pick`, `held`, `put`, `thrown`, `refused` (full list: `HEARS` in `engine/test/whole.mjs`).
@@ -49,10 +49,10 @@ speed in cells/s × 0.36 is km/h.
 
 ## Timing
 
-- **Rules hear `tick` twice a second** (`setInterval(..., 500)` in `engine/world.mjs`), only while someone who is not
+- **Rules hear `tick` twice a second** (`setInterval(..., 500)` in `engine/world.ts`), only while someone who is not
   an actor is in the world, and not while the core is being swapped. `dt` is clamped to 2 s and multiplied by the
   world's rate (`body.rate`).
-- **The world's own loop runs ten times a second** (`setInterval(..., 100)` in `engine/world.mjs`): in this order
+- **The world's own loop runs ten times a second** (`setInterval(..., 100)` in `engine/world.ts`): in this order
   `blow.sweep` every tenth turn, `driven.step`, `driven.watch` (lines and places), `driven.carry`, then actors step. It passes
   `now = Date.now()`, a wall clock, and keeps `simNow()`, the world clock, scaled by `world.clock`.
 - **So the engine owns everything fast.** A rule's `world.drive` is held until changed ("a rule is told the time
@@ -125,7 +125,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 
 ## Authority
 
-- **One world decides.** In a shared world (`?shared`, `?realm`, or a joined lobby) `engine/world.mjs` runs the one
+- **One world decides.** In a shared world (`?shared`, `?realm`, or a joined lobby) `engine/world.ts` runs the one
   core everyone sees and pages apply its records. `link.ts` forwards to it only asks carrying `blast`, `ignite`,
   `ball` or `edit` (with `radius`, `spark`, `release`); every other ask is dropped there.
 - **What the world does with them:** `bodies_blast`, `bodies_ignite`, `bodies_throw`, or `edit` then
@@ -138,7 +138,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
   (`BOX = [4, 17, 3]` cells in `blows.ts`) and sends the hit and push to the struck page (`onblow` in
   `main/realms-making.ts`).
   A person who rides has no ghost ("it would stand inside what they ride and shove it about").
-- **Rules are the only path** for player-made game logic everyone shares. A plugin's `world.mjs` adds wants; its
+- **Rules are the only path** for player-made game logic everyone shares. A plugin's `world.ts` adds wants; its
   `page.ts` draws.
 
 ## Interaction matrix
@@ -156,20 +156,20 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Blast × CHARGED cells | `go_up` in `bodies.rs` | handled | `engine/test/chain.mjs` | world |
 | Thrown thing × ghost | `heed` in `blows.ts`; rules hear `struck` | handled; each thing strikes a person once, the same pair again after `AGAIN = 400` ms | `engine/test/blows.mjs`, `ghost.mjs`, `blows-swap.mjs` | world |
 | Fall or collision × player | A landing reports descent speed; a crash reports closing speed | Local damage uses the landing, solver or ambient traffic contact. Ground contact on foot is counted by the landing alone | `games/voxels-world/test/player-recovery.mjs` | page; shared ghost contacts come from the world |
-| Blast × player | Solo strike and solver bursts; shared blast reports from `world.mjs` | Damage falls with distance. At zero health the same recovery handles the move | `games/voxels-world/test/player-recovery.mjs`, `blows-swap.mjs` | page for solo, world for shared contacts |
+| Blast × player | Solo strike and solver bursts; shared blast reports from `world.ts` | Damage falls with distance. At zero health the same recovery handles the move | `games/voxels-world/test/player-recovery.mjs`, `blows-swap.mjs` | page for solo, world for shared contacts |
 | Player cannon or rule hazard × ghost | `blows.ts` reports cannon or thrown object hits to the struck page | The page's health owner handles the hit and ignores it during recovery. Scripted pushes only move the body | `engine/test/blows-swap.mjs`, `player-recovery.mjs` | world for the contact |
 | Held thing thrown × actor or seat | `heed`: `from?.thing` at `speed >= 30` puts them down 2500 ms | handled | `engine/test/hold.mjs` (thrown, landed); the knock-down: not checked | world |
 | Driven thing × ghost | ghosts meet "what drives" (`blows.ts` header) | handled; riders have no ghost | `engine/test/blows.mjs` ("A car driven into her") | world |
 | Street car × pedestrian | `street.ts`: people are `obstacles` traffic waits for; `crashShocks` reach pedestrians; blasts `knock` in `main.ts` | page only, off when `far` | none found | page |
 | Material spell × fire, weight, breaking, support | `material` deed in `spells.ts`: an edit of rows with a `release` point above | handled by property; a body already made keeps its mass | `engine/test/spells.mjs` | world when `far` |
 | Polish × anything | `POLISHED` bit | a look only, by design | `spells.mjs` | world when `far` |
-| Holding × edits | `placed` in `holding.ts` cuts the put-down rows where cells now are | handled at put; today `lay` in `world.mjs` returns without trace when the put is refused | `engine/test/hold.mjs` (put down); a put with no room: not checked | world |
+| Holding × edits | `placed` in `holding.ts` cuts the put-down rows where cells now are | handled at put; today `lay` in `world.ts` returns without trace when the put is refused | `engine/test/hold.mjs` (put down); a put with no room: not checked | world |
 | Holding × leaving, restart | `grasp.left` on leave and away; `grasp.settle` on restart | handled | `engine/test/hold.mjs` | world |
 | Rule build × blast | `take` in `built.ts`: a cell goes back only if still what the build made | handled | `engine/plugins/build/check.ts` | world |
 | Rule build × people | `ROUND`, `UNDER`, `OVER`, `LIVING` in `built.ts` | handled | `plugins/build/check.ts` | world |
 | Rule build × another rule's build | `put` in `built.ts` refuses cells another rule's build holds | handled | `plugins/build/check.ts` | world |
 | Rule's tuning × things it did not bring | `made.get(id) === rule.id` in `things.ts` | refused by design | none found (`engine/test/tough.mjs` covers ranges and timing) | world |
-| Rule taken out × what it set | `drop` in `world.mjs` calls `.dropped` on hands, plugins, about, bodies, things and builds, and `minds.drop` | partly: `blows.ts` has no `dropped`, so a `world.down` it set runs its time; `bodies.ts` keeps one rule id per person (`can`), so with two rules on one person dropping either is wrong; the matter plugin has no `dropped`, so weights outlive the rule (#410) | `engine/test/powers.mjs`, `brings.mjs` | world |
+| Rule taken out × what it set | `drop` in `world.ts` calls `.dropped` on hands, plugins, about, bodies, things and builds, and `minds.drop` | partly: `blows.ts` has no `dropped`, so a `world.down` it set runs its time; `bodies.ts` keeps one rule id per person (`can`), so with two rules on one person dropping either is wrong; the matter plugin has no `dropped`, so weights outlive the rule (#410) | `engine/test/powers.mjs`, `brings.mjs` | world |
 | Carving (Cleave) × support | `cleave` ask to the mover; `cleft` returns when `far` | page only | `games/voxels-world/test/cleave-clock.mjs` (gesture only) | page |
 | Rocket × shared world | `strike` posts `{ blast }` | crater shared, shockwave not | not checked | world for the crater |
 | Stunts, delivery × crash | `voxelwright:crash`, `alive.struck` | page only; see Page mechanics for today's units and list | `engine/test/stunts.mjs`, `delivery.mjs` | page |

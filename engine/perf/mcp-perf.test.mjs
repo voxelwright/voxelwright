@@ -71,7 +71,7 @@ test('A/B exposes all presets, a dry plan and an inconclusive judgement without 
   const plan = await call('ab', { action: 'plan', preset, base: 'before', cand: 'after', maxAttempts: 3 })
   assert.equal(plan.dryRun, true)
   assert.equal(plan.attempts.length, 3)
-  assert.ok(plan.attempts[0].runs[0].command.includes('engine/heavy.mjs'))
+  assert.ok(plan.attempts[0].runs[0].command.includes('engine/heavy.ts'))
   const matched = json('matched.json', { preset, pairs: [] })
   assert.equal((await call('ab', { action: 'judge', matched })).verdict, 'INCONCLUSIVE')
 })

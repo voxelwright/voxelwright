@@ -88,7 +88,7 @@ section when it works.
 
 ## Multiplayer desync
 
-- **Our model.** One world process (`engine/world.mjs`) decides; clients apply frames. `STATE` frames may be
+- **Our model.** One world process (`engine/world.ts`) decides; clients apply frames. `STATE` frames may be
   skipped when a reader is over 1 MiB behind; `LOG` frames are reliable. Body motion is not bit-identical across
   machines (`bodies.rs` header), which is fine because state is sent.
 - **What desync means for us.** A client showing something the world did not decide: a page deciding gameplay

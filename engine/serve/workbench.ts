@@ -1,12 +1,12 @@
-// Asset Workbench HTTP router extracted from engine/serve.mjs (#1500).
+// Asset Workbench HTTP router extracted from engine/serve.ts (#1500).
 import { existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { extname, join, relative, resolve, sep } from 'node:path'
-import { foreign, tailnet } from '../guard.mjs'
-import { MIME_TYPES, isInsideDir } from '../http-util.mjs'
+import { foreign, tailnet } from '../guard.ts'
+import { MIME_TYPES, isInsideDir } from '../http-util.ts'
 import type { Send } from './studio.ts'
 
-/** What the `/workbench/*` router takes from serve.mjs. */
+/** What the `/workbench/*` router takes from serve.ts. */
 export interface WorkbenchContext {
   root: string
   workbenchDir: string

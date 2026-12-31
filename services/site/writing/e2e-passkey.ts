@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import type { PublishRequest } from "./worker/src/index.ts";
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright-core") as typeof import("playwright");
 const BASE = "http://localhost:5977";
@@ -31,8 +32,6 @@ await cdp.send("WebAuthn.addVirtualAuthenticator", {
   options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
 });
 await page.goto(`${BASE}/edit`);
-/** What `/api/publish` takes: an entry and its files by name, a picture as base64. */
-interface Post { slug: string; files: Partial<Record<string, { text: string } | { base64: string }>> }
 /** What `fetch` is given in the page. */
 interface PageRequest { method: string; headers: Record<string, string>; body: string }
 const out = () => page.locator("#out").textContent();
@@ -77,7 +76,7 @@ await check("a stale base revision is a conflict, not an overwrite", async () =>
   await page.waitForFunction(() => /changed since you opened it/.test(document.querySelector("#out")!.textContent));
 });
 await check("bad slugs, path tricks, SVG and leaky sessions are refused", async () => {
-  const send = (body: Post) => fetchIn("/api/publish", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const send = (body: PublishRequest) => fetchIn("/api/publish", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const md = '---\ntitle: "x"\ndate: 2026-11-16\nsummary: "x"\ndraft: false\n---\n';
   for (const body of [
     { slug: "../etc", files: { "index.md": { text: md } } },

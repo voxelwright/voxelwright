@@ -4,7 +4,7 @@
 // strip of finishes and the search key; then the page. On a phone the rail is a row of chips under
 // the header, and a note gets a bar of octagonal keys. Everything here is links and words first:
 // what only a script can do (lamps, finishes, search) is shown once a script has said it is there
-// (html[data-js]). The Worker composes these pages too (live.mjs), so nothing here reads a file.
+// (html[data-js]). The Worker composes these pages too (live.ts), so nothing here reads a file.
 import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } from "voxelmorphism/hardware-theme";
 import { escapeHtml as e } from "../lib/html.ts";
 import { blogPath, HOME, markdownTwin, postPath, sitePath, tagPath } from "../lib/paths.ts";

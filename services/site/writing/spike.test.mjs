@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { verifyAccessJwt, b64url, loginOptions, MAX_PENDING_CHALLENGES } from "./worker/src/auth.mjs";
+import { verifyAccessJwt, b64url, loginOptions, MAX_PENDING_CHALLENGES } from "./worker/src/auth.ts";
 import { checkSubmission } from "./core.ts";
 import { setupGit, publishGit } from "./store-git.ts";
 
@@ -48,7 +48,7 @@ test("an Access token with no key id, or an empty one, is refused even when a ke
   assert.equal(await verifyAccessJwt(await jwt({}, { header: { alg: "RS256", kid: 1 } }), { ...env, ACCESS_JWKS: JSON.stringify({ keys: [{ ...unnamed, kid: 1 }] }) }), null);
 });
 
-/** A D1 stand-in holding only the challenges table, for the statements auth.mjs runs on it. */
+/** A D1 stand-in holding only the challenges table, for the statements auth.ts runs on it. */
 function challengeDb() {
   const rows = [];
   const statement = (sql) => ({

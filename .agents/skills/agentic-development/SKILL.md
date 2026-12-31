@@ -5,7 +5,7 @@ description: "How Voxelwright runs coding agents: briefs, context budgets, revie
 
 # Agentic development
 
-Discipline skill explaining *why* agent work fails and what keeps it reliable. Operational lead procedures (model routing, wave units, `heavy.mjs`, landing) live in `lead-orchestration`; check runners, errors, and doc gates live in `developer-experience`; fault reproduction lives in `debugging`.
+Discipline skill explaining *why* agent work fails and what keeps it reliable. Operational lead procedures (model routing, wave units, `heavy.ts`, landing) live in `lead-orchestration`; check runners, errors, and doc gates live in `developer-experience`; fault reproduction lives in `debugging`.
 
 Depth lives in `references/`:
 - [references/facts.md](references/facts.md): how agents run here, `#304` measurements, dispatch logging, and observed traps.
@@ -19,7 +19,7 @@ Our active models are **Gemini 4 Neon**, **Claude Opus 5.6**, and **GPT-6.3 Astr
 - **Up-front material narrows reviewers (`#304`):** plain reviewers found more defects (`13–14`) than reviewers handed skills, checklists, or facts (`8–10`), while only reviewers with area facts sized the worst bug accurately. Use two plain cross-provider reviewers + one fact-equipped judge for broad sweeps.
 - **Two different `npm run check` commands exist:** root (`npm run check -- --ci --webgl`) runs skills, docs, hygiene, and lints with no engine code; `npm --prefix engine run check` runs the engine suite. Always name the directory/command explicitly.
 - **Skill hygiene is enforced in CI:** `node scripts/skills.ts check` validates quoted YAML frontmatter, `.claude/skills` symlinks, and strict budgets (`AGENTS.md <= 10 KB`, `SKILL.md <= 350` lines, description `<= 180` chars, total descriptions `<= 6,500` chars).
-- **Dispatch log:** `.claude/hooks/dispatch-log.mjs` logs Claude Code dispatches to `~/.village/dispatch-log.jsonl` (overridable via `VOXELWRIGHT_DISPATCH_LOG`). Codex and Antigravity harnesses do not run `.claude/hooks/`.
+- **Dispatch log:** `.claude/hooks/dispatch-log.ts` logs Claude Code dispatches to `~/.village/dispatch-log.jsonl` (overridable via `VOXELWRIGHT_DISPATCH_LOG`). Codex and Antigravity harnesses do not run `.claude/hooks/`.
 
 ## Rules
 

@@ -40,7 +40,7 @@ await check('Buy and Test Drive fit and the Buy note clears finishes and message
     chrome = await launchChrome({ ...CHROME, headless: true, args: ['--disable-gpu'] })
     for (const [size, options] of sizes) {
       const context = await chrome.newContext(options), page = await context.newPage()
-      // serve.mjs hands out no stylesheets or fonts: the kit's come from the tree.
+      // serve.ts hands out no stylesheets or fonts: the kit's come from the tree.
       await page.route(/\/kit\/(voxelmorphism\.css|fonts\/.+\.woff2)$/, (route) => {
         const file = new URL(route.request().url()).pathname.slice(1)
         return route.fulfill({ status: 200, contentType: file.endsWith('.css') ? 'text/css' : 'font/woff2', body: readFileSync(join(here, file)) })

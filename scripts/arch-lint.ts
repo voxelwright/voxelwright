@@ -41,7 +41,7 @@ function loadTypeScript(): typeof import('typescript') {
     }
   }
   throw new Error(
-    'arch-lint: could not load "typescript" from engine/node_modules. Run `node scripts/worktree-link.mjs`.',
+    'arch-lint: could not load "typescript" from engine/node_modules. Run `node scripts/worktree-link.ts`.',
   )
 }
 

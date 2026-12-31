@@ -9,13 +9,13 @@
 //      - In-game F8 feedback modal: zero visible DOM before open, non-blank preview, pin click, POST to /api/feedback, clean close.
 //      - Ask-bar `/bug ...` one-line submission.
 //      - Session flush to /api/session.
-//   4. Scanner (`scan.mjs`): clusters feedback + session anomalies and produces sanitized agent brief.
+//   4. Scanner (`scan.ts`): clusters feedback + session anomalies and produces sanitized agent brief.
 //   5. Replayer (`replay.mjs`): replays saved feedback bundle, restores edits + pose, produces non-blank replay-view.png & matches pick target.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chrome, serve, still } from '../../../engine/test/kit.mjs'
-import { anomalySignature, briefForCluster, classifyFeedback, parseSince, scanInbox } from '../../../engine/scan.mjs'
+import { anomalySignature, briefForCluster, classifyFeedback, parseSince, scanInbox } from '../../../engine/scan.ts'
 import { replayBundle } from '../../../engine/replay.ts'
 import { imagePinFromClick } from '../../../engine/page/feedback.ts'
 import { createRecorder } from '../../../engine/page/recorder.ts'
@@ -123,7 +123,7 @@ const blockMatch = /<<<\n([\s\S]*?)\n>>>/.exec(evilBrief)
 check(!!blockMatch, 'briefForCluster wraps untrusted data in <<< ... >>> block')
 check(blockMatch && !blockMatch[1].includes('>>>') && !blockMatch[1].includes('<<<') && !blockMatch[1].includes('\u0000'), 'briefForCluster strips delimiter injection and control chars from untrusted text')
 
-// --- 2. Start dedicated serve.mjs with --inbox + Chrome ---
+// --- 2. Start dedicated serve.ts with --inbox + Chrome ---
 const server = await serve('/dev/null', ['--inbox', inboxDir])
 const browser = await chrome()
 
@@ -658,7 +658,7 @@ try {
   check(!!uiBundle && Array.isArray(uiBundle.feedback?.pin) && !!uiBundle.screenshotFile, `F8 feedback bundle saved with pin, screenshotFile, and edits (pin=${JSON.stringify(uiBundle?.feedback?.pin)}, shot=${uiBundle?.screenshotFile})`)
   check(!!slashBundle, 'ask-bar /bug command saved feedback bundle to inbox')
 
-  // --- 4. Scanner (`scan.mjs`) ---
+  // --- 4. Scanner (`scan.ts`) ---
   // Seed a synthetic session containing all 6 new anomaly kinds so scanInbox clustering & display are verified end-to-end
   writeFileSync(join(inboxDir, 'sessions', 'sess-new-detectors.json'), JSON.stringify({
     version: 1,
