@@ -339,8 +339,8 @@ export interface Budgets {
   readonly maxCompileMs: number
 }
 
-/** Room above today's largest: 38 overrides (march-shade), 25 pipelines (far), about 0.1 s with naga (march-shade). */
-export const DEFAULT_BUDGETS: Budgets = { maxOverrides: 40, maxPsosPerPass: 32, maxCompileMs: 500 }
+/** Room above today's largest: 43 overrides (march-shade), 25 pipelines (far), about 0.1 s with naga (march-shade). */
+export const DEFAULT_BUDGETS: Budgets = { maxOverrides: 48, maxPsosPerPass: 32, maxCompileMs: 500 }
 
 export interface ModuleRow {
   readonly shader: string

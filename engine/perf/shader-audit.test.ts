@@ -147,7 +147,7 @@ test('budgets hold at their limit and fail one past it', () => {
   const many = Array.from({ length: DEFAULT_BUDGETS.maxOverrides + 1 }, (_, i) => `override F${i}: bool = false;`).join('\n')
   const [module] = auditPermutations([spec('many', { wgsl: `${many}\n${WGSL}` })]).modules
   assert.equal(module.possibleVariants, 2 ** (DEFAULT_BUDGETS.maxOverrides + 2))
-  assert.match(auditPermutations([spec('many', { wgsl: `${many}\n${WGSL}` })]).violations[0].message, /toy declares 45 overrides, over 40/)
+  assert.match(auditPermutations([spec('many', { wgsl: `${many}\n${WGSL}` })]).violations[0].message, /toy declares 53 overrides, over 48/)
   assert.deepEqual(kinds(auditPermutations([spec('late', { warmPhase: 'lazy' })])), ['unwarmed'])
 })
 
