@@ -1267,11 +1267,12 @@ await test('extractIsa ranks all live marchVis entries with per-entry nextComman
     assert.equal(o.details.role, 'live')
     assertValidNextCommand(o.nextCommand)
   }
-  // These live marchVis entries map to their own specific pass labels instead of collapsing to march-vis.
+  // Each live marchVis entry maps to its own specific pass label instead of collapsing to march-vis.
   assert.match(byTarget['marchVis:cs_vis_coarse'].nextCommand, /--pass march-vis-coarse --preset vis-lobes/)
   assert.match(byTarget['marchVis:cs_vis_edges'].nextCommand, /--pass march-vis-edges --preset vis-lobes/)
   assert.match(byTarget['marchVis:cs_vis_edges:panes'].nextCommand, /--pass march-vis-panes --preset vis-lobes/)
   assert.match(byTarget['marchVis:cs_vis_flat'].nextCommand, /--pass march-vis-flat --preset vis-lobes/)
+  assert.match(byTarget['marchVis:cs_vis_near'].nextCommand, /frame bench --pass march-vis-near/)
   assert.match(byTarget['marchVis:cs_vis_walls'].nextCommand, /frame bench --pass march-vis-walls/)
 
   const skippedFallback = rep.skippedOrLowValue.find((s) => s.target === 'marchVis:cs_vis')
