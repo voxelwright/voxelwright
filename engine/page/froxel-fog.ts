@@ -173,7 +173,7 @@ struct InjectUniforms {
   timing: vec4f,
   // 29: x=rainCurtainStrength (0..1), y=nightUrbanDome (0..1, 0 in daylight), z=neonBleedGain (0..2), w=coastalDriftAmp (0..1) (#1568)
   coastalAtmo: vec4f,
-  // 30: x=hasCloudShadow (0/1), y=invCloudShadowSpanCells (1 / 40000), z=cloudShadowStrength (0..1), w=pad (#1568)
+  // 30: x=hasCloudShadow (0/1), y=invCloudShadowSpanCells (1 / 40000), z=cloudShadowStrength (0..1), w=dayLayer (0..1)
   cloudShadowMeta: vec4f,
   // 31: base and height extinction ahead of the front, noise Z origin, previous front X relative to today's eye
   weather: vec4f,
@@ -455,6 +455,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   // 1. Procedural SF marine-layer height fog + orographic lift/wrap + animated 3D FBM wisps + ambient haze.
   var baseDens = u.depthBase.w;
   var hDens = u.heightFog.x;
+  var dayLayer = u.cloudShadowMeta.w;
   if (u.timing.w != 1e9) {
     // West of the front is foggy, regardless of view direction. Share the
     // march's world-Z displacement, reserving 20 m of its 120 m bound for
@@ -472,9 +473,27 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       }
       baseDens = mix(u.weather.x, baseDens, cover);
       hDens = mix(u.weather.y, hDens, cover);
+      dayLayer *= cover;
     }
   }
   var sigmaT = max(baseDens, 0.0);
+  if (dayLayer > 0.0) {
+    let h = (worldPos.y - u.heightFog.y) * METERS_PER_CELL;
+    // Keep a thin mist below the stratus. The top rises farther than the base in columns of dense fog.
+    let fringe = 1.0 - smoothstep(120.0, 280.0, h);
+    var extra = 0.00012 + 0.00056 * fringe;
+    if (h > 20.0 && h < 174.0) {
+      // Keep the marine wind origin unwrapped. Only noise2 wraps (period 2048),
+      // after scaling to ~210 m intervals, or the crests jump as the eye moves.
+      let q = u.counts.yw + relPos.xz * u.windScale.w;
+      let n = 2.0 * smoothstep(0.2, 0.8, noise2(q * 0.86)) - 1.0;
+      let mist = 0.0036 * (1.0 + 0.34 * n) * smoothstep(20.0, 86.0, h);
+      let stratus = 0.033 * smoothstep(85.0 + 3.0 * n, 115.0 + 3.0 * n, h);
+      let cap = 1.0 - smoothstep(123.0 + 15.0 * n, 159.0 + 15.0 * n, h);
+      extra += (mist + stratus) * cap;
+    }
+    sigmaT += dayLayer * extra;
+  }
   var crestFactor = 0.5;
   let oro = evalOrographic(relPos, worldPos.y);
   let advectedRelPos = relPos + vec3f(oro.z, 0.0, oro.w) + wispWarp;
@@ -1184,6 +1203,8 @@ export interface FroxelFogUpdateParams {
   heightDensity?: number
   /** Eastern limit of weather fog, world X in cells. Omitted or 1e9 means fully in. */
   weatherFrontX?: number
+  /** Strength of the wind-shaped daylight mist and stratus behind the front (0..1, default off). */
+  dayLayer?: number
   /** Independent base and height extinction east of the weather front (m^-1, default zero). */
   aheadBaseDensity?: number
   aheadHeightDensity?: number
@@ -2370,7 +2391,7 @@ export async function createFroxelFog(
       injectF32[120] = hasCloudShadow ? 1 : 0
       injectF32[121] = 1 / csSpan
       injectF32[122] = hasCloudShadow ? Math.max(0, Math.min(1, params.cloudShadowStrength ?? 1.0)) : 0
-      injectF32[123] = 0
+      injectF32[123] = Math.max(0, Math.min(1, params.dayLayer ?? 0))
       injectF32[124] = params.aheadBaseDensity ?? 0
       injectF32[125] = params.aheadHeightDensity ?? 0
       injectF32[126] = (ez * 0.00035) % 2048
