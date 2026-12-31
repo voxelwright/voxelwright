@@ -1,0 +1,179 @@
+// Opt-in live SF storefront run (#2964). See breach-approach.md.
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import type { Browser, Page } from 'playwright'
+import { inspectDistCore } from '../perf/dist-guard.mjs'
+import { plain } from '../player/serve.ts'
+import { demolitionShots, prepareDemolition } from './demolition-sites.mjs'
+import { CHROME, launchChrome, turn } from './kit.mjs'
+import { bootFailure } from './play-census.mjs'
+import { buildPlayGateUrl } from './play-verdict.mjs'
+import { report, storefront, type Approach, type Step, type Volume } from './breach-approach-report.ts'
+
+async function prepare(page: Page, url: string, setup: Approach & { yaw: number; pitch: number; query: string }) {
+  await page.goto(buildPlayGateUrl(url, { stand: true, hour: '13', query: setup.query }).href)
+  await page.waitForFunction(() => document.documentElement.dataset.failed === '1' ||
+    (globalThis.engine?.seen?.whole > 0 && engine.pipelines?.loaderDismissed !== false &&
+      (engine.explore || engine.alive?.riding || engine.me?.feet)), null, { timeout: 120_000 })
+  const failure = await page.evaluate(bootFailure, undefined)
+  if (failure !== null) throw Error(failure)
+  if (await page.evaluate(() => Boolean(engine.explore))) {
+    await page.evaluate(() => void engine.explore!.go())
+    await page.waitForFunction(() => engine.explore?.state === 'in' && engine.me.feet, null, { timeout: 60_000 })
+  }
+  await page.evaluate(() => { if (engine.alive.riding) engine.alive.mount(null) })
+  await prepareDemolition(page, [{ eye: setup.start }])
+  await page.waitForFunction(([x, , z]) => engine.ground(x / 10, z / 10) > 10, setup.start)
+  await page.evaluate(({ start: [x, , z], yaw, pitch }) => {
+    Object.assign(engine.pose, { x: x / 10, y: engine.ground(x / 10, z / 10) + 1.7, z: z / 10, yaw, pitch })
+    engine.me.walk(true)
+    engine.me.view = 'head'
+    const rocket = (engine.getTools as () => string[])().indexOf('Rocket')
+    if (rocket < 0) throw Error('No rocket')
+    engine.pickTool(rocket)
+  }, setup)
+  await page.waitForFunction(() => engine.me.feet && engine.combat && engine.tool === 'Rocket')
+  await page.waitForTimeout(1600)
+}
+
+// One base-32 digit per cell, x fastest, then y and z. Read only before
+// and after the timed inputs. The page's own core sees the applied edits.
+function freeze({ target: [x, y], start: [, , z] }: Approach): Volume & { pageMs: number } {
+  const core = engine.runtime.services.gpu.shell?.core
+  if (!core?.world_solid) throw Error('Missing world_solid')
+  const pageMs = performance.now(), rows: string[] = []
+  const low: Volume['low'] = [x - 14, y - 17, z - 22], size: Volume['size'] = [29, 35, 45]
+  for (let k = low[2]; k < low[2] + size[2]; k++) for (let j = low[1]; j < low[1] + size[1]; j++) {
+    let row = ''
+    for (let i = low[0]; i < low[0] + size[0]; i++)
+      row += ((core.world_kind(i, j, k) & 15) | (core.world_solid(i, j, k) << 4)).toString(32)
+    rows.push(row)
+  }
+  return { low, size, rows, pageMs }
+}
+
+// Runs wholly in the page. The mover may batch several physics substeps
+// into one reply. Keep gaps rather than joining disjoint pieces of a track.
+async function sprint({ sign, fireAfter, walls }: { sign: number; fireAfter: number; walls: ReturnType<typeof storefront> }) {
+  const { me, combat, recorder, input } = engine
+  if (!me.feet || !combat || !recorder || engine.street) throw Error('Expected a runner, combat and recorder with street disabled')
+  const start = me.feet.at, id = me.id, initial = combat.state().rocket, old = new Set(recorder.edits)
+  const pageMs = performance.now(), elapsed = () => performance.now() - pageMs
+  const steps: Step[] = [], heard = me.heard
+  me.heard = function (answer, told) {
+    heard.call(this, answer, told)
+    if (!answer.step || answer.steps === 0) return
+    const live = told.live.find(l => l.id === id), moved = told.moves.some(m => m.id === id)
+    const feet = me.feet, at = me.id === id && moved && live && feet ? feet.at : null
+    const hits = told.struck.filter(h => h.a === id || h.b === id).map(h => {
+      const a = h.a === id
+      return { other: a ? h.b : h.a, at: [...h.at], material: (a ? h.kindB : h.kindA) & 15,
+        took: h.took[a ? 0 : 1], against: h.way[0] * (a ? -sign : sign) }
+    })
+    const step = { ms: elapsed(), substeps: answer.steps, simSeconds: answer.steppedSeconds, at,
+      speed: live?.speed ?? null, displayed: feet?.speed ?? null, groundedFeet: live?.feet ?? null,
+      lateral: at && at[2] - start[2], hits }
+    steps.push(step)
+  }
+  let fireMs: number | null = null, blastMs: number | null = null, launched = false, lostInput = false
+  let reverse: number | null = null, turnMs = 0, wall: typeof walls[number] | undefined
+  const strikes = () => recorder.edits.filter(e => !old.has(e) && e.op === 'strike')
+  try {
+    input.hold('ShiftLeft', true)
+    input.hold('KeyW', true)
+    while (true) {
+      await new Promise(requestAnimationFrame)
+      const ms = elapsed(), step = steps.at(-1)
+      if (ms >= (reverse === null ? 8000 : turnMs + 5000)) break
+      if (!input.held('ShiftLeft') || !input.held(reverse === null ? 'KeyW' : 'KeyS')) { lostInput = true; break }
+      if (fireMs === null && step?.at && (step.at[0] - start[0]) * sign >= fireAfter && (step.speed ?? 0) > 0) {
+        fireMs = ms
+        input.use()
+        launched = combat.state().rocket.inFlight > initial.inFlight
+      }
+      if (blastMs === null && fireMs !== null && combat.state().rocket.blasts > initial.blasts) blastMs = ms
+      if (blastMs !== null && !wall) {
+        const at = strikes()[0]?.at
+        if (at) wall = walls[at[1]]
+      }
+      if (!step?.at || !wall) continue
+      if (reverse === null && (step.at[0] - wall.far) * sign >= 20) {
+        reverse = steps.length
+        turnMs = ms
+        input.hold('KeyW', false)
+        input.hold('KeyS', true)
+      } else if (reverse !== null && (step.at[0] - wall.front) * sign <= -10) break
+    }
+    const rocket = combat.state().rocket
+    return { pageMs, start, id, steps, fireMs, launched, blastMs, lostInput, reverse, reverseMs: reverse === null ? null : turnMs,
+      finishMs: elapsed(), fired: rocket.fired - initial.fired, blasts: rocket.blasts - initial.blasts, strikes: strikes() }
+  } finally {
+    me.heard = heard
+    for (const key of ['KeyW', 'KeyS', 'ShiftLeft']) input.hold(key, false)
+  }
+}
+
+const { values } = parseArgs({ options: {
+  dist: { type: 'string' }, core: { type: 'string' }, out: { type: 'string' }, name: { type: 'string' },
+  index: { type: 'string', default: '12' }, offset: { type: 'string', default: '0' },
+  pitch: { type: 'string', default: '-0.035' }, distance: { type: 'string', default: '187' }, fire: { type: 'string', default: '20' },
+} })
+if (!values.dist || !values.out || !values.name || !/^[a-z0-9-]+$/.test(values.name) || !/^[a-f0-9]{64}$/.test(values.core ?? ''))
+  throw Error('Expected --dist DIR --core SHA256 --out DIR --name RUN')
+const index = Number(values.index), offset = Number(values.offset), pitch = Number(values.pitch)
+const distance = Number(values.distance), fireAfter = Number(values.fire)
+const shot = demolitionShots('shops')[index]
+if (!shot || index % 10 >= 5 || ![offset, distance, fireAfter].every(Number.isSafeInteger) ||
+    !(fireAfter > 0 && fireAfter < distance - 10) || !Number.isFinite(pitch)) throw Error('Invalid ground-floor approach')
+const target = shot.target as Approach['target'], [x, y, z] = target, sign = Math.sign(x - shot.eye[0])
+const start: Approach['start'] = [x - sign * distance, y + 12, z + offset]
+const dist = resolve(values.dist), core = inspectDistCore(dist)
+if (!core.release || !core.file) throw Error('Expected a release core')
+const asset = relative(dist, core.file)
+const release = JSON.parse(readFileSync(join(dist, 'sf/current.json'), 'utf8')).release
+if (!release) throw Error('Missing SF release identity')
+const setup = { index, offset, target, start, sign, yaw: sign * Math.PI / 2, pitch, distance, fireAfter,
+  query: 'rain=0&street=0&people=0', release, asset, profile: core.profile, sha256: values.core }
+if (!process.env.ENGINE_TURN) throw Error('Run through engine/heavy.ts submit gpu')
+const root = resolve(values.out, 'breach-approach'), out = join(root, values.name)
+mkdirSync(root, { recursive: true })
+mkdirSync(out)
+const save = (name: string, value: unknown) => writeFileSync(join(out, name + '.json'), JSON.stringify(value, null, 2) + '\n')
+const giveBack = await turn()
+let browser: Browser | undefined, site: Awaited<ReturnType<typeof plain>> | undefined
+try {
+  // Serve the same bytes to Node and Chrome even if a stale Brotli copy is present.
+  site = await plain(dist, '127.0.0.1', 0, { plainly: true })
+  const origin = site.url
+  const response = await fetch(origin + '/' + asset)
+  const sha = createHash('sha256').update(await response.bytes()).digest('hex')
+  if (!response.ok || sha !== values.core) throw Error('Unexpected served core ' + sha)
+  site.asked.length = 0
+  save('setup', setup)
+  browser = await launchChrome({ ...CHROME, args: [...CHROME.args, '--disable-blink-features=AutomationControlled', '--disable-background-networking'] }) as Browser
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, serviceWorkers: 'block' })
+  await ctx.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
+  await ctx.routeWebSocket(/.*/, ws => ws.close())
+  const page = await ctx.newPage()
+  let pageErrors = 0
+  page.on('pageerror', () => pageErrors++)
+  await prepare(page, origin + '/sf/index.html', setup)
+  const loaded = site.asked.filter(r => r.status === 200 && /\/core[\w.-]*\.wasm$/.test(r.path))
+  if (!loaded.length || loaded.some(r => r.path !== '/' + asset)) throw Error('Page did not load only the expected core')
+  const before = await page.evaluate(freeze, setup)
+  save('before', before)
+  const run = await page.evaluate(sprint, { sign, fireAfter, walls: storefront(setup, before) })
+  const after = await page.evaluate(freeze, setup)
+  save('run', { ...run, pageErrors })
+  save('after', after)
+  const result = report(setup, run, before, after, pageErrors)
+  save('report', result)
+  console.log(out, result.trip ? 'round trip' : result.reasons, result.limit)
+  if (!result.trip) process.exitCode = 1
+} finally {
+  await browser?.close().catch(() => {})
+  site?.stop()
+  giveBack()
+}
