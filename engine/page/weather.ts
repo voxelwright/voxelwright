@@ -66,10 +66,11 @@ export interface Skies {
  */
 export function skies(march: Marcher, hour: () => number | null, setHour: (h: number) => void, east: () => number): Skies {
   let weather: Weather = march.rain > 0 ? 'rain' : 'clear'
-  // What this last set on the march: anything else there was set from outside.
-  const told = { rain: march.rain, cloud: march.cloud, fog: march.fog, hour: hour() }
+  const strengths = () => ({ rain: march.rain, cloud: march.cloud, fog: march.fog })
+  // What this last saw on the march: anything else there was set from outside.
+  const told = { ...strengths(), front: march.front, hour: hour() }
   // The sky it opens under stays as it was asked for: a light rain (`?rain=0.7`) is not on its way to a storm.
-  let target = { rain: march.rain, cloud: march.cloud, fog: march.fog }, wanted: number | null = null
+  let target = strengths(), wanted: number | null = null
   // How far the fog's front has come, 0 (6 km west of where the eye was) to 1 (6 km east), and where it began.
   let rolled = 1, from = 0
   const toward = (now: number, to: number, perSecond: number, dt: number) => (now < to ? Math.min(to, now + perSecond * dt) : Math.max(to, now - perSecond * dt))
@@ -81,8 +82,10 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
       if (shared.has(march)) return
       weather = w
       target = { ...SKY[w] }
+      // A choice follows any direct changes already made this frame.
+      Object.assign(told, strengths())
       // Fog that comes in comes from the sea: its front starts west of the eye and rolls east over the city.
-      if (w === 'fog' && march.fog < 0.01) { rolled = 0; from = east() - REACH; march.front = from }
+      if (w === 'fog' && march.fog === 0) { rolled = 0; from = east() - REACH; told.front = march.front = from }
     },
     get hour() { return shared.has(march) ? hour() : wanted ?? hour() },
     glide(h) { if (!shared.has(march)) wanted = ((h % 24) + 24) % 24 },
@@ -92,21 +95,24 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
       dt = Math.min(dt, 0.1)
       // Set from outside (the R key, a realm's look, a check): that is the weather now, and the hour.
       if (march.rain !== told.rain || march.cloud !== told.cloud || march.fog !== told.fog) {
-        target = { rain: march.rain, cloud: march.cloud, fog: march.fog }
+        target = strengths()
         weather = march.fog > 0.5 ? 'fog' : march.rain > 0.5 ? 'rain' : march.cloud > 0.5 ? 'overcast' : 'clear'
-        rolled = 1
       }
+      // Strengths can change under a moving bank. Only a new front takes over its path.
+      if (march.front !== told.front) rolled = 1
       if (hour() !== told.hour) wanted = null
       // The weather, each part at its own pace.
       if (march.rain !== target.rain) march.rain = toward(march.rain, target.rain, 1 / TAKES.rain, dt)
       if (march.cloud !== target.cloud) march.cloud = toward(march.cloud, target.cloud, 1 / TAKES.cloud, dt)
-      if (rolled < 1) {
+      // Fog comes in thick behind its front (in two seconds the bank west of it is whole), and thins as it lifts.
+      if (march.fog !== target.fog) march.fog = toward(march.fog, target.fog, march.fog < target.fog ? 0.5 : 2 / TAKES.fog, dt)
+      if (march.fog === 0 && target.fog === 0) {
+        rolled = 1
+        march.front = 1e9
+      } else if (rolled < 1) {
         rolled = Math.min(1, rolled + dt / TAKES.fog)
         march.front = rolled < 1 ? from + 2 * REACH * smooth(rolled) : 1e9
       }
-      // Fog comes in thick behind its front (in two seconds the bank west of it is whole), and thins as it lifts.
-      if (march.fog !== target.fog) march.fog = toward(march.fog, target.fog, march.fog < target.fog ? 0.5 : 2 / TAKES.fog, dt)
-      if (march.fog === 0 && target.fog === 0) march.front = 1e9
       // The hour, the short way round the clock: quickly at first and gently at the end, over about a second and a half.
       if (wanted !== null) {
         const now = hour() ?? UNSET
@@ -117,7 +123,7 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
         setHour(next)
         if (next === wanted) wanted = null
       }
-      Object.assign(told, { rain: march.rain, cloud: march.cloud, fog: march.fog, hour: hour() })
+      Object.assign(told, { rain: march.rain, cloud: march.cloud, fog: march.fog, front: march.front, hour: hour() })
     },
   }
   return self
