@@ -59,7 +59,7 @@ test('a write behind a seed flood past the upload budget lands in the same turn'
   assert.deepEqual(asks, Array.from({ length: 39 }, (_, i) => i + 2))
 })
 
-test('a write waiting on a slow survey holds neither the seeds behind it nor the reply', { timeout: 5000 }, async () => {
+test('a write waiting on a slow survey holds neither the seeds behind it nor the reply', { timeout: 5000 }, async t => {
   let release
   const slow = new Promise(done => { release = done })
   const { r } = runtime(() => slow)
@@ -76,6 +76,9 @@ test('a write waiting on a slow survey holds neither the seeds behind it nor the
   assert.equal(second.remaining, 2)
   release(true)
   await wait(1)
+  // Test the order after release with both writes inside the same slice.
+  // The timeout and survey wait above still use the real clock.
+  t.mock.method(performance, 'now', () => 0)
   const third = await r.run({ budget: 0, commands: [] })
   assert.deepEqual(third.reactions.map(x => x.intent), [1, 2])
   assert.equal(third.remaining, 0)
@@ -650,4 +653,54 @@ test('a seed pulled forward for a blast stays behind earlier writes to that sect
   const commands = [stamp(1, 94), seed(1), impact(2, 140)]
   promote(commands)
   assert.deepEqual(commands.map(c => c.type), ['rubbleStamp', 'seed', 'edit'])
+})
+
+test('a blast waiting on its survey lets a later L1 seed through (#2855)', async () => {
+  let release
+  const slow = new Promise(done => { release = done })
+  const r = new PagedRuntime(open(), { levels: 2, words: 4 * MiB, podium: true }, () => slow)
+  const coarse = { ...seed(3), level: 1, data: Uint32Array.of(0x2203) }
+  const first = await r.run({ commands: [impact(1, 31), coarse], budget: 0 })
+  assert.equal(first.remaining, 1)
+  assert.equal(first.roots[3], 1)
+  assert.equal(first.roots[7], coarse.ask)
+  assert.equal(first.reactions.length, 0)
+  release(true)
+  const next = await r.run({ commands: [], budget: 0 })
+  assert.equal(next.reactions[0].intent, 1)
+  assert.equal(next.remaining, 0)
+})
+
+test('a blast settling a replacement seed also settles its earlier drop (#2855)', async () => {
+  const { r, c } = runtime()
+  const commands = [seed(2, 1), seed(2, 2), impact(1, 110), drop(2), seed(2, 3), impact(2, 110)]
+  const turn = await r.run({ commands, budget: 1 })
+  assert.deepEqual(turn.reactions.map(rx => rx.intent), [1, 2])
+  const next = await r.run({ commands: [], budget: 1 })
+  assert.equal(next.remaining, 0)
+  assert.equal(c.paged_kind(159, 550, 31), 0x2203, 'a stale drop deleted the replacement')
+  assert.equal(turn.remaining, 0)
+})
+
+test('an arena retry keeps the original survey and prepare timing (#2855)', async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const core = open()
+  let full = true
+  const timed = { ...core,
+    paged_kind(...args) { if (full) now += 2; return core.paged_kind(...args) },
+    paged_edit(...args) {
+      if (full) { full = false; now += 4; return -4 }
+      now += 1
+      return core.paged_edit(...args)
+    },
+  }
+  const r = new PagedRuntime(timed, { levels: 1, words: 4 * MiB, podium: true }, async () => { now += 3; return true })
+  const first = await r.run({ commands: [seed(0), impact(1, 31)], budget: 0 })
+  assert.equal(first.blocked, true)
+  now += 8
+  const next = await r.run({ commands: [], budget: 0 })
+  assert.deepEqual(next.reactions[0].work, {
+    priorTurns: 0, beforeImpact: 0, survey: 3, prepare: 2, retry: 12, mutation: 1, effects: 0, pack: 0,
+  })
 })

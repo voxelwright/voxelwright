@@ -86,6 +86,8 @@ export class PagedRuntime {
   private commands: Command[] = []
   private prepared?: ReturnType<PagedEffects['prepare']>
   private preparedFor?: Command
+  // An arena-full retry reuses the prepared image, even across worker turns.
+  private preparedTiming?: { turnStart: number; surveyStart: number; prepareStart: number; preparedAt: number }
   // The head op's survey. It keeps loading between turns, so a slow tile
   // (`need` waits up to 8 s) no longer holds the seeds or the reply.
   private survey?: { cmd: Command; state: 'pending' | 'ready' | 'missing'; settled: Promise<void> }
@@ -239,8 +241,17 @@ export class PagedRuntime {
       if (!fineHeld) return
       let n = 0
       for (const s of kept) {
-        if (s.type === 'seed' && !s.level && touches(s, box)) install(s, 0)
-        else kept[n++] = s
+        // Resolve the whole L0 history in order. Leaving a drop behind
+        // would evict the replacement we just installed on the next turn.
+        if ((s.type === 'seed' || s.type === 'drop') && !s.level && touches(s, box)) {
+          if (s.type === 'seed') {
+            install(s, 0)
+            heldSeeds.delete(sectorKey(s))
+          } else {
+            release(s)
+            delayed.delete(sectorKey(s))
+          }
+        } else kept[n++] = s
       }
       kept.length = n
     }
@@ -286,7 +297,7 @@ export class PagedRuntime {
         const damage = patch ? wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice() : undefined
         reactions.push({ intent: cmd.intent, rooms: [], far: [], patch, damage })
       } else {
-        let surveyMs = 0, prepareMs = 0
+        let start: number
         if (this.preparedFor !== cmd) {
           const bounds = surveyBounds(cmd.edit.box, cmd.request)
           settle(footprint(cmd))
@@ -294,18 +305,18 @@ export class PagedRuntime {
           const ready = await this.surveyed(cmd, bounds)
           if (ready === 'pending') return 'held'
           if (!ready) throw new Error('Missing survey for paged edit ' + cmd.intent)
-          const start = performance.now()
-          surveyMs = start - surveyStart
+          const prepareStart = performance.now()
           this.prepared = this.effects.prepare(cmd.edit, cmd.request)
           this.preparedFor = cmd
-          prepareMs = performance.now() - start
-        }
+          start = performance.now()
+          if (cmd.request?.impact) this.preparedTiming = { turnStart: started, surveyStart, prepareStart, preparedAt: start }
+        } else start = performance.now()
         const prepared = this.prepared!
-        const start = performance.now()
         const n = this.mutate(cmd, prepared.words)
         if (n === FULL) return 'blocked'
         this.survey = undefined
-        this.prepared = this.preparedFor = undefined
+        const timing = this.preparedTiming
+        this.prepared = this.preparedFor = this.preparedTiming = undefined
         if (n === REFUSED) {
           this.effects.discard()
           this.lastDelta = 0
@@ -323,10 +334,13 @@ export class PagedRuntime {
         const mutated = performance.now()
         const [first, ...rest] = cmd.folded ?? [cmd]
         const reply = this.effects.commit(first.intent, first.edit, prepared, first.group, first.request)
-        if (reply.impact) reply.work = {
-          priorTurns: started - (cmd.arrivedMs ?? started),
-          beforeImpact: Math.max(0, start - started - prepareMs - surveyMs),
-          survey: surveyMs, prepare: prepareMs, mutation: mutated - start, effects: performance.now() - mutated, pack: 0,
+        if (reply.impact && timing) reply.work = {
+          priorTurns: timing.turnStart - (cmd.arrivedMs ?? timing.turnStart),
+          beforeImpact: timing.surveyStart - timing.turnStart,
+          survey: timing.prepareStart - timing.surveyStart,
+          prepare: timing.preparedAt - timing.prepareStart,
+          retry: start - timing.preparedAt,
+          mutation: mutated - start, effects: performance.now() - mutated, pack: 0,
         }
         reply.patch = patch
         if (patch) reply.damage = wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice()
@@ -357,8 +371,9 @@ export class PagedRuntime {
           continue
         }
         // Keep L0 and coarse budgets independent so coarse streaming never
-        // starves local residency, and defer coarse work for a waiting blast.
-        const yieldCoarseForImpact = !isFine && !hadImpact && impactPending && Number.isFinite(PagedRuntime.turnMs) && PagedRuntime.turnMs > 0
+        // starves local residency. Once ops are held, the blast cannot
+        // progress this turn, so let coarse seeds use their normal budget.
+        const yieldCoarseForImpact = !isFine && !hadImpact && !opsHeld && impactPending && Number.isFinite(PagedRuntime.turnMs) && PagedRuntime.turnMs > 0
         const yieldByTime = PagedRuntime.turnMs > 0 && (isFine
           ? (fineRan > 0 && fineMs >= PagedRuntime.turnMs)
           : (coarseRan > 0 && (coarseMs >= PagedRuntime.turnMs * 0.5 || fineMs + coarseMs >= PagedRuntime.turnMs)))

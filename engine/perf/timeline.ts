@@ -225,13 +225,16 @@ function impactEvents(t: Timeline, hit: Row, impact: number) {
     if (name !== 'workerTurn') continue
     const work = hit.work ?? (hit.reaction == null ? null : row(hit.reaction, 'reaction').work)
     if (work == null) continue
-    // Phase lengths only. Pack them in execution order within the measured worker turn.
+    // Earlier captures only have the three work durations. When present,
+    // advance past waits without counting them as active worker spans.
     let cursor = a
     const phases = row(work, 'work')
-    for (const phase of ['prepare', 'mutation', 'effects']) {
+    for (const phase of ['priorTurns', 'beforeImpact', 'survey', 'prepare', 'retry', 'mutation', 'effects']) {
       if (phases[phase] == null) continue
       const duration = us(phases[phase], phase), end = Math.min(cursor + duration, b)
-      t.span(3, 'work', phase, cursor, end, { impact, measuredMs: duration / 1000, estimatedStart: true })
+      if (phase === 'prepare' || phase === 'mutation' || phase === 'effects') {
+        t.span(3, 'work', phase, cursor, end, { impact, measuredMs: duration / 1000, estimatedStart: true })
+      }
       cursor = end
     }
   }
