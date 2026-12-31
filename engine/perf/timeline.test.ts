@@ -87,13 +87,13 @@ const all = ['--autopsy', dir, '--damage', damage, '--chrome-trace', chrome, '--
 
 test('all sources share one origin and produce sorted Chrome trace records', async () => {
   const { summary, events } = await capture(...all)
-  assert.deepEqual(summary.tracks, ['Main', 'MoverWorker', 'PagedWorker', 'CrGpuMain', 'WebGPU'])
+  assert.deepEqual(summary.tracks, ['Main', 'MoverWorker', 'PagedWorker', 'CrGpuMain', 'WebGPU', 'ImpactPipeline'])
   assert.equal(summary.profileOffsetUs, 5000000)
   assert.equal(summary.chromeOffsetUs, -5000000)
   assert.equal(summary.originUs, 0)
   assert.equal(summary.spanMs, 164)
   assert.equal(events.filter(e => e.name === 'process_name').length, 1)
-  assert.deepEqual(events.filter(e => e.name === 'thread_name').map(e => e.tid), [1, 3, 2, 5, 4])
+  assert.deepEqual(events.filter(e => e.name === 'thread_name').map(e => e.tid), [1, 8, 3, 2, 5, 4])
   let previous = 0
   for (const e of events) {
     assert.equal(e.pid, 1)
@@ -267,4 +267,105 @@ test('Chrome begin/end spans pair on their own thread and nest in stack order', 
     { ...task, ph: 'E', tid: 4, ts: 2000 }, { ...task, ph: 'E', ts: 4000 }, { ...task, ph: 'E', ts: 8000 }])
   const { events } = await capture('--chrome-trace', path)
   assert.deepEqual(events.filter(e => e.ph === 'X').map(e => [e.name, e.dur]), [['Draw', 8000], ['nested', 3000]])
+})
+
+test('only named GPU threads contribute GPU stalls, with compositor and renderer work on separate tracks', async () => {
+  for (const compositor of ['Compositor', 'VizCompositorThread']) {
+    const path = save('roles', [
+      task, { ...task, tid: 9, name: 'Compose', ts: 5085000 }, { ...task, tid: 10, name: 'Render', ts: 5086000 },
+      { ...task, tid: 11, name: 'unnamed renderer' }, { ...task, tid: 12, name: 'other renderer' },
+      { ...thread, name: 'process_name', args: { name: 'Renderer' } },
+      { ...thread, args: { name: 'GpuMain' } }, { ...thread, tid: 9, args: { name: compositor } },
+      { ...thread, tid: 10, args: { name: 'CrRendererMain' } }, { ...thread, tid: 12, args: { name: 'RendererWorker' } },
+    ])
+    const { events, paths, summary } = await capture('--autopsy', dir, '--chrome-trace', path)
+    assert.equal(summary.gpuStalls, 1)
+    const names = new Map(events.filter(e => e.name === 'thread_name' && object(e.args)).map(e => [e.tid, e.args]))
+    const slices = events.filter(e => e.cat === 'chrome')
+    assert.deepEqual(slices.map(e => [e.name, names.get(e.tid)]), [
+      ['Draw', { name: 'CrGpuMain' }], ['Compose', { name: 'Compositor' }], ['Render', { name: 'ChromeRenderer' }],
+    ])
+    assert.partialDeepStrictEqual(paths[0].overlapMs, { CrGpuMain: 7, Compositor: 7, ChromeRenderer: 7 })
+  }
+})
+
+test('only matched X/B/E slices anchor the monotonic Chrome clock even when metadata comes last', async () => {
+  const ts = 50_000_000_000
+  const path = save('monotonic', [
+    ...['C', 'I', 'O', 'N'].map(ph => ({ ...task, ph, ts: 0 })),
+    { ...task, tid: 99, ts: 0 }, { ...task, ts: ts + 1000 }, { ...task, ph: 'B', ts },
+    { ...task, ph: 'E', ts: ts + 10000 }, thread,
+  ])
+  const { summary, paths, events } = await capture('--damage', damage, '--chrome-trace', path)
+  assert.equal(summary.chromeOffsetUs, 80000 - ts)
+  assert.equal(summary.spanMs, 38)
+  assert.deepEqual(events.filter(e => e.cat === 'chrome').map(e => e.ts), [0, 1000])
+  assert.partialDeepStrictEqual(paths[0].overlapMs, { CrGpuMain: 10 })
+})
+
+test('untimed anomalies and census means never extend or anchor the capture', async () => {
+  const causes = save('causes-only', { causalAnomalies: [anomaly] })
+  const aggregate = { census: { passes: [{ name: 'deferred', gpuMs: 220 }, { name: 'resolve', gpuMs: 80 }] } }
+  const means = save('means-only', aggregate)
+  const only = await capture('--damage', causes, '--census', means)
+  assert.equal(only.summary.spanMs, 0)
+  assert.equal(only.summary.originUs, 0)
+  const sampled = save('sample-and-means', { ...aggregate, samples: [{ at: 500, gpuMs: 9 }] })
+  const { summary, events } = await capture('--damage', causes, '--census', sampled, '--chrome-trace', chrome)
+  assert.equal(summary.originUs, 500000)
+  assert.equal(summary.spanMs, 7)
+  assert.ok(events.every(e => e.ts === 0))
+})
+
+test('Chrome complete events without duration are zero-length and obey the duration filter', async () => {
+  const path = save('missing-duration', [thread, { ...task, dur: undefined }, { ...task, dur: null }])
+  assert.equal((await capture('--chrome-trace', path)).summary.gpuStalls, 0)
+  const { events } = await capture('--chrome-trace', path, '--min-ms', '0')
+  assert.deepEqual(events.filter(e => e.cat === 'chrome').map(e => e.dur), [0, 0])
+})
+
+test('warn when the shifted Chrome range misses the timed capture', async () => {
+  for (const args of [['--autopsy', dir], ['--damage', damage]]) {
+    const aligned = await capture(...args, '--chrome-trace', chrome)
+    const disjoint = await capture(...args, '--chrome-trace', chrome, '--offset-ms', '300')
+    assert.doesNotMatch(JSON.stringify(aligned.summary.notes), /does not overlap/)
+    assert.match(JSON.stringify(disjoint.summary.notes), /does not overlap/)
+  }
+})
+
+test('validate the 0.201 ms cross-clock slack before rounding to integer microseconds', async () => {
+  const workerPostMs = 0.2045, workerStartMs = workerPostMs - 0.201
+  assert.equal(Math.round(workerPostMs * 1000) - Math.round(workerStartMs * 1000), 202)
+  const path = save('slack', { impacts: [{ impactMs: 0, workerPostMs, workerStartMs }] })
+  const { summary } = await capture('--damage', path)
+  assert.partialDeepStrictEqual(summary.waitsMs, { workerQueueWait: 0 })
+  const invalid = save('slack-invalid', { impacts: [{ impactMs: 0, workerPostMs: 1, workerStartMs: 0.7989 }] })
+  await assert.rejects(capture('--damage', invalid), /precedes/)
+})
+
+test('an autopsy directory missing play.cpuprofile reports the missing input', () => {
+  const path = mkdtempSync(join(dir, 'empty-'))
+  const result = cli('--autopsy', path)
+  assert.equal(result.status, 2)
+  assert.equal(result.stderr.trim(), 'timeline: no .cpuprofile for ' + path)
+})
+
+test('confirmed impact windows crossing a frame boundary stay off the Main slice stack', async () => {
+  const { events, paths } = await capture('--autopsy', dir, '--damage', damage)
+  const window = events.find(e => e.name === 'confirmed impact' && e.ph === 'X')
+  assert.ok(window && window.tid !== 1)
+  assert.partialDeepStrictEqual(events.find(e => e.name === 'thread_name' && e.tid === window.tid), { args: { name: 'ImpactPipeline' } })
+  assert.equal(paths[0].wallMs, 38)
+})
+
+test('simultaneous compositor threads share a summary role without crossing slices on one Perfetto track', async () => {
+  const path = save('two-compositors', [
+    { ...thread, args: { name: 'Compositor' } }, { ...thread, pid: 4, args: { name: 'VizCompositorThread' } },
+    task, { ...task, pid: 4, ts: task.ts + 2000 },
+  ])
+  const { events, summary, paths } = await capture('--autopsy', dir, '--chrome-trace', path)
+  const slices = events.filter(e => e.cat === 'chrome')
+  assert.equal(new Set(slices.map(e => e.tid)).size, 2)
+  assert.equal(summary.gpuStalls, 0)
+  assert.partialDeepStrictEqual(paths[0].overlapMs, { Compositor: 9 })
 })

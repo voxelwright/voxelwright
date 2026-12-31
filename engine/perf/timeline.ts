@@ -41,21 +41,31 @@ function fields(source: Row, keys: readonly string[]): Numbers {
   return result
 }
 
-const tracks = { 1: 'Main', 2: 'MoverWorker', 3: 'PagedWorker', 4: 'CrGpuMain', 5: 'WebGPU' }
+const tracks = {
+  1: 'Main', 2: 'MoverWorker', 3: 'PagedWorker', 4: 'CrGpuMain', 5: 'WebGPU',
+  6: 'Compositor', 7: 'ChromeRenderer', 8: 'ImpactPipeline',
+}
 type Tid = keyof typeof tracks
-type Event = { pid: 1, tid: Tid, ts: number, cat: string, name: string, args: Row } & (
+type TrackNames = Readonly<Record<number, string>>
+type Event = { pid: 1, tid: number, ts: number, cat: string, name: string, args: Row } & (
   | { ph: 'M' | 'C' }
   | { ph: 'i', s: 't' }
   | { ph: 'X', dur: number }
   | { ph: 's', id: number }
   | { ph: 'f', id: number, bp: 'e' }
 )
-const metadata = (tid: Tid, name: string, title: string): Event =>
+function untimed(event: Event) {
+  return event.cat === 'mean' || (event.cat === 'bodies::anomalies' && !event.args.timed)
+}
+
+const metadata = (tid: number, name: string, title: string): Event =>
   ({ pid: 1, tid, ts: 0, ph: 'M', cat: '__metadata', name, args: { name: title } })
 
 class Timeline {
   readonly events: Event[] = [metadata(1, 'process_name', 'Voxelwright')]
-  readonly present = new Set<Tid>()
+  readonly present = new Set<number>()
+  readonly names: Record<number, string> = { ...tracks }
+  private nextTid = Math.max(...Object.keys(tracks).map(Number)) + 1
   readonly notes = new Set<string>()
   readonly limit: number
   truncated = false
@@ -66,6 +76,15 @@ class Timeline {
 
   constructor(limit: number) { this.limit = limit }
 
+  // Several renderer processes can each own a compositor. Preserve their separate
+  // slice stacks while grouping the union of their time under one role in the summary.
+  chromeTid(role: Tid) {
+    if (!this.present.has(role)) return role
+    const tid = this.nextTid++
+    this.names[tid] = tracks[role]
+    return tid
+  }
+
   // Keep flow pairs atomic, even when a thread header would take the last slot.
   add(...batch: Event[]) {
     const missing = new Set(batch.map(e => e.tid).filter(id => !this.present.has(id)))
@@ -75,17 +94,19 @@ class Timeline {
     }
     for (const id of missing) {
       this.present.add(id)
-      this.events.push(metadata(id, 'thread_name', tracks[id]))
+      this.events.push(metadata(id, 'thread_name', this.names[id]))
     }
     for (const e of batch) {
       const end = e.ts + (e.ph === 'X' ? e.dur : 0)
       if (!Number.isSafeInteger(e.ts) || !Number.isSafeInteger(end) || end < e.ts || Math.abs(e.ts) > Number.MAX_SAFE_INTEGER / 2 || Math.abs(end) > Number.MAX_SAFE_INTEGER / 2) throw Error(`bad time for ${e.name}`)
-      this.first = Math.min(this.first, e.ts)
-      this.last = Math.max(this.last, end)
+      if (!untimed(e)) {
+        this.first = Math.min(this.first, e.ts)
+        this.last = Math.max(this.last, end)
+      }
       this.events.push(e)
     }
   }
-  span(tid: Tid, cat: string, name: string, ts: number, end: number, args: Row = {}) {
+  span(tid: number, cat: string, name: string, ts: number, end: number, args: Row = {}) {
     this.add({ pid: 1, tid, ts, cat, name, args, ph: 'X', dur: end - ts })
   }
   marker(tid: Tid, cat: string, name: string, ts: number, args: Row) {
@@ -99,21 +120,21 @@ class Timeline {
     this.add({ ...common, ph: 's', tid: from, ts }, { ...common, ph: 'f', tid: to, ts: end, bp: 'e' })
   }
   finish(top: number) {
-    const originUs = this.present.size ? this.first : 0
-    const spanMs = this.present.size ? (this.last - originUs) / 1000 : 0
+    const originUs = Number.isFinite(this.first) ? this.first : 0
+    const spanMs = Number.isFinite(this.last) ? (this.last - originUs) / 1000 : 0
     for (const event of this.events) {
-      if (event.ph !== 'M') event.ts -= originUs
-      if (event.cat === 'bodies::anomalies' && !event.args.timed) event.ts = 0
+      event.ts = event.ph === 'M' || untimed(event) ? 0 : event.ts - originUs
     }
     const traceEvents = this.events.sort((a, b) => a.ts - b.ts || Number(b.ph === 'M') - Number(a.ph === 'M'))
     const metadata = {
       originUs, spanMs, profileOffsetUs: this.profileOffsetUs, chromeOffsetUs: this.chromeOffsetUs,
-      tracks: [...this.present].sort().map(id => tracks[id]), events: traceEvents.length,
+      tracks: [...new Set([...this.present].sort((a, b) => a - b).map(id => this.names[id]))],
+      events: traceEvents.length,
       truncated: this.truncated, notes: [...this.notes],
     }
     return {
       trace: { displayTimeUnit: 'ms', metadata, traceEvents },
-      summary: { ...metadata, ...summarize(traceEvents, top) },
+      summary: { ...metadata, ...summarize(traceEvents, top, this.names) },
     }
   }
 }
@@ -172,6 +193,8 @@ function profileEvents(t: Timeline, profile: Row, frames: Row) {
   }
 }
 
+// Match damage-latency's tolerance for separately rounded page and worker clocks.
+const crossClockSlackMs = 0.201
 const hops = [
   ['impactMs', 'workerPostMs', 1, 'impactToWorkerPost'],
   ['workerPostMs', 'workerStartMs', 3, 'workerQueueWait'],
@@ -187,14 +210,15 @@ function impactEvents(t: Timeline, hit: Row, impact: number) {
   t.marker(1, 'impact', 'impact', start, { impact })
   if (hit.confirmedPresentedMs != null) {
     const end = us(hit.confirmedPresentedMs, 'confirmedPresentedMs')
-    t.span(1, 'impact', 'confirmed impact', start, end, { impact })
+    t.span(8, 'impact', 'confirmed impact', start, end, { impact })
     t.marker(1, 'impact', 'confirmedPresented', end, { impact })
   }
   for (const [from, to, tid, name] of hops) {
     if (hit[from] == null || hit[to] == null) continue // Incomplete or older capture.
-    const a = us(hit[from], from), b = us(hit[to], to)
+    const fromMs = number(hit[from], from), toMs = number(hit[to], to)
     const handoff = name === 'workerQueueWait' || name === 'returnToPage'
-    if (b < a - (handoff ? 201 : 0)) throw Error(`impact ${impact}: ${to} precedes ${from}`)
+    if (toMs < fromMs - (handoff ? crossClockSlackMs : 0)) throw Error(`impact ${impact}: ${to} precedes ${from}`)
+    const a = us(fromMs, from), b = us(toMs, to)
     t.span(tid, 'stage', name, a, Math.max(a, b), { impact })
     if (name === 'workerQueueWait') t.flow(name, 2 * impact, 1, 3, a, Math.max(a, b), impact)
     if (name === 'returnToPage') t.flow(name, 2 * impact + 1, 3, 1, a, Math.max(a, b), impact)
@@ -232,7 +256,7 @@ function damageEvents(t: Timeline, raw: Row) {
     const name = `${eventName(args.eventKind)} / ${causeName(args.causeTag)}`
     const timed = record.atMs != null
     if (!timed) t.notes.add('Tick-only anomalies are pinned to the capture start and excluded from timed paths.')
-    t.marker(2, 'bodies::anomalies', name, timed ? us(record.atMs, 'atMs') : (t.present.size ? t.first : 0), { ...args, timed })
+    t.marker(2, 'bodies::anomalies', name, timed ? us(record.atMs, 'atMs') : 0, { ...args, timed })
   }
   if (raw.causalAnomaliesDropped) t.notes.add(`${number(raw.causalAnomaliesDropped, 'dropped')} anomalies dropped by capture.`)
 }
@@ -284,29 +308,51 @@ async function scanChrome(path: string, visit: (event: Row) => void) {
   return Array.isArray(envelope) ? {} : row(envelope, 'Chrome trace')
 }
 
+// Only a thread name identifies its role. A Renderer process also hosts unrelated workers.
+function chromeTrack(name: string) {
+  switch (name) {
+    case 'CrGpuMain': case 'GpuMain': return 4
+    case 'Compositor': case 'VizCompositorThread': return 6
+    case 'CrRendererMain': case 'Renderer': return 7
+    default: return undefined
+  }
+}
+
+function isSlice(event: Row) {
+  return event.ph === 'X' || event.ph === 'B' || event.ph === 'E'
+}
+
 async function chromeEvents(t: Timeline, path: string, minMs: number, offsetMs: number) {
-  const threads = new Map<string, string>(), processes = new Map<unknown, string>()
+  const threads = new Map<string, { name: string, role: Tid, tid?: number }>()
+  const firstSlice = new Map<string, number>()
   const key = (event: Row) => `${event.pid}/${event.tid}`
-  let earliest = Infinity
-  // Chrome may put thread names after their slices. Metadata timestamps (often zero) aren't clock anchors.
+  // Metadata may come last. Defer picking the clock anchor until every slice's thread is known.
   const trace: Row = await scanChrome(path, event => {
-    if (event.ph === 'M') {
-      if (event.name === 'thread_name') threads.set(key(event), label(row(event.args, 'thread_name').name, 'thread'))
-      if (event.name === 'process_name') processes.set(event.pid, label(row(event.args, 'process_name').name, 'process'))
-      if (threads.size + processes.size > 100000) throw Error('too many Chrome threads')
-    } else if (event.ts != null) earliest = Math.min(earliest, number(event.ts, 'Chrome ts'))
+    if (event.ph === 'M' && event.name === 'thread_name') {
+      const name = label(row(event.args, 'thread_name').name, 'thread'), role = chromeTrack(name)
+      if (role) threads.set(key(event), { name, role })
+      else threads.delete(key(event))
+    } else if (isSlice(event)) {
+      const id = key(event)
+      firstSlice.set(id, Math.min(firstSlice.get(id) ?? Infinity, number(event.ts, 'Chrome ts')))
+    }
+    if (threads.size > 100000 || firstSlice.size > 100000) throw Error('too many Chrome threads')
   })
+  let earliest = Infinity
+  for (const id of threads.keys()) earliest = Math.min(earliest, firstSlice.get(id) ?? Infinity)
   if (!Number.isFinite(earliest)) return
+  const captureStart = t.first, captureEnd = t.last
+  let chromeStart = Infinity, chromeEnd = -Infinity
   const origin = trace.originUs ?? row(trace.metadata ?? {}, 'Chrome metadata').originUs ?? t.profileOffsetUs
-  const shift = origin == null ? (t.present.size ? t.first : 0) - earliest : -number(origin, 'originUs', true)
+  const shift = origin == null ? (Number.isFinite(captureStart) ? captureStart : 0) - earliest : -number(origin, 'originUs', true)
   if (origin == null) t.notes.add('Chrome aligned by earliest timestamp. Overlap is approximate.')
   const correction = t.chromeOffsetUs = Math.round(shift + offsetMs * 1000)
   const open = new Map<string, { name: string, at: number }[]>()
   let depth = 0
   await scanChrome(path, event => {
-    if (event.ph !== 'X' && event.ph !== 'B' && event.ph !== 'E') return
-    const thread = threads.get(key(event)) ?? processes.get(event.pid) ?? ''
-    if (!/CrGpuMain|GpuMain|Compositor|Renderer/.test(thread)) return
+    if (!isSlice(event)) return
+    const thread = threads.get(key(event))
+    if (!thread) return
     const at = number(event.ts, 'Chrome ts')
     if (event.ph === 'B') {
       const stack = open.get(key(event)) ?? []
@@ -321,11 +367,19 @@ async function chromeEvents(t: Timeline, path: string, minMs: number, offsetMs: 
       depth--
       if (!open.get(key(event))?.length) open.delete(key(event))
     }
-    const duration = begin ? at - begin.at : number(event.dur, 'Chrome dur')
+    const duration = begin ? at - begin.at : number(event.dur ?? 0, 'Chrome dur')
     if (duration < minMs * 1000) return
     const start = Math.round((begin?.at ?? at) + correction)
-    t.span(4, 'chrome', begin?.name ?? label(event.name, 'Chrome name'), start, start + Math.round(duration), { thread })
+    const end = start + Math.round(duration)
+    chromeStart = Math.min(chromeStart, start)
+    chromeEnd = Math.max(chromeEnd, end)
+    thread.tid ??= t.chromeTid(thread.role)
+    t.span(thread.tid, 'chrome', begin?.name ?? label(event.name, 'Chrome name'), start, end,
+      { thread: thread.name, sourcePid: event.pid, sourceTid: event.tid })
   })
+  if (Number.isFinite(captureStart) && Number.isFinite(chromeStart) && (chromeEnd < captureStart || chromeStart > captureEnd)) {
+    t.notes.add('Chrome time range does not overlap the timed capture. Check clock domains and --offset-ms.')
+  }
 }
 
 function censusEvents(t: Timeline, data: Row) {
@@ -349,22 +403,19 @@ function censusEvents(t: Timeline, data: Row) {
       cursor += duration
     }
   }
-  const anchor = t.present.size ? t.first : 0
-  let cursor = anchor
   for (const item of list(census.passes ?? [], 'census.passes')) {
     const pass = row(item, 'pass'), name = label(pass.name, 'pass name')
     if (pass.gpuMs == null) continue
     const duration = us(pass.gpuMs, 'pass.gpuMs')
-    t.notes.add('Census means are shown as one illustrative frame and excluded from timed paths.')
-    t.span(5, 'mean', name, cursor, cursor + duration, { meanMs: pass.gpuMs })
-    t.counter(5, 'Mean ' + name, anchor, { gpuMs: duration / 1000 })
-    cursor += duration
+    t.notes.add('Census means are pinned to the capture start and excluded from timed paths.')
+    t.span(5, 'mean', name, 0, duration, { meanMs: pass.gpuMs })
+    t.add({ pid: 1, tid: 5, ts: 0, cat: 'mean', name: 'Mean ' + name, ph: 'C', args: { gpuMs: duration / 1000 } })
   }
 }
 
 // Within a wall window, count the union of a track's slices. In particular Chrome tasks
 // nest and several impacts can share one turn. Never add a parent and its children.
-function pathFor(window: Event & { ph: 'X' }, events: Event[]) {
+function pathFor(window: Event & { ph: 'X' }, events: Event[], names: TrackNames) {
   const until = window.ts + window.dur, impact = window.args.impact
   const totals = new Map<string, number>(), ends = new Map<string, number>()
   const stats = new Map<string, number>(), anomalies = new Map<string, number>()
@@ -386,7 +437,7 @@ function pathFor(window: Event & { ph: 'X' }, events: Event[]) {
     if (impact !== undefined && e.args.impact !== undefined && impact !== e.args.impact) continue
     if (e.cat === 'cpu' && ['(idle)', '(program)', '(root)'].includes(e.name)) continue
     const start = Math.max(window.ts, e.ts), end = Math.min(until, e.ts + e.dur)
-    const track = tracks[e.tid]
+    const track = names[e.tid]
     add(track + '.' + e.name, start, end)
     if (e.cat !== 'work' && !(e.cat === 'stage' && ['returnToPage', 'applyToSubmit', 'submitToPresent', 'workerQueueWait'].includes(e.name))) {
       add(track, start, end)
@@ -406,7 +457,7 @@ function pathFor(window: Event & { ph: 'X' }, events: Event[]) {
   }
 }
 
-function summarize(events: Event[], top: number) {
+function summarize(events: Event[], top: number, names: TrackNames) {
   const waits = { workerQueueWait: 0, returnToPage: 0, applyToSubmit: 0 }
   const anomalies = new Map<string, number>()
   const windows: (Event & { ph: 'X' })[] = []
@@ -415,14 +466,14 @@ function summarize(events: Event[], top: number) {
     if (event.cat === 'bodies::anomalies') anomalies.set(event.name, (anomalies.get(event.name) ?? 0) + 1)
     if (event.ph !== 'X') continue
     if (event.cat === 'impact' || (event.cat === 'frame' && event.args.late)) windows.push(event)
-    if (event.cat === 'chrome' && event.dur > 4000) gpuStalls++
+    if (event.cat === 'chrome' && names[event.tid] === 'CrGpuMain' && event.dur > 4000) gpuStalls++
     if (event.cat === 'stage') {
       for (const key of ['workerQueueWait', 'returnToPage', 'applyToSubmit'] as const) {
         if (event.name === key) waits[key] += event.dur
       }
     }
   }
-  const paths = windows.sort((a, b) => b.dur - a.dur).slice(0, top).map(w => pathFor(w, events))
+  const paths = windows.sort((a, b) => b.dur - a.dur).slice(0, top).map(w => pathFor(w, events, names))
   return {
     paths, waitsMs: Object.fromEntries(Object.entries(waits).map(([k, v]) => [k, v / 1000])),
     gpuStalls, anomalies: Object.fromEntries(anomalies),
@@ -521,7 +572,7 @@ async function load(opts: ReturnType<typeof options>) {
     const dir = statSync(autopsy).isDirectory(), stem = autopsy.replace(/\.json$/, '')
     const path = dir ? join(autopsy, 'play.cpuprofile') :
       [stem + '.cpuprofile', join(stem + '.trace', 'play.cpuprofile'), join(dirname(autopsy), 'play.cpuprofile')].find(existsSync)
-    if (!path) throw Error(`no .cpuprofile for ${autopsy}`)
+    if (!path || !existsSync(path)) throw Error(`no .cpuprofile for ${autopsy}`)
     const capture = dir ? null : row(read(autopsy), 'capture')
     const ticks = capture?.ticks ? capture : row(read(join(dirname(path), 'frames.json')), 'frames')
     profileEvents(t, row(read(path), 'profile'), ticks)
