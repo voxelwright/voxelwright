@@ -486,6 +486,7 @@ const ALL_CHECKS = [
   ['power-loadouts', 'node', ['--test', '../kits/test/motion/power-loadouts.test.ts'], false],
   ['window-entry', 'node', ['--test', '../kits/test/motion/window-entry.test.ts'], false],
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
+  ['shoe-contacts', 'node', ['../kits/test/shoe-contacts.ts'], false],
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],
   ['character-rise', 'node', ['../kits/test/character-rise.mjs'], false],
   ['character-fall', 'node', ['../kits/test/character-fall.mjs'], false],
