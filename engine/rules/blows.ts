@@ -40,7 +40,8 @@ export interface BlowsOptions {
 
 /** A ghost's box in cells (wide, tall, deep), feet at its foot; how high a chest is; how far ahead of a body a throw starts. */
 const BOX = [4, 17, 3], CHEST = 12, AHEAD = 6
-const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp']
+/** What the core numbers a material by, its name (kinds.rs). */
+export const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp']
 /** What may be thrown: how fast (cells a second), how big (the ball's half, cells), how many a second a rule, and how long a thrown thing is remembered (ms). */
 const SPEED = [10, 700], SIZE = [1, 4], THROWS_A_SECOND = 20, REMEMBERED = 15_000
 /** How fast a person throws what they hold themselves, cells a second. */

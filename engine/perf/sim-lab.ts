@@ -13,6 +13,7 @@ import { cpus } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { formatCauses } from './causes.ts'
 
 export const SCENARIOS = ['clay', 'tower', 'shops', 'all'] as const
 export type ScenarioOption = (typeof SCENARIOS)[number]
@@ -39,6 +40,7 @@ export interface SimLabOptions {
   outPath: string | null
   noBuild: boolean
   jobs: number | null
+  causes: boolean
 }
 
 export type ParseResult =
@@ -55,6 +57,26 @@ export interface TimingSummary {
 
 export interface StepTimingSummary extends TimingSummary {
   steps: number
+}
+
+/** One event, cause and material of `ScenarioCauses`, as `sim_scenarios.rs` writes it. */
+export interface ScenarioCauseGroup {
+  event: string
+  cause: string
+  material: string
+  count: number
+  total_cells: number
+  max_cells: number
+  first_tick: number
+  last_tick: number
+  sample_body_id: number
+}
+
+export interface ScenarioCauses {
+  enabled: boolean
+  total: number
+  dropped: number
+  groups: ScenarioCauseGroup[]
 }
 
 export interface ScenarioReport {
@@ -84,6 +106,8 @@ export interface ScenarioReport {
   burning_end: number
   pass: boolean
   failures: string[]
+  /** Only from a run with `--causes`. */
+  causes?: ScenarioCauses
 }
 
 export interface SimLabRunReport {
@@ -138,6 +162,7 @@ export const USAGE = `sim-lab — native CPU SF Bay demolition scenario runner (
 
 Usage:
   node engine/perf/sim-lab.ts [options]
+  npm --prefix engine run -s perf -- sim-lab [options]
 
 Options:
   --scenario <clay|tower|shops|all>  Scenario to run (default: clay)
@@ -149,6 +174,7 @@ Options:
   --max-recovery-ms <N>              Max simulated recovery time in ms (default: 2000)
   --min-realtime <f>                 Min simulated-to-wall realtime ratio (default: 1.0)
   --max-step-ms <f>                  Optional max single-step wall time in ms
+  --causes                           Say which event, cause and material opened the queues (Pareto table)
   --out <file.json>                  Write machine-readable JSON report to file
   --json                             Print machine-readable JSON report to stdout
   --no-build                         Skip cargo build and run compiled sim-lab binary
@@ -200,7 +226,7 @@ function parseFiniteFloat(
   return { ok: true, value: n }
 }
 
-function resolveCallerCwd(env: NodeJS.ProcessEnv, fallbackCwd: string): string {
+export function resolveCallerCwd(env: NodeJS.ProcessEnv, fallbackCwd: string): string {
   const initCwd = env.INIT_CWD
   if (env.npm_lifecycle_event === 'perf' && typeof initCwd === 'string' && isAbsolute(initCwd)) {
     try {
@@ -226,6 +252,7 @@ const CLI_OPTIONS = {
   json: { type: 'boolean', default: false },
   'no-build': { type: 'boolean', default: false },
   jobs: { type: 'string' },
+  causes: { type: 'boolean', default: false },
   help: { type: 'boolean', short: 'h', default: false },
 } as const
 
@@ -253,6 +280,7 @@ function parseSimLabArgs(argv: readonly string[], cwd: string = process.cwd()): 
     outPath: null,
     noBuild: Boolean(values['no-build']),
     jobs: null,
+    causes: Boolean(values.causes),
   }
 
   if (values.scenario !== undefined) {
@@ -375,6 +403,7 @@ export function buildCargoArgs(
   if (options.maxStepMs !== null) {
     binArgs.push('--max-step-ms', String(options.maxStepMs))
   }
+  if (options.causes) binArgs.push('--causes')
   // Always request JSON from the Rust binary so the Node wrapper can both save `--out`
   // and render a consistent human summary table or forward raw JSON cleanly.
   binArgs.push('--json')
@@ -459,7 +488,31 @@ function readStepTiming(obj: object, key: string): StepTimingSummary {
   }
 }
 
-function extractRunnerError(rawStdout: string, rawStderr: string): string {
+function readCauses(obj: object): ScenarioCauses {
+  const rawGroups: unknown = Reflect.get(obj, 'groups')
+  if (!Array.isArray(rawGroups)) throw new Error('sim-lab report missing "causes.groups" array')
+  return {
+    enabled: readBool(obj, 'enabled'),
+    total: readNum(obj, 'total'),
+    dropped: readNum(obj, 'dropped'),
+    groups: rawGroups.map((entry, i) => {
+      const rec = asObject(entry, `causes.groups[${i}]`)
+      return {
+        event: readStr(rec, 'event'),
+        cause: readStr(rec, 'cause'),
+        material: readStr(rec, 'material'),
+        count: readNum(rec, 'count'),
+        total_cells: readNum(rec, 'total_cells'),
+        max_cells: readNum(rec, 'max_cells'),
+        first_tick: readNum(rec, 'first_tick'),
+        last_tick: readNum(rec, 'last_tick'),
+        sample_body_id: readNum(rec, 'sample_body_id'),
+      }
+    }),
+  }
+}
+
+export function extractRunnerError(rawStdout: string, rawStderr: string): string {
   if (rawStdout) {
     try {
       const parsed: unknown = JSON.parse(rawStdout)
@@ -490,6 +543,7 @@ export function parseSimLabJson(raw: string): SimLabRunReport {
     if (!Array.isArray(rawFailures) || !rawFailures.every((f): f is string => typeof f === 'string')) {
       throw new Error(`sim-lab report scenarios[${idx}].failures must be a string[]`)
     }
+    const rawCauses: unknown = Reflect.get(rec, 'causes')
     return {
       scenario: readStr(rec, 'scenario'),
       tier: readStr(rec, 'tier'),
@@ -517,6 +571,7 @@ export function parseSimLabJson(raw: string): SimLabRunReport {
       burning_end: readNum(rec, 'burning_end'),
       pass: readBool(rec, 'pass'),
       failures: [...rawFailures],
+      ...(rawCauses === undefined ? {} : { causes: readCauses(asObject(rawCauses, `scenarios[${idx}].causes`)) }),
     }
   })
 
@@ -540,6 +595,19 @@ export function parseSimLabJson(raw: string): SimLabRunReport {
     },
     scenarios,
   }
+}
+
+/** The Pareto table of one scenario, none for a run without `--causes`. */
+export function formatScenarioCauses(s: ScenarioReport): string[] {
+  if (!s.causes) return []
+  return formatCauses({
+    total: s.causes.total,
+    dropped: s.causes.dropped,
+    groups: s.causes.groups.map((g) => ({
+      event: g.event, cause: g.cause, material: g.material, count: g.count, totalCells: g.total_cells, maxCells: g.max_cells,
+      firstTick: g.first_tick, lastTick: g.last_tick, sampleBodyId: g.sample_body_id,
+    })),
+  }, s.scenario)
 }
 
 export function formatSimLabReport(report: SimLabRunReport): string {
@@ -588,6 +656,11 @@ export function formatSimLabReport(report: SimLabRunReport): string {
     for (const failure of s.failures) {
       lines.push(`  FAIL [${s.scenario}]: ${failure}`)
     }
+  }
+
+  for (const s of report.scenarios) {
+    const causes = formatScenarioCauses(s)
+    if (causes.length) lines.push('', ...causes, '')
   }
 
   lines.push(

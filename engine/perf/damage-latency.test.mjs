@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { ANOMALY_CAUSES, ANOMALY_EVENTS, ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
 import { analyzeDamageRun, buildImpactRows, damageInitScript, formatDamageReport, worstImpacts } from './damage-latency.mjs'
 
@@ -788,4 +789,163 @@ test('formatDamageReport --transitions prints aligned table for enriched, legacy
   assert.match(cliTrans.stdout, /jobs=1 brk=1/)
   assert.deepEqual(JSON.parse(cli('analyze', file, '--transitions', '--json').stdout), analyzeDamageRun(rawData))
   assert.match(cli('--help').stdout, /--transitions/)
+})
+
+// A page and a worker with the probe of `damage run`, on a fake core: `core` is what its Wasm exports.
+async function probed(options, core) {
+  const blobs = []
+  class Worker {
+    addEventListener(_, listener) { this.receive = data => listener({ data }) }
+    postMessage() {}
+  }
+  const page = {
+    Worker, Blob, GPUQueue: class {}, GPUCanvasContext: class {},
+    URL: class extends URL { static createObjectURL(blob) { blobs.push(blob); return 'blob:test' } },
+    location: { href: 'https://localhost/' }, performance: { now: () => 10, timeOrigin: 1000 }, requestAnimationFrame() {},
+    engine: { me: { asked() {} }, world: { paged: { prediction: { gpuApplied: false, ring: [] } }, edit() {} } },
+  }
+  runInNewContext(damageInitScript(options), page)
+  const worker = new page.Worker('/mover.js')
+  class Instance { constructor(exports) { this.wasm = exports } get exports() { return this.wasm } }
+  const sent = []
+  const self = { addEventListener() {}, postMessage(data) { sent.push(data) } }
+  runInNewContext(await blobs[0].text(), { self, URL, WebAssembly: { Instance }, performance: { timeOrigin: 1000, now: () => 10 } })
+  const open = exports => new Instance(exports).exports
+  open(core)
+  // What the worker posts, as the page receives it.
+  const post = message => { self.postMessage(message); worker.receive(structuredClone(sent.at(-1))); return sent.at(-1) }
+  return { page, open, post, begin: () => page.__damage.begin() }
+}
+
+// The ring of core/src/bodies/anomalies.rs, by its exports. `calls` lists what it was told to do.
+function fakeRing() {
+  const buffer = new ArrayBuffer(4096), calls = [], at = 512
+  let held = 0, dropped = 0, on = false
+  return {
+    calls,
+    tell(...records) {
+      if (!on) return
+      for (const record of records) new Uint32Array(buffer, at + 24 * held++, 6).set(record)
+    },
+    drop(n) { dropped += n },
+    core: {
+      memory: { buffer }, bodies_step_stats: () => 0,
+      bodies_anomalies_enable(value) { calls.push('enable ' + value); on = value !== 0; held = dropped = 0 },
+      bodies_anomalies_count: () => held,
+      bodies_anomalies_dropped: () => dropped,
+      bodies_anomalies_ptr: () => held ? at : 0,
+      bodies_anomalies_clear() { calls.push('clear'); held = dropped = 0 },
+    },
+  }
+}
+
+test('damage run --causes switches the ring on, reads and empties it with every message, and keeps what was dropped', async () => {
+  const ring = fakeRing()
+  const { page, open, post, begin } = await probed({ causes: true }, ring.core)
+  open(ring.core)
+  assert.deepEqual(ring.calls, ['enable 1'], 'one core is switched on once')
+
+  // Before the volley the ring is emptied all the same, and nothing of it is kept.
+  ring.tell([ANOMALY_EVENTS.FAR_ENQUEUED, ANOMALY_CAUSES.BLAST, 0, 0, 1, 1])
+  post({ step: true })
+  begin()
+  assert.equal(page.__damage.causalAnomalies, null)
+
+  // Words as the core lays them out: event, cause, body, material, cells, tick.
+  ring.tell([ANOMALY_EVENTS.SUPPORT_REOPENED, ANOMALY_CAUSES.BLAST, 0, 8, 221184, 5], [ANOMALY_EVENTS.FORCED_FLUSH, ANOMALY_CAUSES.POST_SOLVE_CRUSH, 41, 7, 900, 5])
+  ring.drop(3)
+  post({ timing: { kind: 'blast' } })
+  // A message that is neither a step nor an action empties it too.
+  ring.tell([ANOMALY_EVENTS.ASLEEP_UNSUPPORTED, ANOMALY_CAUSES.SLEEP_CHECK, 9, 0, 64, 6])
+  post({ asleepUnsupported: { count: 1, id: 9 } })
+  // Nothing new: a step says so, anything else says nothing.
+  assert.ok('perfCauses' in post({ step: true }))
+  assert.ok(!('perfCauses' in post({ pong: true })))
+
+  const { causalAnomalies, causalAnomaliesDropped } = page.__damage
+  assert.deepEqual(structuredClone(causalAnomalies), [
+    { eventKind: 1, causeTag: 1, bodyId: 0, materialKind: 8, boxCells: 221184, tick: 5 },
+    { eventKind: 3, causeTag: 3, bodyId: 41, materialKind: 7, boxCells: 900, tick: 5 },
+    { eventKind: 4, causeTag: 8, bodyId: 9, materialKind: 0, boxCells: 64, tick: 6 },
+  ])
+  assert.equal(causalAnomaliesDropped, 3)
+  assert.equal(ring.core.bodies_anomalies_count(), 0)
+
+  // A worker that opens another core leaves the first one off.
+  const next = fakeRing()
+  open(next.core)
+  assert.equal(ring.calls.at(-1), 'enable 0')
+  assert.deepEqual(next.calls, ['enable 1'])
+})
+
+test('without --causes, or on a core that has no ring, the probe asks for nothing and the page keeps nothing', async () => {
+  const ring = fakeRing()
+  const off = await probed({}, ring.core)
+  off.begin()
+  assert.ok(!('perfCauses' in off.post({ step: true })))
+  assert.deepEqual(ring.calls, [])
+  assert.equal(off.page.__damage.causalAnomalies, null)
+
+  const old = await probed({ causes: true }, { memory: { buffer: new ArrayBuffer(64) }, bodies_step_stats: () => 0 })
+  old.begin()
+  const reply = old.post({ step: true })
+  assert.deepEqual([reply.step, 'perfCauses' in reply], [true, false])
+  assert.equal(old.page.__damage.causalAnomalies, null)
+})
+
+const told = (event, cause, materialKind, boxCells, tick = 1, bodyId = 0) =>
+  ({ eventKind: ANOMALY_EVENTS[event], causeTag: ANOMALY_CAUSES[cause], bodyId, materialKind, boxCells, tick })
+
+test('causalBreakdown groups by event, cause and material, by count and then by cells', () => {
+  const causalAnomalies = [
+    told('FORCED_FLUSH', 'BLAST', 0, 700, 9),
+    told('SUPPORT_REOPENED', 'FIRE_BURN', 10, 40, 4),
+    told('SUPPORT_REOPENED', 'FIRE_BURN', 10, 60, 2, 77),
+    told('SUPPORT_REOPENED', 'FIRE_BURN', 8, 5, 3),
+    told('FAR_ENQUEUED', 'BLAST', 0, 9000, 1),
+    // What a damaged file may hold is left out.
+    null, { ...told('FORCED_FLUSH', 'BLAST', 0, 1), tick: -1 }, { eventKind: 1 },
+  ]
+  const { causalBreakdown, ...rest } = analyzeDamageRun({ ...run(), causalAnomalies, causalAnomaliesDropped: 12 })
+  assert.deepEqual(rest, analyzeDamageRun(run()), 'causes change nothing else, the verdict included')
+  assert.deepEqual(causalBreakdown, { total: 5, dropped: 12, groups: [
+    { event: 'SUPPORT_REOPENED', cause: 'FIRE_BURN', material: 'wood', count: 2, totalCells: 100, maxCells: 60, firstTick: 2, lastTick: 4, sampleBodyId: 77 },
+    { event: 'FAR_ENQUEUED', cause: 'BLAST', material: 'none', count: 1, totalCells: 9000, maxCells: 9000, firstTick: 1, lastTick: 1, sampleBodyId: 0 },
+    { event: 'FORCED_FLUSH', cause: 'BLAST', material: 'none', count: 1, totalCells: 700, maxCells: 700, firstTick: 9, lastTick: 9, sampleBodyId: 0 },
+    { event: 'SUPPORT_REOPENED', cause: 'FIRE_BURN', material: 'brick', count: 1, totalCells: 5, maxCells: 5, firstTick: 3, lastTick: 3, sampleBodyId: 0 },
+  ] })
+  // Numbers a newer core may use are still told apart.
+  const unknown = Object.fromEntries(ANOMALY_RECORD_FIELDS.map(name => [name, 99]))
+  const [group] = analyzeDamageRun({ ...run(), causalAnomalies: [unknown] }).causalBreakdown.groups
+  assert.deepEqual([group.event, group.cause, group.material], ['EVENT_99', 'CAUSE_99', 'material_99'])
+})
+
+test('--causes prints the Pareto table, and says when there is nothing to print and why', async t => {
+  const raw = { ...run(), causalAnomaliesDropped: 2, causalAnomalies: [
+    told('SUPPORT_REOPENED', 'BLAST', 0, 221184, 3), told('SUPPORT_REOPENED', 'BLAST', 0, 100, 8), told('SUPPORT_REOPENED', 'BLAST', 0, 100, 8),
+    told('FORCED_FLUSH', 'POST_SOLVE_CRUSH', 8, 900, 5, 41)] }
+  const report = analyzeDamageRun(raw), plain = formatDamageReport(report)
+  assert.doesNotMatch(plain, /Pareto/)
+  const text = formatDamageReport(report, { causes: true })
+  assert.ok(text.startsWith(plain + '\n\n'))
+  assert.deepEqual(text.split('\n').slice(-4), [
+    'Pareto Cause Attribution: 4 events in 2 groups; 2 more dropped, so counts and shares cover only the ones kept',
+    '  EVENT             CAUSE             MATERIAL  COUNT  SHARE     CUM   CELLS  MAX_CELLS  TICKS  BODY',
+    '  SUPPORT_REOPENED  BLAST             none          3  75.0%   75.0%  221384     221184    3-8     -',
+    '  FORCED_FLUSH      POST_SOLVE_CRUSH  brick         1  25.0%  100.0%     900        900      5    41',
+  ])
+  const last = data => formatDamageReport(analyzeDamageRun(data), { causes: true }).split('\n').at(-1)
+  assert.equal(last({ ...run(), causalAnomalies: [], causalAnomaliesDropped: 0 }), 'Pareto Cause Attribution: nothing told')
+  assert.match(last(run()), /record it with `damage run --causes`/)
+  assert.match(last({ ...run(), causalAnomalies: null }), /has no ring of causes/)
+
+  const dir = await mkdtemp(join(tmpdir(), 'damage-causes-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'raw.json')
+  await writeFile(file, JSON.stringify(raw))
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), ...args], { encoding: 'utf8' })
+  assert.equal(cli('analyze', file).stdout, plain + '\n')
+  assert.equal(cli('analyze', file, '--causes').stdout, text + '\n')
+  assert.deepEqual(JSON.parse(cli('analyze', file, '--json').stdout).causalBreakdown, report.causalBreakdown)
+  assert.match(cli('--help').stdout, /--causes/)
 })

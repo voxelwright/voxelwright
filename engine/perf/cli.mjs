@@ -67,6 +67,18 @@ export const SUBCOMMANDS = Object.freeze([
     example: 'node engine/perf/cli.mjs damage run --scene drive --out raw.json --json',
   },
   {
+    name: 'sim-lab',
+    script: 'sim-lab.ts',
+    summary: 'Run native CPU demolition scenarios and judge speed, recovery, reopenings, flushes and floating bodies',
+    example: 'node engine/perf/cli.mjs sim-lab --scenario tower --causes',
+  },
+  {
+    name: 'sim-gate',
+    script: 'sim-gate.ts',
+    summary: 'Gate the simulation on the CPU alone: scenarios, Rust tests and offline checks in under 15 s once built',
+    example: 'node engine/perf/cli.mjs sim-gate --json',
+  },
+  {
     name: 'audio-track',
     script: 'audio-track.mjs',
     summary: 'Record the sounds a drive or volley schedules and compare two takes for shifted or missing cues',

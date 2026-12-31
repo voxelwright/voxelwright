@@ -9,7 +9,8 @@ Perf Lab (`engine/perf/`) is built for agents: each tool takes files or flags an
 
 1. **Rank** what is left with `ceilings`.
 2. **Look closer** at the top item: `isa` for a shader, `frame` for a GPU pass, `autopsy` for late frames, `mem` for memory, `tape` for the physics worker.
-3. **Prove** the change with `ab`. A gain that `ab` does not ship is not a gain.
+3. **Gate** a change to the physics or the demolition code with `sim-gate` before any GPU run. It takes about 15 seconds once built, and needs no GPU.
+4. **Prove** the change with `ab`. A gain that `ab` does not ship is not a gain.
 
 Frame times do not show everything a player feels. `damage` times a hit until it is on screen, `audio-track` finds sounds that moved or went missing, and `readiness` finds pipelines that compile or draws that are not ready during play.
 
@@ -33,7 +34,8 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | `ab` | `ab.mjs` | Whether the candidate build is better than the base | two builds, an idle GPU |
 | `ceilings` | `ceilings.mjs` | What could be gained, largest first | reports from the tools above |
 | `damage` | `damage-latency.mjs` | How long a rocket hit takes to show, and whether the physics backlog drains | built SF release and the GPU for `run`; a saved run for `analyze` |
-| `sim-lab` (direct script) | `sim-lab.ts` | Fast native CPU SF Bay demolition simulation speed, recovery drain, reopenings, forced flushes, and floating sleepers | Rust toolchain only; no browser, Wasm-opt, SF bundle, or GPU |
+| `sim-lab` | `sim-lab.ts` | How fast the native core simulates a demolition, whether it recovers, and what opened its queues | Rust toolchain; no browser, wasm or GPU |
+| `sim-gate` | `sim-gate.ts` | Whether the simulation still holds, before a GPU run | Rust toolchain; `engine/page/core.wasm` for one of its checks |
 | `audio-track` | `audio-track.mjs` | Whether a change moved, added or dropped a sound | built SF release and the GPU for `record`; two saved tracks for `compare` |
 | `readiness` | `readiness.mjs` | Whether weather or camera changes compile pipelines or meet cold draws | built SF release and the GPU for `run`; a saved report for `judge` |
 
@@ -58,7 +60,8 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | `ab` | `run --out <dir>`, `judge --out <dir>` | `<dir>/scoreboard.json`, `<dir>/scoreboard.md`; `run` adds `<dir>/matched.json` and a capture per run, such as `<dir>/01-base.json` | Static: `--base` and `--cand` as built, or a URL |
 | `ceilings` | `scan --out <dir>`, `fuse --out <dir>` | `<dir>/ceilings.json`, `<dir>/ceilings.md`; `scan` adds a raw report per tool it ran: `<dir>/raw-isa.json`, `<dir>/raw-frame-vis.json`, `<dir>/raw-frame-shade.json`, `<dir>/raw-autopsy.json`, `<dir>/raw-mem.json`, `<dir>/raw-tape.json` | Offline for `fuse`; `scan --frame-vis` and `--frame-shade` run `frame` |
 | `damage` | `run --out <file>`, `run --report <file>`, `analyze --report <file>` | `--out`: the raw events; `--report`: the analyzed report | Live overlay for `run`; offline for `analyze` |
-| `sim-lab` | `--out <file.json>` | `<file.json>`, the `--json` payload | Offline native Rust binary (`--profile sim-lab`, `--no-build` to reuse) |
+| `sim-lab` | `--out <file.json>` | `<file.json>`, the `--json` payload | Offline: a native build of this checkout's core (`--no-build` reuses the last one) |
+| `sim-gate` | `--out <file.json>` | `<file.json>`, the `--json` payload | Offline: the same native build, the core's Rust tests, and Node checks |
 | `audio-track` | `record --out <file>` | `<file>`, and the bare events in `<file>.events.json` | Live overlay for `record`; offline for `compare` |
 | `readiness` | `run --out <dir>` | `<dir>/report.json` | Live overlay for `run`; offline for `judge` |
 
@@ -200,6 +203,7 @@ node engine/perf/damage-latency.mjs run --scene drive --out raw.json --report re
 node engine/perf/damage-latency.mjs analyze raw.json --json
 node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8   # the 8 slowest hits, hop by hop
 node engine/perf/damage-latency.mjs analyze raw.json --transitions       # post-impact support transitions
+node engine/perf/damage-latency.mjs run --scene tower --causes --out raw.json   # what opened the queues
 ```
 
 `run` fires 50 rockets and follows each hit to the first frame that shows it, predicted or confirmed. `--scene` is `drive` (the default, along Clay St), `tower` or `shops`. `--recovery` is the least time watched after the last hit, 30 seconds by default. A frame counts as shown at the first animation frame after it is submitted, which is an estimate and not the screen's own scanout.
@@ -223,6 +227,7 @@ The `stages` line splits the way to the confirmed picture into hops, each with i
 - The `work` line (`reactionWorkMs`) says what the worker spent on `prepare`, `mutation` and `effects`. The table adds them per hit, with the rooms the hit reached and the size of its patch in 32-bit words.
 - The `asleep` line (`asleepUnsupported`) counts the physics worker's reports of bodies asleep with nothing under them, and shows the first: how many bodies, and the id and place of one. The worker repeats a report while a body floats, so this is not a number of bodies. The first 32 reports are kept.
 - `burning peak X / end Y` on the breakdown line (`burningPeakPostImpact`, `burningAtEnd`) is how many cells were alight after the last hit.
+- `--causes` on `run` switches on the core's ring of causes in the physics worker, and prints the table described under [What opened the queues](#what-opened-the-queues). It covers the whole run from the first shot. The raw file keeps the records (`causalAnomalies`, the first 20,000, and `causalAnomaliesDropped`) and the report gains `causalBreakdown`. `analyze --causes` needs a raw file recorded with the flag, and says so when it has none. A core built before the ring existed records nothing, and the report says that too.
 
 Raw files saved before these were recorded still analyze, without the `work`, `asleep`, `burning` and `stepStats` parts.
 
@@ -234,11 +239,48 @@ A run passes when both the first and the confirmed picture have p95 at most 50 m
 node engine/perf/sim-lab.ts --scenario all --rockets 50 --recovery 30
 node engine/perf/sim-lab.ts --scenario tower --hz 25 --tier phone --no-build --json
 node engine/perf/sim-lab.ts --scenario clay --bay <tile.bayc> --out sim-report.json
+node engine/perf/sim-lab.ts --scenario shops --tier phone --causes   # what opened the queues
 ```
 
 `sim-lab.ts` builds (via `--profile sim-lab` with `offline-tools`, capping `CARGO_BUILD_JOBS`) and runs the native Rust `sim-lab` binary (`engine/core/src/bin/sim_lab.rs`) directly against the real `Bodies` + `Ground` + `Fire` + `Support` + `Far` loop without Wasm-opt, SF bundles, Chrome, or WebGPU. Pass `--no-build` to re-run an already-compiled binary in seconds.
 
 Three synthetic SF Bay scenarios (`clay`, `tower`, `shops`, or `all`) fire 50 rockets at 4/s followed by a 30 s simulated recovery tail at 60 Hz (`--hz 25` for stressed cadence, `--tier desktop|phone` for budgets; `--tier phone` enforces tighter sector/body/fire caps and can surface higher recovery latency or reopenings than desktop), or target real buildings inside an optional `--bay <file>` cooked (`BAYC`) / raw (`BAY1`) pack. Each scenario reports wall time, simulated time, `sim_realtime_ratio`, per-blast and per-step latency (`p50`, `p95`, `max`), `recovery_ms` and `first_drain_ms`, post-drain `reopenings`, `forced_flushes`, `max_support_depth`, `max_solve_cells`, `asleep_unsupported` (end and peak), body counts, and burning cells. By default a scenario passes when `sim_realtime_ratio >= 1.0`, `recovery_ms <= 2000`, `reopenings == 0`, `forced_flushes == 0`, and `asleep_unsupported == 0` (override with `--min-realtime`, `--max-recovery-ms`, and optional `--max-step-ms`). Exit 0 is `PASS`, 1 `FAIL`, and 2 usage or build error.
+
+`max_solve_cells` is the volume of the largest support box solved, `nx × ny × nz`, with the air in it. It is not the number of solid cells, so a tall, mostly empty box reads large.
+
+### What opened the queues
+
+The core can record why it did support work: a ring of events, each with its cause, the material and body, and the size of the box (`bodies_anomalies_*`, see [Engine core](/engine-core)). It is off unless a tool switches it on. With `--causes`, `sim-lab`, `sim-gate` and `damage` group the records by event, cause and material, and print them with the most frequent first:
+
+| Column | Meaning |
+| --- | --- |
+| `EVENT` | `SUPPORT_REOPENED`, `SOLVE_CELLS_LARGE` (a box over 50,000 cells), `FORCED_FLUSH`, `ASLEEP_UNSUPPORTED` or `FAR_ENQUEUED` (a wide or tower box queued) |
+| `CAUSE`, `MATERIAL` | The innermost thing being answered (`BLAST`, `FIRE_BURN`, `RELEASE_TREE` and so on) and the material it concerned |
+| `COUNT`, `SHARE`, `CUM` | Events in the group, their share of the total, and the running share |
+| `CELLS`, `MAX_CELLS` | Box cells summed over the group, and the largest box |
+| `TICKS`, `BODY` | First and last step seen, and an example body |
+
+- `ASLEEP_UNSUPPORTED` counts sightings. Every look that finds the same floating body adds one, so it is not a number of bodies.
+- The ring holds 256 records. The tools empty it after every step, or with every worker message for `damage`. What still did not fit is counted as dropped and printed with the table, and then the shares cover only what was kept.
+- Recording costs a little time. Compare speeds from runs without `--causes`.
+- Without the flag, the output and the JSON are what they were before.
+
+## Before the GPU: `sim-gate`
+
+```sh
+node engine/perf/sim-gate.ts                                  # all three scenarios, 50 rockets each
+node engine/perf/sim-gate.ts --scenarios shops --tier phone --causes
+CARGO_BUILD_JOBS=6 node engine/perf/sim-gate.ts --out gate.json
+```
+
+It builds what is out of date, then runs these checks. The aim is 15 seconds for the checks, builds not counted. Going over prints a note and fails nothing.
+
+1. The core's own Rust tests of causes, scenarios, releases, sleep and fire. A module name that matches no test is a failure, so a rename cannot empty the gate.
+2. The `sim-lab` scenarios, with the pass limits above, and beside them two Node checks: `sleep-watch`, and `paged-turns`, which needs `engine/page/core.wasm`. Without that file `paged-turns` is a `SKIP`, and the gate can still pass. The gate never builds wasm; when the file is older than the core's source, it says so.
+
+`CARGO_BUILD_JOBS` (3 by default) limits the build and how many checks run at once. The scenarios share the CPU, so take speeds from `sim-lab` on its own. `--skip-rust`, `--skip-js` and `--no-build` leave parts out.
+
+Exit 0 is `PASS`, 1 `FAIL`, and 2 bad usage or a stage that could not run. A pass says the simulation holds. It does not say the game is smooth or looks right: that is still `play-gate.mjs` and `ab`.
 
 ## Sounds: `audio-track`
 
@@ -265,7 +307,7 @@ node engine/perf/readiness.mjs judge <dir>/report.json
 
 ## MCP tools
 
-The `voxelwright-game` server offers much the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own. With `worktreePath`, arguments are checked against that checkout's tool schemas. `damage`, `audio-track` and `readiness` have no MCP tool.
+The `voxelwright-game` server offers much the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own. With `worktreePath`, arguments are checked against that checkout's tool schemas. `damage`, `sim-lab`, `sim-gate`, `audio-track` and `readiness` have no MCP tool. A session that lists `game_perf` but none of the tools below is connected to a server started from an older checkout: use the command line.
 
 | Tool | Actions and limits |
 | --- | --- |
@@ -282,7 +324,7 @@ A call that runs longer than 11 minutes is stopped. Run long captures from the c
 ## Checks
 
 ```sh
-npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit,perf-damage-unit,perf-audio-unit,perf-readiness-unit
+npm --prefix engine run check -- --only perf-ab,perf-autopsy,perf-tape,perf-mcp,perf-frame-unit,perf-mem-unit,perf-isa-unit,perf-ceilings-unit,perf-damage-unit,perf-sim-lab-unit,perf-sim-gate-unit,perf-audio-unit,perf-readiness-unit
 ```
 
-`perf-mcp` and the `-unit` checks leave out the live proofs. On a machine with the GPU, `frame-lab.test.mjs`, `mem-ledger.test.mjs`, `shader-isa.test.mjs`, `ceilings.test.mjs` and `mcp-perf.test.mjs` run theirs when called without `--unit`, for example `node engine/perf/frame-lab.test.mjs`. The `perf-damage-unit`, `perf-audio-unit` and `perf-readiness-unit` suites are offline only: for a live GPU run of those, use `damage`, `audio-track` or `readiness` itself.
+`perf-mcp` and the `-unit` checks leave out the live proofs. On a machine with the GPU, `frame-lab.test.mjs`, `mem-ledger.test.mjs`, `shader-isa.test.mjs`, `ceilings.test.mjs` and `mcp-perf.test.mjs` run theirs when called without `--unit`, for example `node engine/perf/frame-lab.test.mjs`. The `perf-damage-unit`, `perf-audio-unit` and `perf-readiness-unit` suites are offline only: for a live GPU run of those, use `damage`, `audio-track` or `readiness` itself. `sim-lab.test.ts` and `sim-gate.test.ts` run the native binary when called without `--unit`, which needs Rust and no GPU.

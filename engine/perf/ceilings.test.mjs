@@ -704,9 +704,9 @@ await test('empty and invalid inputs throw clear descriptive errors', () => {
 
 console.log('=== Unit Tests: cli.mjs & ceilings.mjs CLI ===')
 
-await test('cli.mjs --help / -h / help exits 0, lists all 11 subcommands, and documents -s flag (#16)', () => {
+await test('cli.mjs --help / -h / help exits 0, lists all 13 subcommands, and documents -s flag (#16)', () => {
   assert.deepEqual(SUBCOMMANDS.map((s) => s.name),
-    ['isa', 'frame', 'autopsy', 'symbols', 'mem', 'tape', 'ab', 'ceilings', 'damage', 'audio-track', 'readiness'])
+    ['isa', 'frame', 'autopsy', 'symbols', 'mem', 'tape', 'ab', 'ceilings', 'damage', 'sim-lab', 'sim-gate', 'audio-track', 'readiness'])
   for (const arg of ['--help', '-h', 'help']) {
     const res = spawnSync(process.execPath, [CLI, arg], { cwd: REPO_ROOT, encoding: 'utf8' })
     assert.equal(res.status, 0, `${arg} should exit 0`)
@@ -731,7 +731,7 @@ await test('cli.mjs unknown subcommand exits 2 with actual value, valid list, an
   const res = spawnSync(process.execPath, [CLI, 'bogus-cmd'], { cwd: REPO_ROOT, encoding: 'utf8' })
   assert.equal(res.status, 2)
   assert.match(res.stderr, /bogus-cmd/)
-  assert.match(res.stderr, /isa, frame, autopsy, symbols, mem, tape, ab, ceilings, damage, audio-track, readiness, help/)
+  assert.match(res.stderr, /isa, frame, autopsy, symbols, mem, tape, ab, ceilings, damage, sim-lab, sim-gate, audio-track, readiness, help/)
   assert.match(res.stderr, /--help/)
 })
 

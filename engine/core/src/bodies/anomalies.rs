@@ -41,6 +41,37 @@ pub const CAUSE_SLEEP_CHECK: u32 = 8;
 /// Asked for from outside by name (`enqueue_support_job`, `release`), with no cause in scope.
 pub const CAUSE_EXPLICIT_ENQUEUE: u32 = 9;
 
+/// The name of an `EVENT_*`, as `page/anomalies.ts` has it, for the offline reports (`perf/sim-lab.test.ts` holds the two together).
+#[cfg(any(test, feature = "offline-tools"))]
+pub const fn event_name(event_kind: u32) -> &'static str {
+    match event_kind {
+        EVENT_SUPPORT_REOPENED => "SUPPORT_REOPENED",
+        EVENT_SOLVE_CELLS_LARGE => "SOLVE_CELLS_LARGE",
+        EVENT_FORCED_FLUSH => "FORCED_FLUSH",
+        EVENT_ASLEEP_UNSUPPORTED => "ASLEEP_UNSUPPORTED",
+        EVENT_FAR_ENQUEUED => "FAR_ENQUEUED",
+        _ => "UNNAMED_EVENT",
+    }
+}
+
+/// The name of a `CAUSE_*`, likewise.
+#[cfg(any(test, feature = "offline-tools"))]
+pub const fn cause_name(cause_tag: u32) -> &'static str {
+    match cause_tag {
+        CAUSE_UNKNOWN => "UNKNOWN",
+        CAUSE_BLAST => "BLAST",
+        CAUSE_BLAST_CHIP => "BLAST_CHIP",
+        CAUSE_POST_SOLVE_CRUSH => "POST_SOLVE_CRUSH",
+        CAUSE_FIRE_BURN => "FIRE_BURN",
+        CAUSE_RELEASE_TREE => "RELEASE_TREE",
+        CAUSE_FAR_RELEASE => "FAR_RELEASE",
+        CAUSE_TALL_FAR => "TALL_FAR",
+        CAUSE_SLEEP_CHECK => "SLEEP_CHECK",
+        CAUSE_EXPLICIT_ENQUEUE => "EXPLICIT_ENQUEUE",
+        _ => "UNNAMED_CAUSE",
+    }
+}
+
 /// A support box of more cells than this is told as `EVENT_SOLVE_CELLS_LARGE`.
 pub const LARGE_SOLVE_CELLS: u32 = 50_000;
 /// Records kept until `clear`. The first are kept and the later ones counted (`dropped`), since what opened a queue

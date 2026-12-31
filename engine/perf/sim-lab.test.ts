@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { ANOMALY_CAUSES, ANOMALY_EVENTS } from '../page/anomalies.ts'
+import { MATERIALS } from '../rules/blows.ts'
 import {
   buildCargoArgs,
   formatSimLabReport,
@@ -97,6 +99,7 @@ test('parseArgs parses defaults, all flags, and resolves paths relative to calle
   assert.equal(def.options.outPath, null)
   assert.equal(def.options.noBuild, false)
   assert.equal(def.options.json, false)
+  assert.equal(def.options.causes, false)
 
   const custom = parseArgs(
     [
@@ -113,6 +116,7 @@ test('parseArgs parses defaults, all flags, and resolves paths relative to calle
       '--json',
       '--no-build',
       '--jobs', '2',
+      '--causes',
     ],
     '/work/dir',
   )
@@ -130,6 +134,7 @@ test('parseArgs parses defaults, all flags, and resolves paths relative to calle
   assert.equal(custom.options.json, true)
   assert.equal(custom.options.noBuild, true)
   assert.equal(custom.options.jobs, 2)
+  assert.equal(custom.options.causes, true)
 })
 
 test('parseArgs handles --help/-h and rejects invalid flags cleanly', () => {
@@ -173,6 +178,11 @@ test('buildCargoArgs builds sim-lab profile args and caps CARGO_BUILD_JOBS clean
   assert.ok(capped.binArgs.includes('--max-step-ms'))
   assert.ok(capped.binArgs.includes('12.5'))
   assert.ok(capped.binArgs.includes('--json'))
+
+  assert.ok(!capped.binArgs.includes('--causes'))
+  const causes = parseArgs(['--causes'])
+  assert.equal(causes.kind, 'run')
+  assert.deepEqual(buildCargoArgs(causes.options, {}, 16).binArgs.slice(-2), ['--causes', '--json'])
 
   const fromEnv = buildCargoArgs(parsed.options, { CARGO_BUILD_JOBS: '3' }, 16)
   assert.equal(fromEnv.cargoBuildJobs, '3')
@@ -226,6 +236,42 @@ test('parseSimLabJson validates schema and formatSimLabReport renders PASS and F
 
   assert.throws(() => parseSimLabJson('{}'))
   assert.throws(() => parseSimLabJson('{"version":1,"pass":"yes"}'))
+})
+
+test('--causes adds a Pareto table per scenario, and a run without it reads and prints as before', () => {
+  const plain = sampleReport()
+  const base = plain.scenarios[0]
+  assert.ok(base)
+  assert.deepEqual(parseSimLabJson(JSON.stringify(plain)), plain)
+  assert.ok(!formatSimLabReport(plain).includes('Pareto'))
+
+  const group = { max_cells: 60000, first_tick: 4, last_tick: 90, sample_body_id: 0 }
+  const told = sampleReport({ scenarios: [{ ...base, causes: { enabled: true, total: 4, dropped: 9, groups: [
+    { event: 'SUPPORT_REOPENED', cause: 'BLAST', material: 'none', count: 3, total_cells: 90000, ...group },
+    { event: 'FORCED_FLUSH', cause: 'FIRE_BURN', material: 'wood', count: 1, total_cells: 60000, ...group, sample_body_id: 12 },
+  ] } }] })
+  const read = parseSimLabJson(JSON.stringify(told))
+  assert.deepEqual(read, told)
+  const text = formatSimLabReport(read)
+  assert.match(text, /Pareto Cause Attribution \[clay\]: 4 events in 2 groups; 9 more dropped/)
+  assert.match(text, /SUPPORT_REOPENED +BLAST +none +3 +75\.0% +75\.0% +90000 +60000 +4-90 +-\n/)
+  assert.match(text, /FORCED_FLUSH +FIRE_BURN +wood +1 +25\.0% +100\.0% +60000 +60000 +4-90 +12\n/)
+  assert.match(text, /verdict: PASS .*$/)
+
+  const quiet = sampleReport({ scenarios: [{ ...base, causes: { enabled: true, total: 0, dropped: 0, groups: [] } }] })
+  assert.match(formatSimLabReport(quiet), /Pareto Cause Attribution \[clay\]: nothing told/)
+  assert.throws(() => parseSimLabJson(JSON.stringify(told).replace('"dropped":9', '"dropped":"9"')), /dropped/)
+})
+
+test('the core names its events, causes and materials as the page and the rules do', () => {
+  const source = (path: string) => readFileSync(join(import.meta.dirname, '../core/src', path), 'utf8')
+  const anomalies = source('bodies/anomalies.rs')
+  for (const [prefix, table] of [['EVENT', ANOMALY_EVENTS], ['CAUSE', ANOMALY_CAUSES]] as const) {
+    const names = [...anomalies.matchAll(new RegExp(`^ +${prefix}_(\\w+) => "(\\w+)",$`, 'gm'))].map(([, constant, name]) => [constant, name])
+    assert.deepEqual(names, Object.keys(table).map((name) => [name, name]), prefix)
+  }
+  const list = /const NAMES: [^=]+= \[([^\]]+)\]/.exec(source('kinds.rs'))?.[1] ?? ''
+  assert.deepEqual([...list.matchAll(/"(\w+)"/g)].map((m) => m[1]), ['none', ...MATERIALS.slice(1)])
 })
 
 test('runSimLab orchestrates build, run, --out, --json, --no-build, and exit codes with mocked runner', async (t) => {
@@ -326,6 +372,18 @@ test('CLI subprocess --help exits 0 and bad flags exit 2 without invoking cargo'
 })
 
 if (!UNIT_ONLY) {
+  test('live native run at 25 Hz that saturates the queue names what forced each flush', () => {
+    const script = join(import.meta.dirname, 'sim-lab.ts')
+    const res = spawnSync(
+      process.execPath,
+      [script, '--scenario', 'shops', '--rockets', '12', '--recovery', '1', '--hz', '25', '--tier', 'phone', '--causes', '--json'],
+      { encoding: 'utf8', env: { ...process.env, CARGO_BUILD_JOBS: '3' } },
+    )
+    assert.ok(res.status === 0 || res.status === 1, `unexpected exit ${res.status}: ${res.stderr}`)
+    const causes = parseSimLabJson(res.stdout).scenarios[0]?.causes
+    assert.ok(causes && causes.total > 0 && causes.groups.some((g) => g.cause !== 'UNKNOWN'))
+  })
+
   test('live native binary smoke pass (2 rockets, 1s recovery)', () => {
     const script = join(import.meta.dirname, 'sim-lab.ts')
     const res = spawnSync(
