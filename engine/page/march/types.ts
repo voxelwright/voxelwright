@@ -491,10 +491,14 @@ export interface Marcher {
   rain: number
   /** How overcast the sky is, 0 to 1. */
   cloud: number
+  /** Fraction of daylight dulled by rain, cloud or weather fog at the eye, 0 to 1. */
+  readonly dull: number
   /** How far the sea's fog has come in (#450), 0 to 1. */
   fog: number
   /** Where the fog's front stands (finest cells east). */
   front: number
+  /** Set the main view's eye X (10 cm world cells) before collecting street lamps and vehicle meshes. */
+  setFogEye(eyeX: number): void
   /** Whether the eye is under the sea. */
   under: boolean
   /** How far the eye is in a room, 0 to 1. */

@@ -1137,7 +1137,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       reach: () => gpuSvc.pipelines!.farModel.reach * M,
       cell: (x, y, z) => cellDrawnAt(gpuSvc.world!.levels, camera.eyeFine([x, y, z])) / FINE,
       day: () => gpuSvc.pipelines!.march.day,
-      dull: () => { const { rain, cloud, fog } = gpuSvc.pipelines!.march; return Math.max(rain, cloud, 0.2 * fog) },
+      dull: () => gpuSvc.pipelines!.march.dull,
       faced: () => gpuSvc.pipelines!.farModel.depth,
       drawn: (id) => gpuSvc.pipelines!.march.dynamicSbv?.poseOf(id) ?? null,
     },

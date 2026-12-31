@@ -2,11 +2,11 @@
 // (volumetric-clouds.ts) are told, from the light, the weather and the style's sky controls (style.ts). One place, so
 // that the game's frame (frame-scene.ts) and the front page's view (places/sf/landing/view.ts, #2288) show one sky.
 // Every value is a scratch kept between frames: a frame allocates nothing.
-import { DEFAULT_SKY_EXPOSURE, type Marcher, type View } from './march.ts'
+import type { Marcher, View } from './march.ts'
 import type { VolumetricClouds, VolumetricCloudsParams } from './volumetric-clouds.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from './sky-lut.ts'
 import {
-  BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, SKY_CONTROLS, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount,
+  BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, DEFAULT_SKY_EXPOSURE, SKY_CONTROLS, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount,
   horizonWhitenAmount, makeSkyControlsScratch, resolveSkyExposures, skyDayFade, type ResolvedSkyExposures, type SkyControls,
 } from './style.ts'
 
@@ -46,13 +46,18 @@ const mix = (a: number, b: number, t: number) => a * (1 - t) + b * t
 // At zero width keep the settled weather's strict threshold.
 const weatherMix = (strength: number, width: number) => strength <= 0 ? 0 : width > 0 ? Math.min(1, strength / width) : 1
 
+/** Fraction of the weather bank at the eye, eased over ±900 m. Both positions are in 10 cm world cells. */
+export function fogArrival(front: number, eyeX: number): number {
+  const t = Math.max(0, Math.min(1, 0.5 + (front - eyeX) / 18_000))
+  return t * t * (3 - 2 * t)
+}
+
 /** Set sky inputs at the eye, returning the full overcast for scene shadows. Front and eye are in 10 cm cells. */
 export function setSkyWeather(i: SkyInput, march: Pick<Marcher, 'rain' | 'cloud' | 'fog' | 'front'>, marine: number): number {
   const level = Math.max(march.fog, marine)
-  // Ease the sky across 900 m either side of the eye. Mix the two skies *after* shaping the low bank:
+  // Mix the two skies *after* shaping the low bank:
   // ramping strength first would turn a passing bank into high overcast and then clear it again.
-  const t = Math.max(0, Math.min(1, 0.5 + (march.front - i.v.eye[0]) / 18_000))
-  const arrival = t * t * (3 - 2 * t)
+  const arrival = fogArrival(march.front, i.v.eye[0])
   const low = 0.85 * getSkyControls().fogLowLying
   const ahead = fogBank(marine), behind = fogBank(level)
   const fullSky = level * (1 - low * behind)
