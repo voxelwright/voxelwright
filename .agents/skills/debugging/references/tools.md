@@ -37,7 +37,7 @@ throttled watchers, never a soak.
   if `sendBeacon` returns `false`); `report` (F8, `/bug`) posts a `FeedbackPayload` with a JPEG of the canvas
   through `recorder.submitFeedback` to `${endpointBase}/api/feedback` (logging the `feedback` event only on submit,
   not on preview/cancel). When no endpoint is configured or delivery fails, `/bug` opens the F8 dialog with the
-  captured bundle and a Download button rather than discarding it. `engine/inbox.mjs` keeps them under
+  captured bundle and a Download button rather than discarding it. `engine/inbox.ts` keeps them under
   `~/.village/engine/inbox/` and deduplicates `crashes` by `previousSessionId`. Static `LOCAL` builds send nothing
   unless `?telemetry=1`.
 - **Memory pressure on all browsers.** `checkMemory` reads Chromium `performance.memory` when available *and*
@@ -47,9 +47,9 @@ throttled watchers, never a soak.
   critical anomaly ensure ring eviction (`ANOMALIES_MAX = 120`) never hides criticals from `summary()` or
   `game_assert`.
 
-## Clustering and replay (`engine/scan.mjs`, `engine/replay.mjs`)
+## Clustering and replay (`engine/scan.ts`, `engine/replay.ts`)
 
-- `scan.mjs` reads the inbox (`--since 24h` by file mtime, `--json`, `--brief <clusterId>`), signs each anomaly by
+- `scan.ts` reads the inbox (`--since 24h` by file mtime, `--json`, `--brief <clusterId>`), signs each anomaly by
   kind (messages with digits replaced by `#`; places bucketed to 100 to 200 cells), hashes the signature to a
   10-hex cluster id, and ranks clusters by severity, count, sessions and whether a person reported it. Sessions
   tagged `fault-injection` (`recorder.tag`, or `?fault-injection=1`) are skipped unless
@@ -58,7 +58,7 @@ throttled watchers, never a soak.
 - `replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--inspect]` boots the bundle's place in
   headless Chrome, checks `meta.release` against `servedRelease` (flagging `releaseMismatch`), applies recorded edits (preserving in-window `reset` edits at their timestamp), teleports to the camera with the recorder paused, screenshots, re-picks (`viewRestored`), drives the last 8 s of keyframes via `replayKeyframes` (handling keyboard `held`, touch `stick`, and `riding` mode while counting `failedSteps`/`firstError`), and for traffic faults polls past the `vehicle_stuck` thresholds (13.5 s, or 46.5 s for `obstruction-no-bypass`) across all five vehicle anomaly kinds. `reproduced` is `true` only when a targeted physics or traffic anomaly actually re-fires (`viewRestored` is reported separately).
 - **Replay is not deterministic.** Inputs are 5 Hz, timing is wall clock, page modules call `Math.random()`
-  unseeded, no state hash is compared, and `scan.mjs --brief` describes it as best-effort rather than deterministic. A replay that does not reproduce proves nothing.
+  unseeded, no state hash is compared, and `scan.ts --brief` describes it as best-effort rather than deterministic. A replay that does not reproduce proves nothing.
   A replay that does is a lead, not a minimal case.
 
 ## Rewind (`engine/page/rewind.ts`)
@@ -112,6 +112,22 @@ How to drive them is in `game-studio`. For debugging:
 - **Missing:** there is no 3D debug draw: no wireframes, colliders, contact points, normals, nav meshes or AABBs
   drawn over the game. Diagnose geometry with picks, `game_eval` reads and numbers until one exists.
 
+## Perf Lab & causal anomaly ring (`guide/perf-lab.md`)
+
+Run unified Perf Lab subcommands with `npm --prefix engine run -s perf -- <subcommand>` (see `engine/perf/cli.mjs` and `guide/perf-lab.md` for full flags):
+
+- **Late-frame attribution (`engine/perf/autopsy.mjs`):** captures from `node engine/test/play-gate.mjs --trace <dir>` can be diagnosed offline with `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` (symbolicates Wasm frames via `engine/perf/wasm-symbols.mjs` / `engine/core/build.ts --symbols` and shows minified JS snippets from `--dist`).
+- **Cross-thread stalls (`engine/perf/timeline.ts`):** `npm --prefix engine run -s perf -- timeline --autopsy <dir> --top 10 --out <trace.json>` puts the main thread, mover and paged workers and the GPU on one clock and ranks the longest paths between them; `--damage` and `--census` add captures of the same run.
+- **In-play compile & cold-draw readiness (`engine/perf/readiness.mjs`):** `node engine/perf/readiness.mjs run --dist <dist>` sweeps weather/hour × drive cameras for `playCompilesStarted`, late compiles, and `cold_draw` gaps.
+- **Shader variants & hygiene, no GPU (`engine/perf/shader-audit.ts`, `engine/perf/shader-lint.ts`):** `npm --prefix engine run -s perf -- shader-audit --pass all --bench-compile` finds redundant, unwarmed and slow-compiling pipelines (`--readiness <report.json>` names the cold ones); `npm --prefix engine run -s perf -- shader-lint --pass all --validate` checks struct layout, spill and NaN hazards, and that the WGSL compiles.
+- **Unified JS/Wasm/GPU memory (`engine/perf/mem-ledger.mjs`):** `node engine/perf/mem-ledger.mjs run --profile phone --route tower --dist <dist>` attributes peak memory, drops, and leaks against phone and iOS budgets.
+- **Field phones (`engine/perf/mobile-telemetry.ts`):** `npm --prefix engine run -s perf -- mobile-telemetry aggregate --group-by device` groups the reports that triage saved by tab kills, lost devices and memory, `regress` compares two commits, and `inspect-ios <file>` reads a Safari memory recording.
+- **Demolition, physics & causal anomaly ring (`engine/perf/sim-lab.ts`, `engine/perf/sim-gate.ts`, `engine/perf/damage-latency.mjs`, `engine/page/anomalies.ts`):** `npm --prefix engine run -s perf -- sim-lab --scenario all --causes` runs the real native Rust `Bodies` + `Ground` + `Fire` + `Support` + `Far` loop on CPU with no browser or GPU and prints Pareto cause attribution; `npm --prefix engine run -s perf -- sim-gate` runs the <15 s CPU-only pre-GPU gate (Rust tests, native scenarios, `sleep-watch`, and `paged-turns`); `npm --prefix engine run -s perf -- damage run --scene drive --dist <dist> --impacts --transitions --causes` breaks down rocket hit-to-screen hops, post-impact support transitions, and Pareto causes; and enabling `bodies_anomalies_enable(1)` (`bodies_anomalies_count`, `bodies_anomalies_ptr`, decoded by `readAnomalies` in `engine/page/anomalies.ts`) records exact cause tags (`BLAST`, `POST_SOLVE_CRUSH`, `FIRE_BURN`, `RELEASE_TREE`, `FAR_RELEASE`, `SLEEP_CHECK`, etc.) for support reopenings, large solves, forced flushes, and `asleep_unsupported`.
+- **GPU passes & shader ISA (`engine/perf/frame-lab.mjs`, `engine/perf/shader-isa.mjs`):** `node engine/perf/frame-lab.mjs bench --view clay-wide --pass march-shade --passes` (plus `ablate`/`inspect --passes`) isolates per-subpass GPU costs and pixel diffs on a frozen frame; `node engine/perf/shader-isa.mjs --pass marchShade` (with `--const`, `--replace`, `--matrix`) inspects Vulkan register/local-memory usage offline; `--from-frame <frame.json> --analyze-ir` does it for the shaders a frame ran, and counts spills. `npm --prefix engine run -s perf -- frame stats` and `npm --prefix engine run -s perf -- frame heatmap --kind steps --out <file.png>` show where the work is; `bench --cand-overlay` compares this checkout with a build. `npm --prefix engine run -s perf -- roofline --census <play.json>` scores each pass against bandwidth and budget.
+- **Pixels & looks (`engine/perf/look-dev.ts`, `engine/perf/shader-qa.ts`):** `npm --prefix engine run -s perf -- frame pixel --view clay-wide --at-px X,Y` decodes one pixel's material, face, distance and shade class; `npm --prefix engine run -s perf -- look-dev capture --dist <dist> --out <dir>` then `npm --prefix engine run -s perf -- look-dev compare --base <dir> --cand <dir> --contact-sheet <sheet.png>` gates seven fixed shots; `npm --prefix engine run -s perf -- shader-qa run --dist <dist> --out <dir>` checks energy, exposure, shimmer and seams.
+- **Shader hot-swap:** with `npm run dev` and a Studio page, saving a marcher shader swaps it live and keeps the old one if it fails to compile. `/__dev/shader-status` says whether the server is watching.
+- **Paired A/B proof (`engine/perf/ab.mjs`):** `ab run --preset <preset> --base <base-dist> --cand <cand-dist> --pairs 3 --verbose` proves performance or memory fixes with statistical `SHIP`/`REJECT`/`INCONCLUSIVE` verdicts.
+
 ## Errors, panics and lost devices
 
 - **JS errors.** The recorder listens to `error` and `unhandledrejection` and wraps `console.error`
@@ -141,14 +157,14 @@ How to drive them is in `game-studio`. For debugging:
 
 ## Multiplayer
 
-`engine/world.mjs` runs one authoritative core and streams frames (`frames.ts`: `LOG`, `STATE`, `BODIES`, ...);
+`engine/world.ts` runs one authoritative core and streams frames (`frames.ts`: `LOG`, `STATE`, `BODIES`, ...);
 inside them `told.ts` records (`EDIT`, `BORN`, `GONE`, `MOVES`, `LIVE`, ...). `STATE` frames can be skipped when a
 reader is over 1 MiB behind. **There is no state checksum** comparing a client with the world process; the only
 join check compares the SF release string. A desync today is found by eye.
 
 ## Checks
 
-- `npm run check` (`scripts/check.mjs`, manifest `scripts/checks.mjs`): repo-level checks; `--only`, `--ci`,
+- `npm run check` (`scripts/check.ts`, manifest `scripts/checks.ts`): repo-level checks; `--only`, `--ci`,
   `--webgl`, `--list`. It does not run the engine's checks.
 - `cd engine && npm run check` (`engine/test/all.mjs`): `cargo test`, `tsc`, and the `test/*.mjs` list;
   `--changed` picks checks from `engine/test/changed.mjs` `RULES`; `--only a,b`. Drawing checks take a machine-wide
@@ -162,7 +178,7 @@ join check compares the SF release string. A desync today is found by eye.
 
 ## Units when you read a trace
 
-`engine.pose` and keyframe poses are metres; core, recorder vehicles, picks, rewind and `world.mjs` are cells
+`engine.pose` and keyframe poses are metres; core, recorder vehicles, picks, rewind and `world.ts` are cells
 (10 cm, `M = 10`). `G = 98.0` cells/s², `STEP = 1/120` s (`bodies.rs`). San Francisco's arrival is
 `[516466.6, 859.8, 664022.6]` cells (`engine/sf/realm.json`), where an `f32` world coordinate moves in steps of
 1/32 cell in x and 1/16 in z; bodies count from a floating `Origin` kept within `NEAR = 512` cells of what is
@@ -179,7 +195,7 @@ grep -rnE "set_hook|panic_hook" engine/core/src
 # WebGPU error scopes at run time (two tests use them; the page and probe should not appear)
 grep -rln pushErrorScope engine/page engine/probe
 # A state checksum between client and world
-grep -rniE "checksum|state_?hash" engine/world.mjs engine/page/link.ts engine/page/told.ts
+grep -rniE "checksum|state_?hash" engine/world.ts engine/page/link.ts engine/page/told.ts
 # 3D debug draw (wireframes, colliders, contacts)
 grep -rniE "debug_?draw|wireframe|drawLine" engine/page --include=*.ts
 # memory_pressure on Safari: main.ts gives the recorder no memory sampler

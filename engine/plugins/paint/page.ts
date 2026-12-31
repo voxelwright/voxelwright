@@ -1,5 +1,5 @@
 import { createRenderPipelineAsync } from '../../page/pipeline-registry.ts'
-// Marks on the ground, on the page (#264): the rings and lines rules drew (world.mjs) laid on the picture as chalk
+// Marks on the ground, on the page (#264): the rings and lines rules drew (world.ts) laid on the picture as chalk
 // is laid on a street. One pass over the whole picture after the world and its people are drawn: each pixel's place
 // is found again from the picture's depth (as the wand finds what it lights), and a place on something level near
 // the ground under a mark takes the mark's colour. So a mark lies on the road and the pavement, goes under a parked
@@ -14,7 +14,7 @@ type Draw = (encoder: GPUCommandEncoder, to: Target, view: View, time: number) =
 interface Engine { gpu: { device: GPUDevice; format: GPUTextureFormat; sceneFormat?: GPUTextureFormat }; draws: { add(name: string, draw: Draw): void; remove(name: string): void; names: string[] }; feet(x: number, z: number): number; march: { day: number } }
 interface Mark { id: string; colour: string; wide: number; fill: number; at?: [number, number]; within?: number; line?: [number, number][]; closed?: boolean }
 
-/** The most marks drawn, and points of lines between them (world.mjs keeps a world to 64 marks of 32 points). */
+/** The most marks drawn, and points of lines between them (world.ts keeps a world to 64 marks of 32 points). */
 const MOST = 64, POINTS = MOST * 32
 /** Floats a mark is told to the GPU as: five vec4f. */
 const EACH = 20

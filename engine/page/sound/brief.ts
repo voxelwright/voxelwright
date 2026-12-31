@@ -2,8 +2,8 @@
 // model can follow in one reply, with the physics it needs to choose numbers that are true to the thing. The reply
 // is data and is read by `sounds()`; one that is refused is sent back with the reason (`again`).
 //
-// It is written to be put beside the maker's own brief (make/brief.mjs), so that a made thing comes with its
-// sounds in the same reply. Until the making lane does that, `voice.mjs` asks for the sounds alone.
+// It is written to be put beside the maker's own brief (make/brief.ts), so that a made thing comes with its
+// sounds in the same reply. Until the making lane does that, `voice.ts` asks for the sounds alone.
 
 export const SOUND_BRIEF = `You give things their sound. Someone names a thing; you reply with how it sounds, as JSON and nothing else: no words before or after, no code fence.
 

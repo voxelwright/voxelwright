@@ -1,5 +1,5 @@
 // A client on a lobby's wire (#526), for checks: node-datachannel speaking the protocol a page speaks (page/door.ts,
-// door.mjs), for steps that need no picture. It can say anything a hostile page could.
+// door.ts), for steps that need no picture. It can say anything a hostile page could.
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { PROTO, fingerprintOf, signed } from '../page/wire.ts'
 

@@ -615,6 +615,9 @@ export interface Car {
   dmgX?: number
   dmgZ?: number
   settledAt?: number
+  settledX?: number
+  settledZ?: number
+  settledH?: number
   macro?: MacroCar
   doorFL?: number
   doorFR?: number

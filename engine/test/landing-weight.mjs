@@ -58,7 +58,7 @@ const server = createServer((req, res) => {
   log.push(entry)
   setTimeout(() => {
     entry.done = Date.now() - t0
-    // The production host's caching (deploy/assemble.mjs `_headers`, worker.mjs): a cold visit fetches each file once.
+    // The production host's caching (deploy/assemble.ts `_headers`, worker.ts): a cold visit fetches each file once.
     const immutable = rel.split(sep).includes('releases') || rel.startsWith(`assets${sep}`) || /^kit[\\/]voxelmorphism-[0-9a-f]+\.css$/.test(rel) || /loading-[^\\/]+\.webp$/.test(rel)
     res.writeHead(200, { 'Content-Type': TYPES[extname(rel)] ?? 'application/octet-stream', 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : rel.endsWith('current.json') ? 'no-cache' : 'max-age=600', 'Access-Control-Allow-Origin': '*' })
     res.end(body)

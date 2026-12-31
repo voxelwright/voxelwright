@@ -5,13 +5,10 @@
 use super::*;
 use std::cell::RefCell;
 
-/// Re-run `detect_skybridges` on the newly added fine pack and any neighbouring fine pack whose top-grid
+/// Select the changed fine pack and any neighbouring fine pack whose top-grid
 /// bounds sit within 20 m of it, so skybridges straddling a tile seam (e.g. Embarcadero Center over Drumm St
 /// or Davis St, Moscone over Howard St) see road classes from both tiles regardless of load order.
-pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i32, i32)) {
-    let Some(added_idx) = packs.iter().position(|q| (q.gx0, q.gz0, q.gstep) == added_key) else {
-        return;
-    };
+pub(super) fn adjacent_skybridge_tiles(packs: &[Pack], added_idx: usize, has_lots: bool) -> Vec<usize> {
     let bounds = |q: &Pack| -> (i32, i32, i32, i32) {
         let span = q.tw.saturating_mul(q.tstep);
         (q.tx0, q.tz0, q.tx0 + span, q.tz0 + span)
@@ -27,10 +24,30 @@ pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i
             touch.push(i);
         }
     }
-    if touch.is_empty() {
-        return;
+    // A moved or hidden wall also invalidates the isolated tile's baked spans.
+    if !touch.is_empty() || (has_lots && packs[added_idx].lot_edits.changed_outline()) {
+        touch.push(added_idx);
     }
-    touch.push(added_idx);
+    touch
+}
+
+/// Cross-tile repairs run after walk widths, so undo them before changing
+/// the width survey, lot geometry or an adjacent tile's crossing evidence.
+pub(super) fn undo_bridge_repairs(p: &mut Pack) {
+    if let Some(survey) = p.lot_edits.survey_bridges.take() {
+        p.skybridges = survey;
+    }
+    for (k, class) in p.lot_edits.bridge_walks.drain(..) {
+        let k = k as usize;
+        p.class[k] = class;
+        p.restored_sidewalk[k >> 6] |= 1 << (k & 63);
+    }
+}
+
+pub(super) fn refresh_skybridges(packs: &mut [Pack], touch: Vec<usize>) {
+    for &i in &touch {
+        undo_bridge_repairs(&mut packs[i]);
+    }
     let updated: Vec<(usize, Vec<Skybridge>)> = touch
         .into_iter()
         .map(|i| (i, detect_skybridges(&packs[i], packs)))
@@ -53,6 +70,7 @@ pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i
                         if p.is_restored_sidewalk(k) {
                             let sx = (p.tx0 + ci * tstep + half) as f32;
                             if s.contains(s.bldg, sx, sz, 28.0) {
+                                p.lot_edits.bridge_walks.push((k as u32, p.class[k]));
                                 p.class[k] = (p.class[k] & CANOPY) | ROAD;
                                 p.restored_sidewalk[k >> 6] &= !(1u64 << (k & 63));
                             }
@@ -61,7 +79,10 @@ pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i
                 }
             }
         }
-        packs[i].skybridges = sbs;
+        let p = &mut packs[i];
+        if p.skybridges != sbs {
+            p.lot_edits.survey_bridges = Some(std::mem::replace(&mut p.skybridges, sbs));
+        }
     }
 }
 
@@ -1212,9 +1233,12 @@ pub(super) fn level_street_mounds(p: &mut Pack) {
 
                 // San Francisco's steepest paved street is 31.5%: if the surrounding FLAG_STREET boundary spans
                 // > 35%/m + 60 cm, this component bridges a split-level retaining wall or cliff (e.g. 202_253, 213_293).
-                let b_span = (b_max_x - b_min_x).max(b_max_z - b_min_z).max(1);
-                let boundary_is_street_grade = b_min_street < i32::MAX
-                    && (b_max_street - b_min_street) * 2 <= b_span * 7 + 12;
+                // A diagonal scan can find a peak with no street on its four-connected
+                // boundary. Require the street samples before subtracting their extrema.
+                let boundary_is_street_grade = b_street >= 3 && {
+                    let b_span = (b_max_x - b_min_x).max(b_max_z - b_min_z).max(1);
+                    (b_max_street - b_min_street) * 2 <= b_span * 7 + 12
+                };
                 let b_non_bldg = b_total.saturating_sub(b_bldg);
                 let enclosed_opposite = (low_min_x < peak_i && low_max_x > peak_i)
                     || (low_min_z < peak_j && low_max_z > peak_j);
@@ -1222,7 +1246,6 @@ pub(super) fn level_street_mounds(p: &mut Pack) {
                     && !touches_guard
                     && has_two_sided_steep
                     && b_total >= 4
-                    && b_street >= 3
                     && boundary_is_street_grade
                     && b_non_bldg > 0
                     && b_street * 100 >= b_non_bldg * 80
@@ -1345,6 +1368,55 @@ pub(super) fn level_street_mounds(p: &mut Pack) {
 
 /// How far from a wall `clean_sidewalks` paves along wide streets (>= 11.5 m road span): 2.5 m.
 pub(super) const SIDEWALK_WIDE: f32 = 25.0;
+
+/// How far one sample of a yard's grey is evened out with the others round it, samples, twice over.
+const YARD_REACH: usize = 7;
+/// A yard is one of two greys, both under the walk's own: weathered concrete, or the grey of the lots by a motorway
+/// where it was darker than this from above. (Not the step between them, which is a retaining wall's coping.)
+const YARD_DARK: f32 = 6.5;
+pub(super) const YARD_GREYS: [u8; 2] = [grey(6), grey(8)];
+
+/// A yard's grey is one aerial picture's, a sample at a time: the shade that lay there that morning, the parked cars
+/// and the noise of the picture between them. Drawn as they were they made a plaza a patchwork of 50 cm blocks (#2580).
+/// Every sample is told by the yard within some 7 m of it.
+pub(super) fn settle_yards(p: &mut Pack) {
+    let tw = p.tw as usize;
+    let paved = |class: u8, tint: u8| class & 7 == YARD && class & BUILT == 0 && (1..16).contains(&tint);
+    if p.tstep != 5 || tw < 4 * YARD_REACH || !p.class.iter().zip(&p.tint).any(|(&c, &t)| paved(c, t)) {
+        return;
+    }
+    // The greys and how many samples they are of: 15 * 15^4 is well inside 32 bits.
+    let mut told: Vec<[u32; 2]> = p.class.iter().zip(&p.tint)
+        .map(|(&c, &t)| if paved(c, t) { [u32::from(t), 1] } else { [0; 2] })
+        .collect();
+    let mut line = vec![[0u32; 2]; tw];
+    for pass in 0..4 {
+        // Rows, then columns, twice.
+        let (along, across) = if pass % 2 == 0 { (1, tw) } else { (tw, 1) };
+        for row in 0..tw {
+            let from = row * across;
+            let mut sum = [0u32; 2];
+            for k in 0..YARD_REACH {
+                for a in 0..2 { sum[a] += told[from + k * along][a]; }
+            }
+            for (k, out) in line.iter_mut().enumerate() {
+                if k + YARD_REACH < tw {
+                    for a in 0..2 { sum[a] += told[from + (k + YARD_REACH) * along][a]; }
+                }
+                *out = sum;
+                if k >= YARD_REACH {
+                    for a in 0..2 { sum[a] -= told[from + (k - YARD_REACH) * along][a]; }
+                }
+            }
+            for (k, v) in line.iter().enumerate() { told[from + k * along] = *v; }
+        }
+    }
+    for ((class, tint), [sum, n]) in p.class.iter().zip(&mut p.tint).zip(told) {
+        if paved(*class, *tint) {
+            *tint = YARD_GREYS[usize::from(sum as f32 > YARD_DARK * n as f32)];
+        }
+    }
+}
 
 /// Restore sidewalks (`PAVEMENT`) along street-facing building fronts where `bake.py` flood-filled `ROAD`
 /// up to the building wall for lack of a surveyed curb on a wide street (e.g. west side of 7th St at 30 7th St).

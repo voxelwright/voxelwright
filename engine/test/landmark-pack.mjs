@@ -6,10 +6,10 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { landmarksBin } from '../sf/landmarks.mjs'
+import { landmarksBin } from '../sf/landmarks.ts'
 import { here } from './kit.mjs'
 
-const AGAIN = 'node engine/sf/bake-landmarks.mjs'
+const AGAIN = 'node engine/sf/bake-landmarks.ts'
 const dir = mkdtempSync(join(tmpdir(), 'landmark-pack-'))
 try {
   execFileSync('cargo', ['run', '--release', '--locked', '--manifest-path', join(here, 'sf/landmark-baker/Cargo.toml'), '--',

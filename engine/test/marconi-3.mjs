@@ -4,11 +4,11 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { runDriverFitCheck } from '../factory/sculpt/sf-verify.mjs'
+import { runDriverFitCheck } from '../factory/sculpt/sf-verify.ts'
 import { SCULPTED_BONE, SCULPTED_VERTEX_STRIDE, decodeSculptedGlb, decodeSculptedVlod } from '../page/sculpted-car-decode.ts'
 import { getSculptedCarManifest } from '../page/sculpted-car-manifest.ts'
-import { parseGlb } from '../sf/source-fair.mjs'
-import { resolvePortraitTarget } from '../sf/valet-podium.mjs'
+import { parseGlb } from '../sf/source-fair.ts'
+import { resolvePortraitTarget } from '../sf/valet-podium.ts'
 
 const { materials, rig, cabin, door, wheelbaseMeters } = getSculptedCarManifest('saloon')
 const corners = ['FL', 'FR', 'RL', 'RR']

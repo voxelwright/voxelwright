@@ -12,11 +12,10 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { CHROME, here, holders, shotBuffer, turn } from './kit.mjs'
-import { DEFAULT_INBOX, saveSession } from '../inbox.mjs'
-import { anomalySignature } from '../scan.mjs'
-import { plain } from '../player/serve.mjs'
+import { CHROME, here, holders, launchChrome, shotBuffer, turn } from './kit.mjs'
+import { DEFAULT_INBOX, saveSession } from '../inbox.ts'
+import { anomalySignature } from '../scan.ts'
+import { plain } from '../player/serve.ts'
 import { overlay } from './sf-overlay.mjs'
 
 export const MB = 1 << 20
@@ -319,7 +318,7 @@ function readRss(pids) {
 export async function launchPhoneSession(options = {}) {
   const distDir = options.dist ? resolve(here, options.dist) : resolve(here, 'dist-sf')
   if (!options.url && !existsSync(join(distDir, 'sf', 'index.html'))) {
-    throw new Error(`missing ${join(distDir, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`)
+    throw new Error(`missing ${join(distDir, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`)
   }
   const outDir = options.out ? resolve(options.out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })
@@ -335,7 +334,7 @@ export async function launchPhoneSession(options = {}) {
     .map((h) => ({ place: h.place, pid: h.pid, what: h.what, since: h.since ? h.since.toISOString() : null }))
   const gpuAtStart = gpuSnapshot()
   const port = await freePort()
-  const browser = await chromium.launch({
+  const browser = await launchChrome({
     ...CHROME,
     ...(options.headed ? { headless: false } : {}),
     args: [...CHROME.args, `--remote-debugging-port=${port}`],
@@ -789,7 +788,7 @@ export async function launchPhoneSession(options = {}) {
   /**
    * Captures the full `SessionTrace` + every anomaly record (with ring context) observed during the soak,
    * writes `anomalies.jsonl` and `session.json` to `outDir`, and files the session into the local inbox
-   * so `node engine/scan.mjs --since 1h` clusters it immediately.
+   * so `node engine/scan.ts --since 1h` clusters it immediately.
    */
   const saveSessionTrace = async ({ reason = 'soak', inbox = options.inbox, soakMeta = {}, tags = [] } = {}) => {
     recordGpuPeers()

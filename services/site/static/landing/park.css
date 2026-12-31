@@ -1,4 +1,4 @@
-/* The landing. The plain page is the site's: the kit's ground, bar and foot (generator/pages.mjs),
+/* The landing. The plain page is the site's: the kit's ground, bar and foot (generator/pages.ts),
    its lettering for the name, its recess for the view, its list for recent writing, its keys.
    This sheet lays them out. In the city (data-scene) the scene draws everything and this page's
    own controls become invisible hit targets on the painted signs (below). */
@@ -328,7 +328,7 @@ body:has(:is(.overlook[data-starting], :root[data-city] .overlook:not([data-scen
 }
 :root:not([data-city]) .overlook:not([data-scene], [data-starting]) .park-view > .park-sign a { color: #fff1ce; }
 
-/* Postcards (static/landing/postcard.js). The shutter is a white flash over the view that
+/* Postcards (static/landing/postcard.ts). The shutter is a white flash over the view that
    lands with the press and fades as the print comes out. It is rare, so it may be felt; under
    reduced motion it is left out and the preview only fades in. */
 .postcard-flash {

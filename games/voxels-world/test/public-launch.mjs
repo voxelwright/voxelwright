@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import { decodePng } from '../../../engine/sf/corridor-shots.mjs'
+import { decodePng } from '../../../engine/sf/corridor-shots.ts'
 
 const browser = new EventTarget()
 globalThis.addEventListener = browser.addEventListener.bind(browser)

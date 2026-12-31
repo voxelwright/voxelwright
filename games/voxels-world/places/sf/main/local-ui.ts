@@ -39,7 +39,7 @@ import type { Heavens, Almanac } from '../../../../../engine/page/sky-api.ts'
 import type { footing as footingFn } from '../../../../../engine/page/arrival.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
 import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
-import { furniture, furnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
+import { furniture, furnitureView, sparksView, type Fallen, type Furniture, type Thing as StreetThing } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
@@ -125,6 +125,30 @@ import { M, type Core, type Signboards } from '../../../../../engine/page/main/t
 
 export type PwaController = ReturnType<typeof initPwa>
 export type RealmControls = ReturnType<typeof realmControlsFn>
+
+/** `engine.mended`: what has been put right since the page began. */
+export interface Mended { movers: number; makers: number; shadows: number; smoothers: number; staleAnswers: number }
+
+/** `engine.tiles`: the city tiles' counts, for checks. */
+export interface TilesSurface { tally: typeof tally; memory: typeof memory; water: typeof seaAsked; where: typeof where; device: typeof DEVICE; hold: typeof HOLD }
+
+type FurnitureStats<View extends () => { stats: object } | null> = NonNullable<ReturnType<View>>['stats'] | null
+
+/** `engine.furniture`: the street's lamps, stop signs and poles (#1450). */
+export interface FurnitureSurface {
+  readonly known: number
+  near: (x: number, z: number, within: number) => StreetThing[]
+  readonly fallen: { id: Fallen['id']; what: StreetThing['what']; how: Fallen['how']; unlit: boolean; at: number[]; lies: number[]; rot: number[]; foot: ReturnType<Furniture['foot']>; under: number; within: number }[]
+  inCar: Furniture['inCar']
+  lit: (x: number, z: number, within: number) => number
+  lines: (at: readonly number[], within: number) => number[][]
+  readonly hung: Furniture['hung']
+  readonly arcing: Furniture['arcing']
+  readonly glow: Furniture['glow']
+  readonly clock: Furniture['clock']
+  readonly drawn: FurnitureStats<typeof furnitureView>
+  readonly sparks: FurnitureStats<typeof sparksView>
+}
 
 export interface SunRoomStats {
   tileMs: number
@@ -679,7 +703,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         shadows: getShadowLossesTotal(),
         smoothers: getSmootherLosses(),
         staleAnswers: stale.answers,
-      }
+      } satisfies Mended
     },
     set patience(ms: number) {
       setMoverPatience(ms)
@@ -809,7 +833,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           jumped,
           fov: getFov,
           setFov,
-          feet: (x, z) => core.feet_at(x, z),
+          feet: (x, z) => core.roof_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
           // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
           near: (x, z) => {
@@ -843,7 +867,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           },
           ground: {
             within,
-            feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            feet: (x, z) => core.roof_at(Math.round(x), Math.round(z)),
             kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
           },
           terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
@@ -1138,7 +1162,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
               }
             },
             feet: () => me.feet?.at ?? null,
-            ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            ground: (x, z) => core.roof_at(Math.round(x), Math.round(z)),
             far: farModel,
             windowEffect: getWindowEffect,
             setPortal,
@@ -1222,11 +1246,11 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       get drawn() { const view = furnitureView(); return view ? { ...view.stats } : null },
       /** The sparks and bolts in the last picture that had any. */
       get sparks() { const view = sparksView(); return view ? { ...view.stats } : null },
-    },
+    } satisfies FurnitureSurface,
   }))
 
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
-    tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD },
+    tiles: { tally, memory, water: seaAsked, where, device: DEVICE, hold: HOLD } satisfies TilesSurface,
     /** Dynamic local lights stats (vehicles, SF street lamps, systemic emissives; active preset budget). */
     get localLights() { return march.localLights.stats },
     /** The sun's maps' share of a frame (#73): what a tile was last measured to take on the GPU (`tileMs`), the share of a moving frame (`share`, ms), whether the eye moved in the last frame, and how many tiles it had room for and drew. */
@@ -1369,7 +1393,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   const arriveHome = (ctrl: EntryController, within: (x: number, z: number) => boolean) => {
     const ground = {
       within,
-      feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)),
+      feet: (x: number, z: number) => core.roof_at(Math.round(x), Math.round(z)),
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
     }
     const home = homecoming({

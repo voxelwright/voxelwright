@@ -4,10 +4,10 @@
 // and additionally validates the real W0.2a rebinned Valor GLB (`v2-rebinned/near/car.glb`) when present.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.ts'
 import {
   decodeSculptedGlb,
   SCULPTED_BONE,
@@ -840,16 +840,18 @@ function assertPartRangesValid(decoded, label) {
       return { label: desc.label ?? '', createView: () => ({}), destroy() {} }
     },
     createSampler: () => ({}),
-    createBindGroupLayout: () => ({}),
-    createPipelineLayout: () => ({}),
+    createBindGroupLayout: (d) => ({ kind: 'bgl', label: d?.label ?? '' }),
+    createPipelineLayout: (d) => ({ kind: 'pl', label: d?.label ?? '', bindGroupLayouts: d?.bindGroupLayouts ?? [] }),
     createBindGroup: () => ({}),
     createShaderModule: ({ label }) => ({ label, getCompilationInfo: async () => ({ messages: [] }) }),
     createRenderPipeline: (d) => { pipelineDescs.set(d.label, d); return { label: d.label, getBindGroupLayout: () => ({}) } },
     createRenderPipelineAsync: async (d) => { pipelineDescs.set(d.label, d); return { label: d.label, getBindGroupLayout: () => ({}) } },
   }
+  const cascadeBgl = { kind: 'husk-cascade-bgl' }
   const fakeGpu = {
     worldLayout: {},
-    warmShadowPipelineFor: async () => ({ getBindGroupLayout: () => ({}) }),
+    shadowCascadeLayout: () => cascadeBgl,
+    warmShadowPipelineFor: async () => ({ getBindGroupLayout: () => { throw new Error('must use shadowCascadeLayout, not getBindGroupLayout') } }),
     destroy() {},
   }
   const pass = {
@@ -909,6 +911,7 @@ function assertPartRangesValid(decoded, label) {
     assert.ok(runtime.glassReactiveReady(), 'runtime reports glassReactiveReady() once glass1React is warmed')
     assert.ok(pipelineDescs.has('sculpted-car-shadow'), 'missing intact shadow pipeline')
     assert.ok(pipelineDescs.has('sculpted-car-shadowDamaged'), 'missing damaged shadow pipeline')
+    assert.equal(pipelineDescs.get('sculpted-car-shadow').layout.bindGroupLayouts[0], cascadeBgl, 'sculpted shadow pipeline reuses explicit husk cascade bind group layout for warm sweep (#2855)')
 
     // Behind San Francisco's loader the damaged and cross-fading sets are upgrades: `warm` returns with the intact cars, and
     // those stand in for the rest until it comes.

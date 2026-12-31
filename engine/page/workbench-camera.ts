@@ -1,6 +1,6 @@
 // What a workbench shot's camera and strobes are made of (#584): pure functions of the shot spec and the car, with
 // no viewport, device pixel ratio, aspect or clock in them, so the same shot is the same picture on every host.
-// Strictly erasable TypeScript: the capture tooling (sf/workbench.mjs, sf/gates) and the tests import it in Node.
+// Strictly erasable TypeScript: the capture tooling (sf/workbench.ts, sf/gates) and the tests import it in Node.
 
 /** A camera as the page holds it: the eye in metres, yaw and pitch in radians, the vertical field of view in degrees. */
 export interface ShotCamera {

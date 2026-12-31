@@ -1,11 +1,11 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
 import { warmWindowWgsl } from '../style.ts'
 import { UPPER_WINDOW_PARALLAX_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
 /** Local light and darkness: clustered and retro local lights, openness, lettering, lit windows, rain spill and night panes. */
-export function shadeLightsWgsl(world: World, deps: ShadeCodeDeps, useF16: boolean): string {
+export function shadeLightsWgsl(world: ShaderWorldSpec, deps: ShadeCodeDeps, useF16: boolean): string {
   return /* wgsl */ `fn evalClusteredLocalLights(
   p: vec3f,
   n: vec3f,
@@ -232,7 +232,7 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
   return max(min(out.x, min(out.y, out.z)), hit.t) + 0.002 * size / lv.scale;
 }
 
-struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32, albedo: vec3f, metallic: f32, trailMirror: f32 }
+struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32, albedo: vec3f, metallic: f32, trailMirror: f32, panePaint: u32 }
 
 fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 {
   let sideways = abs(n.x) > abs(n.z);

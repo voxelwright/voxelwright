@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { brotliDecoder } from '../page/brotli.ts'
 import { unpackFar } from '../page/far-fetch.ts'
-import { packFaces, readFaces } from '../sf/far/codec.mjs'
-import { makePack, streamPacks } from '../sf/stream-packs.mjs'
+import { packFaces, readFaces } from '../sf/far/codec.ts'
+import { makePack, streamPacks } from '../sf/stream-packs.ts'
 
 const wasm = readFileSync(new URL('../page/brotli.wasm', import.meta.url))
 await brotliDecoder(wasm)
@@ -70,7 +70,7 @@ words.set([0xffffffff, 0xffff0000, 0xffffffff, 0x87654321, 0xffffffff], 5)
 const old = packFaces(head, new Uint8Array(words.buffer), false)
 const encoded = await verify(head, words)
 floor('fixture', wire(old), wire(encoded))
-const cli = execFileSync(process.execPath, [join(import.meta.dirname, '../sf/far/codec.mjs')], { input: encoded })
+const cli = execFileSync(process.execPath, [join(import.meta.dirname, '../sf/far/codec.ts')], { input: encoded })
 assert.ok(cli.equals(Buffer.from(readFaces(encoded).words.buffer)), 'the water checker must receive every decoded face')
 assert.ok(Buffer.from(readFaces(old).words.buffer).equals(Buffer.from(words.buffer)))
 await assert.rejects(unpackFar(Uint8Array.from(encoded.subarray(0, -1)).buffer), /length/)

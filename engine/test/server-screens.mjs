@@ -1,6 +1,6 @@
 // The servers' screens (#2386, page/lobbies.ts, latency.ts, join-link.ts) in a browser with no GPU: a bare page that
 // runs the game's own join (start-join.ts) and the console, at the address a friend's link has. The states first,
-// on a master that says what it is told to; then the whole way in on the real master with a real server.mjs.
+// on a master that says what it is told to; then the whole way in on the real master with a real server.ts.
 //
 //   node test/server-screens.mjs [--ports 6700] [--shots <dir>] [--backdrop <picture>] [--only states|join|game]
 //        [--release dist-sf-lobby]   the built game as well: how long from the address to a card one can type in;
@@ -36,11 +36,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { answerPings } from '../ping.mjs'
-import { plain } from '../player/serve.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { answerPings } from '../ping.ts'
+import { plain } from '../player/serve.ts'
+import { mirrorPage } from './lib/mirror.ts'
 import { arg, chrome, here, loadPlaywright, serve, shotBuffer } from './kit.mjs'
-import { loaderMarkup } from '../sf/loading-page.mjs'
+import { loaderMarkup } from '../sf/loading-page.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -138,7 +138,7 @@ if (!['join', 'game'].includes(only)) {
   await new Promise((done) => mute.bind(0, '127.0.0.1', done))
   const near = `127.0.0.1:${pings.port}`, away = `127.0.0.1:${await farOff()}`, silent = `127.0.0.1:${mute.address().port}`
 
-  // (A server answers one address so many times a second, ping.mjs `EACH`: a crowd of them is not all one.)
+  // (A server answers one address so many times a second, ping.ts `EACH`: a crowd of them is not all one.)
   const crowd = []
   for (let i = 0; i < 6; i++) crowd.push(`127.0.0.1:${await farOff()}`)
 
@@ -502,7 +502,7 @@ if (!['join', 'game'].includes(only)) {
   }
 }
 
-/** The built game (sf/build.mjs) on a plain host, with `master` for its own as the public site has. */
+/** The built game (sf/build.ts) on a plain host, with `master` for its own as the public site has. */
 async function builtGame(master) {
   const dir = resolve(here, release), index = readFileSync(join(dir, 'sf', 'index.html'), 'utf8').replace(/(<script type="application\/json" id="realm">)([^<]*)/, (_, tag, realm) => { const r = JSON.parse(realm); r.rules.lobbies = { master }; return tag + JSON.stringify(r) })
   const built = await plain(dir, '127.0.0.1', port(10), { extra: (req, res) => { if (new URL(req.url, 'http://x').pathname !== '/sf/') return false; const br = brotliCompressSync(index, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }); res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'br', 'Content-Length': br.length }); res.end(br); return true } })
@@ -594,7 +594,7 @@ if (only !== 'states') {
   stops.push(() => m.kill('SIGKILL'))
   for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) throw new Error('the master did not start'); await wait(100) } }
   const start = async (...more) => {
-    const p = spawn('node', ['server.mjs', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'bricks and talk', '--password-file', file('password', PASSWORD), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+    const p = spawn('node', ['server.ts', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'bricks and talk', '--password-file', file('password', PASSWORD), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
     stops.push(() => p.kill('SIGKILL'))
     const said = []
     const phrase = await new Promise((done, no) => {

@@ -4,10 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { eggOverlay, landingVideos } from "../lib/egg-overlay.mjs";
-import { build, ContentError } from "../generator/build.mjs";
+import { eggOverlay, landingVideos } from "../lib/egg-overlay.ts";
+import { build, ContentError } from "../generator/build.ts";
 
-const SITE = (await import("../site.config.mjs")).default;
+const SITE = (await import("../site.config.ts")).default;
 
 async function buildPost(body, files = {}, summary = "A fixture.") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "site-fixture-"));
@@ -75,7 +75,7 @@ test("a valid model note becomes an attributed blockquote in Markdown", async ()
 });
 
 test("a model note is a quote in its maker's look, in the page and in the drafts editor", async () => {
-  const { renderEditorBody } = await import("../lib/editor/markdown.mjs");
+  const { renderEditorBody } = await import("../lib/editor/markdown.ts");
   const css = fs.readFileSync(new URL("../static/model-note.css", import.meta.url), "utf8");
   for (const [maker, id] of [["OpenAI", "openai"], ["Google", "google"], ["Anthropic", "anthropic"], ["Maker Y", "other"]]) {
     const source = `<model-note model="Model X" maker="${maker}">\n**Lead.** First "line". ${"Words and more words. ".repeat(20).trim()}\n\nSecond.\n</model-note>`;
@@ -106,7 +106,7 @@ test("a model note is a quote in its maker's look, in the page and in the drafts
 });
 
 test("a ramble is the author's own aside, between two labels", async () => {
-  const { renderEditorBody } = await import("../lib/editor/markdown.mjs");
+  const { renderEditorBody } = await import("../lib/editor/markdown.ts");
   const source = "<ramble>\nOff track.\n\n- One\n- Two\n</ramble>";
   const { pages } = await buildPost(source);
   const { html, stylesheets, markdown } = pages.find((p) => p.path === "/blog/fixture/");
@@ -125,7 +125,7 @@ test("a ramble is the author's own aside, between two labels", async () => {
 });
 
 test("inline Markdown resolves links relative to the site root", async () => {
-  const { renderInline } = await import("../generator/markdown.mjs");
+  const { renderInline } = await import("../generator/markdown.ts");
   assert.equal(renderInline("See [Village](tags/village/)."), 'See <a href="/tags/village/">Village</a>.');
 });
 

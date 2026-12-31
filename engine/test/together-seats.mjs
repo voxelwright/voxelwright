@@ -2,7 +2,7 @@
 // (with `--three`, while Cleo looks on), Bram gets out at his own door, and when Ada gets out with him in it he takes the wheel.
 //
 //   node test/together-seats.mjs [--out <dir>] [--spot x,z] [--built] [--car saloon] [--three]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const car = process.argv.includes('--car') ? process.argv[process.argv.indexOf('--car') + 1] : 'saloon'
 // (A whole city is 4 GB of memory a page: Cleo comes with `--three`. No traffic, which would also be in the way.)

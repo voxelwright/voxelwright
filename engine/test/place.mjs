@@ -4,11 +4,13 @@
 // checks the path, not what a model makes of it. The real server; no page.
 //
 //   node test/place.mjs
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { facing, fitted, plan, read as readPlan, source, turned } from '../make/plan.mjs'
-import { imagine, placeOf, read, realm, site } from '../make/realm.mjs'
+import { facing, fitted, plan, read as readPlan, source, turned } from '../make/plan.ts'
+import { imagine, placeOf, read, realm, site } from '../make/realm.ts'
+import { scratch } from '../make/rules.ts'
 import { here, serve } from './kit.mjs'
 
 const failures = []
@@ -31,6 +33,13 @@ const model = async (q) => {
   return { model: 'a kept reply', ms: 0, cost: 0, text: `NAME: regatta\nCANNOT:\nnothing\nRULE:\n\`\`\`js\nconst M = [${x}, ${z}]\non('start', (world) => { world.build('club', { at: M, parts: [['box', 'wood', '3:8', -22, 0, -22, 22, 14, 22]] }); if (!world.people.some((p) => p.mine)) world.actor('starter', { name: 'Starter', at: [${ax} + 30, ${az}] }) })\non('built', (world, e) => { world.keep.built = e })\n\`\`\`` }
 }
 try {
+  // ── The world a rule is tried in has ended before its folder is deleted (#2913): it writes its file as it ends, and a
+  // folder written to while it is deleted ended the helper with ENOTEMPTY.
+  const trials = () => execFileSync('ps', ['-eo', 'ppid,args'], { encoding: 'utf8' }).split('\n').filter((l) => Number.parseInt(l, 10) === process.pid && l.includes('rule-trial-')).length
+  const trial = await scratch(), ran = trials()
+  await trial.stop()
+  check(ran === 1 && trials() === 0, 'the world a rule is tried in has ended when it is said to be stopped')
+
   // ── The idea says where the realm belongs, as data read strictly.
   const idea = await imagine({ idea: 'a sailing club on a beach', model })
   check(idea.place?.land === 'shore' && idea.place.room === 400 && idea.look?.hour === 9, `an idea says what land the realm belongs on and how much room it needs: ${JSON.stringify(idea.place)}`)

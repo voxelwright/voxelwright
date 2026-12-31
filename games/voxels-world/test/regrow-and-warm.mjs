@@ -2,7 +2,7 @@
 // through `wasmView` (#398 box 9), and a sector can be made ahead of a blast (#259). Pure Node, no GPU or browser.
 //
 //   1. mover.ts: a tile that lands (bay.ts `setTaken`) calls `world_regrow` on that core, 96 cells past each edge, as
-//      the world's process does (world.mjs `taken`); worker.ts, whose cores have no solver or paths, does not.
+//      the world's process does (world.ts `taken`); worker.ts, whose cores have no solver or paths, does not.
 //   2. main.ts registers the same `setTaken` for the page's own core.
 //   3. No raw `new XArray(core.memory.buffer, ...)` view is left in mover, worker, main, bay or fine-core.
 //   4. The real core: `world_regrow` before any solver makes none and grows no memory; `world_warm_sector` keeps a
@@ -86,8 +86,11 @@ try {
   console.log('2. main/boot.ts regrows the page\'s core where a tile lands')
   {
     const mainBoot = source('main/boot.ts')
-    const wired = mainBoot.match(/setTaken\(\(c, x0, z0, size\) => \(c as Core\)\.world_regrow\?\.\(x0 - 96, z0 - 96, x0 \+ size \+ 96, z0 \+ size \+ 96\)\)/g) ?? []
-    check(wired.length === 1, `main/boot.ts registers setTaken -> world_regrow with the ±96 margin once (${wired.length})`)
+    const hooks = [...mainBoot.matchAll(/setTaken\(\(c, x0, z0, size\) => \{([^{}]+)\}\)/g)]
+    const body = hooks[0]?.[1] ?? ''
+    const regrow = body.match(/\(c as Core\)\.world_regrow\?\.\(x0 - 96, z0 - 96, x0 \+ size \+ 96, z0 \+ size \+ 96\)/g) ?? []
+    check(hooks.length === 1 && regrow.length === 1, 'main/boot.ts regrows the ±96 cell margin once on arrival')
+    check(/grassGroundArrived\(x0, z0, size\)/.test(body), 'the same tile invalidates grass sampled before the pavement arrived')
   }
 
   // ── 3. Views ──

@@ -1,6 +1,6 @@
-// Making in a lobby (#526): strangers' pages that joined a dedicated server (server.mjs, door.mjs) make things there
+// Making in a lobby (#526): strangers' pages that joined a dedicated server (server.ts, door.ts) make things there
 // with the page's own maker (page/maker.ts, handed the world over the door), and a made thing is its maker's. The real
-// master (master/), server.mjs on the built static realm (`node sf/build.mjs`), two pages from a plain host, and
+// master (master/), server.ts on the built static realm (`node sf/build.ts`), two pages from a plain host, and
 // clients on the wire (test/lobby.mjs) for what needs no picture: one an admin, one a hostile page.
 //
 //   node test/door-make.mjs [--release dist-sf] [--ports 6040]
@@ -25,7 +25,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, here, still } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { wire as wireTo } from './lobby.mjs'
 
 const failures = []
@@ -48,7 +48,7 @@ if (!existsSync(binary) && spawnSync('cargo', ['build', '--release', '--quiet'],
 const master = spawn(binary, ['--listen', `127.0.0.1:${port(1)}`, '--registrations-per-minute', '100', '--joins-per-minute', '1000', '--lookups-per-minute', '5000', '--max-lobbies-per-addr', '16'], { stdio: ['ignore', 'ignore', 'pipe'] })
 stops.push(() => master.kill('SIGINT'))
 for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) { console.error('the master did not start'); finish(1) } await wait(100) } }
-const server = spawn('node', ['server.mjs', '--world', file, '--release', folder, '--port', String(port(2)), '--master', MASTER, '--name', 'Willow Yard', '--most', '6', '--admin-password-file', adminFile, '--ice-ports', `${port(4)}-${port(9)}`,
+const server = spawn('node', ['server.ts', '--world', file, '--release', folder, '--port', String(port(2)), '--master', MASTER, '--name', 'Willow Yard', '--most', '6', '--admin-password-file', adminFile, '--ice-ports', `${port(4)}-${port(9)}`,
   '--things-minute', String(LIMITS.thingsMinute), '--things', String(LIMITS.things), '--cells', String(LIMITS.cells)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
 stops.push(() => server.kill('SIGKILL'))
 server.stderr.on('data', (d) => { const t = String(d); if (!/ExperimentalWarning|trace-warnings/.test(t)) process.stderr.write(`  server: ${t}`) })

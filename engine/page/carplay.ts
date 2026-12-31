@@ -14,7 +14,7 @@ import type { RadioState } from './sound/radio.ts'
 
 export type CarPlayProfile = 'saloon' | 'suv'
 
-/** Exact local-space geometry (in 10 cm body cells, origin at vehicle low corner) matching `engine/sf/cabin.mjs`. */
+/** Exact local-space geometry (in 10 cm body cells, origin at vehicle low corner) matching `engine/sf/cabin.ts`. */
 export interface CarPlayScreenSpec {
   readonly profile: CarPlayProfile
   /** Screen front-face center in body cells from vehicle low corner. */
@@ -141,7 +141,7 @@ export function cockpitQuadSpec(profile: CarPlayProfile, anchor: CockpitQuadAnch
 }
 
 /**
- * Identifies whether a driven vehicle has a `cabin.mjs` CarPlay-capable dashboard screen (`saloon` or `suv`).
+ * Identifies whether a driven vehicle has a `cabin.ts` CarPlay-capable dashboard screen (`saloon` or `suv`).
  * Requires an intact 1.25 cm cabin interior look (`parts.length >= 2 && parts[1].per >= 8`) so vehicles
  * without a physical dashboard screen bezel (e.g. hand-written coupe, hatch, van, truck, scooter) stay clean.
  */
@@ -153,7 +153,7 @@ export function detectCarPlayProfile(
   if (!parts.length) return null
   const hasCabin = parts.some((p, i) => i > 0 && p.per >= 8)
   if (!hasCabin) return null
-  // Hero vehicles all use cabin.mjs's centred dashDisplay layout ('suv' profile), regardless of roof height or name
+  // Hero vehicles all use cabin.ts's centred dashDisplay layout ('suv' profile), regardless of roof height or name
   // (e.g. "Adler V8 GT", "Marconi Polygon" whose name contains "marconi").
   if (thing.hero) return 'suv'
   const n = (thing.name ?? '').toLowerCase()
@@ -208,7 +208,7 @@ export function windscreenFoot(out: OutsideCells, eye: readonly [number, number,
 }
 
 /**
- * Where a car's dash stands (#584), the one rule the live screens, the voxel cabin (`sf/cabin.mjs`) and the hero bake's
+ * Where a car's dash stands (#584), the one rule the live screens, the voxel cabin (`sf/cabin.ts`) and the hero bake's
  * clearance check (`sf/hero-cabin.mjs`) all read: its face `DASH_REACH` before the eye, or `DASH_SETBACK` behind the
  * windscreen's foot at the car's middle (where the display stands) when that is nearer, so a long-hooded GT's display
  * stays under its own glass instead of sinking into its cowl. A foot over the eye is no windscreen foot before the
@@ -247,7 +247,7 @@ function dashTopAt(eye: readonly [number, number, number], out: OutsideCells, xf
 }
 
 /**
- * The Richter K3 layout's display on the dash (#584), metres, the one `cabin.mjs` lays its bezel by and the live screen
+ * The Richter K3 layout's display on the dash (#584), metres, the one `cabin.ts` lays its bezel by and the live screen
  * stands on: its centre `x0`, `y0` (the bezel standing 1.2 cm over the dash top at `dashStation`'s face, leaning back
  * 14 degrees) and its half height `dh` and half width `dw`, 8 and 15 cm. On a dash `dashStation` pulled back under
  * its windscreen (the Adler's, with 10 cm of room under the driver's sight line over the windscreen's foot), the bezel
@@ -278,7 +278,7 @@ export function dashDisplay(eye: readonly [number, number, number], out: Outside
 }
 
 /**
- * Computes the exact local-space dashboard screen placement (in 10 cm body cells) matching `engine/sf/cabin.mjs`
+ * Computes the exact local-space dashboard screen placement (in 10 cm body cells) matching `engine/sf/cabin.ts`
  * lines 195–242, positioned 2.5 mm proud of the dark voxel screen face so it sits flush inside the bezel with zero z-fighting.
  */
 export function computeCarPlayScreenLocal(
@@ -297,7 +297,7 @@ export function computeCarPlayScreenLocal(
   }
   const out = opts.outside
   const middle = (out.low[2] + out.size[2] / out.per / 2) / M
-  // The dash face (`dashStation`) and its top under the driver's sight line, as `cabin.mjs` lays them.
+  // The dash face (`dashStation`) and its top under the driver's sight line, as `cabin.ts` lays them.
   const xf = dashStation(opts.eye, out).x
   const top0 = dashTopAt(opts.eye, out, xf)
 
@@ -391,7 +391,7 @@ function computeClusterLocal(
   }
 }
 
-/** Computes the circular steering-wheel hub roundel quad flush on the Richter K3 airbag pad (`cabin.mjs`). */
+/** Computes the circular steering-wheel hub roundel quad flush on the Richter K3 airbag pad (`cabin.ts`). */
 function computeHubBadgeLocal(
   profile: CarPlayProfile,
   opts: { eye: readonly [number, number, number]; front?: number; /** `dashStation`'s shift: the wheel moves with the dash. */ shift?: number },
@@ -401,7 +401,7 @@ function computeHubBadgeLocal(
   const leanRad = (22 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
   const wx = ex + 0.46 + (opts.shift ?? 0), wy = ey - 0.272
-  const offA = 0.029 // 3 mm proud of cabin.mjs hub front face (`a = 0.026 m`)
+  const offA = 0.029 // 3 mm proud of cabin.ts hub front face (`a = 0.026 m`)
   const cxM = wx - cosL * offA
   const cyM = wy + sinL * offA
   const czM = ez

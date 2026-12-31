@@ -10,6 +10,7 @@ import { bulk } from './paged-schedule.ts'
 import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
 import { GpuBrickPredictor, PredictionState, predictScratchWords } from './paged-predict.ts'
 import { GpuCascadeMips, cascadeMipSlotCount, cascadeMipWords } from './paged-cascade-mips.ts'
+import { releaseBuffer } from './wasm.ts'
 import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
@@ -31,6 +32,14 @@ export function pagedBudget(limits: Pick<GPUSupportedLimits, 'maxBufferSize' | '
   if (mb < 1 || !Number.isFinite(mb)) throw new Error('Insufficient paged storage')
   return mb
 }
+
+/**
+ * In how many of the finest boxes a generated building's cells may hold quarters, in a pool of `mib` (#2844).
+ * With them in both boxes the opening view takes 183 MiB and a street downtown 110. In the second they are 5 cm parts of
+ * a front over 50 m away, and frames with and without them look alike. The first box's do not fit a phone's pool or Min's
+ * either, and a full pool makes the same columns over and over and is never whole.
+ */
+export const houseQuartersFor = (mib: number): number => mib >= 160 ? 1 : 0
 
 /** The page's ordinary query core holds only sparse confirmed L0 values.
  * Damage accompanies a delta separately so the BMD2 wire stays unchanged. */
@@ -146,6 +155,7 @@ export class BrickPages {
   private readonly debris = new Set<number>()
   road?: Map<number, number>
   eyeY = 0
+  eyeXZ?: readonly [number, number]
   private stagedEdits = 0
   private status = Array<number>(22).fill(0)
   private bytes = 0
@@ -175,7 +185,7 @@ export class BrickPages {
   private readonly levels: readonly Level[]
 
   constructor(module: WebAssembly.Module, words: number, levels: readonly Level[],
-    options: { furniture: boolean; podium: boolean; fine: boolean; treeMesh?: boolean; fittings?: boolean; device?: GPUDevice }) {
+    options: { furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean; device?: GPUDevice }) {
     this.levels = levels
     this.scratchWords = predictScratchWords(words)
     this.scratchBase = (words - this.scratchWords) & ~3
@@ -198,18 +208,30 @@ export class BrickPages {
     if (canCompute && mipSlots > 0) {
       this.cascadeMips = new GpuCascadeMips(options.device!, this.mipBase, mipSlots, { async: asyncCompute })
     }
-    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, treeMesh: options.treeMesh, fittings: options.fittings, module: options.podium ? module : undefined }
+    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, houseQuarters: options.houseQuarters, treeMesh: options.treeMesh, fittings: options.fittings, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
     const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
     this.worker = options.podium ? worker : share(worker, false, { url: null, module })
+    const releaseResult = (r: Result) => {
+      releaseBuffer(r.data?.buffer)
+      releaseBuffer(r.ranges?.buffer)
+      releaseBuffer(r.roots?.buffer)
+    }
     this.worker.onmessage = (event: MessageEvent<Result | { error: string }>) => {
-      if (this.stopped) return
+      if (this.stopped) {
+        if (!('error' in event.data)) releaseResult(event.data)
+        return
+      }
       if ('error' in event.data) this.fault = event.data.error
-      else if (!this.busy || this.reply) this.fault = 'Out-of-order paged world reply'
-      else {
+      else if (!this.busy || this.reply) {
+        releaseResult(event.data)
+        this.fault = 'Out-of-order paged world reply'
+      } else {
         const check = this.ordered(event.data)
-        if (check === 'fault') this.fault = 'Out-of-order paged world reply'
-        else if (check === 'resync') {
+        if (check === 'fault') {
+          releaseResult(event.data)
+          this.fault = 'Out-of-order paged world reply'
+        } else if (check === 'resync') {
           let seeds = 0
           for (let i = 7; i < event.data.roots.length; i += 9) if (event.data.roots[i] !== -1) seeds++
           this.resyncGap = {
@@ -217,14 +239,22 @@ export class BrickPages {
             ackedIntent: event.data.stats[5],
             expectedRev: this.status[4] + seeds + event.data.reactions.length,
           }
+          releaseResult(event.data)
           this.busy = false
           this.wake?.()
         } else {
           this.reply = event.data
-          // A completed impact (or the batch now blocking one) warrants
-          // its own ordered upload. Waiting for another RAF here can add
-          // a whole GPU frame of input and sound latency.
-          if (event.data.samples.length || event.data.reactions.some(r => r.impact) || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.wake?.()
+          // A completed impact (or the batch now blocking one, including an impact held in the
+          // worker's queue behind a pending survey) warrants its own ordered upload. Waiting for
+          // another RAF here adds a whole GPU frame of input and sound latency (#2855).
+          let workerHoldingImpact = false
+          if (event.data.remaining > 0 && this.receivers.size > 0) {
+            for (const entry of this.receivers.values()) {
+              if (entry.hooks.request.impact) { workerHoldingImpact = true; break }
+            }
+          }
+          if (event.data.samples.length || event.data.reactions.some(r => r.impact)
+            || workerHoldingImpact || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.wake?.()
         }
       }
     }
@@ -460,7 +490,6 @@ export class BrickPages {
       this.onPredictionRollback?.(0)
     }
     this.commands.push({ type: 'rubbleStamp', intent, box, words: words.slice() })
-    if (!this.opening) this.send(this.lastBudget)
   }
 
   // Solver bursts have already sent their cuts. A read behind those
@@ -469,7 +498,6 @@ export class BrickPages {
     if (this.stopped) return
     this.commands.push({ type: 'smoke', region })
     this.samples.push(receive)
-    if (!this.opening) this.send(this.lastBudget)
   }
 
   showFurniture() { this.commands.push({ type: 'furniture' }) }
@@ -532,8 +560,19 @@ export class BrickPages {
     this.debris.clear()
     this.samples.length = 0
     this.stagedEdits = 0
+    for (const cmd of this.commands) {
+      if (cmd.type === 'seed' && cmd.data.length) releaseBuffer(cmd.data.buffer)
+      else if (cmd.type === 'edit') releaseBuffer(cmd.edit.words.buffer)
+      else if (cmd.type === 'rubbleStamp') releaseBuffer(cmd.words.buffer)
+      else if (cmd.type === 'rules' && cmd.bytes.byteLength) releaseBuffer(cmd.bytes.buffer)
+    }
     this.commands = []
     this.rooms.clear()
+    if (this.reply) {
+      releaseBuffer(this.reply.data?.buffer)
+      releaseBuffer(this.reply.ranges?.buffer)
+      releaseBuffer(this.reply.roots?.buffer)
+    }
     this.reply = this.opening = undefined
     this.busy = false
     this.bytes = this.queuedBytes = this.remaining = 0
@@ -546,18 +585,33 @@ export class BrickPages {
     this.commands = []
     this.queuedBytes = 0
     const transfer: Transferable[] = []
+    let seenSeedBufs: Set<ArrayBuffer> | undefined
+    let lastSeedBuf: ArrayBuffer | undefined
     for (const cmd of commands) {
       if (cmd.type === 'edit' || cmd.type === 'rubbleStamp') {
         const lane = bulk(cmd) ? this.debris : this.edits
         lane.add(cmd.intent)
       }
-      if (cmd.type === 'seed' && cmd.data.length) transfer.push(cmd.data.buffer)
+      if (cmd.type === 'seed' && cmd.data.length) {
+        const buf = cmd.data.buffer
+        if (buf !== lastSeedBuf) {
+          if (seenSeedBufs) {
+            if (!seenSeedBufs.has(buf)) { seenSeedBufs.add(buf); transfer.push(buf) }
+          } else if (lastSeedBuf !== undefined) {
+            seenSeedBufs = new Set([lastSeedBuf, buf])
+            transfer.push(buf)
+          } else {
+            transfer.push(buf)
+          }
+          lastSeedBuf = buf
+        }
+      }
       if (cmd.type === 'edit') transfer.push(cmd.edit.words.buffer)
       if (cmd.type === 'rubbleStamp') transfer.push(cmd.words.buffer)
       if (cmd.type === 'rules' && cmd.bytes.byteLength) transfer.push(cmd.bytes.buffer)
     }
     try {
-      this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening, road: this.road?.size ? this.road : undefined, eyeY: this.eyeY } satisfies Turn, transfer)
+      this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening, road: this.road?.size ? this.road : undefined, eyeY: this.eyeY, eye: this.eyeXZ } satisfies Turn, transfer)
     } catch (err) {
       // Never leave `busy` set on a turn that was never posted (#1658/#1924):
       // the world would wait for a reply that cannot come. Its writes are
@@ -615,7 +669,10 @@ export class BrickPages {
 
   // Consume only inside World.flush. All copies precede the matching
   // top-buffer write, including when an address has already been recycled.
-  flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks): number {
+  // When `deferSend` is true (during `World.update` right before `stepFight` on a
+  // drawn frame), consume any ready reply without launching a new background worker
+  // turn until combat has had a chance to post impacts immediately (#2855).
+  flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks, deferSend = false): number {
     if (this.stopped) return 0
     this.watch(hooks)
     if (this.fault) { this.fail(this.fault, hooks); return 0 }
@@ -661,6 +718,10 @@ export class BrickPages {
         bytes += ring.stage(pool, r.ranges[i], r.data, from, n)
         from += n
       }
+      // `ring.stage` copies `r.data` synchronously into the staging ring (or `queue.writeBuffer`), so detach
+      // the transferred worker buffers immediately instead of waiting for V8 GC (#2855).
+      releaseBuffer(r.data.buffer)
+      releaseBuffer(r.ranges.buffer)
       this.uploaded += bytes
       const a = r.roots
       for (let i = 0; i < a.length; i += 9) {
@@ -691,6 +752,7 @@ export class BrickPages {
         }
         hooks.made(l, slot, x, y, z, ask === -1)
       }
+      releaseBuffer(a.buffer)
       for (const s of r.rejected) {
         const l = this.levels[s.level], slot = l.slot(s.x, s.y, s.z)
         if (l.holds(s.x, s.y, s.z) && l.awaits(slot, s.ask)) hooks.rejected(l, slot, s)
@@ -743,8 +805,13 @@ export class BrickPages {
         this.fail(this.fault, hooks)
       }
     }
-    this.send(budget)
+    if (!deferSend || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.send(budget)
     return bytes
+  }
+
+  /** Sends any queued commands when a frame deferred background dispatch past `stepFight` (#2855). */
+  pump(): void {
+    if (!this.opening) this.send(this.lastBudget)
   }
 
   /**

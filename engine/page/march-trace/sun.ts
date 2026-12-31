@@ -1,5 +1,5 @@
 // The sun's shadow-map trace (#1603: split from march-trace.ts).
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from './common.ts'
 import { type TraceCodeDeps, treeCommonWgsl } from './common.ts'
 import { marchTraceCoreWgsl } from './core.ts'
 
@@ -7,7 +7,7 @@ import { marchTraceCoreWgsl } from './core.ts'
  * Generates the shared `g: Globals` + `trace(..., through = true)` WGSL prefix used by
  * `sun-compute.ts` (`createComputeSunUpdater`) to update dirty sun-map tiles in one compute dispatch.
  */
-export function sunTraceWgsl(world: World, deps: TraceCodeDeps): string {
+export function sunTraceWgsl(world: ShaderWorldSpec, deps: TraceCodeDeps): string {
   return /* wgsl */ `
 ${deps.GLOBALS}
 
@@ -23,7 +23,7 @@ ${marchTraceCoreWgsl(world, deps, false, true)}
  * Generates the dedicated legacy Sun-Map Tile shader module (`vs` + `fs_sun`, `?sun_compute=0` fallback).
  * Kept separate from shading/lighting/far-model so it compiles in a few milliseconds.
  */
-export function sunCode(world: World, deps: TraceCodeDeps): string {
+export function sunCode(world: ShaderWorldSpec, deps: TraceCodeDeps): string {
   return /* wgsl */ `
 ${sunTraceWgsl(world, deps)}
 struct SunTile { corner: vec2f, texel: f32, level: u32, origin: vec2f, pad: vec2f }

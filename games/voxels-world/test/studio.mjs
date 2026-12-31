@@ -1,7 +1,7 @@
 // End-to-end verification for Voxelwright's Native In-Game T3 Studio, Game-Use MCP, & IDE (#98).
 // Tests:
 //   1. Protocol & security units: RFC 9449 ES256 DPoP signing/thumbprint, SessionControl human/agent
-//      takeover & epoch invalidation, UnknownContextRecord (`game-*`) builder, static `sf/build.mjs`
+//      takeover & epoch invalidation, UnknownContextRecord (`game-*`) builder, static `sf/build.ts`
 //      zero-byte leakage proof, Studio Bridge origin & secret enforcement.
 //   2. Full wire-protocol Mock T3 Code Server: descriptor, DPoP /oauth/token exchange, wsTicket,
 //      Effect RPC JSON over /ws (including `\u001e` multi-part frame reassembly & Ack), attachment
@@ -29,16 +29,16 @@ import { tmpdir } from 'node:os'
 import { posix, join, resolve } from 'node:path'
 import { arg, chrome, serve } from '../../../engine/test/kit.mjs'
 import * as kit from '../../../engine/test/kit.mjs'
-import { buildRegressionTestSource, createStudioBridge } from '../../../engine/studio/bridge.mjs'
-import { DEVICE_PRESETS, GameSessionHub, resolveSfDist, STUDIO_MODULE_PREFIX, studioModuleHandler } from '../../../engine/studio/game-hub.mjs'
-import { CORE_GAME_TOOLS, createMcpHandler } from '../../../engine/studio/mcp.mjs'
+import { buildRegressionTestSource, createStudioBridge } from '../../../engine/studio/bridge.ts'
+import { DEVICE_PRESETS, GameSessionHub, resolveSfDist, STUDIO_MODULE_PREFIX, studioModuleHandler } from '../../../engine/studio/game-hub.ts'
+import { CORE_GAME_TOOLS, createMcpHandler } from '../../../engine/studio/mcp.ts'
 import { applyWeather, applyWorldEdit, isWorldSettled, resolveToolIndex, vehiclesNear } from '../../../engine/page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../../../engine/page/studio/ext.ts'
 import { inspectVoxelColumn, SF_LANDMARKS } from '../../../engine/page/studio/extensions.ts'
-import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../../../engine/studio/dpop.mjs'
-import { GameControlInterruptedError, SessionControl } from '../../../engine/studio/session-control.mjs'
-import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../../../engine/studio/t3-client.mjs'
-import { acceptWebSocket } from '../../../engine/studio/ws-server.mjs'
+import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../../../engine/studio/dpop.ts'
+import { GameControlInterruptedError, SessionControl } from '../../../engine/studio/session-control.ts'
+import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../../../engine/studio/t3-client.ts'
+import { acceptWebSocket } from '../../../engine/studio/ws-server.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -102,7 +102,7 @@ mkdirSync(workDir, { recursive: true })
   check(built.text.includes('t3-context://v1/game-frame/') && built.text.includes('t3-context://v1/game-pick/'), 'buildGameMessageContext embeds t3-context://v1 links')
   check(built.context?.records?.[2]?.payload?.truncated === true, 'buildGameMessageContext truncates payloads >62 KB')
 
-  // Public static bundle isolation check (`sf/build.mjs` regex MUST match zero studio modules after stripTypeScriptTypes!)
+  // Public static bundle isolation check (`sf/build.ts` regex MUST match zero studio modules after stripTypeScriptTypes!)
   const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
   const mainFiles = [
     new URL('../places/sf/main.ts', import.meta.url),
@@ -117,7 +117,7 @@ mkdirSync(workDir, { recursive: true })
       .filter((m) => m[3].includes('studio'))
       .map((m) => `${url.pathname.split('/page/')[1]} -> ${m[3]}.${m[4]}`)
   })
-  check(studioMatches.length === 0, `sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts and page/main/*.ts${studioMatches.length ? ` (${studioMatches.join('; ')})` : ''}`)
+  check(studioMatches.length === 0, `sf/build.ts NAMED import walker reaches 0 Studio files from page/main.ts and page/main/*.ts${studioMatches.length ? ` (${studioMatches.join('; ')})` : ''}`)
 
 
   // ── Release QA units (#255) ──
@@ -185,7 +185,7 @@ mkdirSync(workDir, { recursive: true })
 
     let sfDistErr = ''
     try { await resolveSfDist(join(workDir, 'nonexistent-dist-sf')) } catch (e) { sfDistErr = e.message }
-    check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.mjs --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
+    check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.ts --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
 
     // Tool descriptions match actual capabilities (#391, #1676): derive passive anomaly count from recorder.ts.
     const recorderSrc = readFileSync(new URL('../../../engine/page/recorder.ts', import.meta.url), 'utf8')
@@ -354,7 +354,7 @@ mkdirSync(workDir, { recursive: true })
       await new Promise((r) => badBridge.listen(0, '127.0.0.1', r))
       const badPort = badBridge.address().port
       const runStdioLines = (argv, lines) => new Promise((resolveRun) => {
-        const proc = spawn(process.execPath, [join(import.meta.dirname, '../../../engine', 'studio', 'mcp.mjs'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] })
+        const proc = spawn(process.execPath, [join(import.meta.dirname, '../../../engine', 'studio', 'mcp.ts'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] })
         const out = []
         proc.stdout.on('data', (d) => out.push(d.toString('utf8')))
         proc.once('exit', () => resolveRun(out.join('').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return l } })))
@@ -418,13 +418,13 @@ mkdirSync(workDir, { recursive: true })
         mkdirSync(join(dir, 'engine', 'core', 'src'), { recursive: true })
         mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
         mkdirSync(join(dir, 'engine', 'plugins', 'demo'), { recursive: true })
-        writeFileSync(join(dir, 'engine', 'serve.mjs'), `
+        writeFileSync(join(dir, 'engine', 'serve.ts'), `
 import { createServer } from 'node:http'
 const srv = createServer((_req, res) => { res.writeHead(200); res.end('ok') })
 srv.listen(0, '127.0.0.1', () => { console.log('http://127.0.0.1:' + srv.address().port) })
 process.on('SIGTERM', () => srv.close(() => process.exit(0)))
 `)
-        writeFileSync(join(dir, 'engine', 'core', 'build.mjs'), `
+        writeFileSync(join(dir, 'engine', 'core', 'build.ts'), `
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const seq = String(Date.now()) + ':' + String(Math.random())
@@ -436,7 +436,7 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
         writeFileSync(join(dir, 'engine', 'plugins', 'demo', 'page.ts'), 'export const v = 1\n')
         writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), 'STALE_CORE')
         gitIn(dir, ['init', '-b', 'main'])
-        gitIn(dir, ['add', '.gitignore', 'engine/serve.mjs', 'engine/core/build.mjs', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
+        gitIn(dir, ['add', '.gitignore', 'engine/serve.ts', 'engine/core/build.ts', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
         gitIn(dir, ['commit', '-m', 'init'])
         return dir
       }
@@ -549,14 +549,14 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
   const claudeSettings = JSON.parse(readFileSync(new URL('.claude/settings.json', repoRoot), 'utf8'))
   const agyMcp = JSON.parse(readFileSync(new URL('.agents/plugins/voxelwright-game/mcp_config.json', repoRoot), 'utf8'))
   const codexToml = readFileSync(new URL('.codex/config.toml', repoRoot), 'utf8')
-  check(mcpJson.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.mjs', '.mcp.json registers voxelwright-game MCP server')
+  check(mcpJson.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.ts', '.mcp.json registers voxelwright-game MCP server')
   check(claudeSettings.enableAllProjectMcpServers === true && claudeSettings.enabledMcpjsonServers?.includes('voxelwright-game'), '.claude/settings.json auto-enables voxelwright-game MCP server')
-  check(agyMcp.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.mjs', '.agents/plugins/voxelwright-game/mcp_config.json enables Antigravity MCP')
-  check(codexToml.includes('[mcp_servers.voxelwright-game]') && codexToml.includes('engine/studio/mcp.mjs'), '.codex/config.toml enables Codex MCP')
+  check(agyMcp.mcpServers?.['voxelwright-game']?.args?.[0] === 'engine/studio/mcp.ts', '.agents/plugins/voxelwright-game/mcp_config.json enables Antigravity MCP')
+  check(codexToml.includes('[mcp_servers.voxelwright-game]') && codexToml.includes('engine/studio/mcp.ts'), '.codex/config.toml enables Codex MCP')
 
-  // Verify standalone stdio MCP entrypoint (`node engine/studio/mcp.mjs`) answers initialize + tools/list + game_session_list
+  // Verify standalone stdio MCP entrypoint (`node engine/studio/mcp.ts`) answers initialize + tools/list + game_session_list
   const stdioResult = await new Promise((resolveStdio) => {
-    const child = spawn(process.execPath, ['engine/studio/mcp.mjs'], {
+    const child = spawn(process.execPath, ['engine/studio/mcp.ts'], {
       cwd: new URL('../../..', import.meta.url),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -587,21 +587,21 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
   const stdioList = stdioResult.msgs.find((m) => m.id === 3)?.result?.structuredContent
   check(
     !stdioResult.timedOut && stdioResult.code === 0 && stdioInit?.serverInfo?.name === 'voxelwright-game' && Array.isArray(stdioTools) && stdioTools.length >= 19 && Array.isArray(stdioList?.sessions),
-    `node engine/studio/mcp.mjs stdio handshake, tools/list (${stdioTools?.length ?? 0}), and game_session_list work cleanly${stdioResult.stderr ? ` (stderr: ${stdioResult.stderr.slice(0, 120)})` : ''}`,
+    `node engine/studio/mcp.ts stdio handshake, tools/list (${stdioTools?.length ?? 0}), and game_session_list work cleanly${stdioResult.stderr ? ` (stderr: ${stdioResult.stderr.slice(0, 120)})` : ''}`,
   )
 
-  // Verify `serve.mjs --studio` injects meta tag, boots loopback Studio Bridge, and protects /studio/bootstrap
+  // Verify `serve.ts --studio` injects meta tag, boots loopback Studio Bridge, and protects /studio/bootstrap
   const studioSrv = await serve('/dev/null', ['--studio', '--studio-port', '0'])
   try {
     const html = await fetch(`${studioSrv.url}/city`).then((r) => r.text())
-    check(html.includes('<meta name="vw-studio" content="1">'), 'serve.mjs --studio injects vw-studio bootstrap meta tag on /city')
+    check(html.includes('<meta name="vw-studio" content="1">'), 'serve.ts --studio injects vw-studio bootstrap meta tag on /city')
     // Wait briefly for in-process Studio Bridge startup
     let boot = { active: false }
     for (let i = 0; i < 20 && !boot.active; i++) {
       boot = await fetch(`${studioSrv.url}/studio/bootstrap`).then((r) => r.json())
       if (!boot.active) await sleep(100)
     }
-    check(boot.active === true && typeof boot.url === 'string' && typeof boot.secret === 'string', 'serve.mjs --studio exposes loopback /studio/bootstrap with live bridge URL & secret')
+    check(boot.active === true && typeof boot.url === 'string' && typeof boot.secret === 'string', 'serve.ts --studio exposes loopback /studio/bootstrap with live bridge URL & secret')
     const badBoot = await fetch(`${studioSrv.url}/studio/bootstrap`, { headers: { Origin: 'https://evil.example' } })
     check(badBoot.status === 403, `GET /studio/bootstrap rejects foreign Origin (${badBoot.status})`)
   } finally {
@@ -850,7 +850,7 @@ await new Promise((r) => mockT3.listen(0, '127.0.0.1', r))
 const mockT3Port = mockT3.address().port
 const mockT3Url = `http://127.0.0.1:${mockT3Port}`
 
-// Start real engine serve.mjs, Studio Bridge, and shared WebGPU Chrome
+// Start real engine serve.ts, Studio Bridge, and shared WebGPU Chrome
 const gameServer = await serve('/dev/null')
 const bridge = await createStudioBridge({
   port: 0,
@@ -1212,7 +1212,7 @@ try {
   {
     const idleHome = join(workDir, 'idle-turn-home')
     mkdirSync(idleHome, { recursive: true })
-    const bridgeModUrl = new URL('../../../engine/studio/bridge.mjs', import.meta.url).href
+    const bridgeModUrl = new URL('../../../engine/studio/bridge.ts', import.meta.url).href
     const kitModUrl = new URL('../../../engine/test/kit.mjs', import.meta.url).href
     const script = `
       import { readdirSync } from 'node:fs'

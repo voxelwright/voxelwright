@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT BY HAND.
 // Single-source Rust -> TypeScript Wasm ABI contract (#1499).
-// Regenerate with: node engine/core/gen-abi.mjs
+// Regenerate with: node engine/core/gen-abi.ts
 // Verified against compiled core.wasm and Rust sources by: node engine/test/ffi-abi.mjs
 
 /**
@@ -9,6 +9,9 @@
  */
 export interface CoreBrowserExports {
   readonly memory: WebAssembly.Memory
+  // bay/pack.rs
+  bay_bridge_field(x: number, z: number): number
+  bay_bridge_field_words(): number
   // bay/sidewalks.rs
   bay_sidewalk_words(): number
   bay_sidewalks(x: number, z: number): number
@@ -20,9 +23,19 @@ export interface CoreBrowserExports {
   // bay/upper_rooms.rs
   bay_upper_window_at(wx: number, wy: number, wz: number): number
   bay_upper_window_ptr(): number
+  // bay/walk_seams.rs
+  bay_gutter_samples(): number
+  bay_pack_gutters(): number
+  // bay/walk_wells.rs
+  bay_tree_well(x: number, z: number, base: number, radius32: number): bigint
   // bay/wall_planes.rs
   bay_wall_field(x: number, z: number): number
   bay_wall_field_words(): number
+  bay_far_wall_field(x: number, z: number): number
+  bay_far_wall_begin(x: number, z: number): number
+  bay_far_wall_step(budget: number): number
+  bay_far_wall_field_ptr(): number
+  bay_far_wall_field_words(): number
   // crash_field.rs
   crash_field_impacts_room(count: number): number
   crash_field_wheels_room(count: number): number
@@ -67,6 +80,11 @@ export interface CoreBrowserExports {
   bodies_flush(): number
   bodies_step_stats(): number
   bodies_sector_builds(): number
+  bodies_anomalies_enable(on: number): void
+  bodies_anomalies_count(): number
+  bodies_anomalies_dropped(): number
+  bodies_anomalies_ptr(): number
+  bodies_anomalies_clear(): void
   bodies_words(): number
   bodies_count(): number
   bodies_asleep_unsupported(): number
@@ -316,6 +334,7 @@ export interface CoreBrowserExports {
   merged_words(): number
   core_mem_stat(which: number): number
   fine_cells(on: number): void
+  house_quarters(boxes: number): void
   fine_refused(): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
   make_finer(sx: number, sy: number, sz: number, fine: number): number
@@ -368,6 +387,11 @@ export interface CoreBrowserExports {
   hero_light(sort: number, which: number): number
   hero_lamp(sort: number, i: number, which: number): number
   whole_house(i: number, which: number): number
+  whole_house_count(): number
+  whole_house_lot_sig(): bigint
+  houses_near(x: number, z: number, radius: number): number
+  houses_near_ptr(): number
+  whole_house_front(i: number, k: number, which: number): number
   world_set_origin(ox: number, oy: number, oz: number): void
   world_origin_axis(axis: number): number
   world_source_kind(): number
@@ -385,6 +409,7 @@ export interface CoreBrowserExports {
   town_shop_front(x: number, z: number, shop: number): number
   ground_at(x: number, z: number): number
   feet_at(x: number, z: number): number
+  roof_at(x: number, z: number): number
   surface4_at(x: number, z: number): number
   paving_at(x: number, z: number): number
   top_at(x: number, z: number): number
@@ -472,6 +497,7 @@ export interface CoreOfflineExports {
   sector_top8(cx: number, cz: number, sub: number, below: number): number
   bay_roofs(on: number): void
   bay_roof_kind(pack_idx: number, bldg_idx: number): number
+  bay_roof_section(pack_idx: number, bldg_idx: number, field: number): number
   bay_roof_parapet(pack_idx: number, bldg_idx: number): number
   bay_roof_boxes(pack_idx: number): number
   hero_faces(sort: number, step: number, u: number, y: number, w: number, nu: number, ny: number, nw: number): number

@@ -1,4 +1,4 @@
-// How somebody in passive mode is drawn, and the car they drive (#2447, rules/passive.mjs): see-through like a ghost.
+// How somebody in passive mode is drawn, and the car they drive (#2447, rules/passive.ts): see-through like a ghost.
 // The middle of a body is thin and its outline thicker (not whole: over something bright that would be a broken black
 // line), and far away all of it is thicker, which keeps a figure at forty metres a figure. A person, what they hold and
 // their car are blended over the city by pipelines of their own, made when the first ghost is near (characters.ts,

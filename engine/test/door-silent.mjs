@@ -1,11 +1,11 @@
-// Joins that say nothing cannot keep a dedicated server's door shut (#526). Node only: the real master, `server.mjs`
+// Joins that say nothing cannot keep a dedicated server's door shut (#526). Node only: the real master, `server.ts`
 // (the generated town) and clients on the wire (node-datachannel), with the door's ICE ports pinned tight, so every
 // place at the door is a port and a join let go must give its port back before the next can have it.
 //
-//   node test/door-silent.mjs [--ports 6070] [--rounds 3] [--trickle 30] [--server server.mjs]
+//   node test/door-silent.mjs [--ports 6070] [--rounds 3] [--trickle 30] [--server server.ts]
 //
 // Ports (from --ports): +1 the master, +2 the world's server, UDP +4 to +9 the door's ICE: six, two of them players',
-// so four joins can wait. --server runs another copy of server.mjs (an older door, to see these steps fail on it).
+// so four joins can wait. --server runs another copy of server.ts (an older door, to see these steps fail on it).
 import { spawn, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { Agent, request } from 'node:http'
@@ -20,10 +20,10 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const PORTS = Number(arg('ports', '6070')), port = (n) => PORTS + n
-const ROUNDS = Number(arg('rounds', '3')), TRICKLE = Number(arg('trickle', '30')) * 1000, SERVER = arg('server', 'server.mjs')
+const ROUNDS = Number(arg('rounds', '3')), TRICKLE = Number(arg('trickle', '30')) * 1000, SERVER = arg('server', 'server.ts')
 /**
  * How long a join that says hello may take from its offer to its welcome, whatever is waiting at the door: a place
- * within 3 s (door.mjs PLACE_WAIT; joins answered under 2 s ago are not let go), its answer gathered, its channels open.
+ * within 3 s (door.ts PLACE_WAIT; joins answered under 2 s ago are not let go), its answer gathered, its channels open.
  * Measured here: 34 ms to 2.4 s.
  */
 const BOUND = 4000

@@ -1,7 +1,7 @@
 // Someone else's walk is drawn at the pace they walk it (#2387). Where people are goes round about ten times a second,
 // and a real line brings the tellings unevenly: some late, and after a lost packet several at once. The page went to
 // each as it came, so a steady walk was seen to pulse, stop and sprint. Here one person's page tells a world where they
-// are over one line, the world marks each place with its own time (rules/sampled.mjs) and tells it on over another, and
+// are over one line, the world marks each place with its own time (rules/sampled.ts) and tells it on over another, and
 // presence.ts draws them at 60 Hz. The lines are played by hand from seeds: no network, no clock, the same every run.
 // The old rule (go to the last place told, at 12 a second) is run over the very same lines beside it, and must fail.
 //
@@ -11,9 +11,9 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { blows } from '../rules/blows.mjs'
-import { mark, markHeard, placed } from '../rules/sampled.mjs'
-import { things as livingThings } from '../rules/things.mjs'
+import { blows } from '../rules/blows.ts'
+import { mark, markHeard, placed } from '../rules/sampled.ts'
+import { things as livingThings } from '../rules/things.ts'
 
 globalThis.location ??= { search: '?name=viewer', hostname: 'localhost', origin: 'http://localhost', href: 'http://localhost/' }
 const { presence } = await import('../page/presence.ts')
@@ -49,7 +49,7 @@ function page() {
   return { hear: (who, now) => as(now, () => far.onhere(who)), draw: (now) => as(now, () => folk.from[0](null, 0)[0]), where: others.where }
 }
 
-/** Where the world has someone for whatever is shot at them: its own rule (rules/blows.mjs), over a core that only keeps where it put them. */
+/** Where the world has someone for whatever is shot at them: its own rule (rules/blows.ts), over a core that only keeps where it put them. */
 function body() {
   const at = [0, 0, 0], core = { living_ghost: () => 1, living_vanish() {}, living_place(_, x, y, z) { at[0] = x; at[1] = y; at[2] = z } }
   const rule = blows({ core: () => core, clock: () => 0, folk: new Map(), tell() {}, post() {}, told() {}, happen() {}, hear() {} })
@@ -307,7 +307,7 @@ test('no number that can come over the line leaves someone nowhere for good', ()
   }
 })
 
-/** The world's carrying of whoever rides (rules/things.mjs), a step of 100 ms at a time, and what it tells of them. */
+/** The world's carrying of whoever rides (rules/things.ts), a step of 100 ms at a time, and what it tells of them. */
 function carried(p, pose) {
   const folk = new Map([[p.by, p]]), told = [], a = { pose, controls: { motor: {}, scheme: 'drive' } }
   let now = 0

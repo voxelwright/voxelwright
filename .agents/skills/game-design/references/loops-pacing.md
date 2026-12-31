@@ -20,15 +20,15 @@ on.
 |---|---|---|---|---|
 | Walk, run, jump, fly, chute | `engine/page/person.ts` (`AS_IT_IS`: pace 45 cells/s, jump 7.4 cells); a rule sets the numbers (`world.person`) | the body | the page moves its own body; the world judges blows | the EXPLORE map and the city; a rule's lines (`crossed`) and places (`near`). No goal of its own. |
 | Drive | `engine/page/living.ts`, `engine/core/src/bodies/living.rs`; G summons a coupe (`summon.ts`, not in a shared world) | living things | the world moves them; `world.drive` for rules | stunts (`stunts.ts`: combo, multiplier up to `MAX_MULTIPLIER` = 5, banks after `GRACE_SECONDS` = 2.8 s, records in the browser) and delivery (`delivery.ts`: pay, then `selectOrBuyVehicle`, `buyUpgrade`). Both page-local; a shared world has no street life, so no near misses there. A rule's `crossed`, `arrived`, `broke`. |
-| Blast | tools Hammer, Charge, Big charge (`blast` in `main.ts`, radius 5, 12, 32), Cannon, the Rocket's crater, fireballs | any cell; support decides what falls | yes, through `link.ts` (`blast`) | support, fire (with a spark) and debris. A rule hears `struck` when loose things meet a body, and `look` finds what changed. No event tells a rule that someone blasted; a page's blast shows only as a `blast` entry in `world.city`'s recent events (`shock` → `emitWorldStimulus` in `world.mjs`). |
+| Blast | tools Hammer, Charge, Big charge (`blast` in `main.ts`, radius 5, 12, 32), Cannon, the Rocket's crater, fireballs | any cell; support decides what falls | yes, through `link.ts` (`blast`) | support, fire (with a spark) and debris. A rule hears `struck` when loose things meet a body, and `look` finds what changed. No event tells a rule that someone blasted; a page's blast shows only as a `blast` entry in `world.city`'s recent events (`shock` → `emitWorldStimulus` in `world.ts`). |
 | Burn | Torch (`ignite(4)`), fireball | cells whose material `burns` (`kinds.rs`) | yes (`ignite`) | fire spreads by the material table; what burns away is an edit, so what it held falls. No rule event. |
 | Cleave | `engine/page/cleave.ts`; `CLEAVE_REACH` = 450 cells in `main.ts` | everything within 45 m along a cut | page only today (`cleft` in `main.ts` returns on `far`) | support: what is above the cut slides. |
 | Build | Brick (`place` in `main.ts`), a rule's `world.build`; `build-tools.ts` has no caller yet | cells | yes (`edit`) | support; a rule's own builds answer `built`. |
 | Wand spells | `engine/page/wand.ts`, `engine/page/spells.ts`: point, area, thing; colour, material, shiny, size, fireball | any cell or a thing's cells | yes (`edit`, `blast`, `ignite`) | the material table: a material spell changes weight, strength and burning at once. The most systemic verb we have. |
-| Hold, throw | `engine/rules/holding.mjs`, `hands.ts` (G, T) | made things | shared worlds only | `held`, `thrown`, `landed`, `struck` for rules. |
+| Hold, throw | `engine/rules/holding.ts`, `hands.ts` (G, T) | made things | shared worlds only | `held`, `thrown`, `landed`, `struck` for rules. |
 | Weapons | `kits/combat/combat-tools.ts` | cells, bodies, people | visuals only, except the Rocket's crater (`fight`, `knock` return on `far`) | ragdolls on a page alone. |
-| Make by talking | the ask bar; `engine/make/maker.mjs` | a new thing in the world | yes (one edit), within the door's `LIMITS` | the shelf keeps it; a made car can be driven. Nothing asks the player to make more. |
-| Write a rule | `write` in `engine/make/rules.mjs`; admins only in a lobby | the world's game | yes: rules are the one shared game logic | everything above that a rule hears, and its own `offer`, `show`, score and meters. |
+| Make by talking | the ask bar; `engine/make/maker.ts` | a new thing in the world | yes (one edit), within the door's `LIMITS` | the shelf keeps it; a made car can be driven. Nothing asks the player to make more. |
+| Write a rule | `write` in `engine/make/rules.ts`; admins only in a lobby | the world's game | yes: rules are the one shared game logic | everything above that a rule hears, and its own `offer`, `show`, score and meters. |
 
 What this shows:
 
@@ -99,7 +99,7 @@ Booth (Valve, AIIDE 2009), on Left 4 Dead:
 - "Algorithm adjusts pacing, not difficulty"; "Amplitude (difficulty) is not changed, frequency (pacing) is".
   "Constant, unchanging combat is fatiguing"; "Long periods of inactivity are boring".
 
-Ours: `engine/make/director.mjs` asks the model for exactly this shape ("calm, building, a peak, rest. Never a peak
+Ours: `engine/make/director.ts` asks the model for exactly this shape ("calm, building, a peak, rest. Never a peak
 straight after a peak"), per person, at most 12 thoughts and readings a minute, and only while a model answers. What
 does not carry over: Booth measures intensity from damage in a shooter; a creation sandbox has no damage, so the
 director reads what a person did (built, struck, rode) from rule events. Its inputs are limited to what rules hear
@@ -124,8 +124,8 @@ Our faucets and their drains or caps today:
 
 | Faucet | Cap or drain |
 |---|---|
-| Things made by a stranger | 6 a minute, 40 standing, 4,000,000 cells, within 1200 cells (`LIMITS`, `door.mjs`) |
-| Rules | `RULES_MOST` = 16 a world (`run.mjs`); admins only in a lobby |
+| Things made by a stranger | 6 a minute, 40 standing, 4,000,000 cells, within 1200 cells (`LIMITS`, `door.ts`) |
+| Rules | `RULES_MOST` = 16 a world (`run.ts`); admins only in a lobby |
 | Debris and bodies | the core's budgets (`rigid-bodies` skill) |
 | Delivery money | spent on vehicles, upgrades, paint, lights (`delivery-ui.ts`); page-local |
 | Stunt points | none: records, not currency, which is fine while nothing buys with them |

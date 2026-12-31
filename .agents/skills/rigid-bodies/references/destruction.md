@@ -101,7 +101,7 @@ goes in `Bodies::step` beside the others.
 
 ## Agreeing across clients
 
-`engine/world.mjs` is the only one deciding in a shared world: "Nobody else decides anything: a page in a shared
+`engine/world.ts` is the only one deciding in a shared world: "Nobody else decides anything: a page in a shared
 world applies only what this says, in the order it says it." It sends `log` (what must never be missed: cells out
 and back, bodies born and gone, dust) and `state` (where things are now). That is state synchronisation, which
 Fiedler calls "an approximate and lossy synchronization strategy" that does not need "perfect determinism".

@@ -1,5 +1,5 @@
 // A logo's link, run as a page of its own as voxels.world runs it (#450, boards.ts `leaving`): the folder
-// `node sf/build.mjs` writes, served as plain files, not in a frame. Chrome with WebGPU.
+// `node sf/build.ts` writes, served as plain files, not in a frame. Chrome with WebGPU.
 //
 // It fails unless, at 1280 x 720 and on an upright phone (390 x 844):
 //   - a click on a logo in the park's picture flies the eye to it and leaves the page where it is: no navigation, no
@@ -15,13 +15,13 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'leaving'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

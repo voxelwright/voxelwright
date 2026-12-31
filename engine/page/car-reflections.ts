@@ -433,8 +433,7 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
     let isOverlay = sceneZ > worldZ * 1.0015 + 1e-6;
     if (!isOverlay) {
       let pMeta = u32(v1.z);
-      let pFace = (pMeta >> 12u) & 7u;
-      var n = unpackFace(pFace);
+      var n = paneNormal(pMeta);
       if (dot(n, n) < 0.5) { n = -rd; }
       let om = 1.0 - max(dot(-rd, n), 0.0);
       let om2 = om * om;

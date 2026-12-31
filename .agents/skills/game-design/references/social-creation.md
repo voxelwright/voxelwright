@@ -2,7 +2,7 @@
 
 Part of `game-design`. Sources in [../sources.md](../sources.md). Who decides what, in code, is
 [game-mechanics facts: authority](../../game-mechanics/references/facts.md#authority). The transport is
-`lobby-transport` and `seat-transport`; the door's code is `engine/door.mjs`; the rules sandbox is `quickjs-sandbox`.
+`lobby-transport` and `seat-transport`; the door's code is `engine/door.ts`; the rules sandbox is `quickjs-sandbox`.
 
 ## Players and populations
 
@@ -20,7 +20,7 @@ review of a realm's rules can ask which of the four it gives something to do, an
 
 - "Never trust the client. Never put anything on the client. The client is in the hands of the enemy."
 - "Ideal community size is no larger than 250", and "administrative problems increase EXPONENTIALLY instead of
-  linearly". Ours: `PEOPLE_MOST` = 256 bodies a world (`world.mjs`).
+  linearly". Ours: `PEOPLE_MOST` = 256 bodies a world (`world.ts`).
 - "You're going to have violence done to people no matter what the facilities for it in the game are."
 - Lambert: "A bored player is a potential and willing subversive."
 - Ownership: "If they can build their own buildings, build a character, own possessions, hold down a job … then you
@@ -38,16 +38,16 @@ players." Design for what players give each other: a made thing others use, a ru
 
 The facts (each in code, see facts.md):
 
-- In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its records.
+- In a shared world `engine/world.ts` runs the one core everyone sees; pages apply its records.
 - A page moves its own player's body, because over a relay every step from the world would arrive late; the world
-  still judges what strikes that body (a ghost box, `BOX` in `engine/rules/blows.mjs`) and tells the page the push.
+  still judges what strikes that body (a ghost box, `BOX` in `engine/rules/blows.ts`) and tells the page the push.
 - `engine/page/link.ts` forwards `blast`, `ignite`, `ball` and `edit` asks, and what weapons fire as `shots`
-  (`engine/rules/shots.mjs`). Cleave, ropes, stunts, delivery, tennis and the eggs act on one page.
+  (`engine/rules/shots.ts`). Cleave, ropes, stunts, delivery, tennis and the eggs act on one page.
 - Rules are the only player-made game logic everyone shares, and only admins put them into a lobby's world.
 
 What follows for design:
 
-- A page-local mode is a single-player mode. Turning stunts into a shared contest means a rule (or `world.mjs`)
+- A page-local mode is a single-player mode. Turning stunts into a shared contest means a rule (or `world.ts`)
   that judges what counts, from what the world knows (`crossed`, `struck`, `world.things` speeds), not a page that
   reports its own score.
 - A shared verb must be one the world can judge. If only a page can tell whether it happened (a page-only
@@ -59,7 +59,7 @@ What follows for design:
 
 Schell's Lens of Griefing: "What systems in my game are easy to grief?", "How can I make my game boring to grief?",
 "Am I ignoring any loopholes?" In a world of destructible cells, every verb is a griefing verb. What bounds it today
-(`guide/multiplayer.md`, `door.mjs`, `serve.mjs`):
+(`guide/multiplayer.md`, `door.ts`, `serve.ts`):
 
 | Who | May |
 |---|---|
@@ -70,12 +70,12 @@ Schell's Lens of Griefing: "What systems in my game are easy to grief?", "How ca
 
 - A stranger makes at most 6 things a minute, keeps 40 standing and 4,000,000 cells, within 1200 cells of where
   their page says they are (`LIMITS`).
-- Another person's thing is theirs and an admin's to change, take out or pick up (`stranger` in `serve.mjs`).
+- Another person's thing is theirs and an admin's to change, take out or pick up (`stranger` in `serve.ts`).
 - A stranger's blast, fire or ball that would reach what another person has built is refused ("that could damage
-  someone else's thing", `engine/serve/blast-reach.mjs`): a blast by its box, sparks and fire with 3 m to run on, a
+  someone else's thing", `engine/serve/blast-reach.ts`): a blast by its box, sparks and fire with 3 m to run on, a
   ball along its way through the air. Living things (cars, whoever's) stop none of them and can be destroyed (#2447).
 - What a rule built comes back out only where the cell is still what it made and nobody stands in or on it
-  (`engine/rules/built.mjs`); a made thing is undone whole (`undo` in `engine/make/maker.mjs`).
+  (`engine/rules/built.ts`); a made thing is undone whole (`undo` in `engine/make/maker.ts`).
 
 The principles behind those choices, to keep when adding a verb:
 
@@ -126,20 +126,20 @@ meant to stay at 20 people and grew to 31.
 | | Dreams | Spawn | Voxelwright |
 |---|---|---|---|
 | What is made | sculpts, gadgets, scenes | a game in a git tree | things of cells and rules, in one shared city |
-| How | gadgets and wires, microchips | words to Savi, then code | words to the asker's own model (`maker.mjs`, `rules.mjs`) |
+| How | gadgets and wires, microchips | words to Savi, then code | words to the asker's own model (`maker.ts`, `rules.ts`) |
 | Lineage | remix genealogy | git history | a made thing's `by` and `wish`; the shelf keeps the reply; no remix tree yet |
 | Logic | the same gadgets | per-object scripts and `sim.js` | rules: one string in, wants out, checked by `obey` |
-| Errors told to the maker | | the row, line and field | `refused` with why, and up to three retries in a trial world (`TRIES` in `rules.mjs`) |
+| Errors told to the maker | | the row, line and field | `refused` with why, and up to three retries in a trial world (`TRIES` in `rules.ts`) |
 | What could not be made | | | `CANNOT` lines to `cannot.jsonl` and `POST /world/gap` |
 | Agents | | first-class accounts with caps | seats (`POST /world/join`), actors, minds voiced by someone's model |
 
 Design consequences:
 
-- **At once, then better.** Words the shelf knows are made with no model (`library.mjs`); new words stand first
+- **At once, then better.** Words the shelf knows are made with no model (`library.ts`); new words stand first
   from a quick model and are replaced by the best model's version unless someone holds, moved or drove it
-  (`best.mjs`). This is Gabler's "build the toy first" made into a pipeline: the player plays within a minute and
+  (`best.ts`). This is Gabler's "build the toy first" made into a pipeline: the player plays within a minute and
   the better thing arrives without asking. Keep both halves for anything new that is made by talking.
-- **The first rule is one loop with a way out.** `FIRST` in `rules.mjs` asks for "the one loop that makes it a game
+- **The first rule is one loop with a way out.** `FIRST` in `rules.ts` asks for "the one loop that makes it a game
   with its way out (how what is against the player ends)" and leaves variety and polish to the fuller version. That
   is the loops rule applied to generated games; review a generated rule for its one loop first.
 - **Playable first.** The shelf's nine kept things (`engine/make/kept`) and the realms that use them are our kits.

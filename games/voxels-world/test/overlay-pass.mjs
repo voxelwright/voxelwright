@@ -13,7 +13,7 @@
 //   node ../games/voxels-world/test/overlay-pass.mjs
 import { readFileSync } from 'node:fs'
 import { createOverlayPass } from '../places/sf/main/overlay-pass.ts'
-import { readSource } from '../../../engine/test/lib/page-source.mjs'
+import { readSource } from '../../../engine/test/lib/page-source.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

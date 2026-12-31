@@ -2,11 +2,10 @@
 import { HILL_FOLDS } from './common.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
-import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { WALL_RAIN } from '../material/wall-rain.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 
-export function surfaceWgsl(world: World, canGroundTrails: boolean): string {
+export function surfaceWgsl(world: ShaderWorldSpec, canGroundTrails: boolean): string {
   return /* wgsl */ `
 // The fitted normal can differ from the face used by paint and shadows on a slope.
 struct SurfaceGeometry {
@@ -21,6 +20,7 @@ struct Surface {
   rough: f32, metallic: f32, f0: vec3f, ao: f32, emissive: f32,
   wet: f32, puddle: f32, cls: u32, stuff: u32, flags: SurfaceFlags,
 
+  panePaint: u32,
   // Keep the authored surface separate from the directional mip for deferred layers.
   dirMipUsed: bool, dirSggxRough: f32, dirRecess: f32,
   dirEmissive: f32, dirEmissiveTint: vec3f,
@@ -29,7 +29,7 @@ struct Surface {
   brickSurfOn: bool, brickPacked: vec2u, archRoughDelta: f32, leafDapple: f32,
   // Rain on an upright face, 0..1. The ground's is wet.
   wallWet: f32,
-  asphRough: f32, trailAo: f32, trailRough: f32,
+  curbShadow: vec2f, asphRough: f32, trailAo: f32, trailRough: f32,
   trailMirror: f32, trailSparkle: f32, trailWet: f32,
   // What the wall's own joints leave of the ambient light. 1 off the surveyed walls.
   cavity: f32,
@@ -63,13 +63,25 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var rainPorosity = wallPorosity(paintKind);
   // Phase 5 (#1767): Unpack full 32-bit SurfaceAttr once per visible pixel (RGB565 linear albedo,
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
+  // Analytic bridge deck paint/barriers (#2839) override kind in Pass 1: use paintKind's exact palette
+  // colour instead of the underlying voxel cell's AttrPool albedo or directional brick mip.
+  let bridgeDeck = ${world.options.surveyedWalls ? 'refinedRoad(v0Center.w, roadMeta) && stuff == 7u && (paintKind & 0xff1fu) != 0x0607u && (v0Center.w & GROUND_BIT) == 0u' : 'false'};
+  let bridgeWall = ${world.options.surveyedWalls ? 'onWall && (wallPlain(roadMeta) || wallDown(roadMeta)) && stuff == 7u' : 'false'};
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
-  if ((hit.kind & 64u) == 0u && !seawallWater) {
+  var panePaint = 0u;
+  if ((hit.kind & 64u) == 0u && !seawallWater && !bridgeDeck && !bridgeWall) {
     let pagedHit = pagedSurfaceHitAt(hit.cell - lvCells, hit.level);
     let unpacked = pagedUnpackSurface(pagedHit.x);
     if (unpacked.valid && unpacked.materialClass == stuff) {
       pagedSurf = unpacked;
+      if (stuff == 11u && paneHasColour((paintKind >> 8u) & 255u, pagedHit.x)) {
+        panePaint = pagedHit.x;
+      }
     }
+  }
+  if ((hit.kind & 64u) != 0u && stuff == 11u) {
+    let coat = pagedSurfaceAt(hit.cell - lvCells, hit.level);
+    if (paneHasCoat(paintKind, coat)) { panePaint = coat; }
   }
   var albedo = vec3f(0.0);
   var dirSggxRough = 0.045;
@@ -88,13 +100,14 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       dirEmissiveTint = dm.emissiveTint;
     }
   }
-  ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
+  ${world.options.surveyedWalls ? `if (onWall && roadMeta > 0.0 && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
     let plain = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), pagedSurf.albedo, pagedSurf.valid);
-    if (!HAS_OPAQUE || quarterCell || wallIndoor(roadMeta)) {
-      // Trim cut in quarter cells, and a wall that looks into a room: plain paint, with no cladding or weather.
+    let trim = quarterCell || wallPlain(roadMeta);
+    if (!HAS_OPAQUE || trim || wallIndoor(roadMeta)) {
+      // Trim, and a wall that looks into a room: plain paint, with no cladding or weather.
       albedo = plain;
-      if (!quarterCell) { classRough = SURFACE_STUCCO.baseRough; }
+      if (!trim) { classRough = SURFACE_STUCCO.baseRough; }
     } else {
       let pixel = hit.t * g.pixel / ROAD_UNIT;
       let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
@@ -110,22 +123,25 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     // climbed a cell. Keep the material tint and get wear from continuous XZ.
     let tint = (paintKind >> 8u) & 255u;
     albedo = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), select(pagedSurf.albedo, albedo, dirMipUsed), pagedSurf.valid);
+  } else if (HAS_ROAD && stuff == 7u && !bridgeDeck && n.y > 0.5 && (paintKind & 0xb0u) == 0u && !FAST_SHADE && refinedRoad(v0Center.w, roadMeta)) {
+    albedo = groundPour(paintBase(paintKind), ro, rd, hit.t);
+  } else if (bridgeDeck || bridgeWall) {
+    albedo = paintBase(paintKind);
   } else if (pagedSurf.valid) {
-    let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
-    albedo = select(richBase, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(richBase, m.colour, stuff == 11u && panePaint == 0u);
   } else if (FAST_SHADE) {
     // Palette fallback for cells without an authored surface. Leave out procedural grain.
     albedo = paintBase(paintKind);
   } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced && !quarterTrim), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }` : `if (pagedSurf.valid) {
-    let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
-    albedo = select(richBase, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(richBase, m.colour, stuff == 11u && panePaint == 0u);
   } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced && !quarterTrim), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }`}
+  if (panePaint != 0u) { albedo = pagedAlbedoLinear(panePaint); }
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
   // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
   // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${HILL_FOLDS.midFrom / 10} m to
@@ -196,6 +212,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   if (AUTOTILE && !slope && (SHADE_CUT & 4u) == 0u && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
   if (seawallWater) { albedo *= 0.84; }
   if ((hit.kind & 16u) != 0u) { albedo = max(albedo, vec3f(0.16)); }
+  var walkRough = -1.0;
   var bwRough = 0.0;
   var bwSmooth = false;
   var bwAo = 1.0;
@@ -213,23 +230,31 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 32u) == 0u) {
-  let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
-  albedo = bw.albedo;
-  if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 * lvInvScale); bwSmooth = true; bwAo = bw.ao; }
-  bwRough = bw.rough;
-  bwEmit = bw.emit;
-  // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
-  if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if (HAS_ROAD && (paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
-      (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || hit.level == 1u)) {
+  var bwSkipMarks = false;
+  if ((HAS_ROAD || HAS_MASONRY) && !TILE_SURVEYED) {
+    let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
+    albedo = bw.albedo;
+    if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 * lvInvScale); bwSmooth = true; bwAo = bw.ao; }
+    bwRough = bw.rough;
+    bwEmit = bw.emit;
+    bwSkipMarks = bw.skipMarks;
+    // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
+    if (HAS_MASONRY && stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
+  }
+  if (HAS_ROAD && !onWall && (paintKind & 0xff1fu) == 0x0607u && !bwSkipMarks && n.y > -0.1 &&
+      (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || (roadMeta == 0.0 && tread && hit.level <= 1u))) {
     let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta, FAST_SHADE);
     albedo = walk.colour;
-    n = walk.face;
-    face = n;
-    // The surveyed line has settled which way this face looks, so no step of the stair under it is bevelled (#2591).
-    if (n.y < 0.5) { slope = true; }
+    n = walk.normal;
+    face = walk.face;
+    // The survey already supplies the bevel. Never shade a voxel riser
+    // under a fitted top or turn a reveal back into a tread.
+    if (walk.rough >= 0.0) {
+      slope = true;
+      walkRough = walkRoughness(walk, select(pagedSurf.roughness, classRough, classRough >= 0.0 && !bwSmooth));
+    }
   }
-  if (HAS_ROAD && ((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
+  if (HAS_ROAD && ((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bwSkipMarks) {
     let railsOnly = stuff == 7u;
     let markings = marked(albedo, ro, rd, hit.t, railsOnly);
     albedo = markings.rgb;
@@ -248,6 +273,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var result: Surface;
   result.geoN = face;
   result.rough = select(pagedSurf.roughness, classRough, classRough >= 0.0 && !bwSmooth);
+  if (walkRough >= 0.0) { result.rough = walkRough; }
   result.metallic = pagedSurf.metallic;
   result.f0 = mix(vec3f(0.04), albedo, pagedSurf.metallic);
   result.ao = bwAo;
@@ -259,6 +285,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   result.cls = pagedSurf.materialClass;
   result.stuff = stuff;
   result.flags = SurfaceFlags(pagedSurf.valid, pagedSurf.rubble, pagedSurf.translucent);
+  result.panePaint = panePaint;
   result.dirMipUsed = dirMipUsed;
   result.dirSggxRough = dirSggxRough;
   result.dirRecess = dirRecess;
@@ -404,6 +431,18 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
         albedo = leanAlbedo;
       }
     }
+    if ((v0Center.w & 0x10000000u) != 0u && hit.t < 365.0 * ROAD_UNIT && !FAST_SHADE) {
+      let pan = walkGutter(p, rd, hit.t, geomN);
+      result.curbShadow = pan.shadow;
+      let channel = pan.material;
+      let coverage = channel.a * (1.0 - max(markProtected, markFinish.beads));
+      let wet = fn_wet_film(result.wet);
+      let gutter = fn_wet_albedo(channel.rgb, 0.76, fn_wet_damp(result.wet), 0.0, wet);
+      albedo = mix(albedo, gutter, coverage);
+      asphRough = mix(asphRough, mix(0.81, 0.23, wet), coverage);
+      n = normalize(mix(n, geomN, coverage * 0.88));
+      stoneGlint *= 1.0 - coverage;
+    }
   } else if (wetTop && n.y > 0.5 && canWet(stuff, 3u) && result.wet > 0.01) {
     let wDamp = fn_wet_damp(result.wet);
     let wFilm = fn_wet_film(result.wet);
@@ -441,7 +480,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     let seen = select(0.0, bitcast<f32>(brickPacked.y), brickPacked.x != 0u);
     let streak = f32((brickPacked.x >> 20u) & 15u) / 15.0 * seen * mix(0.82, 1.0, qc.y);
     let damp = f32((brickPacked.x >> 24u) & 15u) / 15.0 * seen;
-    let kerb = kerbFace || (stuff == 7u && roadMeta <= -5.0);
+    let kerb = kerbFace || (!onWall && stuff == 7u && roadMeta <= -5.0);
     let height = select(wallHeightFromDamp(damp, qc.y), 0.0, kerb);
     var runoff = 0.0;
     if (max(streak, damp) > 0.0) {

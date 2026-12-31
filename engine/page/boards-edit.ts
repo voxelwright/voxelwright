@@ -1,4 +1,4 @@
-// The billboards' editor (#450, `?boards=edit`, served by `node sf/boards.mjs edit`): a panel over the realm to add a
+// The billboards' editor (#450, `?boards=edit`, served by `node sf/boards.ts edit`): a panel over the realm to add a
 // board on the roof one is looking at, to move, turn and size it where it stands, to say what it shows and where it
 // leads, and to save the file (sf/boards.json). Every change is laid in the world at once. Loaded only when asked for:
 // a visitor's page never fetches it.

@@ -271,8 +271,9 @@ fn line(at: f32, every: f32, first: f32, wide: f32, s: f32) -> bool {
 }
 
 // ── Salesforce Tower (Pelli Clarke Pelli, 2018): 326 m, 61 floors, a square with round corners that draws in as it
-// rises, glass behind white sunshades at every floor, and over the top floor an open crown of the same grid, 46 m
-// high, with a screen of lamps inside it.
+// rises, blue-grey glass behind white sunshades at every floor, and over the top floor a crown of the same grid, 46 m
+// high, closed by panels of pale pierced metal with a screen of lamps behind them. Up the middle of each side of the crown,
+// and three floors into the glass, runs a channel between two ribs.
 //
 // Its foot is the map's outline (Overture: 53.8 by 54.2 m across the flats, 64 m corner to corner, so the corners
 // are rounded at 0.55 of the half width). Above 193 m the outline clears the Potrero Hill skyline (Pi.1415926535,
@@ -292,9 +293,11 @@ fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
     if y < 0.0 || y >= SF_TOP {
         return 0;
     }
-    // Its glass is a deeper blue than a window's: lit by the sun it is the sky's blue and not white.
-    let glass = kind(GLASS, colour(14, 2));
+    // Its coat throws back a third of the sky and is darker than it by day. A pale one threw back all but as much as there
+    // was, and from afar the tower was the colour of what stood behind it: a cage of its sunshades (#2580).
+    let glass = kind(GLASS, colour(14, 9));
     let white = kind(STEEL, WHITE);
+    let panel = kind(STEEL, grey(1));
     let a = SF_HALF * between(&SF_TAPER, y);
     let r = a * SF_ROUND;
     // How far outside the wall (inside is less than 0), and how far along it: across a flat from its middle, round
@@ -311,20 +314,36 @@ fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
     let fin = line(along, 3.0, 1.5, 0.2, s) && s <= 0.5;
     // From further the fins are still the grid the tower is known by: a column of paler glass, to cells of a metre.
     let far_fin = s > 0.5 && s <= 1.0 && line(along, 3.0, 1.5, 0.2, s);
-    // Two ribs up each flat of the crown, a third of the way in from its corners: they catch the light.
-    let rib = !corner && s <= 1.0 && member(along.abs() - a * 0.3, 0.3, s);
+    // The channel, and the ribs either side of it: they catch the light.
+    let seam = !corner && s <= 1.0 && y >= SF_CROWN - 3.0 * SF_FLOOR;
+    let rib = seam && member(along.abs() - 1.3, 0.3, s);
+    let seam = seam && along.abs() < 1.3;
     let skin = -(2.5 * s + 0.3);
     if y >= SF_CROWN {
         // The crown. Its skin is the grid alone with the air between; within it a wall that is the screen, and the
-        // plant under an open top.
-        let ring = line(y, SF_FLOOR / 2.0, 0.0, 0.3, s) || y >= SF_TOP - 0.6f32.max(s);
+        // plant under an open top. At coarse cells (> 1 m) space rings every floor so each ring stays one thin band
+        // rather than merging into solid steel, and thicken the closed skin to `skin` so a rotated grid never punches
+        // through to the dark interior wall behind it.
+        let crown_step = if s > 1.0 { SF_FLOOR } else { SF_FLOOR / 2.0 };
+        let ring = line(y, crown_step, 0.0, 0.3, s) || y >= SF_TOP - 0.6f32.max(s);
         if d > 0.0 {
             return if s <= 0.45 && d <= 0.3 && (ring || line(along, 1.5, 0.75, 0.2, s)) { white } else { 0 };
         }
-        if d > -0.6f32.max(s) {
-            // In cells of half a metre or more the grid is too fine to be open (it came out a skin with holes at
-            // random): a pale skin, its rings paler still until they too are finer than a cell.
-            return if s > 0.45 { if rib || ring && s <= 2.4 { kind(STEEL, grey(1)) } else { kind(GLASS, colour(14, 7)) } } else if rib || ring || line(along, 1.5, 0.75, 0.2, s) { white } else { 0 };
+        let crown_skin = if s > 0.45 { skin } else { -0.6f32.max(2.0 * s) };
+        if d > crown_skin {
+            // In cells of half a metre or more the grid is flush with its panels: decided purely by its height in the ring
+            // grid, so every ring is whole around the perimeter.
+            return if rib || !seam && ring && s <= 2.4 {
+                white
+            } else if s > 0.45 {
+                if seam { kind(STEEL, grey(3)) } else { panel }
+            } else if !seam && line(along, 1.5, 0.75, 0.2, s) {
+                white
+            } else if d <= crown_skin + s.max(0.2) {
+                if seam { kind(STEEL, grey(3)) } else { panel }
+            } else {
+                0
+            };
         }
         if y < SF_CROWN + 0.6f32.max(s) {
             return kind(ROOFING, grey(9));
@@ -346,11 +365,14 @@ fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
         // The lobby: three floors of glass between columns, under the first sunshade.
         return if line(along, 9.0, 4.5, 1.2, s) && s <= 1.0 { kind(STEEL, grey(3)) } else { kind(GLASS, colour(14, 8)) };
     }
-    if shade {
-        // A sunshade's row. Where a cell is a third of a floor or more the row is part glass: paler glass, not white.
-        return if s <= 1.0 { white } else if s <= 2.4 { kind(GLASS, colour(14, 0)) } else { glass };
+    if rib || seam {
+        return if rib { white } else { kind(STEEL, grey(3)) };
     }
-    if fin { white } else if far_fin { kind(GLASS, colour(14, 0)) } else { glass }
+    if shade {
+        // A sunshade's row: whole horizontal ring at every floor up to 1.6 m cells.
+        return if s <= 2.4 { white } else { glass };
+    }
+    if fin { white } else if far_fin { kind(GLASS, colour(14, 8)) } else { glass }
 }
 
 
@@ -1609,7 +1631,7 @@ const BB_TOWERS: [(f32, f32); 4] = [(-1082.4, 160.0), (-378.5, 160.0), (378.5, 1
 /// Where the upper roadway comes level with BB_ROAD: this far into the main span past the Rincon tower (m).
 const BB_CREST_PAST: f32 = 100.0;
 /// The upper roadway's grade where it meets the surveyed span at the west end (rise per metre eastward): the surveyed
-/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.mjs PROFILE_FIXES).
+/// span falls 1.1 to 1.4% westward over its first 45 m (after sf/bridges.ts PROFILE_FIXES).
 const BB_WEST_GRADE: f32 = 0.012;
 
 /// Upper-deck height along the Bay Bridge western span: from the surveyed span's height and grade at the west end up
@@ -4121,15 +4143,27 @@ mod tests {
     }
 
     #[test]
-    fn a_sunshade_is_one_row_of_coarse_cells_and_the_crown_is_open_near() {
+    fn a_sunshade_is_one_row_of_coarse_cells_and_the_crown_is_shut_behind_its_grid() {
         // Up one flat's middle, in cells of 0.8 m: one row in each floor is the sunshade.
         let rows = (40..140).filter(|&j| salesforce(SF_HALF - 0.4, j as f32 * 0.8 + 0.4, 0.3, 0.8) == kind(STEEL, WHITE)).count();
         assert!((17..=19).contains(&rows), "{rows} rows of sunshade in 80 m");
-        // The crown's skin at 10 cm is mostly air; in cells of 1.6 m it is shut.
-        let a = SF_HALF * between(&SF_TAPER, 300.05);
-        let open = (0..200).filter(|&i| salesforce(a - 0.05, 300.05 + i as f32 * 0.1, 1.0 + i as f32 * 0.013, 0.1) == 0).count();
-        assert!(open > 100, "{open} of 200 cells of the crown's skin are air");
-        assert_ne!(salesforce(SF_HALF * between(&SF_TAPER, 300.8) - 0.8, 300.8, 0.8, 1.6), 0);
+        // The crown's grid at 10 cm is mostly air, and behind it are its panels: nothing is seen through it (#2580). In great
+        // cells the two are one.
+        let across = |y: f32, along: f32, s: f32| {
+            let a = SF_HALF * between(&SF_TAPER, y);
+            (0..(2.0 / s).ceil() as usize).map(|i| salesforce(a + 0.35 - i as f32 * s, y, along, s)).find(|k| *k != 0)
+        };
+        let (mut open, mut shut) = (0, 0);
+        for i in 0..400 {
+            let (y, along) = (SF_CROWN + 0.05 + i as f32 * 0.11, 2.1 + (i % 37) as f32 * 0.21);
+            open += i32::from(salesforce(SF_HALF * between(&SF_TAPER, y) - 0.05, y, along, 0.1) == 0);
+            for s in [0.1, 0.4, 0.8, 1.6] {
+                let met = across(y, along, s);
+                assert!(met.is_some_and(|k| k & 15 == u16::from(STEEL)), "{y} m up, {along} along, in cells of {s}: {met:?}");
+                shut += 1;
+            }
+        }
+        assert!(open > 200 && shut == 1600, "{open} of 400 cells of the crown's grid are air");
     }
 
     #[test]

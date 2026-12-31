@@ -1,5 +1,5 @@
 // The game draws no rooftop boards unless asked (#1043, page/boards-gate.ts), read from a real page: the folder
-// `node sf/build.mjs` writes (this checkout's page code over it, as test/sf-logos.mjs does), in Chrome with WebGPU.
+// `node sf/build.ts` writes (this checkout's page code over it, as test/sf-logos.mjs does), in Chrome with WebGPU.
 //
 //   node test/sf-boards-gate.mjs [--no-build] [--dist dist-sf [--built | --code <engine folder>]]
 //
@@ -13,16 +13,16 @@ import { existsSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const given = arg('dist', 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given)
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.ts --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
 
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { console.error(`stopped by ${signal}`); back(); process.exit(1) })

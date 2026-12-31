@@ -2,12 +2,12 @@
    with a park sign holding the ways out. Everything here is scoped to that page.
 
    The fog stands still in CSS: a veil and four banks. That is the whole picture without a script
-   and under reduced motion. With motion allowed, lost/fog.js paints the same veil and banks on a
+   and under reduced motion. With motion allowed, lost/fog.ts paints the same veil and banks on a
    canvas, drifts them, and the CSS banks step aside (.lost[data-fog="live"]).
 
-   Colours: the fog's follow the 3D marine layer in landing/fog.js (grey-blue by day; navy at
+   Colours: the fog's follow the 3D marine layer in landing/fog.ts (grey-blue by day; navy at
    night, lit orange from the city below). The sign's are the park directory's enamel, brass and
-   cream from landing/sign-paint.js. */
+   cream from landing/sign-paint.ts. */
 
 /* Night, as the dark finishes have it; the Ceramic finish is day. */
 .lost {

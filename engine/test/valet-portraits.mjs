@@ -1,6 +1,6 @@
 // A mesh car's Valet portrait shows its lamps and glass where the podium frame has them (#938). The portraits were once
 // drawn from the car's 10 cm cells, which have no lamps and, on some cars, no side glass. Each car's role frame of the
-// same podium view (test/fixtures/valet-roles/<id>.png, written by sf/valet-podium.mjs beside the portraits) says
+// same podium view (test/fixtures/valet-roles/<id>.png, written by sf/valet-podium.ts beside the portraits) says
 // which pixels are paint, glass and lamp; this reads every portrait (page/valet/<id>-<Colour>.webp) against it:
 //   - the car is where the frame has it: its paint pixels are painted (the colour's hue, or a neutral white or silver);
 //   - the transit vehicles have no paint slots and keep their two-tone liveries in every colour;
@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readPng } from '../sf/detail.mjs'
+import { readPng } from '../sf/detail.ts'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { CHROME, launchChrome } from './kit.mjs'
@@ -38,7 +38,7 @@ if (idsAt >= 0) {
   if (!targetIds.length) throw new Error('--ids requires at least one non-empty model id')
 }
 
-/** The role a role-frame pixel is drawn in (sf/valet-podium.mjs), by its flat colour; null for the podium or a tyre. */
+/** The role a role-frame pixel is drawn in (sf/valet-podium.ts), by its flat colour; null for the podium or a tyre. */
 export function roleOf(r, g, b) {
   if (Math.max(r, g, b) - Math.min(r, g, b) <= 60) return null
   if (r < 120 && g > 140 && b > 140) return 'glass'

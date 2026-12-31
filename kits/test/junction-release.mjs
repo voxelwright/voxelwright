@@ -1,5 +1,5 @@
 // The release build carries the city's junction graph, and it reaches every race (#704, guide/macro-routing.md).
-// Reads what the page reads, from a built SF realm (sf/build.mjs):
+// Reads what the page reads, from a built SF realm (sf/build.ts):
 //   1. the realm record in sf/index.html names the graph (`street.junctions`), and bay/<that file> is there;
 //   2. it is a VJG1 graph folded from as many squares as the build's release lists street graphs for;
 //   3. every course in sf/races/sf-courses.json can have rivals: its start and every gate lie within GATE_SNAP of an
@@ -19,7 +19,7 @@ import { JunctionRouter, junctionBuffers, readJunctionGraph } from '../../engine
 import { BROADWAY_BORE_WAY } from '../open-world/street/index.ts'
 import { lapGates, parseCourses } from '../../engine/page/racing/courses.ts'
 import { CELLS_PER_M, GATE_SNAP, gateNodes } from '../../engine/page/features/racing.ts'
-import { junctionSquares } from '../../engine/sf/junctions.mjs'
+import { junctionSquares } from '../../engine/sf/junctions.ts'
 import { COUNTING_FLAGS, control, youngUsed } from '../../engine/test/young-bytes.mjs'
 
 const ENGINE = fileURLToPath(new URL('../../engine/', import.meta.url))
@@ -77,7 +77,7 @@ const done = () => {
 const dist = resolve(ENGINE, arg('dist', 'dist-sf'))
 const page = join(dist, 'sf', 'index.html')
 if (!existsSync(page)) {
-  console.error(`junction-release: no built realm at ${dist} (sf/index.html).\n  Build one: node sf/build.mjs (dist-sf), or node sf/build.mjs --fast --out <dir> and pass --dist <dir>.`)
+  console.error(`junction-release: no built realm at ${dist} (sf/index.html).\n  Build one: node sf/build.ts (dist-sf), or node sf/build.ts --fast --out <dir> and pass --dist <dir>.`)
   process.exit(1)
 }
 console.log(`junction-release: ${dist}`)
@@ -89,7 +89,7 @@ const name = realm?.street?.junctions
 check(!!name, `the realm record names a junction graph (street.junctions: ${JSON.stringify(name ?? null)})`)
 const file = name ? join(dist, 'bay', name) : null
 const there = !!file && existsSync(file)
-check(there, `the build wrote it (${file ?? 'bay/?'})${there ? '' : ': rebuild with node sf/build.mjs, which folds it from the release'}`)
+check(there, `the build wrote it (${file ?? 'bay/?'})${there ? '' : ': rebuild with node sf/build.ts, which folds it from the release'}`)
 if (!there) done()
 
 // 2. Folded from the whole release.

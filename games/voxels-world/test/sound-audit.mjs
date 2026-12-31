@@ -568,7 +568,7 @@ const garageSrc = readFileSync(resolve(dir, '../../games/voxels-world/places/sf/
 const policeUiSrc = readFileSync(resolve(dir, '../../games/voxels-world/src/police-ui.ts'), 'utf8')
 const realmUiSrc = readFileSync(resolve(dir, '../page/realm-ui/markup.ts'), 'utf8')
 const realmAudioSrc = readFileSync(resolve(dir, '../page/realm-ui/audio.ts'), 'utf8')
-const kitSoundSrc = readFileSync(resolve(dir, '../kit/src/core/sound.js'), 'utf8')
+const kitSoundSrc = readFileSync(resolve(dir, '../kit/src/core/sound.ts'), 'utf8')
 check(/ctx\?\.sfx\('tap'\)/.test(garageSrc) && /ctx\?\.sfx\(ok \? 'order' : 'spill'\)/.test(garageSrc), 'Valet phone app triggers tap/order/spill UI SFX')
 check(/ctx\?\.sfx\(res\.ok \? 'scan' : 'spill'\)/.test(policeUiSrc) && /ctx\?\.sfx\(ok \? 'door' : 'spill'\)/.test(policeUiSrc), 'Fixer phone app triggers scan/order/door/spill UI SFX')
 check(/audio-mute/.test(realmUiSrc) && /audio-master/.test(realmUiSrc) && /audio-sfx/.test(realmUiSrc) && /audio-music/.test(realmUiSrc), 'Settings panel includes Mute toggle and Master/SFX/Music sliders')

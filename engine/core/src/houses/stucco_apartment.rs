@@ -5,7 +5,7 @@
 //! across wall colour, lidar eave height, architectural details, and all five [`HouseTrade`] ground uses.
 
 use super::build::Builder;
-use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, UpperLayout, pick_scheme, round4};
+use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, pick_scheme, round4};
 use super::fittings::*;
 use super::record::*;
 use super::rooms;
@@ -15,7 +15,7 @@ use crate::kinds::*;
 const LOBBY_STOREY: i16 = 152;
 const STUCCO_STEP: i16 = 20;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let stucco = |h, t| kind(PLASTER, colour(h, t));
     // [stucco wall, trim, shade, dark stone base band, steel casement sash]
     let [body, trim, shade, base, sash] = pick_scheme(site, 21, &[
@@ -46,14 +46,7 @@ fn paint(site: &Site) -> Paint {
     p
 }
 
-struct StuccoPlan {
-    plan: Plan,
-    ground: GroundPlan,
-    upper: UpperLayout,
-    choices: HouseChoices,
-}
-
-fn plan_of(site: &Site) -> StuccoPlan {
+pub(super) fn plan_of(site: &Site) -> common::StoreyPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
@@ -87,12 +80,18 @@ fn plan_of(site: &Site) -> StuccoPlan {
         bay: upper.bay,
         garages: ground.garages.clone(),
         parapet: common::effective_parapet(&choices, site),
+        gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
-    StuccoPlan { plan, ground, upper, choices }
+    common::StoreyPlan { plan, ground, upper, choices }
 }
 
 pub fn house(site: &Site) -> House {
+    house_with_rooms(site, rooms::stairs_and_flats)
+}
+
+pub(super) fn house_with_rooms(site: &Site, inside: impl Fn(&mut Builder, &Paint, &Plan, &Site, &GroundPlan)) -> House {
     let p = paint(site);
     let right = site.on_street(RIGHT) && !site.on_street(LEFT);
     let site = &if right { site.mirrored() } else { site.clone() };
@@ -110,21 +109,18 @@ pub fn house(site: &Site) -> House {
         } else {
             None
         };
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
+        common::shell(b, &p, plan, site, &steps, ShellOpts { base_band, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &sp.ground, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &sp.upper, choices, p.body, 130);
         common::build_roofline(b, &p, plan, &sp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);
         common::roof(b, &p, plan, site, choices, RoofOpts::APARTMENT);
-        let (left_doors, right_doors) = common::ground_lobby_doors(plan, &sp.ground);
-        rooms::stairs_and_flats(b, &p, plan, site, &left_doors, &right_doors);
+        inside(b, &p, plan, site, &sp.ground);
         rooms::ground_for_trade(b, &p, plan, &sp.ground, site);
         common::clip_party_overhangs(b, plan, STUCCO_STEP + 14);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    if choices.cladding.brick_wear {
-        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
-    }
+    common::clad_body(&mut b.house, p.body, choices.cladding.brick_wear);
     let lowest = sp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(sp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret || sp.ground.trade == HouseTrade::Stoop || sp.ground.garage_stoop { 100 } else { 80 };

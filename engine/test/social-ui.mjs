@@ -5,7 +5,7 @@
 //      body-box overlap avoidance keeps prompt clear of the character's box.
 //   3. Offline 0 ms Greet/Antagonize/Defuse escalation, 3D overhead speech pill injection (`observeLocal`),
 //      and `[Enter] Talk` Mind escalation callback.
-//   4. Live `POST /world/social` & `GET /world/city` round-trip against `serve.mjs`: calm auto-hide, greet/antagonize
+//   4. Live `POST /world/social` & `GET /world/city` round-trip against `serve.ts`: calm auto-hide, greet/antagonize
 //      escalation, non-omniscient witness alert auto-show, and `[F]` witness interception auto-hide.
 //   5. Zero key-binding collisions against `engine/page/keys.ts` (`OWN`/`YIELDED`, never `FREE`) and passthrough when idle.
 //
@@ -692,8 +692,8 @@ console.log('3. Key-binding registry check against engine/page/keys.ts')
   )
 }
 
-// ── 4. Live POST /world/social & GET /world/city Integration via serve.mjs ─────
-console.log('4. Live POST /world/social & GET /world/city integration against serve.mjs')
+// ── 4. Live POST /world/social & GET /world/city Integration via serve.ts ─────
+console.log('4. Live POST /world/social & GET /world/city integration against serve.ts')
 const dir = mkdtempSync(join(tmpdir(), 'engine-social-ui-'))
 const file = join(dir, 'world.log')
 const server = await serve('/dev/null', ['--world', file])

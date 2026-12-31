@@ -503,6 +503,11 @@ fn trace_room_ray<W: VoxelQuery>(
         f32::INFINITY
     };
 
+    let mut air_key = [i32::MIN; 3];
+    let mut air_sector = false;
+    let mut span_cache = (i32::MIN, i32::MIN, 0i32, -1i32);
+    let mut last_air = (i32::MIN, i32::MIN, i32::MAX);
+
     for _ in 0..max_steps {
         let t_enter;
         
@@ -528,8 +533,26 @@ fn trace_room_ray<W: VoxelQuery>(
             break;
         }
 
-        if world.is_solid_fast(ix, iy, iz) {
-            let k = world.voxel_kind(ix, iy, iz);
+        let key = [ix >> 6, iy >> 6, iz >> 6];
+        if key != air_key {
+            air_key = key;
+            air_sector = world.as_ground_mut().is_some_and(|g| g.is_sector_air(key, &mut span_cache));
+        }
+        if air_sector {
+            continue;
+        }
+        if ray.step_y >= 0 && ix == last_air.0 && iz == last_air.1 && iy > last_air.2 {
+            continue;
+        }
+
+        // Acoustic room rays never trigger synchronous `House::build`; built houses & edits remain exact (#2855).
+        let k = world.voxel_kind_distant(ix, iy, iz);
+        if k == 0 && ray.step_y >= 0 && (ix != last_air.0 || iz != last_air.1) {
+            if let Some(a) = world.as_ground_mut().and_then(|g| g.unedited_air_above(key, ix, iz)) {
+                last_air = (ix, iz, a);
+            }
+        }
+        if k != 0 {
             let mat = (k & 15) as u8;
             if mat != 0 {
                 // Upward-facing horizontal surface or steep downward ground below the listener's head
@@ -983,6 +1006,11 @@ fn trace_segment_absorption<W: VoxelQuery>(
     let mut first_hit_axis = 0u8;
     let mut hit_any = false;
 
+    let mut air_key = [i32::MIN; 3];
+    let mut air_sector = false;
+    let mut span_cache = (i32::MIN, i32::MIN, 0i32, -1i32);
+    let mut last_air = (i32::MIN, i32::MIN, i32::MAX);
+
     for _ in 0..max_steps {
         let t_enter;
         
@@ -1007,8 +1035,26 @@ fn trace_segment_absorption<W: VoxelQuery>(
             break;
         }
 
-        if world.is_solid_fast(ix, iy, iz) {
-            let k = world.voxel_kind(ix, iy, iz);
+        let key = [ix >> 6, iy >> 6, iz >> 6];
+        if key != air_key {
+            air_key = key;
+            air_sector = world.as_ground_mut().is_some_and(|g| g.is_sector_air(key, &mut span_cache));
+        }
+        if air_sector {
+            continue;
+        }
+        if step_y >= 0 && ix == last_air.0 && iz == last_air.1 && iy > last_air.2 {
+            continue;
+        }
+
+        // Acoustic absorption rays never trigger synchronous `House::build`; built houses & edits remain exact (#2855).
+        let k = world.voxel_kind_distant(ix, iy, iz);
+        if k == 0 && step_y >= 0 && (ix != last_air.0 || iz != last_air.1) {
+            if let Some(a) = world.as_ground_mut().and_then(|g| g.unedited_air_above(key, ix, iz)) {
+                last_air = (ix, iz, a);
+            }
+        }
+        if k != 0 {
             let mat = (k & 15) as usize;
             let att = MATERIAL_ATTENUATION[mat];
             if att > 0.0 {
@@ -1174,6 +1220,17 @@ impl PathJob {
                 self.looked = all;
                 break;
             }
+            // Exact branch-and-bound: once aperture_boost is saturated (open_hits >= 9), no opening on this
+            // or any wider ring can beat `best_diff_trans` if even a zero-absorption, zero-bend detour falls short.
+            if self.open_hits >= 9 && self.best_diff_trans > 0.0 {
+                let min_total = 2.0 * (self.dist * 0.5).hypot(radius);
+                let min_detour_m = (min_total - self.dist).max(0.0) * METERS_PER_CELL;
+                let max_ring_trans = ((self.dist / min_total).clamp(0.15, 1.0) * (-min_detour_m * 0.14).exp()).clamp(0.0, 0.96);
+                if max_ring_trans <= self.best_diff_trans {
+                    self.looked = all;
+                    break;
+                }
+            }
             let around = DIFFRACT_RING[self.looked % DIFFRACT_RING.len()];
             self.looked += 1;
             self.opening(world, radius, around);
@@ -1188,23 +1245,22 @@ impl PathJob {
         let wy = self.wall_mid[1] + (self.u[1] * ca + self.v[1] * sa) * radius;
         let wz = self.wall_mid[2] + (self.u[2] * ca + self.v[2] * sa) * radius;
 
-        // O(1) air pre-filter: skip solid wall probes immediately without casting DDA rays.
+        let w = [wx, wy, wz];
+        let d_sw2 = (w[0] - s[0]).powi(2) + (w[1] - s[1]).powi(2) + (w[2] - s[2]).powi(2);
+        let d_wl2 = (l[0] - w[0]).powi(2) + (l[1] - w[1]).powi(2) + (l[2] - w[2]).powi(2);
+        if d_sw2 < 0.25 || d_wl2 < 0.25 {
+            return;
+        }
+        // O(1) air pre-filter: skip solid wall probes immediately without casting DDA rays or building houses (#2855).
         let wix = wx.floor() as i32;
         let wiy = wy.floor() as i32;
         let wiz = wz.floor() as i32;
-        if world.is_solid_fast(wix, wiy, wiz) {
-            let k = world.voxel_kind(wix, wiy, wiz);
-            if (k & 15) != 0 {
-                return;
-            }
-        }
-
-        let w = [wx, wy, wz];
-        let d_sw = ((w[0] - s[0]).powi(2) + (w[1] - s[1]).powi(2) + (w[2] - s[2]).powi(2)).sqrt();
-        let d_wl = ((l[0] - w[0]).powi(2) + (l[1] - w[1]).powi(2) + (l[2] - w[2]).powi(2)).sqrt();
-        if d_sw < 0.5 || d_wl < 0.5 {
+        let wk = world.voxel_kind_distant(wix, wiy, wiz);
+        if (wk & 15) != 0 {
             return;
         }
+        let d_sw = d_sw2.sqrt();
+        let d_wl = d_wl2.sqrt();
 
         // A true doorway/window/breach diffraction path must pass through open air (or light
         // glass/foliage), never punch through another solid masonry wall or sealed roof. The

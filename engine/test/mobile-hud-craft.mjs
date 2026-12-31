@@ -89,7 +89,7 @@ const HARNESS = `<!doctype html>
   import { createPoliceHud } from '/games/voxels-world/src/police-ui.ts'
   import { garageUi } from '/games/voxels-world/places/sf/garage-ui.ts'
   import { runBanner } from '/games/voxels-world/places/sf/north-beach-ui.ts'
-  import { wrapLabel } from '/kit/src/components/util.js'
+  import { wrapLabel } from '/kit/src/components/util.ts'
   import { createRadioWaveMarkup } from '/page/radio-tuner.ts'
   // Radio's key on foot as main/local-ui.ts fills it when the quick tuner is there.
   document.querySelector('.rt-trig').innerHTML = createRadioWaveMarkup('Radio').replace('rt-oct-lbl', 'rt-trig-lbl') + '<span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span>'

@@ -192,7 +192,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     setRunning, setFlames, setAdopted, later, asker, made, making, gather, kept, realms,
   } = deps
 
-  // What a rule says this person's body can do, and how fast the world goes (rules/bodies.mjs): the world's clock is
+  // What a rule says this person's body can do, and how fast the world goes (rules/bodies.ts): the world's clock is
   // everyone's but those a rule spares, who move as they always did while all else slows.
   // The world confirms shared contacts. A page applies only the blows addressed to its own body.
   if (far) far.onblow = takesBlows({ me, live: () => far.live, busy: deps.recoveryBusy, hurt: deps.damagePlayer })
@@ -256,7 +256,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     if (!RULES.models) return over.notice('Nothing is made from words in this realm', 5000)
     // Things are made in a world that is kept and shared; and by a helper on the asker's own machine.
     if (!far) return over.notice('Things are made in a shared world: open this page with ?shared=1', 7000)
-    if (!wishes.known) return over.notice('To make things, run node helper.mjs on your machine and open the address it prints', 9000)
+    if (!wishes.known) return over.notice('To make things, run node helper.ts on your machine and open the address it prints', 9000)
     void wish(ask)
   }
   // ── Realms (#264) ───────────────────────────────────────────────────────
@@ -296,7 +296,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     came: () => { setAdopted(false) },
     // On foot the body is set down where it is to be, and the eye put back where it rides: it stays there until the body is made.
     place: (to, body) => { jumpEye(body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } jumpEye(to) },
-    arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.feet_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
+    arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.roof_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
     // (A world with a sky of its own has the hour and the rain from that, shared-sky.ts.)
     look: (l) => { if (l?.sky === undefined) { setHour(l?.hour !== undefined ? l.hour : ownLook.hour); march.rain = l?.rain ?? ownLook.rain } realmLook.grade = l?.grade ?? null; realmLook.tint = l?.tint ?? [1, 1, 1] },
     made: () => ({ shown: far.live && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2)), near: far.live && world.levels.slice(0, 3).every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] === l.grid[a])) && world.stats.stale === 0, whole: far.live && world.stats.wanted === 0 && world.stats.stale === 0, sectors: world.stats.made, edits: world.done().length }),
@@ -352,7 +352,7 @@ export interface PortalFlightDeps {
   readonly eyeFine: (at: readonly [number, number, number]) => readonly [number, number, number]
   readonly people: typeof peopleFn
   readonly townsfolk: typeof townsfolkFn
-  readonly core: Pick<Core, 'feet_at' | 'paving_at' | 'world_kind'>
+  readonly core: Pick<Core, 'feet_at' | 'roof_at' | 'paving_at' | 'world_kind'>
   readonly folkClock: { readonly now: () => number }
   readonly ownLook: { readonly hour: number | null; readonly rain: number }
   readonly sunOf: (h: number | null) => { sun: [number, number, number]; rawSun: [number, number, number]; day: number; low: number }
@@ -426,7 +426,7 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
     feet: () => me.feet,
     riding: (to) => { if (to) me.view = to; return me.view },
     kind: (x, y, z) => core.world_kind(x, y, z),
-    ground: (x, z) => core.feet_at(x, z),
+    ground: (x, z) => core.roof_at(x, z),
     notice: (text) => over.notice(text, 5000),
   })).catch((e: unknown) => { console.warn(`no portal: ${e instanceof Error ? e.message : String(e)}`); return null }) : null
   let portalToggle: (() => void) | null = null
@@ -478,7 +478,7 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
       }
     })
     // Shown on a desktop too, small in the corner: they say that there are keys for these. Not in a lobby (#526): a
-    // door keeps realms for its admins (door.mjs `ROUTES`), who have the keys, and a visitor is shown nothing they
+    // door keeps realms for its admins (door.ts `ROUTES`), who have the keys, and a visitor is shown nothing they
     // would only be refused; on a phone the two lay over the Charge key there.
     if (!joined) buttons.append(button, realmsButton)
     deps.compat.attach({ wheel: currentRing, enterRealm: (id: string) => getEnterRealm()(id) })

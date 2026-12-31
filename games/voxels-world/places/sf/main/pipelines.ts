@@ -92,7 +92,7 @@ export interface PipelinesDeps {
   readonly world: World
   readonly core: Pick<
     Core,
-    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box' | 'world_axis_hit'
+    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'bay_tree_well' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box' | 'world_axis_hit'
   > & { readonly surface4_at?: (x: number, z: number) => number }
   readonly controls: Input
   readonly over: Hud
@@ -698,6 +698,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         const groundProbe = core.ground_at
           ? {
               groundAt: (x: number, z: number) => core.ground_at(x, z),
+              wellAt: core.bay_tree_well,
               surfaceAt: core.surface4_at ? (x: number, z: number) => core.surface4_at!(x, z) / 4 : undefined,
               worldKind: core.world_kind ? (x: number, y: number, z: number) => core.world_kind(x, y, z) : undefined,
             }

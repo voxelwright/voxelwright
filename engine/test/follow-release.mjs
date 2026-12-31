@@ -1,6 +1,6 @@
-// A server that stands on a site's release by its address (server.mjs --release https://…/current.json, #2386) and is
+// A server that stands on a site's release by its address (server.ts --release https://…/current.json, #2386) and is
 // started again after the site has moved on: it reads the files beside the release that are there now, not the copies it
-// kept, and lets the older release go. A small site on this machine; ground.mjs alone, no core.
+// kept, and lets the older release go. A small site on this machine; ground.ts alone, no core.
 //
 //   node test/follow-release.mjs
 import assert from 'node:assert/strict'
@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ground, onlyRelease } from '../ground.mjs'
+import { ground, onlyRelease } from '../ground.ts'
 
 const cache = mkdtempSync(join(tmpdir(), 'engine-follow-')), sha = (b) => createHash('sha256').update(b).digest('hex')
 const site = new Map(), asked = []

@@ -2,9 +2,9 @@ import type { CoreSubset } from '../core-abi.d.ts'
 import { releaseBuffer } from '../wasm.ts'
 
 /**
- * What a world the page server keeps says of its ground (#526, serve.mjs `--release`): the release it holds (its
+ * What a world the page server keeps says of its ground (#526, serve.ts `--release`): the release it holds (its
  * digest, sf/release.md), where the page reads its pointer, and where one arrives; or `release: null`, the generated
- * town. Its process (world.mjs) holds the same tiles as every core of a page in it, from the same pin.
+ * town. Its process (world.ts) holds the same tiles as every core of a page in it, from the same pin.
  */
 export interface Ground { core?: string; release: string | null; pointer: string | null; arrive: { at: [number, number, number]; yaw: number; pitch: number } | null }
 
@@ -53,7 +53,7 @@ export function toShared(buf: ArrayBuffer | null): TileBuffer | null {
 }
 
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((v) => v.toString(16).padStart(2, '0')).join('')
-export const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.crypto?.subtle ? hex(await crypto.subtle.digest('SHA-256', b)) : null)
+export const digest = async (b: ArrayBuffer | Uint8Array<ArrayBuffer>): Promise<string | null> => (globalThis.crypto?.subtle ? hex(await crypto.subtle.digest('SHA-256', b)) : null)
 
 export const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

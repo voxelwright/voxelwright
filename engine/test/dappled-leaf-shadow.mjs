@@ -83,7 +83,7 @@ test('canopyLeafDapple enforces leaves-only guard, sunBlock/distance gates, and 
 
 test('litPrimary calls canopyLeafDapple before dynamic trunk shadows and under HAS_TREADS', () => {
   const lit = plain(fnBody(raw, 'litPrimary'))
-  const iSunVis = lit.indexOf('var sunVis = max(sunny, 0.0);')
+  const iSunVis = lit.indexOf('var sunVis = min(max(sunny, 0.0), 1.0 - surface.curbShadow.y);')
   const iDapple = lit.indexOf('canopyLeafDapple(')
   const iDyn = lit.indexOf('sampleDynamicSunShadow(')
   const iWire = lit.indexOf('sampleCatenaryWireShadow(')
@@ -114,7 +114,7 @@ test('adds zero new bindings or overrides to shadeCode', () => {
     'MIRRORS', 'GLASS_THROUGH', 'SPLIT_REFL', 'INLINE_REFL', 'SUN_SHADOW_TRACE', 'FOGGY', 'NIGHT', 'UNDERWATER',
     'LOCAL_OCCLUDE', 'USE_GTAO', 'USE_CLUSTER_LIGHTS', 'USE_CLUSTER_GOBO', 'USE_GI', 'USE_RESTIR', 'USE_WATER_CAUSTICS',
     'USE_VOL_CLOUDS', 'USE_BRICK_SURFACE', 'USE_GROUND_TRAILS', 'USE_FOLIAGE_SHADE', 'USE_LAYERED_ASPHALT',
-    'USE_UPPER_WINDOW', 'USE_STUDIO_PODIUM', 'AUTOTILE', 'TERRACE_SUN', 'CLASS', 'CLASS_EXACT', 'CLASS_CHECK_DISCARD', 'FAST_SHADE',
+    'USE_UPPER_WINDOW', 'USE_STUDIO_PODIUM', 'AUTOTILE', 'TERRACE_SUN', 'CLASS', 'CLASS_EXACT', 'CLASS_CHECK_DISCARD', 'TILE_BUCKET', 'TILE_SURVEYED', 'FAST_SHADE',
   ]
   assert.deepEqual(new Set(overrides), new Set([...expectedCoreOverrides, ...gateOverrides]), 'shadeCode override set must be unchanged')
   assert.equal(overrides.length, expectedCoreOverrides.length + gateOverrides.length)

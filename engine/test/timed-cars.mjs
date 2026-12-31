@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AHEAD, asOf, bodyLine, MOST } from '../page/body-track.ts'
 import { personTrack } from '../page/person-track.ts'
-import { leftOver, SOLVED } from '../rules/sampled.mjs'
+import { leftOver, SOLVED } from '../rules/sampled.ts'
 
 const random = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
 /** Ms, and cells in a metre. The server's clock at the start is such that its low 32 bits run over on the way. */
@@ -44,7 +44,7 @@ function play(line, where, s, { seed = 1, wall = Infinity, seen = wall, seat, wh
   let sent = -Infinity, there = -Infinity
   let owed = 0, solved = 0, took = 0
   for (let now = (seed * 7) % STEP, i = 0; now < s * 1000; now += took, i++) {
-    // The solver goes on in whole steps of 1/120 s, and what it tells is as of the last of them (world.mjs). A timer of 16 ms comes a little late.
+    // The solver goes on in whole steps of 1/120 s, and what it tells is as of the last of them (world.ts). A timer of 16 ms comes a little late.
     const steps = Math.floor((owed + took / 1000) / SOLVED + 1e-9)
     owed = leftOver(owed, took / 1000, steps); solved = i ? solved + steps * SOLVED * 1000 : now
     const t = Math.round(whole ? now - owed * 1000 : now)

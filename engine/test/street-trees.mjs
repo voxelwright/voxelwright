@@ -493,7 +493,7 @@ test('only the cores that make the picture leave trunks out, and only when the p
   }
   // The core that makes edited sectors of the picture again is told as the makers are.
   drawn.length = 0
-  const paged = { memory, paged_open: () => 1, paged_levels() {}, fine_cells() {}, bay_furniture_drawn() {}, tree_trunks_drawn: on => drawn.push(on) }
+  const paged = { memory, paged_open: () => 1, paged_levels() {}, fine_cells() {}, house_quarters() {}, bay_furniture_drawn() {}, tree_trunks_drawn: on => drawn.push(on) }
   const open = { levels: 1, words: 1024, furniture: false, podium: false, fine: false }
   new PagedRuntime(paged, open, async () => true)
   assert.deepEqual(drawn, [])
@@ -929,6 +929,38 @@ test('groundProbe encodes sloped sidewalk grade, surface lift, concrete vs park 
   assert.ok(steppedLift >= 0.35, `stepped/kerb-edge Clay St well must lift above perimeter pavement steps (got ${steppedLift.toFixed(3)})`)
 })
 
+test('a planted stem keeps its lean when its well is turned to the curb or has no clear pavement', () => {
+  // A planted flag used to force the full planter into the traffic lane,
+  // even when the probe could see that none of it was on a sidewalk.
+  const slope = packStemWellData(-0.10, 0.01, -0.24, true, true)
+  const bare = packStemWellData(0, 0, 0, false, true)
+  const layout = (2 << 6) | 14
+  const tree = (id, x) => {
+    const rec = stem(id, x, 250.5, { yaw: 0.375, lean: 1.25 })
+    rec[1] |= 1 << 26
+    return rec
+  }
+  const store = new StreetTrees('desktop', new FallenTrees(), {
+    groundAt: () => 100, surfaceAt: () => 102, worldKind: () => 6,
+    wellAt: (x, z, base) => {
+      assert.deepEqual([z, base], [250, 100])
+      return x === 260 ? (BigInt(layout) << 32n) | BigInt(slope) : BigInt(bare)
+    },
+  })
+  store.update(250, 250)
+  accept(store, store.nextRequest(), words(tree(1, 260.5), tree(2, 280.5)))
+  store.pack()
+  assert.equal(store.count, 2)
+  for (let i = 0; i < 2; i++) {
+    const j = i * INSTANCE_WORDS
+    assert.equal(store.floats[j + 3], 0.375)
+    assert.equal(store.floats[j + 6], 1.25)
+    assert.equal(store.uints[j + 7], i ? bare : slope)
+    assert.equal((store.uints[j + 9] >>> 16) & 255, i ? 0 : layout)
+    assert.ok(store.uints[j + 9] & (1 << 26))
+  }
+})
+
 test('sloped stepped Clay St 18-22% sidewalk wells clear every discrete voxel step beneath rim and soil pan while skirt anchors below lowest step', () => {
   // Read actual soil pan, concrete rim, and retaining skirt local Y bounds directly from the L0 stem mesh.
   const mesh = stemMesh('plane', 0)
@@ -1070,4 +1102,42 @@ test('sloped stepped Clay St 18-22% sidewalk wells clear every discrete voxel st
       )
     }
   }
+})
+
+test('applyEdit deduplicates repeated Edit objects per tile and matches per-cell editLeaf (#2855)', () => {
+  const s = fixture(words(hedge(1, 240, 240, 0), record(2, 260, 250)))
+  const sRef = fixture(words(hedge(1, 240, 240, 0), record(2, 260, 250)))
+  const blast = ball(240, 102, 240, 25, 0)
+  let editLeafCalls = 0
+  const orig = s.editLeaf.bind(s)
+  s.editLeaf = (...args) => { editLeafCalls++; return orig(...args) }
+
+  const log = { done: () => 1, editCount: 0, editsSince: () => [] }
+  s.followEdits(log)
+  s.applyEdit(blast)
+  const firstCalls = editLeafCalls
+  assert.ok(firstCalls > 0, 'blast edit must reach overlapping lobe clumps')
+  s.followEdits({ done: () => 1, editCount: 1, editsSince: () => [blast] })
+  assert.equal(editLeafCalls, firstCalls, 'followEdits must skip an Edit object already applied via applyEdit')
+
+  // Compare resulting tear mask against brute-force cell-by-cell editLeaf over the blast sphere.
+  const rad = Math.max(1, Math.floor((25 * 20) / 16))
+  for (let dy = -rad; dy <= rad; dy++) {
+    for (let dz = -rad; dz <= rad; dz++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        if (dx * dx + dy * dy + dz * dz <= rad * rad) sRef.editLeaf(240 + dx, 102 + dy, 240 + dz, true)
+      }
+    }
+  }
+  s.pack(); sRef.pack()
+  assert.equal(
+    s.uints[ids(s).indexOf(1) * INSTANCE_WORDS + 7],
+    sRef.uints[ids(sRef).indexOf(1) * INSTANCE_WORDS + 7],
+    'clump-driven applyEdit blast tear mask must match brute-force editLeaf',
+  )
+
+  // Blast outside the tile's union tree AABB exits before touching editLeaf (#2855).
+  const callsBeforeFar = editLeafCalls
+  s.applyEdit(ball(240, 260, 240, 12, 0))
+  assert.equal(editLeafCalls, callsBeforeFar, 'out-of-union-AABB edit must exit early without invoking editLeaf')
 })

@@ -100,7 +100,7 @@ try {
   // it up, its keys play it, Escape puts it away.
   const own = await serve('/dev/null', ['--world', join(tmpdir(), `engine-played-${process.pid}.log`)])
   try {
-    const stood = spawnSync('node', ['instrument.mjs', 'piano', '--world', own.url, '--at', '706,4012'], { cwd: here, encoding: 'utf8' })
+    const stood = spawnSync('node', ['instrument.ts', 'piano', '--world', own.url, '--at', '706,4012'], { cwd: here, encoding: 'utf8' })
     const id = /(piano-\w+) stands/.exec(stood.stdout)?.[1]
     check(!!id, `a piano is stood in a shared world, its sounds in its record (${id})`)
     const p = await page()

@@ -1,6 +1,6 @@
-// A shared world's file is made short in two ways, and both are at work at once (#2447): it is folded (serve/fold.mjs),
+// A shared world's file is made short in two ways, and both are at work at once (#2447): it is folded (serve/fold.ts),
 // on a thread of its own while the world goes on, and what was done to a place since mended goes out of it
-// (serve/mended.mjs). Each has the log be other frames under the other.
+// (serve/mended.ts). Each has the log be other frames under the other.
 //
 // On the real server, with a field burnt before it started, somebody standing in it, and holes blown far from there:
 //  - the file isn't made shorter by what was mended while a fold is under way, and is straight after;
@@ -16,7 +16,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ECHO, LOG, NOW, frame, kept, words } from '../serve/protocol.mjs'
+import { ECHO, LOG, NOW, frame, kept, words } from '../serve/protocol.ts'
 import { serve } from './kit.mjs'
 
 const failures = []
@@ -156,6 +156,6 @@ try {
   server = await serve('/dev/null', ['--world', file, '--mends', '0'])
   const page2 = await joined(), left = [STREET, ON, FIELD].map((b) => differ(cells(want, b), cells(page2.c, b))).concat(differ(crater, cells(page2.c, AGAIN)))
   check(left.join() === '0,0,0,0' && await open(C) && !await open(D), `and so has the world started again (${left.join(', ')} not)`)
-} catch (e) { check(false, `${e.stack ?? e}\n${JSON.stringify(await stands().catch(String))}`) } finally { clearInterval(keeping); server.stop(); await sleep(300); rmSync(dir, { recursive: true, force: true }) }
+} catch (e) { check(false, `${e.stack ?? e}\n${JSON.stringify(await stands().catch(String))}`) } finally { clearInterval(keeping); server.stop(); await sleep(300); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 console.log(failures.length ? `fold-mends: ${failures.length} FAILED` : 'fold-mends: ok')
 process.exit(failures.length ? 1 : 0)

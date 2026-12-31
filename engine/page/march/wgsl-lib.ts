@@ -5,6 +5,7 @@ import { glassClassWgsl } from '../march-trace.ts'
 import { SPAN_STRUCT } from './span.ts'
 import { SPAN_LIT_STRUCT } from './span-light.ts'
 import { NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE, CITY_GLOW, CITY_GLOW_FALL, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, NIGHT_LIFT_PAINT, NIGHT_LIFT_PAINT_FALLOFF, NIGHT_LIFT_RED_LESS, NIGHT_LIFT_SHELTERED, NIGHT_LIFT_UP, NIGHT_LIFT_WALL, STORM_SKY_FALL, STORM_SKY_HIGH, STORM_SKY_LOW } from '../style.ts'
+import { GI_SKY_GAIN } from '../gi/sample.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { UPPER_WINDOW_SEED_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 
@@ -139,6 +140,9 @@ fn sunProud(n: vec3f, finer: f32) -> f32 {
 
 export const sunlitText = (marks: boolean) => /* wgsl */ `${SUN_PROUD}
 fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
+  return sunlitPlane(p, n, level, false);
+}
+fn sunlitPlane(p: vec3f, n: vec3f, level: u32, graded: bool) -> f32 {
   let pU = dot(p, g.sunU);
   let pV = dot(p, g.sunV);
   let pS = dot(p, g.sun) + g.sunFar;
@@ -161,7 +165,9 @@ fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
     let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) / scale;
-    let slope = select(vec2f(0.0), vec2f(nU, nV) / (-max(nS, 0.05) * scale), proud > 0.0);
+    // (A flat top follows its plane too: under a sun lower than 31 degrees a texel's step along it is more than the offset, and
+    // roofs and squares shaded themselves in lines.)
+    let slope = select(vec2f(0.0), vec2f(nU, nV) / (-max(nS, 0.05) * scale), proud > 0.0 || graded || n.y > 0.5);
     let between = uv + sl.base - 0.5;
     let low = vec2i(floor(between)) + ${SUN_SIDE};
     let f = fract(between);
@@ -203,6 +209,16 @@ fn glassMirror(rd: vec3f, n: vec3f) -> f32 {
   let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
   let f2 = facing * facing;
   return looks.material[11].mirror * (0.08 + 0.92 * f2 * f2 * facing);
+}
+// The same of a pane with a coat on it (#2580), which is there to throw the sun back: a sixth to a half of what falls on
+// it square, by how pale the coat is, and in the coat's own colour the more it is met square.
+fn coatMirror(rd: vec3f, n: vec3f, coat: vec3f) -> vec3f {
+  let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+  let f2 = facing * facing;
+  let glance = f2 * f2 * facing;
+  let pale = max(max(coat.r, coat.g), max(coat.b, 0.001));
+  let square = mix(0.16, 0.55, smoothstep(0.02, 0.2, pale));
+  return mix(square * mix(vec3f(1.0), coat / pale, 0.7), vec3f(1.0), glance);
 }
 // The short return faces of a stepped display pane are part of one sheet.
 // Keep them transmissive in both the visibility and shading passes.
@@ -369,7 +385,26 @@ const ROOM_LIGHT = 1.6;
 fn nightFill(ndv: f32) -> vec3f { return vec3f(0.062, 0.074, 0.100) * g.weather.z * (0.55 + 0.45 * ndv); }
 var<private> roomLit: f32 = 1.0;
 var<private> skyLit: f32 = 1.0;
+// How near a thing hangs behind the pane it is seen through (1 at the glass), and how much of the sun falls on that pane.
+var<private> hungAtGlass: f32 = 0.0;
+var<private> paneSun: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
+// 1 on what stands in the open past the voxel GI's reach (the last cells, the far model) while GI lights what is nearer.
+var<private> pastGi: f32 = 0.0;
+// The day's light on a face in the open as GI finds it: its own sky, and what sunlit ground and the sunlit walls across the
+// way send back. The sky model alone has half of that on a roof and a third on a wall in shade, so a city seen from a hill
+// went dark and blue at a line 390 m off (#2580). The two shares are fitted to what GI gives the walls of six places at
+// 9:00, 14:00 and 16:30: 0.88, 0.90 and 0.62 in the middle; roofs have 0.64 at any of them.
+const OPEN_GROUND = 1.33;
+const OPEN_ACROSS = 0.24;
+fn openAir(n: vec3f, sun: vec3f) -> vec3f {
+  let above = 0.5 + 0.5 * n.y;
+  let upright = 1.0 - abs(n.y);
+  let sky = g.lightFill.rgb * (${GI_SKY_GAIN.base} + ${GI_SKY_GAIN.day} * g.day) * above;
+  let across = max(length(sun.xz) - 0.6 * dot(n.xz, sun.xz), 0.0) * upright;
+  let light = dayBounce(sky + g.lightSun.rgb * (OPEN_GROUND * max(sun.y, 0.0) * (1.0 - above) + OPEN_ACROSS * across));
+  return mix(light, vec3f(dot(light, vec3f(0.2126, 0.7152, 0.0722))), 0.5 * upright);
+}
 // Directional L2 sky SH irradiance (linear, scaled to skylight luminance) set by march-shade when skyLut is active (#810).
 var<private> skyShIrr: vec4f = vec4f(0.0);
 // Where the voxel GI is on (giOverride.a > 0) it is the ambient: a room it finds sealed is dark but readable. Its floor
@@ -404,7 +439,8 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let room = g.lightSun.rgb * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
   let outAmb = (skylight + bounce) * skyLit;
   let nf = nightFill(ndv);
-  let baseAmb = outAmb * nightNoGiSky() + room + nf;
+  var baseAmb = outAmb * nightNoGiSky() + room + nf;
+  if (pastGi > 0.0) { baseAmb = mix(baseAmb, openAir(n, sun), pastGi * g.day); }
   let ambIrrad = select(baseAmb, mix(baseAmb, max(dayBounce(giOverride.rgb), max(nf, vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
   return AmbientLight(outAmb, ambIrrad * dayFill(n.y, giOpenness(outAmb, ndv)) + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y));
 }
@@ -463,7 +499,8 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
   let outAmb = (skylight + bounce) * f16(skyLit);
   let nf = nightFill(ndv);
-  let baseAmb = outAmb * f16(nightNoGiSky()) + room + vec3<f16>(nf);
+  var baseAmb = outAmb * f16(nightNoGiSky()) + room + vec3<f16>(nf);
+  if (pastGi > 0.0) { baseAmb = mix(baseAmb, vec3<f16>(openAir(n, sun)), f16(pastGi * g.day)); }
   let giRgbH = vec3<f16>(min(max(dayBounce(giOverride.rgb), vec3f(0.0)), vec3f(60000.0)));
   let giFloor = vec3<f16>(max(nf, vec3f(GI_FLOOR)));
   let giOpen = giOpenness(vec3f(outAmb), ndv);

@@ -20,8 +20,8 @@ It checks every object against the run's checkpoint hashes, writes `OUT/releases
 
 | Option | Adds |
 | --- | --- |
-| `--far FAR_JSON` | The far model: the listing `sf/far/pack.mjs` writes, with the `far/<band>/` folders beside it |
-| `--life DIR`, `--cars DIR` | Street life from `sf/life.py` and vehicles from `sf/cars.mjs`. Without them, `<root>/life` and `<root>/cars` are used if present. |
+| `--far FAR_JSON` | The far model: the listing `sf/far/pack.ts` writes, with the `far/<band>/` folders beside it |
+| `--life DIR`, `--cars DIR` | Street life from `sf/life.py` and vehicles from `sf/cars.ts`. Without them, `<root>/life` and `<root>/cars` are used if present. |
 | `--graphs DIR` | Street graphs from outside the run. Otherwise `<root>/packs/graph` is used. |
 | `--paint BATCH_JSON` | An accepted facade paint batch, written into the level-0 tiles as `SFPT` rows |
 | `--facades FILE` | Replace the bundled three-footprint SF survey with a reviewed wall source in the release frame. Staging applies it after SFPT and carries its credit into the manifest. |
@@ -41,11 +41,11 @@ Use corresponding sets of tiles covering all supplied footprints. The check repo
 Before the panel, build the candidate and check that its carriageway lies only on OSM's drivable roads (#364):
 
 ```sh
-node engine/sf/build.mjs --from ROOT --fast --out DIR    # stages ROOT's candidate into DIR and points DIR at it
-node engine/sf/check-carriageway.mjs --dist DIR
-node engine/sf/check-steps.mjs --dist DIR
-node engine/sf/check-spots.mjs --dist DIR
-node games/voxels-world/places/sf/ad-boards/place.mjs --dist DIR --check    # the AI billboards still stand; --settle mends placed.ts
+node engine/sf/build.ts --from ROOT --fast --out DIR    # stages ROOT's candidate into DIR and points DIR at it
+node engine/sf/check-carriageway.ts --dist DIR
+node engine/sf/check-steps.ts --dist DIR
+node engine/sf/check-spots.ts --dist DIR
+node games/voxels-world/places/sf/ad-boards/place.ts --dist DIR --check    # the AI billboards still stand; --settle mends placed.ts
 ```
 
 ## 2. Promote after the panel
@@ -70,7 +70,7 @@ The receipt is JSON with:
 
 ## 3. Restock street life, vehicles or the far model
 
-When the tiles stay the same, restage the pinned release with only the new parts. `sf/cars.mjs` cleans each vehicle's finest outside look with `sf/sculpt-cars.mjs` before building coarser looks (specks off, pinholes and edge gaps sealed, nubs smoothed). `ROOT` is unused, so pass `-`:
+When the tiles stay the same, restage the pinned release with only the new parts. `sf/cars.ts` cleans each vehicle's finest outside look with `sf/sculpt-cars.ts` before building coarser looks (specks off, pinholes and edge gaps sealed, nubs smoothed). `ROOT` is unused, so pass `-`:
 
 ```sh
 $PY engine/sf/release.py --restock --life LIFE_DIR --cars CARS_DIR - OUT
@@ -79,18 +79,33 @@ $PY engine/sf/release.py --restock --landing LANDING_DIR --base DIGEST - OUT
 ```
 
 - `--far` takes a listing holding only the tiles to replace. It merges the `ground` and `landmarks` keys for those tiles, preserves known coverage on byte-identical older bands, and retains the credits for both source sets. Incoming `wedge` and `light` settings replace the base values when present.
-- `--landing` takes the folder `sf/far/landing.mjs` wrote (its listing and the `far/landing/<key>.far` objects).
+- `--landing` takes the folder `sf/far/landing.ts` wrote (its listing and the `far/landing/<key>.far` objects).
 - `--base DIGEST` starts from another release staged in `OUT` instead of the one `<out>/current.json` pins.
 
-Restock `--far` first, then cut the first view (`landing.mjs`) from that release and restock `--landing` with `--base` set to it, because a cut holds faces of the tiles it was made from.
+Restock `--far` first, then cut the first view (`landing.ts`) from that release and restock `--landing` with `--base` set to it, because a cut holds faces of the tiles it was made from.
 
-To restock the cars with mesh or 5-tier sculpted VLOD1 cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's cars folder (running `node services/deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` 5-tier sculpted VLOD1 package (`<id>_base.vlod` + `<id>_hi.glb`, plus optional `<id>_understructure.glb` and fitted core JSON, from `--sculpted-dir DIR` or `--garage DIR`) or HSK1 pack from `--garage DIR`, restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh/sculpted cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, writes the opening's road again, builds and bundles. One car is one command:
+### A generated city
+
+A new bake of [every building](../../guide/city-pipeline.md#generating-every-building-of-the-city) goes in as one step, because the pack, the far tiles and the coarse tiles must show the same city:
 
 ```sh
-flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add valor_duelist --sculpted-dir <pkg-dir> --pin
+$PY engine/sf/release.py --restock --houses $W/city.hse --far $W/far/far.json --coarse $W/coarse --base DIGEST - OUT
+node engine/sf/far/landing.ts OUT/releases/NEW --reach 100 --out $W/landing
+$PY engine/sf/release.py --restock --landing $W/landing --base NEW - OUT
 ```
 
-For sculpted 5-tier cars (`sf/vlod-read.mjs`, `sf/factory-car.mjs`), `addSculptedCar` checks `VLOD1` framing (`L1`–`L4`), `GLB2` framing, `<= 25 MiB` static-asset limits, manifest SHA-256 digests when present, kerb weight (`CURB` in `engine/page/living/motor.ts`), and road clearance, then pins `<sha256>.vlod` and `<sha256>.glb` sidecars into the release (`release.py` `hero_sidecars`). `sf/build.mjs` copies them into `<out>/sf/sculpted/` and records them in `realm.sculpted`. See `.agents/skills/vehicle-sculpt-workflow/references/shipping.md` for the full shipping checklist across San Francisco, Car Podium, and Valet.
+- `--houses` reads the note beside the pack and refuses a part of a city, a changed file, or a pack made from another survey than the base stands on. The object and its digest go into the manifest as `houses` ([format](../../guide/sf-release.md#the-generated-city)), and the credits of the photographs behind the designs go with it.
+- `--far` and `--coarse` take only listings that name this very pack. That holds for every later restock too: a far tile packed from the survey would put old buildings back, so change the survey release, bake the city again and restock all three.
+- The old landing cut is dropped with the tiles it was cut from, until `--landing` brings the new one. A cut names the far tiles it was made from (`of`), and `--landing` refuses one of others.
+- `DIGEST` is the survey for the first city. For the next one it is the pinned release, so newer cars and street life stay.
+
+To restock the cars with mesh or 5-tier sculpted VLOD1 cars, `engine/sf/ship-cars.ts` does the whole of this section and the next for them: it starts from the pinned release's cars folder (running `node services/deploy/data.ts fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` 5-tier sculpted VLOD1 package (`<id>_base.vlod` + `<id>_hi.glb`, plus optional `<id>_understructure.glb` and fitted core JSON, from `--sculpted-dir DIR` or `--garage DIR`) or HSK1 pack from `--garage DIR`, restocks, updates Valet (`valet-fleet.ts`) and photographs newly added or missing mesh/sculpted cars on the podium (`valet-podium.ts`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, writes the opening's road again, builds and bundles. One car is one command:
+
+```sh
+flock ~/.village/heavy.lock node engine/sf/ship-cars.ts --add valor_duelist --sculpted-dir <pkg-dir> --pin
+```
+
+For sculpted 5-tier cars (`sf/vlod-read.ts`, `sf/factory-car.ts`), `addSculptedCar` checks `VLOD1` framing (`L1`–`L4`), `GLB2` framing, `<= 25 MiB` static-asset limits, manifest SHA-256 digests when present, kerb weight (`CURB` in `engine/page/living/motor.ts`), and road clearance, then pins `<sha256>.vlod` and `<sha256>.glb` sidecars into the release (`release.py` `hero_sidecars`). `sf/build.ts` copies them into `<out>/sf/sculpted/` and records them in `realm.sculpted`. See `.agents/skills/vehicle-sculpt-workflow/references/shipping.md` for the full shipping checklist across San Francisco, Car Podium, and Valet.
 
 Caliber Hawk Patrol (`caliber_hawk_patrol`) now ships as a five-tier sculpted VLOD1 package (#2239). Its `Mod_police` collection adds the marked panels, red and blue signals and cabin equipment to the civilian Caliber Hawk. The police can dispatch it. Its only variant is `patrol`, and `onlyPolice` keeps it out of civilian traffic, kerb parking and Valet. Car Podium can load its release record directly.
 
@@ -100,25 +115,25 @@ Paymo and the Delivery Scooter ship in the same format. Paymo keeps its pearl-wh
 
 The car record pins its sculpted `VLOD1` package and wheel packs by content hash. Older records still name HSK1 packs (`husk`); nothing loads those since #2239. Valet portraits load the release wheel from that record alongside the body. The build lists them in the realm and keeps the large streams out of the car index download.
 
-If updating the Valet fleet separately, run `node engine/sf/valet-fleet.mjs <release>/cars --portraits` (or `--portraits --sculpted-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.mjs`); a mesh car is summoned from the release's own cars folder (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
+If updating the Valet fleet separately, run `node engine/sf/valet-fleet.ts <release>/cars --portraits` (or `--portraits --sculpted-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.ts`); a mesh car is summoned from the release's own cars folder (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
 
 A `--cars` restock carries each hero car's sidecars (the `<sha256>.hms` and `.png` its record names) as objects of the release. A restock checks the base manifest against its digest and stages the changed library in its own directory. macOS clones files on APFS and Linux copies them. A successful restock prints the new digest. It keeps the base tiles and can reuse their panel.
 
 ## 4. Pin, build and bundle
 
-1. Make sure the release is under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. `build.mjs` reads it there by default and `data.mjs pack` reads it nowhere else. On any host that does not have the currently pinned release staged yet, run `node services/deploy/data.mjs fetch` to restore it (and its quality-11 Brotli cache) from the GitHub Release bundle in `deploy/data.json`. The city job stages into `~/.village/engine/bay/sf-450-city/sf`, so restock into the paint folder or copy the release folder across.
+1. Make sure the release is under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. `build.ts` reads it there by default and `data.ts pack` reads it nowhere else. On any host that does not have the currently pinned release staged yet, run `node services/deploy/data.ts fetch` to restore it (and its quality-11 Brotli cache) from the GitHub Release bundle in `deploy/data.json`. The city job stages into `~/.village/engine/bay/sf-450-city/sf`, so restock into the paint folder or copy the release folder across.
 2. Copy the release's `manifest.json` to `engine/sf/pilot/releases/<digest>/manifest.json`.
-3. Put the digest in `engine/sf/pilot/current.json` (`version`, `release`, `manifest`), then run `node engine/sf/intro/route.mjs`: the opening's road names the release it was read from, and `intro-route` fails on another.
-4. Run `node engine/sf/build.mjs`. It builds the pinned release from the paint folder and fails if that folder does not hold it. `--staged DIR` builds whatever another staging folder's pointer names. The build fills the quality-11 Brotli cache the bundle needs.
+3. Put the digest in `engine/sf/pilot/current.json` (`version`, `release`, `manifest`), then run `node engine/sf/intro/route.ts`: the opening's road names the release it was read from, and `intro-route` fails on another.
+4. Run `node engine/sf/build.ts`. It builds the pinned release from the paint folder and fails if that folder does not hold it. `--staged DIR` builds whatever another staging folder's pointer names. The build fills the quality-11 Brotli cache the bundle needs.
 
 The build embeds the processed Sonniss world recordings when the recording inputs are available. Local builds pick up the private output of the [recording pack builder](../sound/packs/README.md). CI supplies the input directory through `VOXELWRIGHT_RECORDED_SOUND`. Public deployment verifies the assembled audio bundle.
-5. Run `node services/deploy/data.mjs pack` and commit the pin, the manifest copy, `chase-route.ts` and `deploy/data.json` together.
+5. Run `node services/deploy/data.ts pack` and commit the pin, the manifest copy, `chase-route.ts` and `deploy/data.json` together.
 
-Other checkouts keep their own pin, because `build.mjs` takes the release this checkout names.
+Other checkouts keep their own pin, because `build.ts` takes the release this checkout names.
 
 ## Compact storage
 
-With `--compact-store`, a staged release keeps a `.bay-store` link instead of a tiles folder. `build.mjs` and `deploy/data.mjs` export it on their own. To export by hand, all objects or one:
+With `--compact-store`, a staged release keeps a `.bay-store` link instead of a tiles folder. `build.ts` and `deploy/data.ts` export it on their own. To export by hand, all objects or one:
 
 ```sh
 $PY engine/bay/compact_store.py MANIFEST DESTINATION [--object PATH]

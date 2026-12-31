@@ -1,4 +1,4 @@
-// The SF realm's loader, checked (#450, #710, page/loading.html): the folder `node sf/build.mjs` writes, served as
+// The SF realm's loader, checked (#450, #710, page/loading.html): the folder `node sf/build.ts` writes, served as
 // plain files, opened cold on a throttled link (25 Mbit/s, 40 ms) in Chrome with WebGPU, wide and on an upright phone.
 //
 //   node test/sf-loader.mjs [--no-build] [--dist dist-sf] [--only postcards|shaders]
@@ -17,18 +17,18 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
-import { plain } from '../../../engine/player/serve.mjs'
-import { decodePng } from '../../../engine/sf/corridor-shots.mjs'
-import { loaderPage } from '../../../engine/sf/loading-page.mjs'
+import { plain } from '../../../engine/player/serve.ts'
+import { decodePng } from '../../../engine/sf/corridor-shots.ts'
+import { loaderPage } from '../../../engine/sf/loading-page.ts'
 import { STRIP_PARTS, STRIP_SEGMENTS } from '../../../engine/page/load-strip.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
-/** Pure-Node checks for loading.html, sf/loading-page.mjs, loading.ts, and pipelines.ts shader warmup. */
+/** Pure-Node checks for loading.html, sf/loading-page.ts, loading.ts, and pipelines.ts shader warmup. */
 const runUnitChecks = async () => {
-  console.log('\nunit: loading.html, sf/loading-page.mjs, loading.ts, pipelines.ts')
+  console.log('\nunit: loading.html, sf/loading-page.ts, loading.ts, pipelines.ts')
   const rawHtml = readFileSync(join(here, 'page/loading.html'), 'utf8')
   const stagesMatch = /const STAGES = (\[[\s\S]*?\])\n/.exec(rawHtml)
   const stages = stagesMatch ? JSON.parse(stagesMatch[1].replaceAll("'", '"')) : []
@@ -47,7 +47,7 @@ const runUnitChecks = async () => {
 
   const rendered = loaderPage({ root: here, name: 'San Francisco', release: '0'.repeat(64), put: () => {}, say: () => {} })
   check(/aria-valuemax="100"/.test(rendered) && /San Francisco/.test(rendered) && />Skip<\/span>/.test(rendered),
-    'sf/loading-page.mjs preserves 7-stage markup and Skip button')
+    'sf/loading-page.ts preserves 7-stage markup and Skip button')
 
   // The strip is the kit's own hardware (page/load-strip.ts), carried whole: every token it reads is there or has a fallback.
   const style = /<style>([\s\S]*?)<\/style>/.exec(rendered)[1]
@@ -342,7 +342,7 @@ const only = arg('only', null)
 let page0 = null
 if (only !== 'shaders') {
   if (!has('no-build')) {
-    const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : [])], { cwd: here, encoding: 'utf8' })
+    const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : [])], { cwd: here, encoding: 'utf8' })
     if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   }
   page0 = readFileSync(join(dist, 'sf/index.html'), 'utf8')
@@ -356,7 +356,7 @@ if (only !== 'shaders') {
     const named = [...new Set(page0.match(/loader-card-\w+-\d+-[0-9a-f]{12}\.webp/g) ?? [])], missing = named.filter((f) => !existsSync(join(dist, 'sf', f)))
     check(named.length === listed, `the page names every postcard (${named.length} of ${listed})`)
     check(!missing.length, `every postcard the page names is beside it${missing.length ? ` (missing ${missing.join(', ')})` : ''}`)
-    // (zahynailo.dev's "/" is this page with a bundle of its own, in a folder of its own: sf/landing.mjs.)
+    // (zahynailo.dev's "/" is this page with a bundle of its own, in a folder of its own: sf/landing.ts.)
     const landing = join(dist, 'landing')
     if (existsSync(join(landing, 'index.html'))) {
       const lacks = [...new Set(readFileSync(join(landing, 'index.html'), 'utf8').match(/loader-[\w-]+\.\w+/g) ?? [])].filter((f) => !existsSync(join(landing, f)))

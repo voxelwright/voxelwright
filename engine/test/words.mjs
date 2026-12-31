@@ -9,7 +9,7 @@
 //   over generated phrasings (below); the journal's cases named; what is kept and what is not. `--meaning`: only this.
 // - The helper: Enter with the ghost's id and without it make the same thing; a ghost's id the words do not name is
 //   not made; wishes to change a thing, and ordinary wishes nothing kept answers, go to the model and are never refused.
-// - A thing is not stood inside a living one: by `make.mjs --at`, and from the bar.
+// - A thing is not stood inside a living one: by `make.ts --at`, and from the bar.
 //
 //   node test/words.mjs
 import { spawnSync } from 'node:child_process'
@@ -17,9 +17,9 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper } from '../helper.mjs'
-import { importTo } from '../make/import.mjs'
-import { SHIPPED, library, words as wordsOf } from '../make/library.mjs'
+import { helper } from '../helper.ts'
+import { importTo } from '../make/import.ts'
+import { SHIPPED, library, words as wordsOf } from '../make/library.ts'
 import { SAY_NOTHING, called, entriesOf, texts, without, writeMadeUp } from './phrasings.mjs'
 import { fineCar } from '../page/living.ts'
 import { fineCarLook } from './fixtures/coupe-shell.ts'
@@ -51,7 +51,7 @@ for (const [wish, name] of [['waterball', 'inflatable waterball'], ['formula 1 c
 }
 const shelf = library(shelfDir)
 
-// ── What words mean, against the base (make/library.mjs `guess` on 70f526e9) ──────────────────────────────────
+// ── What words mean, against the base (make/library.ts `guess` on 70f526e9) ──────────────────────────────────
 // Every phrasing (test/phrasings.mjs), read as the ghost reads it (as typed) and as Enter does (as sent), on what
 // comes with the engine alone and with the made-up shelf beside it. What the base answered is test/words-base.json.
 // The answer now is the base's, except where one of four differences applies, and there it is what that one says:
@@ -215,12 +215,12 @@ try {
     }
   }
 
-  // make.mjs --at: a Richter K3, then a Marconi 3 17 cells from it across the street (a car's body is 18 cells wide).
-  const node = (wish, at) => spawnSync('node', ['make.mjs', wish, '--world', server.url, '--at', at, '--facing', 'east', '--library', shelfDir, '--journal', journal, '--by', 'Rhea'], { cwd: here, encoding: 'utf8' })
+  // make.ts --at: a Richter K3, then a Marconi 3 17 cells from it across the street (a car's body is 18 cells wide).
+  const node = (wish, at) => spawnSync('node', ['make.ts', wish, '--world', server.url, '--at', at, '--facing', 'east', '--library', shelfDir, '--journal', journal, '--by', 'Rhea'], { cwd: here, encoding: 'utf8' })
   const runs = [node('a richter k3', '770,4074'), node('a marconi 3', '770,4057')]
   const [one, two] = lines().filter((l) => l.state === 'sending').slice(-2).map((l) => made(l.id))
   check(one.name === 'Richter K3' && two.name === 'Marconi 3' && one.state === 'there' && two.state === 'there', `both are made from what is kept: ${one.name} ${one.state}, ${two.name} ${two.state}${runs.some((r) => r.status) ? ` (${runs.map((r) => r.stdout.trim().split('\n').at(-1)).join('; ')})` : ''}`)
-  check(one.rows && two.rows && apart(box(one.rows), box(two.rows)), `by make.mjs --at, the Marconi 3 is stood clear of the living Richter K3: Richter K3 ${one.rows ? box(one.rows).join(',') : '-'}, Marconi 3 ${two.rows ? box(two.rows).join(',') : '-'}`)
+  check(one.rows && two.rows && apart(box(one.rows), box(two.rows)), `by make.ts --at, the Marconi 3 is stood clear of the living Richter K3: Richter K3 ${one.rows ? box(one.rows).join(',') : '-'}, Marconi 3 ${two.rows ? box(two.rows).join(',') : '-'}`)
   // From the bar: a Marconi 3 asked for where the eye looks straight at that Richter K3 is stood beside it, not in it.
   const fb = box(one.rows), mid = [(fb[0] + fb[2]) / 2, one.origin[1], (fb[1] + fb[3]) / 2], eye = [mid[0], mid[1] + 30, mid[2] + 60], to = mid.map((v, a) => v - eye[a])
   const bar = (await post(h, '/ask', { wish: 'a marconi 3', from: { eye, toward: to.map((v) => v / Math.hypot(...to)) }, by: 'Rhea' })).at(-1)

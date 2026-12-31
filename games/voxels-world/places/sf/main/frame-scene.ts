@@ -7,7 +7,7 @@ import { LAMP, POLE, STEEL_POLE } from '../../../../../engine/page/street-furnit
 import type { CellBox, Grass } from '../../../../../engine/page/grass.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM, type GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
-import { HERO_ALL_PARTS } from '../../../../../engine/page/hero-limits.mjs'
+import { HERO_ALL_PARTS } from '../../../../../engine/page/hero-limits.ts'
 import { huskStreet, type HuskStreetPass } from '../../../../../engine/page/husk-car.ts'
 import { furniture, furnitureView } from '../../../../../engine/page/street-furniture.ts'
 import { lampsWantRestir, lightBudgetFor, setLightBudget } from '../../../../../engine/page/light-budget.ts'

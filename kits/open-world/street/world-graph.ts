@@ -787,9 +787,65 @@ export function createWorldGraph(
     if (!Number.isFinite(y) || y < g || y > fy + maxAbove) return Math.max(g + 1, fy)
     return y
   }
+  let shocksLen = -1, shocksTail: unknown = null
+  let shocksMinX = Infinity, shocksMaxX = -Infinity, shocksMinZ = Infinity, shocksMaxZ = -Infinity
+  let cutsLen = -1, cutsTail: unknown = null
+  let cutsMinX = Infinity, cutsMaxX = -Infinity, cutsMinZ = Infinity, cutsMaxZ = -Infinity
   const changedNear = (x: number, z: number) => {
-    for (const s of o.shocks) if (s.kind !== 'gunshot' && Math.abs(s.at[0] - x) < s.radius * 2 + 80 && Math.abs(s.at[2] - z) < s.radius * 2 + 80) return true
-    for (const s of o.cuts ?? []) if (Math.abs(s.at[0] - x) < s.radius + 60 && Math.abs(s.at[2] - z) < s.radius + 60) return true
+    const shocks = o.shocks
+    const sn = shocks.length
+    if (sn > 0) {
+      const tail = shocks[sn - 1]
+      if (sn !== shocksLen || tail !== shocksTail) {
+        shocksLen = sn; shocksTail = tail
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+        for (let i = 0; i < sn; i++) {
+          const s = shocks[i]
+          if (s.kind === 'gunshot') continue
+          const pad = s.radius * 2 + 80
+          const sx = s.at[0], sz = s.at[2]
+          if (sx - pad < minX) minX = sx - pad
+          if (sx + pad > maxX) maxX = sx + pad
+          if (sz - pad < minZ) minZ = sz - pad
+          if (sz + pad > maxZ) maxZ = sz + pad
+        }
+        shocksMinX = minX; shocksMaxX = maxX; shocksMinZ = minZ; shocksMaxZ = maxZ
+      }
+      if (x > shocksMinX && x < shocksMaxX && z > shocksMinZ && z < shocksMaxZ) {
+        for (let i = 0; i < sn; i++) {
+          const s = shocks[i]
+          if (s.kind === 'gunshot') continue
+          const pad = s.radius * 2 + 80
+          if (Math.abs(s.at[0] - x) < pad && Math.abs(s.at[2] - z) < pad) return true
+        }
+      }
+    }
+    const cuts = o.cuts
+    const cn = cuts ? cuts.length : 0
+    if (cn > 0) {
+      const tail = cuts![cn - 1]
+      if (cn !== cutsLen || tail !== cutsTail) {
+        cutsLen = cn; cutsTail = tail
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+        for (let i = 0; i < cn; i++) {
+          const s = cuts![i]
+          const pad = s.radius + 60
+          const sx = s.at[0], sz = s.at[2]
+          if (sx - pad < minX) minX = sx - pad
+          if (sx + pad > maxX) maxX = sx + pad
+          if (sz - pad < minZ) minZ = sz - pad
+          if (sz + pad > maxZ) maxZ = sz + pad
+        }
+        cutsMinX = minX; cutsMaxX = maxX; cutsMinZ = minZ; cutsMaxZ = maxZ
+      }
+      if (x > cutsMinX && x < cutsMaxX && z > cutsMinZ && z < cutsMaxZ) {
+        for (let i = 0; i < cn; i++) {
+          const s = cuts![i]
+          const pad = s.radius + 60
+          if (Math.abs(s.at[0] - x) < pad && Math.abs(s.at[2] - z) < pad) return true
+        }
+      }
+    }
     return false
   }
   const tunnelSurfaceAt = (r: Road | null | undefined, x: number, z: number): number => {

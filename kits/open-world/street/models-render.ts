@@ -4,7 +4,7 @@ import { BUDGET, DEVICE, shareCore, TIER, WASM_SHARED_QUERY } from '../../../eng
 import { LOCAL } from '../../../engine/page/local.ts'
 import { fetchStored } from '../../../engine/page/stored.ts'
 import { carsPackUrlFor, PACKS_ENABLED, readPackedJson } from '../../../engine/page/pack.ts'
-import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.mjs'
+import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.ts'
 import { parseHeroWheels } from '../../../engine/page/hero-vehicle.ts'
 import { huskStreet, type HuskCarPose } from '../../../engine/page/husk-car.ts'
 import { isSculptedCarId } from '../../../engine/page/vehicle-damage-map.ts'
@@ -781,7 +781,18 @@ export function createModelsRender(
 
   const settle = (c: Car, exact = false) => {
     const simTime = hooks.getSimTime()
-    if (!exact && c.kind === 'parked' && vehicles.hasFlag(c, VF_HAS_GROUND) && c.settledAt !== undefined && simTime - c.settledAt < 0.5 && !graph.changedNear(c.x, c.z)) return
+    if (!exact && vehicles.hasFlag(c, VF_HAS_GROUND) && c.settledAt !== undefined && simTime - c.settledAt < 0.5 && !graph.changedNear(c.x, c.z)) {
+      if (c.kind === 'parked') return
+      if (
+        c.settledX !== undefined && c.settledZ !== undefined && c.settledH !== undefined
+        && Math.abs(c.x - c.settledX) < 0.5
+        && Math.abs(c.z - c.settledZ) < 0.5
+        && Math.abs(c.heading - c.settledH) < 0.01
+      ) {
+        vehicles.syncPose(c)
+        return
+      }
+    }
     const st = stanceOf(c.model)
     const at = vehicles.face(c), fx = vehicles.faceX[at], fz = vehicles.faceZ[at]
     const cr = c.road ?? null
@@ -808,6 +819,9 @@ export function createModelsRender(
       vehicles.setFlag(c, VF_GROUND_KNOWN | VF_HAS_GROUND, true)
       vehicles.setFlag(c, VF_PLACED, false)
       c.settledAt = simTime
+      c.settledX = c.x
+      c.settledZ = c.z
+      c.settledH = c.heading
       vehicles.syncPose(c)
       return
     }
@@ -860,6 +874,9 @@ export function createModelsRender(
     vehicles.setFlag(c, VF_GROUND_KNOWN | VF_HAS_GROUND, true)
     vehicles.setFlag(c, VF_PLACED, false)
     c.settledAt = simTime
+    c.settledX = c.x
+    c.settledZ = c.z
+    c.settledH = c.heading
     vehicles.syncPose(c)
   }
 
@@ -1153,7 +1170,7 @@ export function createModelsRender(
   }
   /**
    * Holds the street to these mesh models, whatever the hour and however the fleet has grown, or with null lets it turn
-   * again: a picture taken again has the same cars at its kerbs (sf/loading-postcards.mjs). Cars already out stay out.
+   * again: a picture taken again has the same cars at its kerbs (sf/loading-postcards.ts). Cars already out stay out.
    */
   const pinCast = (ids: readonly string[] | null) => { castPinned = ids && [...ids]; castAt = -Infinity }
   /** Each model's nearest need in cells, for the pack residency (husk-residency.ts): cars on the street, then the cast. */

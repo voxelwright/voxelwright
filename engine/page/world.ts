@@ -24,8 +24,8 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FITTINGS_ON, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE, TREE_MESH_ON } from './bay.ts'
-import { BrickPages, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
+import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FITTINGS_ON, FURNITURE_ON, generatedCity, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE, TREE_MESH_ON } from './bay.ts'
+import { BrickPages, houseQuartersFor, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
 import type { FloorImage } from './paged-effects.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
 // Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
@@ -131,6 +131,25 @@ export {
 
 export const SIDE = 64
 
+/** Hysteresis deadband (in sectors) keeping clipmap box origins steady during walking/low-speed motion (#2580). */
+const WALK_ORIGIN_DEADBAND = 0.5
+/** Tighter deadband (in sectors) for compact <= 8-wide grids so 8x8 phone L0 stays strictly > 20 m on all four edges (#1659, #2580). */
+const COMPACT_ORIGIN_DEADBAND = 0.32
+
+/**
+ * Computes a 1D toroidal box origin (in sectors) with optional Schmitt-trigger hysteresis:
+ * keeps `current` latched while `center` (in sectors) stays within `0.5 + deadband` of the
+ * box midpoint `current + (grid >> 1)`, and snaps symmetrically via `Math.round(center) - (grid >> 1)`
+ * on first placement, teleports, or whenever `center` leaves the deadband (#2580).
+ */
+export function originWithHysteresis(center: number, current: number, grid: number, deadband: number): number {
+  const half = grid >> 1
+  if (deadband > 0 && Number.isFinite(current) && Math.abs(center - (current + half)) <= 0.5 + deadband) {
+    return current
+  }
+  return Math.round(center) - half
+}
+
 /** How big the cells drawn round a point are, in the finest cells: `levels` are a world's, the finest first. Infinity past them all. */
 export function cellDrawnAt(levels: readonly { readonly index: number; readonly origin: readonly number[]; readonly grid: readonly number[] }[], at: readonly number[]): number {
   for (const l of levels) {
@@ -224,10 +243,16 @@ export class World {
   /** Edited column membership per level (`protectColumns`): prevents far-mesh skipping and rim eviction of edited columns. */
   private reach: Set<number>[] = []
   private lastEye: [number, number, number] | null = null
+  private lastUpdateAt = NaN
   private lastRecycleAt = -Infinity
   private readonly maxEditsBytes: number
   private readonly maxWorkerWasmBytes: number
-  private readonly workerGrowthHeadroomBytes: number
+  /**
+   * How much a maker may grow past what its core began with before another takes its place. More where the buildings are
+   * generated: with those round a view found and built a phone's stand near 90 MB from 42, and with 24 of room they were
+   * replaced 28 times while one view came in, which took it from 8 s to 12 (#2844).
+   */
+  private get workerGrowthHeadroomBytes(): number { return DEVICE !== 'phone' ? 32 << 20 : generatedCity() ? 40 << 20 : 24 << 20 }
   private readonly recycleCooldownMs: number
   private plan = true
   /** Active camera frustum for frustum-first column prioritization, and whether to defer back-hemisphere & coarse levels until `seen.near` (#840). */
@@ -323,10 +348,10 @@ export class World {
   constructor(device: GPUDevice, options: WorldOptions) {
     if (options.fine) throw new Error('Legacy shifted-grid ?fine= mode was retired (#1876); use paged FINE bricks')
     this.device = device
-    this.options = options
+    // How fine its houses are is as its pool has room (#2844): a page that does not say must not fill it.
+    this.options = { ...options, houseQuarters: options.houseQuarters ?? houseQuartersFor(options.poolWords / (1 << 18)) }
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
-    this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 24 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
     this.compactL0Enabled = options.compactL0 ?? (DEVICE === 'phone')
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
@@ -735,6 +760,10 @@ export class World {
     other.breadcrumbs.clear()
     this.centerBias.reset()
     other.centerBias.reset()
+    this.eyeTracker.reset()
+    other.eyeTracker.reset()
+    this.lastUpdateAt = NaN
+    other.lastUpdateAt = NaN
     this.flush()
     other.flush()
     // The eye projection belongs to the outgoing writer's revision
@@ -820,7 +849,7 @@ export class World {
   private openPages(replayPodium = false) {
     const o = this.options
     const pages = new BrickPages(o.pagedCore!, o.poolWords, this.levels, {
-      furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater,
+      furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater, houseQuarters: o.houseQuarters,
       treeMesh: BAY_ON && TREE_MESH_ON,
       fittings: BAY_ON && FITTINGS_ON,
       device: this.device,
@@ -1182,7 +1211,7 @@ export class World {
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
-  update(eye: readonly [number, number, number]) {
+  update(eye: readonly [number, number, number], deferPagedSend = false) {
     const now = performance.now()
     const timed = streamOn(), t0 = timed ? now : 0
     this.answerSendsThisFrame = 0
@@ -1191,6 +1220,20 @@ export class World {
     this.moved.length = 0
     this.movedShifts.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
+    const prevEye = this.lastEye
+    if (prevEye && Number.isFinite(this.lastUpdateAt)) {
+      const dtMs = now - this.lastUpdateAt
+      const horizJump = Math.hypot(ex - prevEye[0], ez - prevEye[2])
+      const vertJump = Math.abs(ey - prevEye[1])
+      // Match createVelocityTracker's gap/speed teleport thresholds (perf-mode.ts: 500 ms, 400 m/s = 4000 cells/s)
+      // so centerBias never retains stale forward offset after an unannounced jump (#2580).
+      const horizTeleport = dtMs >= 1 ? horizJump / (dtMs * 0.001) > 4000 : horizJump > 100
+      if (dtMs > 500 || horizTeleport || vertJump > 100) {
+        this.centerBias.reset()
+        this.eyeTracker.reset()
+      }
+    }
+    this.lastUpdateAt = now
     this.lastEye = [ex, ey, ez]
     const v = this.eyeTracker.update(ex, ez, now)
     if (this.leadAsks) { const ahead = lookahead(v[0], v[1], this.leadParams); this.leadX = ahead.dx; this.leadZ = ahead.dz } else { this.leadX = 0; this.leadZ = 0 }
@@ -1212,10 +1255,12 @@ export class World {
       let ox: number, oz: number
       if (this.isCompactPhoneL0(level)) {
         // Compact phone 8×8 L0 box (51.2 m): center symmetrically on the nearest sector boundary with zero
-        // forward bias so all four edges stay 22.4-28.8 m from the eye (outside the 20 m audit radius) and
-        // braking, cornering, or dismounting never drops columns inside 20 m (#1659).
-        ox = Math.round(ex / size) - (g[0] >> 1)
-        oz = Math.round(ez / size) - (g[2] >> 1)
+        // forward bias so all four edges stay > 20 m from the eye (20.35-28.8 m walking with deadband,
+        // 22.4-28.8 m at speed, outside the 20 m audit radius) and braking, cornering, or dismounting
+        // never drops columns inside 20 m (#1659, #2580).
+        const deadband = this.isDrivingFast || this.streamHint ? 0 : COMPACT_ORIGIN_DEADBAND
+        ox = originWithHysteresis(ex / size, o[0], g[0], deadband)
+        oz = originWithHysteresis(ez / size, o[2], g[2], deadband)
       } else {
         if (this.streamHint && level.index <= 2 && g[0] >= 12 && g[2] >= 12) {
           // Keep L0 (>= 40 m all sides on 16-wide), L1 (>= 121.6 m on 20-wide) and L2 (>= 140.8 m on 12-wide)
@@ -1230,19 +1275,38 @@ export class World {
             oz += Math.sign(this.biasOffScratch[1])
           }
         } else {
-          ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
-          oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
+          // Small axes (4-wide or <= 8-wide L0) use consistent Math.round centering across fast,
+          // hinted, and walking branches so crossing 10 m/s or toggling streamHint never oscillates
+          // on fixed orthogonal axes, while coarse/standard grids preserve floor centering at speed (#2580).
+          const smallX = g[0] <= 4 || (level.index === 0 && g[0] <= 8)
+          const smallZ = g[2] <= 4 || (level.index === 0 && g[2] <= 8)
+          if (this.isDrivingFast || this.streamHint) {
+            ox = (smallX ? Math.round(ex / size) : Math.floor(ex / size)) - (g[0] >> 1) + this.biasOffScratch[0]
+            oz = (smallZ ? Math.round(ez / size) : Math.floor(ez / size)) - (g[2] >> 1) + this.biasOffScratch[1]
+          } else {
+            // Walking / low-speed unhinted branch (#2580): ignore residual driving velocity bias so braking
+            // to a stop re-centers monotonically around the eye without bouncing, and keep a symmetric deadband.
+            ox = originWithHysteresis(ex / size, o[0], g[0], smallX ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
+            oz = originWithHysteresis(ez / size, o[2], g[2], smallZ ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
+          }
         }
       }
-      const defaultOy = Math.floor(ey / size) - (g[1] >> 1)
-      let oy = defaultOy
+      let oy: number
       if (this.streamHint && Number.isFinite(o[1])) {
         // Vertical hysteresis (#1654): on hilly SF streets, keep `o[1]` steady while the eye remains
         // inside the vertical box with at least 1 sector margin above and below, and step by 1 sector
         // at a time on gradual hills so crossing a 6.4 m step never evicts half the box at once.
+        const defaultOy = Math.floor(ey / size) - (g[1] >> 1)
         const eyeSy = Math.floor(ey / size)
         if (eyeSy >= o[1] + 1 && eyeSy <= o[1] + g[1] - 2) oy = o[1]
-        else if (Math.abs(oy - o[1]) <= g[1] >> 1) oy = o[1] + Math.sign(oy - o[1])
+        else if (Math.abs(defaultOy - o[1]) <= g[1] >> 1) oy = o[1] + Math.sign(defaultOy - o[1])
+        else oy = defaultOy
+      } else if (this.streamHint) {
+        oy = Math.floor(ey / size) - (g[1] >> 1)
+      } else {
+        // Walking / unhinted vertical hysteresis (#2580): symmetric deadband keeps >= 19.2 m (3 sectors)
+        // above and below on 8-high boxes while preventing repeated full-slice rebuilds across 6.4 m stair seams.
+        oy = originWithHysteresis(ey / size, o[1], g[1], g[1] <= 4 ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
       }
       if (ox === o[0] && oy === o[1] && oz === o[2]) continue
       const shiftRec = this.shiftPool[level.index]
@@ -1295,6 +1359,7 @@ export class World {
     if (this.paged) {
       this.paged.road = this.road
       this.paged.eyeY = Math.floor(ey / SIDE)
+      this.paged.eyeXZ = [Math.round(ex), Math.round(ez)]
     }
     const hadPending = this.pendingTakeHead < this.pendingTakes.length
     if (hadPending) this.drainPendingTakes()
@@ -1304,7 +1369,8 @@ export class World {
     const t2 = timed ? performance.now() : 0
     this.send()
     const t3 = timed ? performance.now() : 0
-    this.flush()
+    this.flush(deferPagedSend)
+    this.refreshEyeBounds(ex, ey, ez)
     if (timed) {
       streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, 0, 0)
       // Moving (over 1 m/s): how far ahead of the eye the two finest boxes are whole, metres.
@@ -1514,7 +1580,9 @@ export class World {
     this.lateSeen.clear()
     this.l0AuditSettled = false
     this.lastAuditEye = null
+    this.lastUpdateAt = NaN
     this.centerBias.reset()
+    this.eyeTracker.reset()
   }
 
   /** Resets the near-frustum lateness counter and starts a fresh grace window (used at drive start in checks, #1613). */
@@ -1556,10 +1624,11 @@ export class World {
   private tookFlushes = 0
   /** Applies one worker column answer, releasing its transferred ArrayBuffers and logging stream timing. */
   private applyAnswer(msg: Answer, began: number) {
+    let wordsTransferred = false
     try {
-      this.take(msg)
+      wordsTransferred = this.take(msg)
     } finally {
-      releaseBuffer(msg.words?.buffer)
+      if (!wordsTransferred) releaseBuffer(msg.words?.buffer)
       releaseBuffer(msg.sizes?.buffer)
     }
     if (began) streamTake(performance.now() - began, this.tookWords, this.tookEvicts, this.tookFlushes, msg.ms)
@@ -1675,10 +1744,10 @@ export class World {
     return drained
   }
 
-  private take(answer: Answer) { takeAnswerOp(this.host, answer) }
+  private take(answer: Answer): boolean { return takeAnswerOp(this.host, answer) }
 
   /** Writes each changed box to the GPU and works out how much of it is whole. */
-  flush() { flushWorldOp(this.host) }
+  flush(deferPagedSend = false) { flushWorldOp(this.host, deferPagedSend) }
 
   /** Whether every box is whole but for a layer of sectors at each side: enough to follow the sun's lines through while the edges are still being made. */
   nearlyWhole(): boolean { return this.wholeFrom() === 0 }
@@ -1753,9 +1822,67 @@ export class World {
     }
     level.roof = roof === NONE ? -1e9 : roof * scale
     for (let q = 0; q < 4; q++) level.roofs[q] = quarters[q] === NONE ? -1e9 : quarters[q] * scale
+    level.roofEyeSx = eyeSx
+    level.roofEyeSz = eyeSz
     level.unmade = unmade
   }
 
+  /**
+   * Recomputes eye-relative quadrant roofs (and partial `whole` bounds when not yet whole) from cached
+   * `madeHeights` whenever the eye crosses a sector boundary without shifting the toroidal box (#2580).
+   */
+  private refreshEyeBounds(ex: number, ey: number, ez: number) {
+    const NONE = -(1 << 30)
+    for (const level of this.levels) {
+      const o = level.origin
+      if (!Number.isFinite(o[0]) || !level.topOrigin) continue
+      const [gx, gy, gz] = level.grid
+      const scale = 1 << level.index, size = SIDE * scale
+      const eyeSx = Math.max(o[0], Math.min(o[0] + gx - 1, Math.floor(ex / size)))
+      const eyeSy = Math.max(o[1], Math.min(o[1] + gy - 1, Math.floor(ey / size)))
+      const eyeSz = Math.max(o[2], Math.min(o[2] + gz - 1, Math.floor(ez / size)))
+      const xzMoved = eyeSx !== level.roofEyeSx || eyeSz !== level.roofEyeSz
+      if (xzMoved) {
+        const oxMod = mod(o[0], gx), ozMod = mod(o[2], gz)
+        let q0 = NONE, q1 = NONE, q2 = NONE, q3 = NONE
+        for (let wz = 0; wz < gz; wz++) {
+          let offZ = wz - ozMod
+          if (offZ < 0) offZ += gz
+          const rz = o[2] + offZ - eyeSz
+          const row = gx * wz
+          for (let wx = 0; wx < gx; wx++) {
+            const high = level.madeHeights[wx + row]
+            if (high === NONE) continue
+            let offX = wx - oxMod
+            if (offX < 0) offX += gx
+            const rx = o[0] + offX - eyeSx
+            if (rx <= 0 && rz <= 0 && high > q0) q0 = high
+            if (rx >= 0 && rz <= 0 && high > q1) q1 = high
+            if (rx <= 0 && rz >= 0 && high > q2) q2 = high
+            if (rx >= 0 && rz >= 0 && high > q3) q3 = high
+          }
+        }
+        level.roofs[0] = q0 === NONE ? -1e9 : q0 * scale
+        level.roofs[1] = q1 === NONE ? -1e9 : q1 * scale
+        level.roofs[2] = q2 === NONE ? -1e9 : q2 * scale
+        level.roofs[3] = q3 === NONE ? -1e9 : q3 * scale
+        level.roofEyeSx = eyeSx
+        level.roofEyeSz = eyeSz
+      }
+      if ((xzMoved || eyeSy !== level.roofEyeSy) && !level.isWhole) {
+        this.grow(level)
+      }
+      level.roofEyeSy = eyeSy
+    }
+  }
+
   /** The biggest box round the eye's sector in which every sector is made. */
-  private grow(level: Level) { growLevelOp(level, this.lastEye) }
+  private grow(level: Level) {
+    growLevelOp(level, this.lastEye)
+    const o = level.origin
+    if (this.lastEye && Number.isFinite(o[1])) {
+      const size = SIDE << level.index
+      level.roofEyeSy = Math.max(o[1], Math.min(o[1] + level.grid[1] - 1, Math.floor(this.lastEye[1] / size)))
+    }
+  }
 }

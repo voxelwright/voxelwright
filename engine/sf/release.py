@@ -25,6 +25,13 @@ CREDITS = [
     "Terrain: Mapterhorn (USGS 3DEP; https://mapterhorn.com/attribution/)",
     "Street colours and sign observations adapted from © Mapillary and contributing photographers (CC BY-SA 4.0)",
 ]
+# What the generated buildings of a whole city go by, past what the survey they stand on is already credited with.
+HOUSES_CREDIT = (
+    "Generated buildings: designs of some towers read off photographs on Wikimedia Commons by Dead.rabbit, Minesweeper, "
+    "The wub, DestinationFearFan, Eric Hunt, BriefEdits, Beyond My Ken, Clyde Charles Brown, Sanfranman59, mutante and "
+    "Supercarwaar (CC BY-SA), Gianluca Cogoli and Wojtek Szkutnik (CC BY 3.0), Daderot and others (CC0, public domain); "
+    "heights and floors: San Francisco Planning, DataSF"
+)
 
 
 def encode(data):
@@ -74,7 +81,7 @@ def library(kind, source, inventory, record):
 
 
 def hero_sidecars(car):
-    """The files a baked hero car's record names beside it (sf/cars.mjs `writeBakedCar`): its mesh and far mesh
+    """The files a baked hero car's record names beside it (sf/cars.ts `writeBakedCar`): its mesh and far mesh
     (`.hms`), its sub-meshes and its surface mask (`.png`), each named by its own SHA-256 (#712: the Caliber
     Interceptor is the first hero car in a release, and the street draws it from them)."""
     refs = [car.get("heroMesh"), car.get("heroLod1"), car.get("heroSurfaceMask")]
@@ -121,14 +128,22 @@ def hero_sidecars(car):
     return names
 
 
+def shown(tiles):
+    """The digest of a far listing's tiles, as sf/far/landing.ts names the ones it cut its faces from."""
+    lines = (" ".join([key, *(row["sha256"] if row else "-" for row in tiles[key])]) + "\n" for key in sorted(tiles))
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
 def cut(source, far, record):
-    """The `far.landing` section: sf/far/landing.mjs's listing, each tile's cut checked and recorded like a band's."""
+    """The `far.landing` section: sf/far/landing.ts's listing, each tile's cut checked and recorded like a band's."""
     listing = json.loads((source / "landing.json").read_text())
     eye = listing.get("eye")
     if listing.get("version") != 1 or not (
         isinstance(eye, list) and len(eye) == 3 and all(isinstance(v, (int, float)) for v in eye)
     ):
         raise ValueError("unknown landing cut")
+    if listing.get("of") != shown(far["tiles"]):
+        raise ValueError("the landing was cut from other far tiles than this release has: cut it again")
     for key, row in listing["tiles"].items():
         path = f"far/landing/{key}.far"
         if key not in far["tiles"] or row["path"] != path or record(source / path, path) != row:
@@ -143,11 +158,26 @@ def listed_tiles(listing, field):
     return set(keys)
 
 
-def restock(out, life=None, cars=None, landing=None, base=None, far=None):
+def city(houses, survey, record):
+    """The `houses` section: a whole-city pack of bay/bake_city.py, by the note beside it, made from `survey`."""
+    note = json.loads(houses.with_suffix(".json").read_text())
+    mine = record(houses, "houses/city.hse")
+    if note.get("whole") is not True or note.get("sha256") != mine["sha256"]:
+        raise ValueError(f"{houses} is not the whole city its note tells of")
+    if note["survey"] != survey:
+        raise ValueError(f"{houses} was made from survey {note['survey']}, and this release stands on {survey}")
+    return {**mine, **{key: note[key] for key in ("whole", "survey", "houses", "buildings")}}
+
+
+def restock(out, life=None, cars=None, landing=None, base=None, far=None, houses=None, coarse=None):
     """Stage a pinned release again with new street life, vehicles, far tiles or landing cut; every other object stays
     as it is. `far` is a far.json whose tiles replace the base's tiles of the same keys (each checked as `generate`
     checks them), along with the ground ownership of those keys. Its `wedge` and `light`, where supplied,
     replace the base's.
+
+    `houses` is a generated building for every building of the city (bay/bake_city.py). It comes with the far tiles and
+    the `coarse.json` tiles baked from that very pack (sf/far/houses.ts, sf/far/coarse.ts), so that no distance shows
+    another city. After that, far and coarse tiles go in only with the pack they show.
 
     The candidate's tiles, names, graphs and far bands are the base release's own (OUT's pin unless --base names
     another), so its panel scores carry over unchanged; it is staged beside it (APFS clones, the old release untouched)
@@ -155,7 +185,7 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
     release = base or json.loads((out / "current.json").read_text())["release"]
     old = out / "releases" / release
     body = (old / "manifest.json").read_bytes()
-    if hashlib.sha256(body).hexdigest() != release or encode(json.loads(body)) != body:
+    if hashlib.sha256(body).hexdigest() != release:
         raise ValueError("base manifest differs from its digest")
     inventory = json.loads(body)
     files = {}
@@ -166,10 +196,46 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
         files[name] = path, digest
         return {"path": name, "sha256": digest, "bytes": path.stat().st_size}
 
+    def listed(folder, row, was):
+        """The object a listing names. A baker writes the ones it changed; the rest are the base's or its survey's."""
+        source = folder / row["path"]
+        if not source.is_file():
+            if row == was:
+                return row
+            source = out / "releases" / inventory.get("houses", {}).get("survey", release) / row["path"]
+        return record(source, row["path"])
+
     replaced = [kind for kind, source in (("life", life), ("cars", cars)) if source]
     for kind in replaced:
         inventory[kind] = library(kind, life if kind == "life" else cars, inventory, record)
     gone = []
+    if houses:
+        inventory["houses"] = city(houses, inventory.get("houses", {}).get("survey", release), record)
+        inventory["credits"] = [c for c in inventory.get("credits", []) if c != HOUSES_CREDIT] + [HOUSES_CREDIT]
+        if not far or not coarse:
+            raise ValueError("a new city needs the far and coarse tiles baked from it: pass --far and --coarse too")
+        if set(json.loads(far.read_text())["tiles"]) != set(inventory.get("far", {}).get("tiles", {})):
+            raise ValueError(f"{far} lists a part of the far model, and the rest would show the city before this one")
+    for told in (far, coarse and coarse / "coarse.json"):
+        if told and json.loads(told.read_text()).get("houses") != inventory.get("houses", {}).get("sha256"):
+            raise ValueError(f"{told} shows other buildings than this release has: bake it from the release's own pack")
+    if coarse:
+        if (old / ".bay-store").exists():
+            raise ValueError("export the compact store before its coarse tiles change")
+        incoming = {level["level"]: level for level in json.loads((coarse / "coarse.json").read_text())["levels"]}
+        if set(incoming) != {1, 2}:
+            raise ValueError("coarse tiles are levels 1 and 2")
+        for mine in inventory["levels"]:
+            level = incoming.get(mine["level"])
+            if not level:
+                continue
+            if {**level, "tiles": 0} != {**mine, "tiles": 0} or set(level["tiles"]) != set(mine["tiles"]):
+                raise ValueError(f"level {mine['level']} is not the base's")
+            for key, row in level["tiles"].items():
+                was = mine["tiles"][key]
+                if row["path"] != was["path"] or listed(coarse, row, was) != row:
+                    raise ValueError(f"invalid coarse object: {row['path']}")
+            mine["tiles"] = level["tiles"]
     if far:
         listing = json.loads(far.read_text())
         mine = inventory.get("far")
@@ -197,9 +263,13 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
                 path = f"far/{band}/{key}.far"
                 if row is None:
                     gone.append(path)
-                elif row["path"] != path or record(far.parent / path, path) != row:
+                elif row["path"] != path or listed(far.parent, row, mine["tiles"][key][band]) != row:
                     raise ValueError(f"invalid far object: {path}")
             mine["tiles"][key] = bands
+        # A cut holds the faces seen past the others, so any tile can change it, one it has nothing of too. Without a cut
+        # the first view draws the tiles themselves.
+        if changed:
+            mine.pop("landing", None)
         for key in ("wedge", "light"):
             if key in listing:
                 mine[key] = listing[key]
@@ -215,7 +285,7 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
             raise ValueError("a landing cut needs a release with a far model")
         inventory["far"]["landing"] = cut(landing, inventory["far"], record)
     if not files:
-        raise ValueError("nothing to restock: pass --life, --cars, --far or --landing")
+        raise ValueError("nothing to restock: pass --life, --cars, --far, --landing or --houses")
     manifest = encode(inventory)
     digest = hashlib.sha256(manifest).hexdigest()
     dest = out / "releases" / digest
@@ -228,7 +298,8 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
             if entry.name in (*replaced, "manifest.json") or entry.name.startswith(("panel-", ".")):
                 continue
             target = tmp / entry.name
-            if entry.is_symlink() and not (entry.name == "far" and (far or landing)):
+            written = {"far": far or landing, "tiles": coarse, "houses": houses}
+            if entry.is_symlink() and not written.get(entry.name):
                 target.symlink_to(os.readlink(entry))
             elif sys.platform == "darwin":
                 subprocess.run(["/bin/cp", "-cRL", entry, target], check=True)
@@ -236,7 +307,7 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None):
                 shutil.copytree(entry, target)
             else:
                 shutil.copy2(entry, target)
-        if landing:
+        if landing or (far and "landing" not in inventory["far"]):
             shutil.rmtree(tmp / "far" / "landing", ignore_errors=True)
         for path in gone:
             (tmp / path).unlink(missing_ok=True)
@@ -406,6 +477,8 @@ def generate(
         far = json.loads(far_index.read_text())
         if far.get("version") != 1 or far["size"] != 5000 or far["bands"] != [4, 1, 0]:
             raise ValueError("unsupported far inventory")
+        if far.get("houses"):
+            raise ValueError("these far tiles show generated buildings, which go into a release with their pack: --restock --houses")
         if listed_tiles(far, "ground") & listed_tiles(far, "landmarks"):
             raise ValueError("a landmark-only tile cannot certify ground coverage")
         for key, bands in far["tiles"].items():
@@ -568,21 +641,23 @@ if __name__ == "__main__":
         "--core", type=Path, help="tested core.wasm for this panel receipt"
     )
     cli.add_argument("--life", type=Path, help="life.py directory with its index")
-    cli.add_argument("--cars", type=Path, help="cars.mjs directory with its index")
+    cli.add_argument("--cars", type=Path, help="cars.ts directory with its index")
     cli.add_argument("--paint", type=Path, help="accepted city-paint batch receipt")
     cli.add_argument("--facades", type=Path, help="reviewed residential wall records (default: the SF set)")
     cli.add_argument(
         "--restock",
         action="store_true",
-        help="stage OUT's pinned release again with only --life, --cars, --far or --landing new (ROOT unused)",
+        help="stage OUT's pinned release again with only --life, --cars, --far, --landing or --houses new (ROOT unused)",
     )
-    cli.add_argument("--landing", type=Path, help="sf/far/landing.mjs directory with its landing.json")
+    cli.add_argument("--landing", type=Path, help="sf/far/landing.ts directory with its landing.json")
+    cli.add_argument("--houses", type=Path, help="with --restock, a whole-city pack and its note (bay/bake_city.py)")
+    cli.add_argument("--coarse", type=Path, help="with --houses, the sf/far/coarse.ts directory baked from it")
     cli.add_argument("--base", help="with --restock, the staged release to start from instead of OUT's pin")
     args = cli.parse_args()
     if args.restock:
         if args.facades:
             cli.error("--facades needs a fresh tile stage")
-        restock(args.out, args.life, args.cars, args.landing, args.base, args.far)
+        restock(args.out, args.life, args.cars, args.landing, args.base, args.far, args.houses, args.coarse)
         sys.exit()
     generate(
         args.root,

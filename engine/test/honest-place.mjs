@@ -1,4 +1,4 @@
-// How far a stranger's word of where they are is taken (#2460, rules/honest-place.mjs). Somebody walks, sprints, falls,
+// How far a stranger's word of where they are is taken (#2460, rules/honest-place.ts). Somebody walks, sprints, falls,
 // flies, is thrown and gets out of a car at speed, and their page tells of it ten times a second over lines that hold
 // tellings up, stand still for two seconds and lose some: never refused. A page that says what nobody can do is, by the
 // rule, by the page's own line (page/link.ts) and by a real world behind a real door. The lines are played by hand from
@@ -15,10 +15,12 @@ import { serve } from './kit.mjs'
 import { AS_IT_IS, CANOPY, jumpSpeedOf } from '../page/person.ts'
 import { link } from '../page/link.ts'
 import { PROTO, signed } from '../page/wire.ts'
-import { honestPlaces, leapt, SETTLES, TRAVEL_EVERY, WAYS } from '../rules/honest-place.mjs'
+import { honestPlaces, leapt, SETTLES, TRAVEL_EVERY, WAYS } from '../rules/honest-place.ts'
 
 const random = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+/** Waits for what comes over a real line, however busy the machine is; the assert that follows says what is missing. */
+const until = async (done, ms = 10000) => { for (const end = Date.now() + ms; !done() && Date.now() < end;) await wait(10) }
 const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 const PULL = 98, TOWER = 3260
 
@@ -213,7 +215,7 @@ test('the page says a leap of its own as travel, and asks again once it hears th
   assert.equal(line.refused.at, null)
 })
 
-// ── A real world (serve.mjs) behind a real door (door.mjs), whose peer connection is played by hand (as in newest-pose.mjs). ──
+// ── A real world (serve.ts) behind a real door (door.ts), whose peer connection is played by hand (as in newest-pose.mjs). ──
 const PRINT = Array.from({ length: 32 }, () => 'AB').join(':')
 const SDP = ['v=0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', `a=fingerprint:sha-256 ${PRINT}`, 'a=ice-ufrag:abcd', 'a=ice-pwd:abcdefgh', ''].join('\r\n')
 class Channel extends EventTarget {
@@ -233,14 +235,14 @@ class Peer extends EventTarget {
 mock.module('node-datachannel/polyfill', { namedExports: { RTCPeerConnection: Peer } })
 mock.module('node-datachannel', { namedExports: { setSctpSettings() {} } })
 globalThis.WebSocket = class { static last; readyState = 1; constructor() { globalThis.WebSocket.last = this; setTimeout(() => this.onopen?.()) } send() {} close() { this.onclose?.() } }
-const { door } = await import('../door.mjs')
-const { KEPT, rowsOf } = await import('../rules/kept.mjs')
+const { door } = await import('../door.ts')
+const { KEPT, rowsOf } = await import('../rules/kept.ts')
 
 test('a real world behind its door holds a stranger where they were, and the door goes by the same place', async (t0) => {
   const folder = mkdtempSync(join(tmpdir(), 'honest-')), ADMIN = 'cedar-kettle-17'
   const world = await serve('/dev/null', ['--world', join(folder, 'world.log')])
   const d = door({ world: world.url, master: world.url, name: 'Fern', pin: 'town', keep: join(folder, 'door.json'), stun: [], admin: ADMIN })
-  t0.after(() => { d.close(); world.stop(); rmSync(folder, { recursive: true, force: true }) })
+  t0.after(() => { d.close(); world.stop(); rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) })
   for (let i = 0; !globalThis.WebSocket.last && i < 100; i++) await wait(10)
   await wait(50)
   let offers = 0
@@ -269,27 +271,29 @@ test('a real world behind its door holds a stranger where they were, and the doo
     return { you: welcome.you, ctl, post, here: async (at, more = {}) => JSON.parse((await post('/world/here', { by: 'someone else', at, yaw: 0, seq: seq += 100, travel: 1, stranger: false, ...more })).text) }
   }
   /** Where everyone hears that someone is (their feet). */
-  const told = new Map()
+  const told = new Map(), stands = (who, at) => until(() => told.get(who)?.at[0] === at[0])
+  let hears = false
   void (async () => {
     let held = Buffer.alloc(0)
     for await (const part of (await fetch(`${world.url}/world/stream?from=1000000`)).body) {
+      hears = true
       held = Buffer.concat([held, part])
       while (held.length >= 12 && held.length >= 12 + held.readUInt32LE(8)) { const size = held.readUInt32LE(8); if (held.readUInt32LE(0) === 5) { const who = JSON.parse(held.subarray(12, 12 + size)); told.set(who.by, who) } held = held.subarray(12 + size) }
     }
   })().catch(() => {})
-  await wait(300)
+  await until(() => hears)
   const HOME = [700, 400, 4040], AWAY = [2900, 400, 4040]
   /** A crate made at someone's feet, or where they say they are. */
   const crate = (id, [x, , z]) => ({ edit: [1, 1, x, x + 2, 400, z, 8], release: [x, 402, z], thing: { id, name: 'a crate', wish: '', at: [x + 1, 400, z], size: [2, 1, 1], facing: 'south' }, wait: true })
 
   const eve = await joins('Eve')
   assert.deepEqual(await eve.here(HOME), {})
-  await wait(200)
+  await stands(eve.you, HOME)
   assert.equal(told.get(eve.you)?.at[0], HOME[0])
   const held = await eve.here(AWAY)
   await wait(200)
   assert.equal(told.get(eve.you).at[0], HOME[0], 'everyone has her where she was')
-  assert.equal(held.held, true, 'her page is told')
+  assert.equal(held.held, true, `her page is told: ${JSON.stringify(held)}`)
   assert.ok(far(held.at, HOME) < 1, `and where: ${held.at}`)
   const there = await eve.post('/world/ask', crate('eve-far', AWAY)), at = await eve.post('/world/ask', crate('eve-near', HOME))
   assert.equal(there.status, 403, `she makes nothing where she says she is: ${there.status} ${there.text}`)
@@ -297,7 +301,7 @@ test('a real world behind its door holds a stranger where they were, and the doo
   assert.notEqual(at.status, 403, `and does where she is: ${at.status} ${at.text}`)
   // Said as travel it is taken, once and the first after she joined: what she makes is made there, and the next is refused.
   assert.deepEqual(await eve.here(AWAY, { travel: 2 }), {})
-  await wait(200)
+  await stands(eve.you, AWAY)
   assert.equal(told.get(eve.you).at[0], AWAY[0])
   assert.notEqual((await eve.post('/world/ask', crate('eve-there', AWAY))).status, 403)
   assert.deepEqual(await eve.here(HOME, { travel: 3 }), {})
@@ -312,13 +316,14 @@ test('a real world behind its door holds a stranger where they were, and the doo
 
   // An admin is anywhere they say, and a page at home (no door) is too.
   const ada = await joins('Ada')
+  const words = ada.ctl.sent.length
   ada.ctl.says(JSON.stringify({ n: 1, admin: ADMIN }))
-  await wait(500)
+  await until(() => ada.ctl.sent.length > words)
   for (const place of [HOME, AWAY, HOME, AWAY]) assert.deepEqual(await ada.here(place), {})
-  await wait(200)
+  await stands(ada.you, AWAY)
   assert.equal(told.get(ada.you).at[0], AWAY[0])
   for (const [i, place] of [HOME, AWAY, HOME].entries()) assert.equal((await fetch(`${world.url}/world/here`, { method: 'POST', body: JSON.stringify({ by: 'home', name: 'Home', at: place, yaw: 0, seq: 1000 + i }) })).status, 202)
-  await wait(200)
+  await stands('home', HOME)
   assert.equal(told.get('home').at[0], HOME[0])
 
   // Leave Ada's connection open, but stop reporting her position. Bram should get the wheel

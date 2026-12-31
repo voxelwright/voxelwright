@@ -227,6 +227,7 @@ export function splitLandmarkBundle(bundle: TileBuffer): SplitLandmarkBundle | n
     pos += 4
     stubBundle.set(stub, pos)
     pos += stub.byteLength
+    releaseBuffer(stub.buffer)
   }
   return { stubBundle: stubBundle.buffer, meta, rawPacks }
 }
@@ -308,7 +309,11 @@ async function pipeStream(bytes: Uint8Array, stream: TransformStream<Uint8Array,
   await writeP
   const out = new Uint8Array(total)
   let off = 0
-  for (const c of chunks) { out.set(c, off); off += c.byteLength }
+  for (const c of chunks) {
+    out.set(c, off)
+    off += c.byteLength
+    releaseBuffer(c.buffer)
+  }
   return out
 }
 
@@ -336,6 +341,9 @@ export function createLandmarkDemandStore(rawBundle: TileBuffer): LandmarkDemand
         if (gz.byteLength < raw.byteLength) {
           compressed.set(id, gz)
           rawPacks.delete(id)
+          releaseBuffer(raw.buffer)
+        } else {
+          releaseBuffer(gz.buffer)
         }
       } catch {
         // Keep raw slice if gzip fails on this platform.
@@ -343,13 +351,14 @@ export function createLandmarkDemandStore(rawBundle: TileBuffer): LandmarkDemand
     }
   })()
 
-  async function readRaw(id: number): Promise<Uint8Array | null> {
+  async function readRaw(id: number): Promise<{ bytes: Uint8Array; owned: boolean } | null> {
     const raw = rawPacks.get(id)
-    if (raw) return raw
+    if (raw) return { bytes: raw, owned: false }
     const gz = compressed.get(id)
     if (!gz) return null
     try {
-      return await pipeStream(gz, new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+      const bytes = await pipeStream(gz, new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+      return { bytes, owned: true }
     } catch {
       return null
     }
@@ -359,9 +368,16 @@ export function createLandmarkDemandStore(rawBundle: TileBuffer): LandmarkDemand
     stubBundle: split.stubBundle,
     meta: split.meta,
     async getPack(id: number, minStep: number): Promise<ArrayBuffer | null> {
-      const raw = await readRaw(id)
-      if (!raw) return null
-      return filterLnd1ByMinStep(raw, minStep)
+      const got = await readRaw(id)
+      if (!got) return null
+      if (got.owned && minStep <= 1 && got.bytes.byteOffset === 0 && got.bytes.byteLength === got.bytes.buffer.byteLength) {
+        return got.bytes.buffer as ArrayBuffer
+      }
+      try {
+        return filterLnd1ByMinStep(got.bytes, minStep)
+      } finally {
+        if (got.owned) releaseBuffer(got.bytes.buffer)
+      }
     },
     storedBytes() {
       let sum = split.stubBundle.byteLength

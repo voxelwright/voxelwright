@@ -1,4 +1,4 @@
-// The file a shared world is kept in is never lost, whatever happens to its server (#2447, serve/world-file.mjs).
+// The file a shared world is kept in is never lost, whatever happens to its server (#2447, serve/world-file.ts).
 //
 //  - A server that is killed while it starts, or finds the disk full then, leaves the file as it was: every start writes
 //    all of it anew. What it had begun to write is swept away by the next.
@@ -13,9 +13,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ECHO, LOG, frame, words } from '../serve/protocol.mjs'
-import { framesIn } from '../serve/world-file.mjs'
+import { ECHO, LOG, frame, words } from '../serve/protocol.ts'
+import { framesIn, partingWords } from '../serve/world-file.ts'
 import { here } from './kit.mjs'
+import { comesBack } from '../page/door.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -28,6 +29,13 @@ const done = (i) => {
 }
 const frames = Array.from({ length: COUNT }, (_, i) => done(i)), whole = Buffer.concat(frames), from = frames.map((_, i) => frames.slice(0, i).reduce((n, f) => n + f.length, 0))
 const ids = (all) => [...framesIn(all)].flatMap((f) => (f.is?.edit ? [(f.is.edit[2] - 700) / 2] : []))
+
+// ── What a server says when it ends for a newer version ──
+{
+  const [usual, apart] = [false, true].map((v) => Object.values(partingWords(v)))
+  check(usual.every((w) => /what you built is kept/i.test(w)) && apart.every((w) => /stays saved on the server, but the city may start fresh/.test(w) && !/is kept/.test(w)), 'a server that keeps rebuilt cities apart does not promise that what was built is there after a new version')
+  check([false, true].every((v) => { const { end } = partingWords(v); return comesBack(end) && end.length <= 200 }), 'and either way the page comes back by itself, and shows all of it')
+}
 
 // ── Read ──
 {
@@ -63,7 +71,7 @@ syncBuiltinESMExports()
 `)
 /** Starts a server on the file: once it is up {url, said, stop}, or, if it ended before that, {said}. `how`: what stops it. */
 const serve = (how) => new Promise((resolve) => {
-  const child = spawn('node', [...(how ? ['--import', pathToFileURL(stop).href] : []), 'serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, STOP: how ?? '' } })
+  const child = spawn('node', [...(how ? ['--import', pathToFileURL(stop).href] : []), 'serve.ts', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, STOP: how ?? '' } })
   let said = ''
   const heard = (chunk) => { said += chunk; const m = /engine page on (http:\/\/127\.0\.0\.1:\d+)/.exec(said); if (m) resolve({ url: m[1], get said() { return said }, stop: () => new Promise((r) => { child.on('exit', r); child.kill() }) }) }
   child.stdout.on('data', heard); child.stderr.on('data', heard)

@@ -1,8 +1,8 @@
 // The maker in the page (#526): a visitor exploring a realm the page runs alone (local.ts `making`) has a thing made
-// with no helper and no world's server. The maker is the engine's own (make/maker.mjs, as make.mjs and the helper run
+// with no helper and no world's server. The maker is the engine's own (make/maker.ts, as make.ts and the helper run
 // it); what it asks of a world is answered here from this page's own, and what it sends is laid as the page lays its
 // own edits (main.ts `lay`: the picture, the sectors and the mover all told). Fetched only once the visitor is in the
-// realm and first uses the bar (ask.ts `later`); the shelf beside the page (sf/build.mjs `shelf/`) only then too.
+// realm and first uses the bar (ask.ts `later`); the shelf beside the page (sf/build.ts `shelf/`) only then too.
 //
 // What is answered here, and how:
 //   at, look, tops   this page's own core (main.ts `core`): every edit the page has made is in it. `tops` counts a
@@ -16,23 +16,23 @@
 //   things           this page's own records (things.ts), told as a world's echo would tell them
 //
 // Words nothing kept answers are made by the model another lane connects (`engine.making.model`), through the same
-// pipeline as make.mjs `make`: the brief, the reply read leniently as data (make/form.mjs: nothing in it is run, and
+// pipeline as make.ts `make`: the brief, the reply read leniently as data (make/form.ts: nothing in it is run, and
 // what is not the form's is left out), cells, what would fall taken off, placed, laid, a car brought to life. Only a
 // wish the visitor typed (`Ask.typed`) reaches it, with a picture they gave. Not here: a reply that is a program
-// (make/program.mjs runs in Node's box only), a link read for the model, drawing (make/drawn.mjs), a better one made
-// behind (make/best.mjs), keeping what was made on a shelf, and bringing a made thing to life where it stands.
+// (make/program.ts runs in Node's box only), a link read for the model, drawing (make/drawn.ts), a better one made
+// behind (make/best.ts), keeping what was made on a shelf, and bringing a made thing to life where it stands.
 import type { Ask, Asker, Done, Guess, Stage, Target } from './ask.ts'
 import type { Edit } from './edits.ts'
 import type { Hud } from './hud.ts'
 import type { Living, Making as Spawned, Thing as Alive } from './living.ts'
 import type { Things } from './things.ts'
 import { STREAM, applyPlacePacks, heroes, need, place } from './bay.ts'
-import * as maker from '../make/maker.mjs'
-import * as words from '../make/meant.mjs'
-import * as seen from '../make/shown.mjs'
-import * as cores from '../make/core.mjs'
-import * as places from '../make/place.mjs'
-import * as servedWorld from '../make/served.mjs'
+import * as maker from '../make/maker.ts'
+import * as words from '../make/meant.ts'
+import * as seen from '../make/shown.ts'
+import * as cores from '../make/core.ts'
+import * as places from '../make/place.ts'
+import * as servedWorld from '../make/served.ts'
 
 type V3 = [number, number, number]
 type Row = [number, number, number, number, number]
@@ -58,11 +58,11 @@ export interface Seam {
   lay(edit: Edit, release: V3): boolean | Promise<boolean>
   made: Things
   alive: Living
-  /** Where the eye is and looks; and, on foot, where the visitor's own feet are: what they stand on is a place to make on (make/maker.mjs `ground`). */
+  /** Where the eye is and looks; and, on foot, where the visitor's own feet are: what they stand on is a place to make on (make/maker.ts `ground`). */
   eye(): { eye: V3; toward: V3; feet?: V3 }
   by(): string
   hud: Hud
-  /** The shelf's folder beside the page (sf/build.mjs writes it). */
+  /** The shelf's folder beside the page (sf/build.ts writes it). */
   shelf: string
   /** The page's core, for the fresh one `stands` asks. */
   core_url: string
@@ -72,20 +72,20 @@ export interface Seam {
   model(): Model | null
   /**
    * A world on someone else's machine, joined through its door (#526): the maker asks it, and sends to it, in place of
-   * this page's own (make/served.mjs `served` over the door's `fetch`). What is made there is told back by the world's
+   * this page's own (make/served.ts `served` over the door's `fetch`). What is made there is told back by the world's
    * stream, as anyone's is. `may` asks the server, before anything is made, whether this page may make now: why not, or null.
    */
   lobby?: { fetch(path: string, init?: RequestInit): Promise<Response>; may(): Promise<string | null> }
 }
 /** A model as another lane hands it in: the brief, the wish and any picture, to its reply as text. Optional `ready` asks to connect before work begins. */
 export type Model = ((q: { system: string; prompt: string; pictures: { type: string; data: string }[] }, tell?: (stage: Stage) => void) => Promise<{ text: string }>) & { ready?(ask: Ask): Promise<boolean> }
-/** The most a reply may be, in characters: more than any form reply the maker reads (form.mjs, cells.mjs `RUNS_MOST`). */
+/** The most a reply may be, in characters: more than any form reply the maker reads (form.ts, cells.ts `RUNS_MOST`). */
 const REPLY_MOST = 8 << 20
-/** What the shelf's index says of each kept thing: what the word rule reads (make/meant.mjs `meant`). */
+/** What the shelf's index says of each kept thing: what the word rule reads (make/meant.ts `meant`). */
 interface Entry { id: string; wish: string; words: string[]; name: string; apart: string; fields: string[] }
 /** Words that take the last made thing out again. */
 const UNDO = /^\s*(please\s+)?(undo|unmake|take (that|it) (back|out|away))\s*[.!]?\s*$/i
-/** How long a thing laid must keep its cells before it is said to stand (ms): as a world's server waits (make/served.mjs `send`). */
+/** How long a thing laid must keep its cells before it is said to stand (ms): as a world's server waits (make/served.ts `send`). */
 const SETTLE = 1500
 
 export interface PageMaker extends Asker {
@@ -107,7 +107,7 @@ export function pageMaker(seam: Seam): PageMaker {
   const things = new Map<string, Promise<unknown>>()
   const thingOf = (id: string) => { if (!things.has(id)) things.set(id, record(id).then((r) => keptThing(r)).catch((e) => { things.delete(id); throw e })); return things.get(id)! }
 
-  // ── The world, as the maker asks it (make/maker.mjs `World`) ──
+  // ── The world, as the maker asks it (make/maker.ts `World`) ──
   const kind = (x: number, y: number, z: number) => core.world_kind(x, y, z)
   /** Whether `own.tops` treats overhead obstructions (elevated signs, beams, awnings) above `from` as taken. */
   let checkOverhead = true
@@ -242,7 +242,7 @@ export function pageMaker(seam: Seam): PageMaker {
   const own = {
     address: 'this page',
     async at([x, y, z]: V3) { const k = kind(x, y, z); return { kind: k, material: k & 15, ground: core.ground_at(x, z) } },
-    /** The first cell along a line that is not air, within 800 cells (as a world's process looks: world.mjs `look`). */
+    /** The first cell along a line that is not air, within 800 cells (as a world's process looks: world.ts `look`). */
     async look(from: V3, to: V3) {
       const long = Math.hypot(...to) || 1
       let last: number[] = []
@@ -399,7 +399,7 @@ export function pageMaker(seam: Seam): PageMaker {
       // Where the eye is and what is aimed at are as they were when it was asked, not when its turn comes.
       const from = seam.eye(), target = ask.target ?? self.aim?.()
       // The ghost the bar showed is told its words were sent (page/kept.ts keeps it until the thing stands): what is made
-      // is what the words as they were sent mean, the one rule (make/meant.mjs), whether a ghost had shown or not.
+      // is what the words as they were sent mean, the one rule (make/meant.ts), whether a ghost had shown or not.
       if (ask.wish && !ask.picture && !ask.link && !ask.fresh && !ask.hand) self.kept?.(ask.wish)
       return turn(async () => {
         if (ask.wish && UNDO.test(ask.wish)) return unmake()
@@ -476,7 +476,7 @@ function boxOf(rows: Row[], grain: number): [number, number, number, number, num
   return [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]
 }
 
-/** A living body's cells from the rows it would be laid as, from their low corner (as a world's process reads them: world.mjs `grid`). */
+/** A living body's cells from the rows it would be laid as, from their low corner (as a world's process reads them: world.ts `grid`). */
 function grid(rows: Row[]): { cells: Int32Array; size: V3; low: V3 } | null {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   for (const [x0, x1, y, z] of rows) { lo[0] = Math.min(lo[0], x0); hi[0] = Math.max(hi[0], x1); lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y + 1); lo[2] = Math.min(lo[2], z); hi[2] = Math.max(hi[2], z + 1) }

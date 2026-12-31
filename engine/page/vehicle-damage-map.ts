@@ -2,7 +2,7 @@
 // Consumed by Wave 0–3 Track B systems (living continuity, husk-street/sculpted-car-runtime,
 // crash-field vertex crumple, detached panel bodies, and glass shatter/cracking).
 // Strictly vehicle-agnostic and zero DOM/WebGPU dependencies (runs identically in Node, workers, and browser).
-import { FINE_LOOK_PER, HERO_ALL_PARTS } from './hero-limits.mjs'
+import { FINE_LOOK_PER, HERO_ALL_PARTS } from './hero-limits.ts'
 import {
   SCULPTED_BONE,
   SCULPTED_PANE_ID,

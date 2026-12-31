@@ -18,7 +18,7 @@ import type { standsBy } from "../../../engine/page/eye.ts"
 import type { Tyres } from "../../../engine/page/living/tyres.ts"
 import type { Scrape } from "../../../engine/page/living/scrape.ts"
 import type { Answered } from "../../../engine/page/living/blows.ts"
-import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
+import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import {
   computeSculptedHiddenMask,

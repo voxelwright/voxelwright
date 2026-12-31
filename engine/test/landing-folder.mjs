@@ -1,4 +1,4 @@
-// The landing's folder (sf/landing.mjs, #708) holds what the landing's page and its workers ask for (#2288):
+// The landing's folder (sf/landing.ts, #708) holds what the landing's page and its workers ask for (#2288):
 //   (a) `reached` takes every asset the code names: its chunks, workers and core, and its stylesheets (#1500 made them
 //       files of their own and the landing's folder went without them: the settings panel came unstyled);
 //   (b) the city's files are written as page/stored.ts reads them, run here against a host of that folder with no
@@ -6,13 +6,18 @@
 //       them 404'd against the folder's `.gz` copies): each comes back whole, asked once, never a 404;
 //   (c) a binary file goes only as its copy, a file Brotli does not shrink goes as it is, files outside releases/ and
 //       bay/ are never copied, and a copy is kept in the build's cache by content.
+//   (d) of a city with rebuilt buildings, whose release names its files by digest (#2580), the view is told the digest
+//       of each file as the landing has it, cut or whole; an ordinary city's is told nothing of them.
 //
 //   node test/landing-folder.mjs
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
-import { putLandingFile, reached } from '../sf/landing.mjs'
+import { createHash, randomBytes } from 'node:crypto'
+import { brotliDecompressSync } from 'node:zlib'
+import { landmarksBin } from '../sf/landmarks.ts'
+import { putLandingFile, reached, writeLanding } from '../sf/landing.ts'
+import { boundTo, sideFiles } from './lib/bound-city.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -60,6 +65,35 @@ try {
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [e.name]))
   check(!walk(dest).some((f) => f.endsWith('.gz')), 'no .gz anywhere')
   check(readdirSync(cache).length >= 4, `copies kept in the build's cache by content (${readdirSync(cache).length})`)
+
+  console.log('a landing of a city with rebuilt buildings')
+  for (const rebuilt of [true, false]) {
+    const out = join(root, rebuilt ? 'rebuilt' : 'ordinary'), graphs = join(out, 'graphs'), rel = 'releases/r', sha = (b) => createHash('sha256').update(b).digest('hex')
+    const put = (path, body) => { mkdirSync(join(out, path, '..'), { recursive: true }); writeFileSync(join(out, path), body) }
+    const whole = { ...sideFiles, 'landmarks.bin': Buffer.from(landmarksBin()) }
+    for (const [name, body] of Object.entries(whole)) put(`bay/${name}`, body)
+    const rulesSha256 = sha('rules'), staged = '{"release":"survey","manifest":"releases/survey/manifest.json"}\n'
+    put(`bay/rules-${rulesSha256}.bin`, 'rules'); put('assets/view.js', ''); put('sf/current.json', staged); put(`sf/${rel}/manifest.json`, '{}'); put('sf/CREDITS.txt', 'credits')
+    // One square of no street, round an arrival in its middle.
+    put('graphs/549.0_4180.0.json', JSON.stringify({ square: '549.0_4180.0', nodes: [], roads: [], junctions: [], crossings: [], pavements: [], kerbs: [], tracks: [] }))
+    const manifest = { levels: [0, 1, 2].map((t) => ({ size: 2500 << (2 * t), tiles: {} })), ...(rebuilt && { buildings: { version: 1, ...boundTo(whole) } }) }
+    const pinned = { version: 1, release: 'r', manifest: `${rel}/manifest.json`, rulesSha256, ...(rebuilt && { buildings: 1 }) }
+    const realm = { id: 'sf', arrive: { at: [495000, 700, 695000] }, bay: { heroes: [] }, pinned }
+    const pointer = { ...pinned, offline: { objects: [{ path: 'whole-city-only' }] } }
+    writeLanding({ out, realm, scripts: { view: 'view.js', extras: 'view.js' }, pointer, manifest, graphs, quality: 1 })
+    const current = readFileSync(join(out, 'landing/current.json'), 'utf8')
+    if (rebuilt) {
+      const pin = JSON.parse(current)
+      check(pin.release === pinned.release && pin.manifest === pinned.manifest && existsSync(join(out, 'landing', pin.manifest)), 'the landing names the rebuilt manifest in its own folder')
+      check(pin.buildings === 1 && pin.rulesSha256 === rulesSha256 && !pin.offline, 'the landing names its own rules and offers no whole-city download')
+    } else check(current === staged, 'an ordinary landing still copies the staged pointer byte for byte')
+    const at = join(out, 'landing'), told = JSON.parse(readFileSync(join(at, readdirSync(at).find((f) => /^view-.*\.json$/.test(f))), 'utf8')).realm.bay
+    if (!rebuilt) { check(!('cut' in told), 'an ordinary city\'s says nothing of its files'); continue }
+    const is = (name) => { const file = join(at, 'bay', name); return sha(existsSync(file) ? readFileSync(file) : brotliDecompressSync(readFileSync(`${file}.br`))) }
+    check(Object.keys(sideFiles).every((name) => told.cut?.[name] === is(name)) && Object.keys(told.cut).length === 7, 'the view is told the digest of each of the seven files as they lie in the folder')
+    check(told.cut['landmarks.bin'] !== manifest.buildings.inputs['landmarks.bin'] && told.cut['bridges.bin'] === manifest.buildings.inputs['bridges.bin'], 'those it cuts are not the release\'s, and those it keeps whole are')
+    check(sha(Buffer.from(told.marksSquares, 'base64')) === told.cut['marks-squares.bin'], 'the squares in its record are the ones it names')
+  }
 
   // The host: the folder, as zahynailo.dev's static assets answer it (a `.br` as plain bytes, a miss as 404).
   const asked = []

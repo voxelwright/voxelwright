@@ -5,10 +5,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { shotCost, budgetOf } from '../../../engine/door.mjs'
+import { shotCost, budgetOf } from '../../../engine/door.ts'
 import { FOLD, shotQueue } from '../../../engine/page/fired.ts'
-import { CUT, DENT, FIRE, inHand, LASER, LASER_MOST, metAt, PANE, ROUND, seenShots, SHOTS_MOST, shotsTold, TYRE, WAVE } from '../../../engine/rules/shots.mjs'
-import { unharming } from '../../../engine/serve/blast-reach.mjs'
+import { CUT, DENT, FIRE, inHand, LASER, LASER_MOST, metAt, PANE, ROUND, seenShots, SHOTS_MOST, shotsTold, TYRE, WAVE } from '../../../engine/rules/shots.ts'
+import { unharming } from '../../../engine/serve/blast-reach.ts'
 import { sharedFire } from '../places/sf/main/combat-shared.ts'
 import { friendsFire } from '../places/sf/main/friends-fire.ts'
 import { serve } from '../../../engine/test/kit.mjs'
@@ -118,4 +118,4 @@ try {
   await wait(400)
   assert.equal((await damage()).impacts.length, had, 'a dent beside the car is no dent')
   console.log(`weapon-shots: shape, cost, folding, what others built, and a server's walls, tyre and dent ok (${160 - await left()} of 160 cells shot out)`)
-} finally { server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }

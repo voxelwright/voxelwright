@@ -74,7 +74,7 @@ struct HalfGbufOut {
   let ci = (kind >> 8u) & 255u;
   var n = surfaceNormal(v0.w, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
-  if (abs(n.y) < 0.5) {
+  if (!refinedWall(v0.w, v1.z) && abs(n.y) < 0.5) {
     // A kerb off the grid is a stair of faces two ways round, and lamps lit it as a comb. It is lit as the walk over it (#2591).
     let kerbLip = stuff == 7u && v1.z <= -5.0;
     if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || kerbLip) {

@@ -22,7 +22,7 @@ import {
   TurnBurstController,
 } from '../page/stream-traversal.ts'
 import { clearBreadcrumbs, isBreadcrumbTile, recordBreadcrumb } from '../page/bay.ts'
-import { ROAD_WORDS } from '../page/road-surface.ts'
+import { FINISH_SIDE, ROAD_BASE_WORDS, ROAD_WORDS, roadFieldUpdater } from '../page/road-surface.ts'
 import { World } from '../page/world.ts'
 import { rows } from '../page/edits.ts'
 
@@ -212,6 +212,32 @@ await check('2. gi-world.ts planGiSlabShift computes exact 3D overlap blits & >8
   assert.equal(planGiSlabShift([100, 0, 200], [104, 0, 200], dims, true, true).mode, 'full')
 })
 
+await check('A rolled-back road field clears the upper profile and retains the original finish', () => {
+  const memory = new WebAssembly.Memory({ initial: 10 })
+  const ptr = 32
+  const old = new Float32Array(memory.buffer, ptr, ROAD_BASE_WORDS - 1)
+  old[0] = 12
+  old[ROAD_WORDS - 2] = 42
+  old[ROAD_WORDS - 1] = FINISH_SIDE
+  old[ROAD_WORDS] = -25
+  old[old.length - 1] = 17
+  let field
+  const sink = { roadField(knots) { field = knots } }
+  const read = roadFieldUpdater()
+  const core = { memory, bay_road_field: () => ptr, bay_road_epoch: () => 1, bay_road_field_words: () => old.length }
+  read(core, sink, 0, 0, 0, true)
+  assert.equal(field[ROAD_WORDS - 2], 42)
+  assert.equal(field[ROAD_WORDS - 1], 0)
+  assert.equal(field[ROAD_WORDS], FINISH_SIDE)
+  assert.equal(field[ROAD_WORDS + 1], -25)
+  assert.equal(field.at(-1), 17)
+  read({ ...core, bay_road_field_words: undefined }, sink, 150, 0, 150, true)
+  assert.equal(field[ROAD_WORDS - 1], 0)
+  assert.equal(field[ROAD_WORDS], 0)
+  read({ memory }, sink, 300, 0, 300, true)
+  assert.equal(field[0], -32768)
+})
+
 // ── 3. Off-main-rAF time-sliced + double-buffered survey scheduler ───────────────────────────────
 await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF and caps 1 GPU upload/frame', () => {
   const queue = []
@@ -225,8 +251,8 @@ await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF an
   let epoch = 1
   let inRaf = false
   let wasmInRaf = 0
-  let finishCalls = 0, roadCalls = 0, wallCalls = 0
-  const roadPtr = 4096, walkPtr = 4096 + (ROAD_WORDS + 16) * 4, wallPtr = 4096 + 80_000 * 4
+  let finishCalls = 0, roadCalls = 0, wallCalls = 0, farWallCalls = 0
+  const roadPtr = 4096, walkPtr = 4096 + (ROAD_WORDS + 16) * 4, wallPtr = 4096 + 80_000 * 4, farWallPtr = 4096 + 81_000 * 4
   const core = {
     memory: mem,
     bay_road_epoch: () => epoch,
@@ -250,14 +276,23 @@ await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF an
       return wallPtr
     },
     bay_wall_field_words: () => 64,
+    bay_far_wall_field: (x, z) => {
+      if (inRaf) wasmInRaf++
+      farWallCalls++
+      const f = new Float32Array(mem.buffer, farWallPtr, 64)
+      f[0] = x; f[1] = z; f[2] = 80
+      return farWallPtr
+    },
+    bay_far_wall_field_words: () => 64,
   }
 
   let frameUploads = 0
   let maxUploadsInOneFrame = 0
-  let lastRoadX = NaN, lastWallX = NaN
+  let lastRoadX = NaN, lastWallX = NaN, lastFarWallX = NaN
   const march = {
     roadField(knots) { frameUploads++; lastRoadX = knots[0] },
     wallField(planes) { frameUploads++; lastWallX = planes[0] },
+    farWallField(planes) { frameUploads++; lastFarWallX = planes[0] },
   }
   const profBytes = new Uint8Array(16)
   const roadProfiles = () => profBytes
@@ -289,8 +324,57 @@ await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF an
 
   assert.equal(wasmInRaf, 0, `0 synchronous Wasm survey calls allowed in live rAF (got ${wasmInRaf})`)
   assert.ok(maxUploadsInOneFrame <= 1, `at most 1 survey GPU upload per rAF frame (got ${maxUploadsInOneFrame})`)
-  assert.ok(sched.stats.roadCommits >= 10 && sched.stats.wallCommits >= 10, `live road/wall commits progressed (road=${sched.stats.roadCommits}, wall=${sched.stats.wallCommits})`)
-  assert.ok(lastRoadX > 1500 && lastWallX > 1500, `road/wall survey followed 150 mph eye (roadX=${lastRoadX}, wallX=${lastWallX})`)
+  assert.ok(sched.stats.roadCommits >= 10 && sched.stats.wallCommits >= 10 && sched.stats.farWallCommits >= 3, `live road/wall/farWall commits progressed (road=${sched.stats.roadCommits}, wall=${sched.stats.wallCommits}, far=${sched.stats.farWallCommits})`)
+  assert.ok(lastRoadX > 1500 && lastWallX > 1500 && lastFarWallX > 1500, `road/wall/farWall survey followed 150 mph eye (roadX=${lastRoadX}, wallX=${lastWallX}, farX=${lastFarWallX})`)
+  assert.ok(farWallCalls < wallCalls, `far wall refreshes less often than near wall (far=${farWallCalls}, near=${wallCalls})`)
+  sched.dispose()
+})
+
+await check('3b. A survey that comes between two stages is drawn in every field, with the eye at rest', () => {
+  const queue = []
+  const sched = createSurveyScheduler((fn) => { queue.push(fn); return queue.length }, () => {})
+  const memory = new WebAssembly.Memory({ initial: 16 })
+  let epoch = 1, finish = 0, profile = new Uint8Array(16)
+  const seen = { road: 0, wall: 0, far: 0 }, asked = { road: 0, wall: 0, far: 0 }
+  const field = (name, words) => () => {
+    asked[name]++
+    new Float32Array(memory.buffer, 4096, words).fill(epoch).fill(0, words - 1)
+    return 4096
+  }
+  const core = {
+    memory,
+    bay_road_epoch: () => epoch,
+    bay_marks_room: () => 64,
+    bay_road_finish: () => { finish++; epoch++; return 1 },
+    bay_road_field: field('road', ROAD_WORDS + 1), bay_road_field_words: () => ROAD_WORDS + 1,
+    bay_wall_field: field('wall', 64), bay_wall_field_words: () => 64,
+    bay_far_wall_field: field('far', 64), bay_far_wall_field_words: () => 64,
+  }
+  const march = {
+    roadField(knots) { seen.road = knots[0] },
+    wallField(planes) { seen.wall = planes[0] },
+    farWallField(planes) { seen.far = planes[0] },
+  }
+  let now = 0
+  const frame = (x = 0, sync = false) => { sched.frame(core, march, () => profile, x, 0, now += 16, true, sync); sched.kickAfterSubmit() }
+  frame(0, true)
+  // Whichever stage it comes after: each field ends as the last survey has it.
+  for (let after = 1; after <= 3; after++) {
+    epoch++
+    frame()
+    for (let i = 0; i < after; i++) queue.shift()?.()
+    epoch++
+    queue.shift()?.() // (The next stage, before a frame has seen it.)
+    for (let i = 0; i < 20; i++) { frame(); queue.shift()?.() }
+    assert.deepEqual(seen, { road: epoch, wall: epoch, far: epoch }, `the survey came after stage ${after}`)
+  }
+  // A finish is the road's alone: the walls are not made again for it.
+  const before = { ...asked }, finishes = finish
+  profile = new Uint8Array(32)
+  for (let i = 1; i <= 20; i++) { frame(110); queue.shift()?.() }
+  assert.equal(finish, finishes + 1)
+  assert.ok(asked.road > before.road, 'the road is made again')
+  assert.deepEqual([asked.wall, asked.far], [before.wall, before.far], 'the walls are not')
   sched.dispose()
 })
 

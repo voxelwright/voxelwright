@@ -14,7 +14,7 @@ import { car as makeCar, fitCabin } from '../page/living.ts'
 import { NAMED } from '../page/moves.ts'
 import { EACH, figure } from '../page/people.ts'
 import { buildDeliveryVehicle } from '../page/delivery-vehicles.ts'
-import { KEPT } from '../rules/kept.mjs'
+import { KEPT } from '../rules/kept.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -76,7 +76,7 @@ const openVehicles = []
 
 const dir = mkdtempSync(join(tmpdir(), 'seated-rider-'))
 try {
-  const made = spawnSync(process.execPath, ['sf/cars.mjs', dir], { cwd: here, encoding: 'utf8' })
+  const made = spawnSync(process.execPath, ['sf/cars.ts', dir], { cwd: here, encoding: 'utf8' })
   if (made.status !== 0) throw new Error(made.stderr)
   const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
   for (const entry of index.cars) {

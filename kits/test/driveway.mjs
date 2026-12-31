@@ -1,7 +1,7 @@
 // A headless stretch of street for checks: `street.ts` with a real `core.wasm`, one car and some walks (#738, #1405).
 import { readFile } from 'node:fs/promises'
 import { street } from '../open-world/street/index.ts'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { countReads } from '../../engine/test/lib/reads.ts'
 
 const wasmPath = new URL('../../engine/page/core.wasm', import.meta.url)
 const wasmBytes = await readFile(wasmPath)

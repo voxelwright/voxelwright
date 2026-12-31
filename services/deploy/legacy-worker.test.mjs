@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import worker from './legacy-worker.mjs'
-import { EDGE_ROUTES } from './public-routes.mjs'
+import worker from './legacy-worker.ts'
+import { EDGE_ROUTES } from './public-routes.ts'
 
 const targets = {
   'voxelwright.com': 'https://voxels.world',
@@ -41,11 +41,11 @@ test('the manual redirect deploy overlays all nine legacy routes and keeps the o
   const { default: config } = await import('./cloudflare.config.ts')
   const { worker: redirects } = await config({ mode: 'redirects' })
   const { worker: world } = await config({ mode: 'world' })
-  assert.equal(redirects.entrypoint, './legacy-worker.mjs')
+  assert.equal(redirects.entrypoint, './legacy-worker.ts')
   assert.equal(redirects.assets, undefined)
   assert.equal(redirects.workersDev, false)
   assert.equal(redirects.domains, undefined)
   assert.deepEqual(EDGE_ROUTES.redirects, Object.keys(targets).map((host) => `${host}/*`))
   assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
-  assert.throws(() => config({ mode: 'audio' }), /deploys with studio-edge\.mjs studio/)
+  assert.throws(() => config({ mode: 'audio' }), /deploys with studio-edge\.ts studio/)
 })

@@ -208,7 +208,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
       const r = features.registerAndStart(racingFeature, {
         courses: () => fetch(new URL('races/sf-courses.json', location.href)).then((res) => (res.ok ? res.json() : Promise.reject(new Error(`sf-courses.json: ${res.status}`)))),
         mount: over.panel('race'),
-        kit: { adopt: (root) => { void import(/* @vite-ignore */ new URL('../../../../../engine/kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(root)).catch(() => {}) } },
+        kit: { adopt: (root) => { void import(/* @vite-ignore */ new URL('../../../../../engine/kit/src/index.ts', import.meta.url).href).then((k: { adopt(root?: Element): void }) => k.adopt(root)).catch(() => {}) } },
         ground: (xM, zM) => { const g = core.ground_at(Math.round(xM * M), Math.round(zM * M)); return g > -25 ? g / M : null },
         bore: (xM, zM) => { const y = core.bay_tunnel_y?.(Math.round(xM * M), Math.round(zM * M)) ?? -1_000_000_000; return y > -1_000_000 ? y / M : null },
         car: () => {

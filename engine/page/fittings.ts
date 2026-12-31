@@ -2,7 +2,8 @@
 // maker in tiles. World units here and at the worker boundary are 10 cm cells. Nothing here runs per frame: the choice of
 // what to draw is made on a 5 m grid, when a tile arrives and when something falls. fittings-view.ts draws the result.
 import {
-  FALLEN, FITTING_STRIDE, FITTING_TILE, fallenFittings, fittingText, LIT, SORT, type FittingAnswer, type FittingAsk,
+  FALLEN, FITTING_STRIDE, FITTING_TILE, fallenFittings, fittingText, LIT, SORT, tenantBoards, type FittingAnswer, type FittingAsk,
+  type Tenant,
 } from './fitting-wire.ts'
 import { NOMINAL } from './fittings-mesh.ts'
 import { materials } from './march/materials.ts'
@@ -12,8 +13,8 @@ import type { SignSpec } from './storefront-signs.ts'
 export { fallenFittings, FITTING_STRIDE, FITTING_TILE, fittingWire, SORT, type FittingAnswer, type FittingAsk } from './fitting-wire.ts'
 
 export const FITTING_BUDGETS = {
-  desktop: { reach: 2000, fittings: 512, instances: 1024, triangles: 120_000, detail: 500, signs: 16, bytes: 1_000_000, draws: 12 },
-  phone: { reach: 800, fittings: 128, instances: 192, triangles: 20_000, detail: 250, signs: 8, bytes: 350_000, draws: 8 },
+  desktop: { reach: 2000, fittings: 512, instances: 1024, triangles: 120_000, detail: 500, signs: 32, bytes: 1_000_000, draws: 12 },
+  phone: { reach: 800, fittings: 128, instances: 192, triangles: 20_000, detail: 250, signs: 12, bytes: 350_000, draws: 8 },
 } as const
 export type FittingTier = keyof typeof FITTING_BUDGETS
 
@@ -21,7 +22,7 @@ export type FittingTier = keyof typeof FITTING_BUDGETS
 export const INSTANCE_WORDS = 12
 const SCALE = 32, GRID = 50
 /** Lettering is readable to here (cells). A phone's is half. */
-const SIGN_REACH = 600
+const SIGN_REACH = 900
 /**
  * How soon a sort gives way, by its number. A bracket is a hand's width of trim: it is chosen as if it stood three
  * times as far off, so a cornice full of them never pushes the fire escape across the street out of the budget.
@@ -95,6 +96,7 @@ export class Fittings {
   private dirty = true
   private revision = 0
   private fallsSeen = -1
+  private tenantsSeen = -1
   private lettering: SignSpec[] = []
   private letteringKey = ''
 
@@ -129,6 +131,10 @@ export class Fittings {
     if (!(Math.abs(x) < 2 ** 26 && Math.abs(z) < 2 ** 26)) throw new RangeError('Fitting camera')
     if (this.fallsSeen !== fallenFittings.revision) {
       this.fallsSeen = fallenFittings.revision
+      this.dirty = true
+    }
+    if (this.tenantsSeen !== tenantBoards.revision) {
+      this.tenantsSeen = tenantBoards.revision
       this.dirty = true
     }
     const gx = Math.round(x / GRID) * GRID, gz = Math.round(z / GRID) * GRID
@@ -288,10 +294,11 @@ export class Fittings {
     const signs = near.filter(({ text, far, words, at }) =>
       text.trim() && far <= (this.tier === 'phone' ? SIGN_REACH / 2 : SIGN_REACH) && [SORT.Fascia, SORT.Blade].includes((words[at + 1] & 255) as 2 | 3))
     signs.length = Math.min(signs.length, this.budget.signs)
-    const key = signs.map(({ words, at }) => `${words.subarray(at, at + FITTING_STRIDE)}`).sort().join('|')
+    const lets = signs.map(({ words, at }) => tenantBoards.of(words[at + 2] / SCALE, words[at + 3] / SCALE, words[at + 4] / SCALE))
+    const key = signs.map(({ words, at }, i) => `${words.subarray(at, at + FITTING_STRIDE)} ${lets[i]?.name ?? ''}`).sort().join('|')
     if (key === this.letteringKey) return
     this.letteringKey = key
-    this.lettering = signs.map(({ words, at, text }) => signSpec(words, at, text, this.tier === 'phone' ? SIGN_REACH / 2 : SIGN_REACH))
+    this.lettering = signs.map(({ words, at, text }, i) => signSpec(words, at, text, this.tier === 'phone' ? SIGN_REACH / 2 : SIGN_REACH, lets[i]))
     this.signRevision++
   }
 
@@ -355,7 +362,7 @@ export class Fittings {
 }
 
 /** The printed face of a fascia or blade, just clear of its bevel (fittings-mesh.ts signMesh). */
-function signSpec(w: Int32Array, at: number, title: string, reach: number): SignSpec {
+function signSpec(w: Int32Array, at: number, trade: string, reach: number, tenant?: Tenant): SignSpec {
   const blade = (w[at + 1] & 255) === SORT.Blade, yaw = (w[at + 5] & 65535) * (Math.PI / 32768)
   const wide = ((w[at + 6] << 16) >> 16) / 4, high = (w[at + 6] >> 16) / 4, out = ((w[at + 7] << 16) >> 16) / 4
   const away = [Math.sin(yaw), Math.cos(yaw)], along = [away[1], -away[0]]
@@ -364,10 +371,11 @@ function signSpec(w: Int32Array, at: number, title: string, reach: number): Sign
   const half = blade ? (out - from) / 2 * (1 - 0.64 / 7) : wide / 2 * (1 - 0.64 / NOMINAL.Fascia[0])
   const tall = high / 2 * (1 - 0.64 / NOMINAL[blade ? 'Blade' : 'Fascia'][1])
   const reads = blade ? away : along, faces = blade ? [-away[1], away[0]] : away
-  const board = hex(w[at + 8] & 65535 || PLASTER), ink = hex(w[at + 8] >>> 16 || STEEL)
+  const board = tenant?.bg ?? hex(w[at + 8] & 65535 || PLASTER), ink = tenant?.ink ?? hex(w[at + 8] >>> 16 || STEEL)
   const middle = blade ? (from + out) / 2 : out
   return {
-    id: `fitting-${w[at] >>> 0}`, title, category: 'fitting', kind: blade ? 'blade' : 'fascia',
+    // (A slot of the sign pass is painted once for an id.)
+    id: `fitting-${w[at] >>> 0}${tenant ? ` ${tenant.name}` : ''}`, title: tenant?.name ?? trade, category: 'fitting', kind: blade ? 'blade' : 'fascia',
     at: [w[at + 2] / SCALE + away[0] * middle, w[at + 3] / SCALE - high / 2, w[at + 4] / SCALE + away[1] * middle],
     hu: [reads[0] * half, 0, reads[1] * half], hv: [0, tall, 0], normal: [faces[0], 0, faces[1]],
     both: blade, plain: { aspect: half / tall, thick: blade ? wide / 2 : 0 }, maxDistCells: reach,

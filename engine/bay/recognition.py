@@ -1,4 +1,4 @@
-"""Reproduce the three neighbourhood controls with bay/shot.mjs and local references."""
+"""Reproduce the three neighbourhood controls with bay/shot.ts and local references."""
 
 import argparse
 import io
@@ -98,7 +98,7 @@ def shoot(root, phase, port, square, label, x, z, yaw, ground=None):
     subprocess.run(
         [
             "node",
-            "bay/shot.mjs",
+            "bay/shot.ts",
             "--square",
             square,
             "--name",

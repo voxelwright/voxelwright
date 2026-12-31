@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper } from '../helper.mjs'
+import { helper } from '../helper.ts'
 import { arg, chrome, has, serve } from './kit.mjs'
 
 const out = arg('out', 'wait'), seconds = Number(arg('seconds', '14')), refuse = has('refuse'), held = has('held')
@@ -60,6 +60,6 @@ try {
   const after = await cost()
   console.log(`a frame: before ${JSON.stringify(before)}\n         during ${JSON.stringify(during)}\n         after  ${JSON.stringify(after)}`)
 } finally {
-  await browser.close(); await h.close(); server.stop(); rmSync(dir, { recursive: true, force: true })
+  await browser.close(); await h.close(); server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 process.exit(0)

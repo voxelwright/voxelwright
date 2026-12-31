@@ -272,8 +272,9 @@ export interface MarcherQualityFlags {
   readonly fastShade?: boolean
 }
 
-/** Five disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft]`, WS1 slice S7a, #2646). */
+/** Six disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft, surveyed]`, WS1 slice S7a, #2646, #2855). */
 export type TiledShadePipelines = readonly [
+  GPURenderPipeline,
   GPURenderPipeline,
   GPURenderPipeline,
   GPURenderPipeline,
@@ -281,13 +282,13 @@ export type TiledShadePipelines = readonly [
   GPURenderPipeline,
 ]
 
-/** Compile-time telemetry for one variant's 5 disjoint tiled class pipelines (ms, #2646 S7a). */
+/** Compile-time telemetry for one variant's 6 disjoint tiled class pipelines (ms, #2646 S7a, #2855). */
 export interface ShadeClassCompileRecord {
-  /** Per-bucket driver compile durations in ms: `[fallback, sky, ground, wall, soft]`. */
-  readonly buckets: readonly [number, number, number, number, number]
-  /** Sum of the 5 per-bucket compile durations in ms. */
+  /** Per-bucket driver compile durations in ms: `[fallback, sky, ground, wall, soft, surveyed]`. */
+  readonly buckets: readonly [number, number, number, number, number, number]
+  /** Sum of the 6 per-bucket compile durations in ms. */
   readonly total: number
-  /** Wall-clock ms across the 5-pipeline batch (excluding pre-dismiss loader queue wait). */
+  /** Wall-clock ms across the 6-pipeline batch (excluding pre-dismiss loader queue wait). */
   readonly wall: number
 }
 
@@ -349,6 +350,10 @@ export interface Marcher {
   roadField(knots: Float32Array<ArrayBuffer>, walk?: Float32Array<ArrayBuffer>): void
   /** The wall planes round the eye (wall-surface.ts, #1440). */
   wallField(planes: Float32Array<ArrayBuffer>): void
+  /** Far outer wall planes for the facades of levels 1..5 round the eye (wall-surface.ts, #2580). */
+  farWallField(planes: Float32Array<ArrayBuffer>): void
+  /** Nearby elevated bridge spans round the eye for straight deck lines and barriers (bridge-surface.ts, #2839). */
+  bridgeField?(data: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
@@ -412,9 +417,9 @@ export interface Marcher {
   readonly tileGrid: readonly [number, number]
   /** Reads back per-bucket coalesced span counts (`counts`), raw 16x16 tile counts (`tileCounts`), and `vertexCount`s. */
   readShadeTileStats(): Promise<{
-    counts: readonly [number, number, number, number, number]
-    tileCounts: readonly [number, number, number, number, number]
-    vertexCounts: readonly [number, number, number, number, number]
+    counts: readonly [number, number, number, number, number, number]
+    tileCounts: readonly [number, number, number, number, number, number]
+    vertexCounts: readonly [number, number, number, number, number, number]
     totalSpans: number
     totalTiles: number
     grid: readonly [number, number]
@@ -494,7 +499,7 @@ export interface Marcher {
   under: boolean
   /** How far the eye is in a room, 0 to 1. */
   roofed: number
-  /** Debug only (#704, scripts/frame-ledger.mjs): parts of the march left out by name, for costing them by ablation.
+  /** Debug only (#704, scripts/frame-ledger.ts): parts of the march left out by name, for costing them by ablation.
    *  `shade`: Pass 2 draws nothing (its targets are still cleared); `refl`: no split reflection passes. The rest
    *  freeze a pass: it is not run and what it last wrote stays bound, so every later pass does the work it did (a
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
@@ -535,6 +540,9 @@ export interface Marcher {
   /** Base atmosphere and sunlight shared by detail drawn over the voxel walls. */
   readonly direct: number
   readonly aerialView: GPUTextureView
+  /** The sky's look table and its sampler: the far model's sea and hills end in the sky as it is drawn (far.ts farAir). */
+  readonly skyView: GPUTextureView
+  readonly skyViewSampler: GPUSampler
   readonly skySh: GPUBuffer
   /** March cells per 10 cm world cell, including in the shared atmosphere. */
   readonly fineScale: number
@@ -747,6 +755,7 @@ export interface MarcherOptions {
   readonly foliageWarp?: boolean
   readonly upperWindow?: boolean
   readonly layeredAsphalt?: boolean
+  readonly farWalls?: boolean
   readonly detailedRain?: boolean
   /** When true with `deferNonCritical`, compile the mirrors-enabled `march-shade` pipeline directly at boot instead of a throwaway non-mirrors variant (#1796). */
   readonly bootMirrors?: boolean

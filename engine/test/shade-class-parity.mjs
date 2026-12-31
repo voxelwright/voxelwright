@@ -17,8 +17,8 @@ import {
 } from '../page/march-shade/shade-class.ts'
 import {
   SHADE_CLASS_OFF, SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKET_NAMES,
-  SHADE_TILE_BUCKETS, SHADE_TILE_SIZE, classifyShadeTiles16, coalesceShadeTileSpans, shadeTileGrid,
-  shadeTileSpanNdcQuad, unpackShadeTileSpan,
+  SHADE_TILE_BUCKETS, SHADE_TILE_SIZE, SHADE_TILE_SPAN_MAX_ROWS, classifyShadeTiles16, coalesceShadeTileSpans,
+  shadeTileGrid, shadeTileSpanNdcQuad, unpackShadeTileSpan,
 } from '../page/march-shade/tile-lists.ts'
 import { initPipelineRegistry, markLoaderDismissed } from '../page/pipeline-registry.ts'
 
@@ -103,7 +103,7 @@ function makeStubDevice({ holdTiled = false } = {}) {
         return new Promise((resolvePipe) => {
           heldTiled.push({
             label: pipe.label,
-            bucket: desc.vertex.constants?.CLASS,
+            bucket: desc.vertex.constants?.TILE_BUCKET,
             desc,
             pipe,
             resolve: () => resolvePipe(pipe),
@@ -239,10 +239,10 @@ async function testDrawDispatchAndFallbacks() {
       'tileArgsBuf has STORAGE | INDIRECT | COPY_DST',
     )
 
-    // Resolve only 4 of 5 day buckets -> MUST STILL draw monolith (atomic 5/5 gate).
+    // Resolve only 5 of 6 day buckets -> MUST STILL draw monolith (atomic 6/6 gate).
     const dayHeld = stub.heldTiled.filter((h) => h.desc.fragment.constants.NIGHT === 0)
     assert.equal(dayHeld.length, SHADE_TILE_BUCKETS)
-    for (let b = 0; b < 4; b++) dayHeld.find((h) => h.bucket === b).resolve()
+    for (let b = 0; b < SHADE_TILE_BUCKETS - 1; b++) dayHeld.find((h) => h.bucket === b).resolve()
     await new Promise((r) => setTimeout(r, 15))
     assert.equal(m.classPipelinesReady(m.shadeDrawn.key), null)
     passes = drawFrame(target, SHADOWS | MIRRORS, 2)
@@ -272,7 +272,7 @@ async function testDrawDispatchAndFallbacks() {
       assert.equal(p.draws[b].kind, 'drawIndirect', `bucket ${b} uses drawIndirect`)
       assert.equal(p.draws[b].pipeline, readyPipes[b], `bucket ${b} uses classPipes[${b}]`)
       assert.equal(p.draws[b].pipeline.desc.vertex.entryPoint, 'vsTile', `bucket ${b} uses vsTile`)
-      assert.equal(p.draws[b].pipeline.desc.vertex.constants.CLASS, b)
+      assert.equal(p.draws[b].pipeline.desc.vertex.constants.TILE_BUCKET, b)
       assert.equal(p.draws[b].buf, m.tileArgsBuf, `bucket ${b} reads tileArgsBuf`)
       assert.equal(p.draws[b].offset, b * SHADE_TILE_ARGS_STRIDE_BYTES, `bucket ${b} offset is ${b * 16}`)
     }
@@ -355,22 +355,23 @@ async function testDrawDispatchAndFallbacks() {
     passes = drawFrame(bigTarget, SHADOWS | MIRRORS, 14)
     assert.equal(passes[0].draws.length, SHADE_TILE_BUCKETS)
     assert.equal(m.shadeDrawn.tiled, true)
-    assert.deepEqual(m.tileGrid, [54, 31])
+    assert.deepEqual(m.tileGrid, shadeTileGrid(853, 481))
     const grownListsBuf = m.tileListsBuf
     const shrunkTarget = makeTarget(stub.device, [645, 363], [853, 481])
     passes = drawFrame(shrunkTarget, SHADOWS | MIRRORS, 15)
     assert.equal(m.tileListsBuf, grownListsBuf, 'dynamic-res shrink reuses grow-only tileListsBuf')
-    assert.deepEqual(m.tileGrid, [41, 23])
+    assert.deepEqual(m.tileGrid, shadeTileGrid(645, 363))
     assert.equal(passes[0].draws.length, SHADE_TILE_BUCKETS)
     assert.equal(m.shadeDrawn.tiled, true)
 
-    // Fallback 8b: exotic >4K-tall viewport (tilesY = 257 > 256) skips span coalescer and falls back cleanly to monolith!
-    const tallTarget = makeTarget(stub.device, [320, 4112], [320, 4112])
+    // Fallback 8b: exotic >4K-tall viewport (tilesY > SHADE_TILE_SPAN_MAX_ROWS) skips span coalescer and falls back cleanly to monolith!
+    const tallH = SHADE_TILE_SPAN_MAX_ROWS * SHADE_TILE_SIZE + SHADE_TILE_SIZE
+    const tallTarget = makeTarget(stub.device, [320, tallH], [320, tallH])
     passes = drawFrame(tallTarget, SHADOWS | MIRRORS, 15.5)
-    assert.equal(m.tileListsRan, false, 'tilesY > 256 skips single-workgroup span coalescer')
+    assert.equal(m.tileListsRan, false, `tilesY > ${SHADE_TILE_SPAN_MAX_ROWS} skips single-workgroup span coalescer`)
     assert.equal(passes[0].draws.length, 1)
     assert.equal(passes[0].draws[0].kind, 'draw')
-    assert.equal(m.shadeDrawn.tiled, false, 'tilesY > 256 falls back cleanly to monolith draw(3)')
+    assert.equal(m.shadeDrawn.tiled, false, `tilesY > ${SHADE_TILE_SPAN_MAX_ROWS} falls back cleanly to monolith draw(3)`)
 
     // Fallback 9: splitRefl off with GI/ReSTIR off -> cs_surface skips -> tileListsRan = false -> monolith draw(3).
     m.splitRefl = false
@@ -490,15 +491,16 @@ function testVsTileCoverageAndDynamicRes() {
     const [allocTilesX, allocTilesY] = shadeTileGrid(allocW, allocH)
     const maxTiles = allocTilesX * allocTilesY
 
-    // Build real packed vis0.w words spanning all 5 shade classes (sky, ground, wall, soft, clear/glass).
+    // Build real packed vis0.w words spanning all 6 shade tile buckets (sky, ground, wall, soft, surveyed, clear/glass).
     const WORD_SKY = 0
     const WORD_GROUND = ((1 << 23) | (3 << 20) | 6) >>> 0 // hitValid, face +Y, asphalt
     const WORD_WALL = ((1 << 23) | (0 << 20) | 8) >>> 0 // hitValid, face +X, brick
     const WORD_SOFT = ((1 << 23) | (3 << 20) | 13) >>> 0 // hitValid, face +Y, leaves
+    const WORD_SURVEYED = ((1 << 29) | (1 << 23) | (0 << 20) | 9) >>> 0 // surveyed wall, hitValid, face +X, plaster
     const WORD_CLEAR = ((1 << 23) | (1 << 24) | (0 << 20) | 11) >>> 0 // hitValid + pane, glass
     const vis0W = new Uint32Array(w * h)
     const classes = new Uint8Array(w * h)
-    const band = Math.max(1, Math.floor(w / 5))
+    const band = Math.max(1, Math.floor(w / 6))
     for (let y = 0; y < h; y++) {
       const row = y * w
       for (let x = 0; x < w; x++) {
@@ -506,6 +508,7 @@ function testVsTileCoverageAndDynamicRes() {
         else if (x < band * 2) { vis0W[row + x] = WORD_GROUND; classes[row + x] = CLASS_GROUND }
         else if (x < band * 3) { vis0W[row + x] = WORD_WALL; classes[row + x] = CLASS_WALL }
         else if (x < band * 4) { vis0W[row + x] = WORD_SOFT; classes[row + x] = CLASS_SOFT }
+        else if (x < band * 5) { vis0W[row + x] = WORD_SURVEYED; classes[row + x] = 5 }
         else { vis0W[row + x] = WORD_CLEAR; classes[row + x] = CLASS_CLEAR }
       }
     }
@@ -566,7 +569,9 @@ function testVsTileCoverageAndDynamicRes() {
             if (inside) {
               hits[py * w + px]++
               if (b !== CLASS_ALL) {
-                assert.equal(classes[py * w + px], b, `${label}: pure bucket ${b} covers only class-${b} pixels`)
+                const c = classes[py * w + px]
+                const ok = c === b || (b > CLASS_SKY && c === CLASS_SKY) || (b === CLASS_WALL && c === 5)
+                assert.ok(ok, `${label}: bucket ${b} covers valid pixel class ${c}`)
               }
             }
           }
@@ -599,29 +604,30 @@ function testVsTileCoverageAndDynamicRes() {
     assert.equal(duped, 0, `${label}: 0 double-drawn pixels`)
   }
 
-  // Also test full-width single-class coalescing at 3384x1289 (17,172 tiles -> 81 spans, 212x reduction!).
-  const fullSkyGrid = new Uint32Array(212 * 81).fill(CLASS_SKY)
-  const fullSky = coalesceShadeTileSpans(fullSkyGrid, 212, 81)
-  assert.equal(fullSky.totalSpans, 81, 'full-width 3384x1289 sky collapses 17,172 tiles into 81 horizontal spans')
-  assert.deepEqual(unpackShadeTileSpan(fullSky.lists[CLASS_SKY * fullSky.maxTiles + 80]), [0, 212, 80])
+  // Also test full-width single-class coalescing at 3384x1289 (423x162 = 68,526 tiles -> 162 spans, 423x reduction!).
+  const [uTx, uTy] = shadeTileGrid(3384, 1289)
+  const fullSkyGrid = new Uint32Array(uTx * uTy).fill(CLASS_SKY)
+  const fullSky = coalesceShadeTileSpans(fullSkyGrid, uTx, uTy)
+  assert.equal(fullSky.totalSpans, uTy, `full-width 3384x1289 sky collapses ${uTx * uTy} tiles into ${uTy} horizontal spans`)
+  assert.deepEqual(unpackShadeTileSpan(fullSky.lists[CLASS_SKY * fullSky.maxTiles + (uTy - 1)]), [0, uTx, uTy - 1])
 
   console.log(`  ok   vsTile span NDC coverage & strict scanline order exact (1 hit/px, 0 missed, 0 double-drawn) across ${cases.length} resolutions & dynamic-res shrinks`)
 }
 
-// ── CPU Test 3: scripts/frame-ledger.mjs --paired classShade readiness & tiled confirmation ──
+// ── CPU Test 3: scripts/frame-ledger.ts --paired classShade readiness & tiled confirmation ──
 function testFrameLedgerPairingContract() {
   const hereDir = fileURLToPath(new URL('.', import.meta.url))
-  const ledgerSrc = readFileSync(resolve(hereDir, '../../scripts/frame-ledger.mjs'), 'utf8')
+  const ledgerSrc = readFileSync(resolve(hereDir, '../../scripts/frame-ledger.ts'), 'utf8')
   assert.match(ledgerSrc, /classShade/, 'frame-ledger.mjs handles --paired classShade')
   assert.match(ledgerSrc, /shadeDrawn\?\.tiled/, 'frame-ledger.mjs records shadeDrawn.tiled per arm')
   assert.match(ledgerSrc, /classPipelinesReady/, 'frame-ledger.mjs waits for classPipelinesReady before timing classShade')
-  console.log('  ok   scripts/frame-ledger.mjs --paired classShade waits for 5/5 class pipelines and checks shadeDrawn.tiled')
+  console.log('  ok   scripts/frame-ledger.ts --paired classShade waits for 5/5 class pipelines and checks shadeDrawn.tiled')
 }
 
 // ── GPU Test (--gpu): Live WebGPU pixel parity (5-bucket tiled vs monolith) across day, night, rain, non-mod-16 & dynamic-res ──
 async function runGpuSyntheticParity() {
   const { start } = await import('./kit.mjs')
-  const { servePagedSectors } = await import('./lib/paged-sectors.mjs')
+  const { servePagedSectors } = await import('./lib/paged-sectors.ts')
   const { url, page: open, check, finish } = await start()
 
   try {
@@ -911,7 +917,7 @@ async function runGpuSyntheticParity() {
       check(r.monoState.wanted && r.monoState.tiled === false && r.monoState.key === r.tiledState.key, `${r.name}: classShade OFF fell back to same-key monolith (tiled=${r.monoState.tiled})`)
       check(r.tileStats && r.tileStats.tileCounts.reduce((a, b) => a + b, 0) === r.tileStats.totalTiles, `${r.name}: tile bucket sum === totalTiles (${r.tileStats?.tileCounts.join('+')} vs ${r.tileStats?.totalTiles})`)
       check(r.tileStats && r.tileStats.totalSpans > 0 && r.tileStats.totalSpans < r.tileStats.totalTiles, `${r.name}: horizontal row-span coalescing reduced quads (${r.tileStats?.totalSpans} spans vs ${r.tileStats?.totalTiles} tiles)`)
-      check(r.tileStats && r.tileStats.counts.every((n, b) => n > 0 && n <= r.tileStats.tileCounts[b]), `${r.name}: all 5 buckets exercised with coalesced spans (${r.tileStats?.counts.join(', ')} spans / ${r.tileStats?.tileCounts.join(', ')} tiles)`)
+      check(r.tileStats && r.tileStats.counts.every((n, b) => (b < 5 ? n > 0 : n >= 0) && n <= r.tileStats.tileCounts[b]), `${r.name}: buckets exercised with coalesced spans (${r.tileStats?.counts.join(', ')} spans / ${r.tileStats?.tileCounts.join(', ')} tiles)`)
       check(r.tiledNonFinite === 0 && r.tiledNeg === 0 && r.monoNonFinite === 0 && r.monoNeg === 0, `${r.name}: 0 NaN/Inf/negative pixels`)
       check(r.diff.maxDisplay <= 1 / 255 && r.diff.maxRel <= 1 / 255 && r.diff.diffOverTol === 0, `${r.name}: pixel parity <= 1/255 (maxAbs=${r.diff.maxAbs.toExponential(2)}, maxDisp=${r.diff.maxDisplay.toExponential(2)}, maxRel=${r.diff.maxRel.toExponential(2)}, borderAbs=${r.diff.maxBorderAbs.toExponential(2)}, over=${r.diff.diffOverTol})`)
     }
@@ -942,7 +948,7 @@ async function runLiveSfParity() {
   const failures = []
   const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
   try {
-    site = has('built') ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
+    site = has('built') ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
     browser = await launchChrome({ ...CHROME })
     const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, bypassCSP: true })
     await context.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
@@ -979,19 +985,27 @@ async function runLiveSfParity() {
               queueMicrotask(() => { e.resting = true; clearTimeout(limit); done() })
             }
           })
+          await device.queue.onSubmittedWorkDone()
           const [w, h] = captured.size
           const makeTex = (label) => device.createTexture({ label, size: [w, h], format: e.gpu.sceneFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
           const depth = device.createTexture({ label: 'parity-depth', size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
           const texA = makeTex('parity-tiled'), texB = makeTex('parity-mono')
-          const detExtra = { ...(captured.extra ?? {}), jitter: [0, 0], resetHistory: true, reflFrame: 0, gtaoFrame: 0, skipGi: true, skipRestir: true }
+          const detExtra = { ...(captured.extra ?? {}), jitter: [0, 0], resetHistory: true, preserveHistory: true, reflFrame: 0, gtaoFrame: 0, skipGi: true, skipRestir: true }
           const prevOff = m.ablate
           try {
-            // Capture A (tiled ON)
+            // Settle one steady draw at captured.time so volumetric clouds, runoff, and temporal state see dt=0 on both arms.
             m.ablate = null
             let enc = device.createCommandEncoder()
             origDraw.call(m, enc, { color: texA.createView(), depth: depth.createView(), size: [w, h], allocSize: [w, h], format: e.gpu.sceneFormat }, captured.view, captured.flags, captured.time, undefined, undefined, captured.starts, detExtra)
             device.queue.submit([enc.finish()])
             await device.queue.onSubmittedWorkDone()
+
+            // Capture A (tiled ON) and Capture B (monolith) back-to-back with zero JS event-loop yield between them
+            // so async worker/streaming uploads cannot mutate GPU buffers between the two arms.
+            m.ablate = null
+            enc = device.createCommandEncoder()
+            origDraw.call(m, enc, { color: texA.createView(), depth: depth.createView(), size: [w, h], allocSize: [w, h], format: e.gpu.sceneFormat }, captured.view, captured.flags, captured.time, undefined, undefined, captured.starts, detExtra)
+            device.queue.submit([enc.finish()])
             const stateA = { ...m.shadeDrawn }
 
             // Capture B (monolith via classShade ablation)

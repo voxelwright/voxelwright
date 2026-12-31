@@ -31,6 +31,8 @@ export interface StorePlaceMeta {
   nz?: number
   widthM?: number
   heightM?: number
+  /** What stands round it was arranged for this very place: its room goes through a half floor in the building sooner than along the front. */
+  pinned?: boolean
   /** Survey from the generated house rule, in cells vertically and metres horizontally. */
   lot?: { floorYCells: number; depthM: number }
   address?: string

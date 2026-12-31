@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
+import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../../../engine/sf/places.ts'
 import { bladeAlong } from '../../../engine/page/sign-slots.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
@@ -723,6 +723,125 @@ for (const [width, blocked, expected] of [[3.8, false, true], [2.1, false, false
   }
   assert.ok(ofSets >= 15, 'a table and its chairs on every one of the slopes')
   console.log(`PASS on the pavement that is seen: ${stood} things on flat and steep streets, an uphill side at most ${(deepest * 10).toFixed(0)} cm in it`)
+}
+
+// Item 7 (#2580): same-signature house core swap rebinds houseCore, lodger tenancy is eye-independent,
+// and changed front coordinates/width invalidate existing shops even on unchanged flat ground.
+{
+  const makeHouseCore = (frontX, frontW, sig = 42n) => {
+    let frontCalls = 0
+    return {
+      get frontCalls() { return frontCalls },
+      resetCalls() { frontCalls = 0 },
+      whole_house(i, which) {
+        if (i !== 0) return Number.NaN
+        // Lot [100..180] m in X, [-10..10] m in Z, let_out = 1
+        return [0, 1000, 180, -100, 0, 800, 200, 1][which]
+      },
+      whole_house_count: () => 1,
+      whole_house_lot_sig: () => sig,
+      whole_house_front(i, k, which) {
+        frontCalls++
+        if (i !== 0 || k !== 0) return Number.NaN
+        // Local coordinates relative to (100, -10) m: front at (frontX, 0) m, outward (0, 1)
+        return [frontX - 100, 10, 0, 1, frontW][which]
+      },
+    }
+  }
+  const flatLand = (hc) => ({
+    ...hc,
+    ground_at: () => 180,
+    top_at: () => 7,
+    world_kind: () => 0,
+  })
+  const makeShop = (n, x, p = 'grocery') => {
+    return { n, c: 'grocery', x, z: 0, nx: 0, nz: 1, w: 8, sw: 4, h: 8, p, s: 0, bl: 0 }
+  }
+
+  // 7a + 7c: swapping rules with identical lot signature rebinds houseCore and invalidates moved/resized fronts,
+  // even when > 8 other shops stand closer to the eye (beyond REVALIDATE_SHOPS_PER_REFRESH).
+  {
+    const core1 = makeHouseCore(140, 8, 42n)
+    const core2 = makeHouseCore(142, 6, 42n)
+    const targetShop = makeShop('Target Market', 115)
+    const fillers = Array.from({ length: 12 }, (_, i) => makeShop(`Filler ${i}`, 20 + i * 5))
+    const crates = new Set()
+    const shocks = []
+    const hood = await createNeighborhood({
+      device, format: 'rgba16float', hour: () => 12, shocks,
+      pieces: { add(born) {
+        const piece = { born, pos: [0, 0, 0], destroy() { crates.delete(piece) } }
+        if (born === kit.groceryCrates.born) crates.add(piece)
+        return piece
+      } },
+      land: flatLand(core1),
+      loadPayload: async () => ({ shops: [targetShop, ...fillers], plazas: [] }),
+    })
+    const frameAt = (x) => hood.frame({ eye: [x * 10, 197, 0] })
+    frameAt(40)
+    await Promise.resolve()
+    // Build all 13 shops (budget 4 per refresh)
+    for (let t = 0; t < 5; t++) { shocks.push(t); frameAt(40) }
+    const targetCrateX = () => [...crates].map(p => p.pos[0] / 10).find(x => x > 120)
+    const xBefore = targetCrateX()
+    assert.ok(xBefore !== undefined && Math.abs(xBefore - 140) < 4, `expected target shop near x=140 before swap, got ${xBefore}`)
+    assert.ok(core1.frontCalls > 0, 'core1 must be queried before swap')
+
+    core1.resetCalls()
+    core2.resetCalls()
+    hood.refreshHouseLots(core2)
+    frameAt(40)
+    assert.equal(core1.frontCalls, 0, 'stale core1 must not be queried after same-signature refreshHouseLots(core2)')
+    assert.ok(core2.frontCalls > 0, 'new core2 must be queried after same-signature refreshHouseLots(core2)')
+    const xAfter = targetCrateX()
+    assert.ok(xAfter !== undefined && Math.abs(xAfter - xBefore) > 0.5,
+      `moving/resizing front from x=140,w=8 to x=142,w=6 must invalidate & move active shop (before=${xBefore}, after=${xAfter})`)
+    // Moving 40 m after swap must also keep querying core2 and never touch core1.
+    frameAt(80)
+    assert.equal(core1.frontCalls, 0, 'stale core1 must stay unreferenced after eye moves')
+    hood.reset()
+  }
+
+  // 7b: two shops at x=111 and x=169 competing for a front at x=140 (w=8 -> shared x=142/138, w=4)
+  // must get the same assignment whether the eye starts at x=0 or moves 35 m to x=35.
+  {
+    const runFrom = async (startX, thenX) => {
+      const core = makeHouseCore(140, 8, 99n)
+      const shopA = makeShop('West Grocer', 111, 'aframe')
+      const shopB = makeShop('East Grocer', 169, 'aframe')
+      const boards = new Set()
+      const hood = await createNeighborhood({
+        device, format: 'rgba16float', hour: () => 12, shocks: [],
+        pieces: { add(born) {
+          const piece = { born, pos: [0, 0, 0], destroy() { boards.delete(piece) } }
+          boards.add(piece)
+          return piece
+        } },
+        land: flatLand(core),
+        loadPayload: async () => ({ shops: [shopA, shopB], plazas: [] }),
+      })
+      hood.frame({ eye: [startX * 10, 197, 0] })
+      await Promise.resolve()
+      hood.frame({ eye: [startX * 10, 197, 0] })
+      const atStart = [...boards].map(p => p.pos[0] / 10).sort((a, b) => a - b)
+      if (thenX !== null) {
+        hood.frame({ eye: [thenX * 10, 197, 0] })
+        const atThen = [...boards].map(p => p.pos[0] / 10).sort((a, b) => a - b)
+        hood.reset()
+        return { atStart, atThen }
+      }
+      hood.reset()
+      return { atStart, atThen: atStart }
+    }
+    const moved = await runFrom(0, 35)
+    const direct = await runFrom(35, null)
+    assert.ok(moved.atStart.length >= 1, `expected Shop A board at eye=0, got ${moved.atStart}`)
+    assert.ok(Math.abs(moved.atStart[0] - moved.atThen[0]) < 0.05,
+      `Shop A placement must not jump when eye moves 35 m (at eye=0: ${moved.atStart}, at eye=35: ${moved.atThen})`)
+    assert.ok(Math.abs(moved.atStart[0] - direct.atStart[0]) < 0.05,
+      `Shop A placement at eye=0 (${moved.atStart}) must match starting directly at eye=35 (${direct.atStart})`)
+  }
+  console.log('PASS stale_shop_core_swap_eye_invariance_and_sig_invalidation')
 }
 
 console.log(`PASS neighborhood: ${built.summary} (${assets.length} voxel prop kits verified)`)

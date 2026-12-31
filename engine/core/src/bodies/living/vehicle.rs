@@ -79,7 +79,7 @@ fn flat_wobble_wave(phase_rad: f32) -> f32 {
 }
 
 /// Normalized car breakaway panel zones `[s0, s1, y0, y1, w0, w1]` (`s`: 0=rear..1=front, `y`: 0=bottom..1=top,
-/// `w`: 0=left..1=right), shared with `engine/sf/chassis.mjs` `panelBoxesOf` (#584):
+/// `w`: 0=left..1=right), shared with `engine/sf/chassis.ts` `panelBoxesOf` (#584):
 /// `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`.
 pub const PANEL_ZONES: [[f32; 6]; 6] = [
     [0.88, 1.00, 0.10, 0.48, 0.04, 0.96], // 0: frontBumper

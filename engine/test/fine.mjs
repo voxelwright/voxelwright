@@ -4,17 +4,17 @@
 // at the end sees it, with no switch said.
 //
 //   node test/fine.mjs [--out picture.png] [--no-page]
-import { bodyOf } from '../make/drivable.mjs'
+import { bodyOf } from '../make/drivable.ts'
 import { mkdtempSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { make, undo } from '../make.mjs'
-import { wished } from '../make/best.mjs'
-import { THING_ROWS_MOST } from '../make/form.mjs'
-import { SHIPPED, library } from '../make/library.mjs'
-import { made, refused } from '../make/program.mjs'
-import { read as readCells } from '../make/cells.mjs'
+import { make, undo } from '../make.ts'
+import { wished } from '../make/best.ts'
+import { THING_ROWS_MOST } from '../make/form.ts'
+import { SHIPPED, library } from '../make/library.ts'
+import { made, refused } from '../make/program.ts'
+import { read as readCells } from '../make/cells.ts'
 import { arg, chrome, has, serve } from './kit.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'engine-fine-')), file = join(dir, 'world.log'), journal = join(dir, 'made.jsonl')
@@ -44,7 +44,7 @@ try {
       const k = await made(e.reply), [w, h, d] = k.size
       // What is kept of it as cells (#220, what it is made from when asked for) is what its program makes, cell for cell.
       const r = e.made ? readCells(e.made, { joined: e.proved?.joined }) : null
-      // A car that is driven (#245) is kept alive: its look is those cells, laid as a body lays them (make/drivable.mjs `bodyOf`).
+      // A car that is driven (#245) is kept alive: its look is those cells, laid as a body lays them (make/drivable.ts `bodyOf`).
       const look = r?.living?.look[0], c = look ? { cm: 10 / look.per, size: look.size, cells: look.kinds } : r, want = look ? bodyOf(k) : k.cells
       check(!!c && c.cm === k.cm && c.size.join() === k.size.join() && c.cells.every((v, i) => v === want[i]) && e.proved?.joined, `kept with the engine, ${e.wish}${e.apart ? ` (${e.apart})` : ''} is kept as the cells its program makes${e.proved?.stands ? ', and stood whole' : ''}`)
       let along = 0, across = 0

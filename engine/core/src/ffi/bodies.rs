@@ -23,6 +23,11 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
     INSTANCE.with_borrow_mut(|i| {
         let tier = bodies::Tier::from_u32(tier);
         bay::reuse_packs(tier == bodies::Tier::Phone);
+        landmarks::set_house_budget(match tier {
+            bodies::Tier::Phone => 8 << 20,
+            bodies::Tier::Tablet => 16 << 20,
+            bodies::Tier::Desktop => 64 << 20,
+        });
         i.fine_buf.phone = tier == bodies::Tier::Phone;
         let clamped = keeps.clamp(4, 256);
         i.keep_limit = Some(clamped);
@@ -185,6 +190,9 @@ pub(super) fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool, bac
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
                 if back { b.gave_back(vec![(lo, hi)]) } else { b.was_cut(lo, hi) }
+                if !back && !walk_in && group.is_none() {
+                    b.built_a_room(&e);
+                }
                 if walk_in {
                     b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));
                 } else if let Some(group) = group {
@@ -238,6 +246,8 @@ pub extern "C" fn world_forget() {
         i.bodies = None;
         // The counts are statics: the next solver must not be told this one's.
         bodies::stats::begin();
+        bodies::anomalies::clear();
+        bodies::anomalies::forget_burnt();
         i.out_pending = false;
         i.last_focus_xz = None;
         i.explicit_focus = false;
@@ -349,6 +359,37 @@ pub extern "C" fn bodies_step_stats() -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sector_builds() -> u32 {
     bodies::stats::sector_builds()
+}
+
+/// Switches the ring of causes on (`on` not 0) or off (#2883, `bodies::anomalies`), and empties it either way. Off
+/// until this is called.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_enable(on: u32) {
+    bodies::anomalies::set_enabled(on != 0);
+}
+
+/// How many `AnomalyRecord`s are kept, `MAX_ANOMALIES` at most.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_count() -> u32 {
+    bodies::anomalies::len()
+}
+
+/// How many were told after the ring was full, and are not kept.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_dropped() -> u32 {
+    bodies::anomalies::dropped()
+}
+
+/// The `u32`s of the records, the oldest first, six to each in the order of `AnomalyRecord`. Null while there are none.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_ptr() -> *const u32 {
+    bodies::anomalies::ptr()
+}
+
+/// Empties the ring and leaves it on or off as it was.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_anomalies_clear() {
+    bodies::anomalies::clear();
 }
 
 #[unsafe(no_mangle)]

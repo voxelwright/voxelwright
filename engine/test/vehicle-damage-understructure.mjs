@@ -27,9 +27,9 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { ENGINE_FIRE, engineLevel } from '../page/crash-field.ts'
-import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.mjs'
+import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.ts'
 import { huskModelMatrix } from '../page/husk-car.ts'
 import { SCULPTED_BONE, SCULPTED_PART_ID } from '../page/sculpted-car-decode.ts'
 import { sculptedCarFit, VALOR_DUELIST_MANIFEST } from '../page/sculpted-car-manifest.ts'
@@ -372,7 +372,7 @@ if (existsSync(ON_DISK_UNDERSTRUCTURE_GLB)) {
     )
   }
 
-  // Rear-first `motor.feet` remapping (matches fleet.mjs / car-preset.ts / buildSculptedStageCore)
+  // Rear-first `motor.feet` remapping (matches fleet.ts / car-preset.ts / buildSculptedStageCore)
   const rearFirstFeet = [
     { at: [8, 0, 2] },  // foot 0 = RL (-X, -Z)
     { at: [8, 0, 18] }, // foot 1 = RR (-X, +Z)

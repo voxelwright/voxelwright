@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { claimDailyReport, ensureFeedbackSchema, FEEDBACK_D1_BLOB_MAX_BYTES, FEEDBACK_D1_BLOBS_TOTAL_BYTES, FEEDBACK_DAILY_AI, FEEDBACK_DAILY_BLOBS, FEEDBACK_DAILY_REPORTS } from './feedback-store.mjs'
-import { createWorldWorker } from './worker.mjs'
+import { claimDailyReport, ensureFeedbackSchema, FEEDBACK_D1_BLOB_MAX_BYTES, FEEDBACK_D1_BLOBS_TOTAL_BYTES, FEEDBACK_DAILY_AI, FEEDBACK_DAILY_BLOBS, FEEDBACK_DAILY_REPORTS } from './feedback-store.ts'
+import { createWorldWorker } from './worker.ts'
 
 /** D1's `prepare().bind().all()` and `batch()` over SQLite in memory: the real statements, the real constraints. */
 function sqliteD1() {
@@ -237,8 +237,8 @@ test('with R2 bound the blobs still go to R2 and none to D1', async () => {
   assert.equal(count(env.FEEDBACK_DB, 'feedback_blobs'), 0)
 })
 
-test('feedback-blob.mjs writes a kept screenshot and trace to files', async () => {
-  const { fetchBlobRows, writeBlobs, fileNameFor } = await import('./feedback-blob.mjs')
+test('feedback-blob.ts writes a kept screenshot and trace to files', async () => {
+  const { fetchBlobRows, writeBlobs, fileNameFor } = await import('./feedback-blob.ts')
   const env = noR2()
   const body = await (await post(env, { shot: jpeg(300) })).json()
   const hexRows = env.FEEDBACK_DB.sql.prepare('SELECT kind, content_type, content_encoding, hex(bytes) AS hex FROM feedback_blobs WHERE report_id = ?').all(body.id)

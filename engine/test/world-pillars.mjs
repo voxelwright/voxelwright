@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readDirectorCommand } from '../page/connect.ts'
 import { readPillarAsk } from '../page/link.ts'
-import { createExtraction, createLivingCity } from '../rules/living-city.mjs'
-import { miniGameCommands, miniGameRun } from '../rules/run.mjs'
+import { createExtraction, createLivingCity } from '../rules/living-city.ts'
+import { miniGameCommands, miniGameRun } from '../rules/run.ts'
 
 test('firsthand news reaches a second listener with its attribution intact', () => {
   const heard = []

@@ -1,5 +1,5 @@
-// A shared world on San Francisco (#526): `serve.mjs --world file --release <where>` keeps one world whose ground is
-// the pinned release's city, held by the world's process (world.mjs) as a page's cores hold it. Two pages in it
+// A shared world on San Francisco (#526): `serve.ts --world file --release <where>` keeps one world whose ground is
+// the pinned release's city, held by the world's process (world.ts) as a page's cores hold it. Two pages in it
 // stand on the same real ground at three places of the release (the same as the world says from /world/at and
 // /world/tops), see each other's blasts, bricks and bodies there; a page pinned to another release is refused with
 // the reason shown; and the world lets go of tiles nobody is near. A server without --release is the town
@@ -7,14 +7,14 @@
 //
 //   node test/shared-sf.mjs [--release dist-sf] [--address] [--port 5971]
 //
-// --release is a built static realm (`node sf/build.mjs`) or a staged sf folder. --address serves that folder as a
+// --release is a built static realm (`node sf/build.ts`) or a staged sf folder. --address serves that folder as a
 // plain host on --port and gives the server its address in place of the folder: each object is then fetched from
 // the host once and kept on disk, and a server started again on the same keeping fetches no tile again.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, has, here, serve, still } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

@@ -14,7 +14,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { arg, shotBuffer, start, still } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 
 /** eb16f00d, before (#255): by night the body mid-block averaged 0.0048 and 0.0049 (linear luminance, two runs), the
  * street round it 0.0095, the body by day 0.031. After, with a person's own night light (people.ts): 0.0094 to 0.0096,

@@ -3,12 +3,12 @@
 // are saved to look at: the vehicle from outside, and the view from its seat.
 //
 //   node test/valet-drive.mjs --dist <an SF build> [--only saloon,hoshi_wrt] [--phone] [--shots <dir>]
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { arg, has, here, launchChrome, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { streetSculptIds } from '../page/sculpted-car-release.ts'
 import { meshFleet } from '../page/valet-models.ts'
 

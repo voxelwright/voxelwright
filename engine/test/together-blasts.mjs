@@ -5,7 +5,7 @@
 //
 //   node test/together-blasts.mjs [--out <dir>] [--spot x,z] [--built]
 import { readFileSync } from 'node:fs'
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const t = await together(['Ada', 'Bram'])
 const { ada, bram } = t, both = [ada, bram]

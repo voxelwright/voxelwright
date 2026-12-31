@@ -184,8 +184,10 @@ export function retryAgainOp(host: WorldIngestHost): void {
   if (anyDue) host.again.length = keep
 }
 
-/** Applies a worker column answer to its box level, seeding paged storage or mock staging ring. */
-export function takeAnswerOp(host: WorldIngestHost, answer: Answer): void {
+const EMPTY_WORDS = new Uint32Array(0)
+
+/** Applies a worker column answer to its box level, seeding paged storage or mock staging ring. Returns true when `answer.words.buffer` ownership transferred to `host.paged`. */
+export function takeAnswerOp(host: WorldIngestHost, answer: Answer): boolean {
   mark(TILE_SWAP)
   host.tookWords = 0; host.tookEvicts = 0; host.tookFlushes = 0
   const level = host.levels[answer.level]
@@ -219,8 +221,23 @@ export function takeAnswerOp(host: WorldIngestHost, answer: Answer): void {
     level.statsDirty = true
     host.lackingCols.set(colKey, { level: answer.level, sx: answer.sx, sz: answer.sz })
     host.holdOff.set(colKey, due)
-    return
+    return false
   }
+  let shareWords = false
+  if (host.paged && answer.words.length > 0) {
+    let wantedWords = 0
+    for (let i = 0; i < answer.sizes.length; i++) {
+      const n = answer.sizes[i]
+      if (n <= 0) continue
+      const sy = answer.y0 + i
+      if (!level.holds(answer.sx, sy, answer.sz)) continue
+      if (level.awaits(level.slot(answer.sx, sy, answer.sz), answer.id)) wantedWords += n
+    }
+    // Share the transferred column buffer via zero-copy `subarray` views when at least half of its words are kept
+    // (avoiding per-sector `Uint32Array.slice` copies and GC pressure without retaining stale buffers on partial hits).
+    shareWords = wantedWords > 0 && wantedWords * 2 >= answer.words.length
+  }
+  let wordsTransferred = false
   for (let i = 0; i < answer.sizes.length; i++) {
     const n = answer.sizes[i], sy = answer.y0 + i, from = at
     at += n
@@ -235,7 +252,13 @@ export function takeAnswerOp(host: WorldIngestHost, answer: Answer): void {
     }
     const provisional = answer.lacking ? 2 : 0
     if (host.paged) {
-      host.paged.seed(level, answer.sx, sy, answer.sz, answer.id, answer.words.slice(from, from + n), provisional)
+      const data = n === 0
+        ? EMPTY_WORDS
+        : shareWords
+          ? answer.words.subarray(from, from + n)
+          : answer.words.slice(from, from + n)
+      if (shareWords && n > 0) wordsTransferred = true
+      host.paged.seed(level, answer.sx, sy, answer.sz, answer.id, data, provisional)
       continue
     }
     if (n <= 1) {
@@ -278,4 +301,5 @@ export function takeAnswerOp(host: WorldIngestHost, answer: Answer): void {
       if (s === STALE || (needMissing && s === MISSING)) { host.plan = true; break }
     }
   }
+  return wordsTransferred
 }

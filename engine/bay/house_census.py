@@ -28,6 +28,7 @@ import gzip
 import hashlib
 import json
 import math
+import re
 import struct
 import subprocess
 import zipfile
@@ -129,6 +130,14 @@ def canonical(verts):
     return (*rings[:1], *sorted(rings[1:]))
 
 
+class AuditedOutlines(list):
+    """Only accepted rows are iterable. Rejected shapes can still contest a parcel."""
+
+    def __init__(self):
+        super().__init__()
+        self.rejected = []
+
+
 def audit(raw):
     """One outline per key out of every tile's own rows, and what was wrong with the keys.
 
@@ -144,7 +153,7 @@ def audit(raw):
             broken += 1
             continue
         groups[pack_key(bounds_of(row["verts"]))][shape_].append(row)
-    found, collisions, full, copies = [], [], [], 0
+    found, collisions, full, copies = AuditedOutlines(), [], [], 0
     for key in sorted(groups):
         shapes = groups[key]
         name = f"{key:016x}"
@@ -153,6 +162,7 @@ def audit(raw):
         if any(map(saturated, bounds)):
             full.append({"id": name, "bounds": bounds, "collides": len(shapes) > 1})
         if len(shapes) > 1:
+            found.rejected.extend(rows[0]["verts"] for rows in shapes.values())
             collisions.append({"id": name, "bounds": bounds, "shapes": len(shapes), "saturated": any(map(saturated, bounds)),
                                "tiles": sorted({r["tile"] for rows in shapes.values() for r in rows})})
             continue
@@ -353,8 +363,18 @@ def join_parcels(outlines, parcels):
     """Attach each outline's parcel by largest overlap, and say when that parcel cannot speak for this one building."""
     parcels = sorted(parcels, key=lambda p: p["id"])
     names = [p["id"] for p in parcels]
-    found = overlap_join([o["shape"] for o in outlines], [p["shape"] for p in parcels], names)
+    shapes = [o["shape"] for o in outlines]
+    audited = isinstance(outlines, AuditedOutlines)
+    if audited:
+        shapes.extend(polygon(verts) for verts in outlines.rejected)
+    overlaps = overlap_join(shapes, [p["shape"] for p in parcels], names)
+    found = overlaps[:len(outlines)]
     on = Counter(names[row[0][1]] for row in found if row)
+    # The name tie-break is useful for classification, but cannot settle which
+    # parcel owns a second building. Withhold all plausible runners-up as well.
+    disputed = {names[j] for row in overlaps for share, j in row[1:] if share >= row[0][0] / 2}
+    disputed.update(names[row[0][1]] for row in overlaps[len(outlines):] if row)
+    disputed.update(name for name, copies in Counter(names).items() if copies > 1)
     for o, row in zip(outlines, found):
         if not row:
             o["parcel"], o["lot"] = {"status": "missing"}, None
@@ -363,6 +383,8 @@ def join_parcels(outlines, parcels):
         second = row[1][0] if len(row) > 1 else 0.0
         clear = share >= 0.5 and second < share / 2
         many = on[names[best]]
+        # A plain subset has lost the collision evidence. Keep its legacy join only.
+        o["unit_dispute"] = not audited or names[best] in disputed
         o["lot"] = parcels[best]
         o["parcel"] = {"id": names[best], "share": share, "second_share": second, "buildings": many,
                        "status": "ambiguous" if not clear else "multi_building" if many > 1 else "single"}
@@ -393,6 +415,21 @@ def use_of(lot):
     return work if area > 0 else "unknown"
 
 
+def unit_facts(o):
+    """Parcel evidence for the whole outline. Older lots have only the legacy maximum."""
+    if o.get("held_out"):
+        return {}
+    lot = o["lot"] or {}
+    assessor = lot.get("units_assessor")
+    land = lot.get("units_land_use")
+    agreed = None
+    if (type(assessor) is int and type(land) is int and assessor == land > 0
+            and o["parcel"]["status"] == "single" and not o.get("saturated")
+            and o.get("unit_dispute") is False and lot.get("unit_conflict") is False):
+        agreed = assessor
+    return {"units_assessor": assessor, "units_land_use": land, "agreed_units": agreed}
+
+
 def describe(o, ground):
     """The open facts about one outline, in metres. A value nobody recorded is None."""
     lot = o["lot"]
@@ -400,6 +437,7 @@ def describe(o, ground):
     out = {"year_built": year, "year_status": year_status, "era": era_of(year), "use": use_of(lot),
            "units": lot and lot["units"], "storeys_assessor": (lot and lot["storeys"]) or None,
            "registered_naics": sorted(lot["naics"]) if lot else [], "place_categories": o["categories"], "osm": o["osm"]}
+    out.update(unit_facts(o))
     out["eave_m"], out["storeys_measured"], out["eave_source"] = measured_with_source(o)
     outer = np.array(rings_of(o["verts"])[0], float)
     if o["fronts"]:
@@ -720,6 +758,18 @@ class Ground:
         return int(levels[j, i]) if 0 <= j < levels.shape[0] and 0 <= i < levels.shape[1] else None
 
 
+def survey_pin(dist):
+    """The pointer of a build of the survey release, which is what a generated city is made from: its far scan finds the
+    towers built since. The release this checkout pins may hold generated buildings already, and then names its survey."""
+    pin = json.loads(PIN.read_text())
+    want = json.loads((PIN.parent / pin["manifest"]).read_text()).get("houses", {}).get("survey", pin["release"])
+    live = Path(dist).expanduser() / "sf/current.json"
+    got = json.loads(live.read_text())["release"]
+    if got != want:
+        raise ValueError(f"{dist} is a build of release {got}: the city is made from its survey, {want} (guide/city-pipeline.md)")
+    return live
+
+
 def read_tiles(root, pin):
     """Every outline row of every near tile, and the ground under them."""
     manifest = root / json.loads(pin.read_text())["manifest"]
@@ -797,16 +847,41 @@ def read_poses(photos, coverage):
     return poses, records
 
 
+def land_units(value):
+    """Keep the historical truncation for use_of, but never round a fraction into evidence."""
+    try:
+        legacy = int(float(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0, None
+    # The archive uses decimal text. A JSON float may have rounded during decoding.
+    if type(value) is int and value >= 0:
+        return legacy, value
+    if isinstance(value, str) and (match := re.fullmatch(r"([0-9]+)(?:\.0+)?", value.strip())):
+        return legacy, int(match[1].lstrip("0") or "0")
+    return legacy, None
+
+
 def read_records(inputs):
     """Parcels, building footprints, street centrelines and OSM building tags of every square, once each."""
     lots, footprints, streets, assessed, trades, osm, conflicts = {}, {}, {}, {}, {}, {}, 0
+    disputed = set()
     for archive in sorted(inputs.glob("*.zip")):
         stem = str(archive.with_suffix(""))
         with zipfile.ZipFile(archive) as src:
             layer = lambda name: json.loads(src.read(name + ".geojson"))["features"]
             for f in layer("landuse"):
-                if f["geometry"] and f["properties"].get("geography_type") == "parcel":
-                    lots.setdefault((f["properties"]["mapblklot"], f["properties"]["ludb_id"]), f)
+                p = f.get("properties") or {}
+                if p.get("geography_type") != "parcel":
+                    continue
+                parcel = p.get("mapblklot") or ""
+                if not f["geometry"]:
+                    disputed.add(parcel)
+                    continue
+                record = p.get("ludb_id") or ""
+                first = lots.setdefault((parcel, record), f)
+                if (not str(parcel).strip() or not str(record).strip()
+                        or first != f or type(first["properties"].get("resunits")) is not type(p.get("resunits"))):
+                    disputed.add(parcel)
             for f in layer("footprints"):
                 if f["geometry"]:
                     footprints.setdefault(f["properties"]["sf16_bldgid"], f["geometry"])
@@ -815,7 +890,10 @@ def read_records(inputs):
         with gzip.open(stem + ".detail.json.gz") as src:
             detail = json.load(src)
         for number, facts in detail["assessor2025"].items():
-            conflicts += assessed.setdefault(number, facts) != facts
+            first = assessed.setdefault(number, facts)
+            conflicts += first != facts
+            if first != facts or type(first[1]) is not type(facts[1]):
+                disputed.add(number)
         for f in detail["extraDataSF"]:
             footprints.setdefault(f["id"], f["geometry"])
         tags = detail.get("osmBuildingTags", {})
@@ -833,7 +911,12 @@ def read_records(inputs):
     for name, shape_ in zip(names, cell_shapes([lots[n]["geometry"] for n in names])):
         p = lots[name]["properties"]
         year, units, storeys = assessed.get(name[0], (0, 0, 0))
-        parcels.append({"id": name[0], "shape": shape_, "year": year, "units": max(units, int(number(p, "resunits"))), "storeys": storeys,
+        legacy, land = land_units(p.get("resunits"))
+        assessor = units if name[0] in assessed and type(units) is int and units >= 0 else None
+        if not isinstance(units, int) and not (isinstance(units, float) and math.isfinite(units)):
+            units = 0
+        parcels.append({"id": name[0], "shape": shape_, "year": year, "units": max(units, legacy), "storeys": storeys,
+                        "units_assessor": assessor, "units_land_use": land, "unit_conflict": name[0] in disputed,
                         **{k: number(p, k) for k in ("retail", "mips", "pdr", "cie", "med", "visitor")}, "naics": set()})
     if trades:
         rows = sorted(trades)

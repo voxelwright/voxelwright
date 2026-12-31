@@ -47,12 +47,12 @@ Quotes are from opened sources in [../sources.md](../sources.md). Our facts, and
 Anything tested by comparing two samples misses what starts and ends between them. Compute it, do not guess it:
 
 - **The check.** Highest speed × time between looks, against the smallest thing that must be noticed. Ours:
-  `world.line` places are tested only at each step's two ends (`over` in `things.mjs`), the steps are the world's
+  `world.line` places are tested only at each step's two ends (`over` in `things.ts`), the steps are the world's
   100 ms loop, and a rule may set `top` up to 400 cells/s (`TUNE`): 40 cells a look, so a place with `within`
   (a radius) under 20 cells, 40 across, can be driven through unseen. That is a floor: kept cars' own `top` can be
-  higher (the coupe's is 590, `HANDLING` in `engine/sf/fleet.mjs`). Lines use a segment test and are not affected. A sample older than
+  higher (the coupe's is 590, `HANDLING` in `engine/sf/fleet.ts`). Lines use a segment test and are not affected. A sample older than
   1000 ms is dropped, so a frozen or swapped world never reports a crossing from a stale look.
-- **Ghosts.** A page tells its position ten times a second; `track` in `blows.mjs` carries a moving ghost on for at
+- **Ghosts.** A page tells its position ten times a second; `track` in `blows.ts` carries a moving ghost on for at
   most `CARRIED = 0.2` s ("at a run that is 45 cm a telling, and a shot that would have hit them passed behind").
 - **Lists read by length.** A consumer that remembers "how many I have read" breaks when the producer caps the
   list by dropping from the front: the length stops growing and nothing new is read. Today that is
@@ -67,10 +67,10 @@ Anything tested by comparing two samples misses what starts and ends between the
   step (see `rigid-bodies`). A mechanic that reads another's output in the same tick sees this tick's or last
   tick's value; say which.
 - Two events in one frame: decide whether they merge (`collectImpacts` in `stunts.ts` hands every new impact over as one list), queue (spells send several
-  edits "at once and in order") or the second is refused. Then make the merge idempotent: `heed` in `blows.mjs`
+  edits "at once and in order") or the second is refused. Then make the merge idempotent: `heed` in `blows.ts`
   strikes each person once per thrown thing and the same pair again only after `AGAIN = 400` ms.
 - An ask that fails must say so to whoever asked. `obey` answers an ask whose answer comes later "at once, as
-  failed". The opposite case today: `lay` in `world.mjs` returns without a word when `grasp.put` gives a reason.
+  failed". The opposite case today: `lay` in `world.ts` returns without a word when `grasp.put` gives a reason.
 
 ### State that outlives its owner
 
@@ -78,10 +78,10 @@ Every piece of state has an owner whose end must take it away or hand it on. Lis
 
 | Owner ends by | What must go with it | Where ours is handled |
 |---|---|---|
-| A rule is taken out | its actors, things, builds, tuning, offers, clock, looks | `drop` in `world.mjs`; each module's `dropped`. `blows.mjs` has none |
-| Someone leaves or is away | what they hold, their ghost, their seat | `grasp.left`; `seen` in `blows.mjs` drops the ghost of one `gone` |
-| The core is swapped | ghosts, body ids, rule ticks | `blows.mjs` re-registers ghosts (`engine/test/blows-swap.mjs`); ticks skip while `swapping` |
-| The world restarts | held things, builds | `grasp.settle`; `built.mjs` replays its edits |
+| A rule is taken out | its actors, things, builds, tuning, offers, clock, looks | `drop` in `world.ts`; each module's `dropped`. `blows.ts` has none |
+| Someone leaves or is away | what they hold, their ghost, their seat | `grasp.left`; `seen` in `blows.ts` drops the ghost of one `gone` |
+| The core is swapped | ghosts, body ids, rule ticks | `blows.ts` re-registers ghosts (`engine/test/blows-swap.mjs`); ticks skip while `swapping` |
+| The world restarts | held things, builds | `grasp.settle`; `built.ts` replays its edits |
 | Reset world (page) | page mechanics' state | only hooks added to `resetting`; see [facts](facts.md#page-mechanics) |
 | Leaving the car | a combo, cargo, a delivery | `stepIdle(dt, true)` banks the combo in `stunts.ts` |
 | Reload | anything not in `localStorage` or the world | stunts and delivery keep profiles only |

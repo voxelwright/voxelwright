@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 
-const cli = join(import.meta.dirname, 'worktree-link.mjs')
+const cli = join(import.meta.dirname, 'worktree-link.ts')
 const json = (file, value) => writeFileSync(file, JSON.stringify(value))
 
 function fixture(t) {

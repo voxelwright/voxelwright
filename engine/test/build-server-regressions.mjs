@@ -17,17 +17,17 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
-import { LENGTHS } from '../sf/lengths.mjs'
+import { bundlePage, createAssetPlugin } from '../sf/bundle.ts'
+import { LENGTHS } from '../sf/lengths.ts'
 import { assembleGameCss, GAME_CSS_FILES } from '../kit/tools/css.mjs'
-import { createStudioBridge } from '../studio/bridge.mjs'
+import { createStudioBridge } from '../studio/bridge.ts'
 import { serve } from './kit.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = resolve(here, '..')
 const require = createRequire(import.meta.url)
 
-// 1. engine/sf/bundle.mjs: importer chunks must rehash when rewritten after __VW_ASSET_* substitution
+// 1. engine/sf/bundle.ts: importer chunks must rehash when rewritten after __VW_ASSET_* substitution
 test('bundlePage rehashes importer chunks to match final bytes when a leaf asset changes', async () => {
   const work = mkdtempSync(join(tmpdir(), 'vw-bundle-hash-'))
   try {
@@ -142,7 +142,7 @@ test('SF loads all four kits after the initial client imports', async t => {
   const writer = result.entryFiles['paged-worker']
   assert.ok(writer && existsSync(join(out, 'assets', writer)), 'the paged world worker is an addressable entry')
   for (const path of Object.keys(graph.inputs)) {
-    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.mjs|sf\/character-render\.mjs)/, 'Motion Lab stays offline')
+    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.ts|sf\/character-render\.ts)/, 'Motion Lab stays offline')
   }
   const outputs = graph.outputs
   const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/places/sf/client.ts')
@@ -193,8 +193,8 @@ test('the entry asks for the join first at a friend\'s link, and never where the
   assert.deepEqual(await asked('/sf/', on), ['main'])
 })
 
-// 2. engine/serve.mjs: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
-test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
+// 2. engine/serve.ts: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
+test('serve.ts serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-mime-'))
   const server = await serve('/dev/null', ['--world', join(dir, 'world.log')])
   try {
@@ -228,7 +228,7 @@ test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname f
   }
 })
 
-// 3. engine/studio/bridge.mjs: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
+// 3. engine/studio/bridge.ts: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
 test('studio bridge rejects multi-byte X-Studio-Secret of equal UTF-16 length with 401 instead of 500', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-bridge-auth-'))
   const bridge = await createStudioBridge({ port: 0, statePath: join(dir, 'state.json'), capturesDir: join(dir, 'captures') })
@@ -247,12 +247,12 @@ test('studio bridge rejects multi-byte X-Studio-Secret of equal UTF-16 length wi
   }
 })
 
-// 6. engine/world.mjs: look(from, [0,0,0]) guard, ground-fetch .catch(), and no double { id, done: true }
-test('world.mjs guards zero-length look(), catches ground-fetch rejections, and avoids double { id, done: true }', async () => {
+// 6. engine/world.ts: look(from, [0,0,0]) guard, ground-fetch .catch(), and no double { id, done: true }
+test('world.ts guards zero-length look(), catches ground-fetch rejections, and avoids double { id, done: true }', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-world-fixes-'))
   try {
     // 6a. look(from, [0, 0, 0]) via Worker directly
-    const worker = new Worker(join(engineRoot, 'world.mjs'), {
+    const worker = new Worker(join(engineRoot, 'world.ts'), {
       workerData: { core: join(engineRoot, 'page', 'core.wasm') },
     })
     try {
@@ -271,14 +271,14 @@ test('world.mjs guards zero-length look(), catches ground-fetch rejections, and 
 
     // 6b & 6c. Released-world (GROUND) worker: no double { id, done: true } on blast/edit/gone asks,
     // and ground-fetch interval has .catch()
-    const worldSrc = readFileSync(join(engineRoot, 'world.mjs'), 'utf8')
+    const worldSrc = readFileSync(join(engineRoot, 'world.ts'), 'utf8')
     const worldLines = worldSrc.split('\n')
     const idx = worldLines.findIndex((l) => l.includes('owners(now).map((b) => groundOf('))
-    assert.ok(idx >= 0, 'could not locate ground refresh Promise.all in world.mjs')
+    assert.ok(idx >= 0, 'could not locate ground refresh Promise.all in world.ts')
     const stmt = worldLines.slice(idx, idx + 4).join('\n')
     assert.ok(
       /\.catch\s*\(/.test(stmt) || /\.then\s*\(\s*fresh\s*,/.test(stmt),
-      `ground refresh Promise.all in world.mjs lacks rejection handler:\n${stmt}`,
+      `ground refresh Promise.all in world.ts lacks rejection handler:\n${stmt}`,
     )
 
     // Test double-post in a real GROUND worker using a minimal synthetic release pointer + manifest
@@ -301,7 +301,7 @@ test('world.mjs guards zero-length look(), catches ground-fetch rejections, and 
       manifest: `releases/${releaseHash}/manifest.json`,
     }))
     writeFileSync(join(relDir, 'current.json'), pointerBytes)
-    const groundWorker = new Worker(join(engineRoot, 'world.mjs'), {
+    const groundWorker = new Worker(join(engineRoot, 'world.ts'), {
       workerData: {
         core: join(engineRoot, 'page', 'core.wasm'),
         ground: {
@@ -430,8 +430,8 @@ test('assembleGameCss is much smaller than full voxelmorphism.css and keeps hard
   assert.deepEqual(missing, [], `kit/css files used by game UI missing from GAME_CSS_FILES: ${missing.join('; ')}`)
 })
 
-// 10. #1494: serve.mjs streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
-test('serve.mjs streams /bay/*.bay tiles asynchronously and caches stripped TS', async () => {
+// 10. #1494: serve.ts streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
+test('serve.ts streams /bay/*.bay tiles asynchronously and caches stripped TS', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-bay-'))
   const bayRoot = join(dir, 'bay')
   mkdirSync(join(bayRoot, 'packs', 'tiles', '0'), { recursive: true })
@@ -479,6 +479,6 @@ test('a bundle has no Math.hypot left in it, and its lengths are the same', asyn
     for (const v of [[], [-3], [3, 4], [1e-9, -2e-9, 7], [520436.4, 498.7, 668834.9, 0.25], [1, 2, 3, 4, 5, 6], [0, 0], [NaN, 1], [Infinity, 2]]) same(long(...v), Math.hypot(...v))
     same(two(-0.3, 12.7), Math.hypot(-0.3, 12.7)); same(three(9, 2, 6), Math.hypot(8, 2, 6))
   }
-  const bundler = readFileSync(join(engineRoot, 'sf/bundle.mjs'), 'utf8')
+  const bundler = readFileSync(join(engineRoot, 'sf/bundle.ts'), 'utf8')
   assert.equal(bundler.split('esbuild.build(').length - 1, bundler.split('...LENGTHS').length, 'every bundle but the sound worklet has them')
 })

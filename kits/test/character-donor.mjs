@@ -1,7 +1,7 @@
 // #1812. Reads the shipped donor pack (engine/sf/characters/style-c.chr) with the engine's own clip sampling:
 //   - the 32 earlier clips keep their names, durations and alias indices
 //   - each grafted clip (generated or recorded) does what it was judged to do, and matches its record in clip-sources.json
-//   - the graft step (engine/sf/character-graft.mjs) that adds clips changes nothing already in a pack, and refuses
+//   - the graft step (engine/sf/character-graft.ts) that adds clips changes nothing already in a pack, and refuses
 //     a source whose skeleton, names or aliases do not fit
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -9,7 +9,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseCharacterPack, resolveClipAliases, writeCharacterPack } from '../../engine/page/character-format.ts'
-import { assertOnlyAppended, firstFrameSole, graftCharacterClips, graftClips, groundClip } from '../../engine/sf/character-graft.mjs'
+import { assertOnlyAppended, firstFrameSole, graftCharacterClips, graftClips, groundClip } from '../../engine/sf/character-graft.ts'
 import { sampleClipPose } from '../characters/character-anim.ts'
 import { forwardKinematics } from '../characters/character-ik.ts'
 

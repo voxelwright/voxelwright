@@ -1,11 +1,11 @@
 // What a player sees of a friend in a shared San Francisco (#2447): the body they chose, and what they do with it (a
-// weapon drawn, aimed and fired, reloading, crouching, a jump, the blade), on the game people play (lib/together.mjs),
+// weapon drawn, aimed and fired, reloading, crouching, a jump, the blade), on the game people play (lib/together.ts),
 // with pictures from close by. The rules on their own are test/figure.mjs.
 //
 //   node test/together-figures.mjs [--out <dir>] [--built]
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const WEARS = { Ada: 'resident-03-marina-runner', Bram: 'resident-07-haight-musician' }
 const o = process.argv.indexOf('--out'), out = o < 0 ? join(homedir(), '.village', 'engine', 'together') : resolve(process.argv[o + 1])

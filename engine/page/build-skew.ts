@@ -1,13 +1,13 @@
 // When a lazy part of the page fails to load because the site moved on to a newer build (#1732). A deploy replaces the
-// whole asset set; services/deploy/carry.mjs keeps earlier builds' chunks for a day, and past that an open page's
-// `import('../gtao.ts')` gets the 404 page ("Importing a module script failed" on WebKit). The feature that asked
+// whole asset set; services/deploy/carry.ts keeps earlier builds' chunks for a day, and past that an open page's
+// lazy import of gtao.ts gets the 404 page ("Importing a module script failed" on WebKit). The feature that asked
 // stays off, as before, but the player is told why and offered a reload: the save keeps where they were (remember.ts
 // writes the place as they move, save.ts flushes on pagehide), so the reload brings them back to it.
 //
 // One owner for the rule: a feature's lazy-load rejection calls `noteLazyFailure(feature, error)`. Only an error that
-// reads as a module that would not load is probed; the live build comes from `/build.json` (deploy/assemble.mjs) and
+// reads as a module that would not load is probed; the live build comes from `/build.json` (deploy/assemble.ts) and
 // this page's from its own main script (`assets/main-<hash>.js`, which names every chunk it can ask for, so it changes
-// with the asset set) and its realm record's `commit` (sf/build.mjs). The notice shows once a page load.
+// with the asset set) and its realm record's `commit` (sf/build.ts). The notice shows once a page load.
 
 /** What a failed lazy load means: a newer build is live (`skew`), this build is still live (`same`), or no telling. */
 export type Skew = 'skew' | 'same' | 'unknown'

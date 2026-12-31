@@ -23,7 +23,7 @@
 //
 // The render pipeline reads directly from `bodies` storage buffer with zero-copy instancing,
 // depth-tested against `to.depth`, lit via Voxelwright's `LIGHT`/`SUNLIT` plus hot ember tint.
-import type { Floor, FloorImage } from './paged-effects.ts'
+import { rubbleFloorOf, type Floor, type FloorImage } from './paged-effects.ts'
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
@@ -1239,6 +1239,8 @@ function buildUnitCube(): Float32Array<ArrayBuffer> {
 export interface RubbleBurstOptions {
   /** Confirmed floor from the paged world worker. */
   floor?: Float32Array
+  /** True when the paged worker will deliver the 64×64 floor tile asynchronously via `applyFloor` (#2855). */
+  deferFloor?: boolean
   /** Initial ember glow intensity in `[0, 1]` (default 0.35). */
   emberHeat?: number
   /** Outward launch speed multiplier (default 1). */
@@ -1364,7 +1366,7 @@ export async function prepareAvbdWarmDraw(device: GPUDevice, format: GPUTextureF
   const p = await avbdPipelinesFor(device, format)
   return ctx => {
     const storage = (size: number) => ({ buffer: warmupBuffer(ctx, size, GPUBufferUsage.STORAGE) })
-    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 32 + SLABS * 16), GPUBufferUsage.UNIFORM) }
+    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 32 + SLABS * 16, LIGHTS_BYTES), GPUBufferUsage.UNIFORM) }
     const body = storage(AVBD_BODY_BYTES)
     const map = warmupTexture(ctx, { size: [1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
       .createView({ dimension: '2d-array' })
@@ -1378,7 +1380,7 @@ export async function prepareAvbdWarmDraw(device: GPUDevice, format: GPUTextureF
     }
     compute.end()
     const cube = warmupBuffer(ctx, 3 * 24, GPUBufferUsage.VERTEX)
-    const draw = warmupGroup(ctx, p.rendLayout0, zero, body)
+    const draw = warmupGroup(ctx, p.rendLayout0, zero, body, zero)
     const sun = warmupGroup(ctx, p.sunLayout, zero, map)
     for (const pipe of [p.renderPipe, p.renderVelPipe]) {
       const pass = warmupPass(ctx, pipe, pipe === p.renderPipe ? [ctx.colorView] : [ctx.colorView, ctx.velocityView])
@@ -1621,10 +1623,12 @@ export async function createAvbdRubble(
   }
   const fillTile = ground && typeof ground === 'object' ? ground.fillTile : null
   const sampleGround = typeof ground === 'function' ? ground : null
-  const fillSlabTile = (slab: number, prepared?: Float32Array) => {
+  const fillSlabTile = (slab: number, prepared?: Float32Array, deferFloor = false) => {
     const x0 = slabX0[slab], z0 = slabZ0[slab], from = slabFrom[slab], groundY = slabGround[slab]
     if (prepared) {
       tileHeights.set(prepared)
+    } else if (deferFloor) {
+      tileHeights.fill(groundY)
     } else if (fillTile) {
       fillTile(x0, z0, TILE_STEP, TILE_N, from, tileHeights)
     } else if (sampleGround) {
@@ -1740,16 +1744,15 @@ export async function createAvbdRubble(
       }
       if (slab < 0) slab = oldest
       slabBorn[slab] = clock
-      // Its floor: the ground under each sample, 25.6 m across round it, looked for from just above the blast, so
-      // that the crater it made (as deep as its radius, under it) is in reach of the look down.
-      const x0 = Math.round(center[0]) - (TILE_N / 2) * TILE_STEP, z0 = Math.round(center[2]) - (TILE_N / 2) * TILE_STEP
-      const from = Math.round(center[1]) + 8
+      // Its floor: 25.6 m tile around the blast (grid-snapped when deferred so consecutive
+      // street blasts share cached worker floor tiles in `rubble_floor_cached`, #2855).
+      const { x: x0, z: z0, from } = rubbleFloorOf(center, Boolean(options?.deferFloor))
       slabX0[slab] = x0
       slabZ0[slab] = z0
       slabFrom[slab] = from
       slabGround[slab] = groundY
       slabDirty &= ~(1 << slab)
-      fillSlabTile(slab, options?.floor)
+      fillSlabTile(slab, options?.floor, Boolean(options?.deferFloor))
       const floorAt = (x: number, z: number) => {
         const i = Math.max(0, Math.min(TILE_N - 1, Math.round((x - x0) / TILE_STEP)))
         const j = Math.max(0, Math.min(TILE_N - 1, Math.round((z - z0) / TILE_STEP)))

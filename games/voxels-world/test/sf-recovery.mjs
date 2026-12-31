@@ -1,5 +1,5 @@
 // Checks recovery landings against the shipped map and actual SF collision geometry.
-import { rulesFile } from '../../../engine/sf/place-rules.mjs'
+import { rulesFile } from '../../../engine/sf/place-rules.ts'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -9,7 +9,7 @@ import { FREE_ROAM } from '../places/sf/north-beach-course.ts'
 import { snapToRoad } from '../../../engine/page/gps.ts'
 import { parseMap } from '../../../engine/page/nav-data.ts'
 import { CAM_MIN_BACK, CLEAR_AHEAD, cameraSightline, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, playerClear, shoreNear, streetFrontage } from '../../../engine/page/player-recovery.ts'
-import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
+import { POLICE_STATIONS } from '../../../engine/sf/map.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
@@ -65,7 +65,7 @@ const hospital = facilityNear(map.places, 'hospital', start)
 assert.ok(hospital)
 // The stations travel in the map like any other place. A map built before they were added, or one that clipped some away, fails here.
 const stations = map.places.filter((p) => p.kind === 'police')
-assert.equal(stations.length, POLICE_STATIONS.length, `the built map holds ${stations.length} of ${POLICE_STATIONS.length} police stations; rebuild it with sf/build.mjs`)
+assert.equal(stations.length, POLICE_STATIONS.length, `the built map holds ${stations.length} of ${POLICE_STATIONS.length} police stations; rebuild it with sf/build.ts`)
 const nearest = facilityNear(map.places, 'police', start)
 assert.equal(nearest?.name, 'Central Station')
 const station = { x: nearest.x * 10, z: nearest.z * 10 }

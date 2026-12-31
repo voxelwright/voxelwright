@@ -315,6 +315,37 @@ fn sampleAerialPerspective(uv: vec2f, distKm: f32) -> vec4f {
 
 `
 
+/** The sky as it is drawn, less the sun, stars and clouds: the look table's, or the painted one where there is no table.
+ *  The far model's sea and hills end in it (far.ts), so it is one text for both. */
+export const SKY_BASE_PHYS_WGSL = /* wgsl */ `
+fn skyBasePhys(rd: vec3f) -> vec3f {
+  let analytic = skyBase(rd);
+  let lutBlend = shadeExtra.atmoInfo.x;
+  if (lutBlend <= 0.001) { return analytic; }
+  let physSun = shadeExtra.skySunDir.xyz;
+  let expo = shadeExtra.skyExposures.x;
+  var phys = sampleSkyView(rd, physSun) * expo;
+  if (rd.y < 0.0) {
+    let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
+    phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
+  }
+  // Soft-rolloff only extreme >3.0 linear sun-core Mie spikes so golden-hour sky keeps warm luminous glow (#810).
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(3.0), vec3f(0.0)) * 0.28);
+  let dayFade = shadeExtra.skyOvercast.w;
+  let ov = shadeExtra.skyOvercast.x;
+  if (ov > 0.001) {
+    let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
+    // Cool coastal slate-blue mist sky so overcast/foggy glass reflections never read flat tan/beige.
+    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
+    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
+  }
+  let up = clamp(rd.y, 0.0, 1.0);
+  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
+  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
+  return mix(analytic, phys, lutBlend);
+}
+`
+
 export const SKY_LUT_WGSL = /* wgsl */ `
 ${SKY_VIEW_SAMPLE_WGSL}
 ${SKY_IRRADIANCE_WGSL}

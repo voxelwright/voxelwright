@@ -18,7 +18,7 @@
 // (Its `controls` part measured the realm's bare keys, `?hud=classic`, removed in #255: the controls in play are
 // test/sf-hud.mjs's.)
 //
-// The base folder: `git worktree add /tmp/base <base>; cd /tmp/base/engine; npm ci; npm run core; node sf/build.mjs --out <here>/dist-sf-base`,
+// The base folder: `git worktree add /tmp/base <base>; cd /tmp/base/engine; npm ci; npm run core; node sf/build.ts --out <here>/dist-sf-base`,
 // or from this checkout before the change. Without it the gate fails (`--only look` leaves it out).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, film, has, here, quiet, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), base = resolve(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
 const only = new Set(arg('only', 'gate,look,steady').split(',')), rounds = Number(arg('rounds', '5'))
@@ -35,7 +35,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : [])], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : [])], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   console.log(built.stdout.trim())
 }

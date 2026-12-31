@@ -1,18 +1,18 @@
-// Publishing without a deploy: what the Worker composes (generator/store.mjs) and what the editor renders
-// (lib/editor/publish-render.mjs) must be exactly what a build of the same posts writes.
+// Publishing without a deploy: what the Worker composes (generator/store.ts) and what the editor renders
+// (lib/editor/publish-render.ts) must be exactly what a build of the same posts writes.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { composeBlog, SHELL_FILE } from "../generator/store.mjs";
-import { buildPublishRenderer } from "../generator/publish-renderer.mjs";
-import { LANGS, renderPost, THEMES } from "../generator/markdown.mjs";
-import { loadPosts } from "../generator/posts.mjs";
-import { LANG_MODULES, THEME_MODULES } from "../lib/editor/publish-langs.mjs";
-import { postPath, sitePath } from "../lib/paths.mjs";
-import site from "../site.config.mjs";
+import { build } from "../generator/build.ts";
+import { composeBlog, SHELL_FILE } from "../generator/store.ts";
+import { buildPublishRenderer } from "../generator/publish-renderer.ts";
+import { LANGS, renderPost, THEMES } from "../generator/markdown.ts";
+import { loadPosts } from "../generator/posts.ts";
+import { LANG_MODULES, THEME_MODULES } from "../lib/editor/publish-langs.ts";
+import { postPath, sitePath } from "../lib/paths.ts";
+import site from "../site.config.ts";
 
 const POSTS = path.resolve(import.meta.dirname, "../posts");
 let tmp, renderForPublish;

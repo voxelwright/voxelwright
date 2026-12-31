@@ -8,23 +8,32 @@ pub(super) const KERB_REACH: f32 = 18.0;
 /// The palette grey of every measured asphalt (1 white to 15 black): the city's median of the aerial's road brightness
 /// (#1114: 70% of measured road samples). The aerial's per-50 cm brightness, stepped to greys 8 to 12 as it was before,
 /// laid blotches across every lane from shadows, cars and patching (a grey apart is 40% of the light the road sends
-/// back), 8.8% of lane samples off their street's grey (sf/check-streets.mjs). The road's wear is the shading's
+/// back), 8.8% of lane samples off their street's grey (sf/check-streets.ts). The road's wear is the shading's
 /// (page/asphalt-look.ts, #1082), in continuous values, not a cell's colour byte.
 pub(super) const MEASURED_ASPHALT: u8 = 9;
 /// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
 pub(super) const KERB_BLEED_REACH: f32 = 65.0;
+/// A kerb with no walk behind it: the stone's width, how far off its line the 50 cm samples of road and lot may be
+/// drawn (cells), and how many samples round one are read for it.
+pub(super) const LOT_KERB: f32 = 2.0;
+pub(super) const LOT_KERB_REACH: f32 = 9.0;
+pub(super) const LOT_KERB_SAMPLES: i32 = 2;
 /// Spatial bucket size for surveyed kerb segments: 512 cells (51.2 m) in a compact CSR grid.
 pub(super) const KERB_BUCKET_SHIFT: i32 = 9;
 pub(super) const KERB_POLY_CLOSED: u32 = 1 << 31;
 pub(super) const KERB_MAX_POLYS: usize = (1 << 17) - 1;
 pub(super) const KERB_MAX_VERTS_PER_POLY: usize = (1 << 15) - 1;
 
-/// Oriented surveyed kerb polylines for San Francisco (`sf/kerbs.mjs`, #150), indexed in a compact CSR bucket grid.
+/// Oriented surveyed kerb polylines for San Francisco (`sf/kerbs.ts`, #150), indexed in a compact CSR bucket grid.
 /// Every segment is oriented so LEFT of `a -> b` in `(x east, z south)` is PAVEMENT (`sdf >= 0`) and RIGHT is ROAD (`sdf < 0`).
 #[derive(Default)]
 pub(super) struct Kerbs {
+    /// Identity of the installed survey for reuse within this core build.
+    pub(super) survey: u64,
     /// Optional DataSF sidewalk width in 10 cm cells for each outgoing edge.
     pub(super) widths: Vec<u8>,
+    pub(super) openings: landings::Openings,
+    pub(super) seams: walk_seams::Seams,
     /// Quarter-cell coordinates (`x * 4, z * 4`, 2.5 cm precision).
     pub(super) verts: Vec<[i32; 2]>,
     /// Per polyline: `(first_vert, len | (closed << 31))`.
@@ -259,9 +268,24 @@ impl Kerbs {
             return None;
         }
         let mut best = KerbHit::NONE;
+        let mut cur_limit2 = reach2;
+        let mut cur_reach = reach;
         for bz in b_z0..=b_z1 {
+            let bz_lo = (bz << KERB_BUCKET_SHIFT) as f32;
+            let bz_hi = ((bz + 1) << KERB_BUCKET_SHIFT) as f32;
+            let dz_b = (bz_lo - pz).max(0.0).max(pz - bz_hi);
+            let dz_b2 = dz_b * dz_b;
+            if dz_b2 > cur_limit2 {
+                continue;
+            }
             let row = ((bz - self.bz0) * self.bw) as usize;
             for bx in b_x0..=b_x1 {
+                let bx_lo = (bx << KERB_BUCKET_SHIFT) as f32;
+                let bx_hi = ((bx + 1) << KERB_BUCKET_SHIFT) as f32;
+                let dx_b = (bx_lo - px).max(0.0).max(px - bx_hi);
+                if dx_b * dx_b + dz_b2 > cur_limit2 {
+                    continue;
+                }
                 let idx = row + (bx - self.bx0) as usize;
                 let lo = self.bucket_offsets[idx] as usize;
                 let hi = self.bucket_offsets[idx + 1] as usize;
@@ -279,10 +303,10 @@ impl Kerbs {
                     let az = a[1] as f32 * 0.25;
                     let bx = b[0] as f32 * 0.25;
                     let bz = b[1] as f32 * 0.25;
-                    if px < ax.min(bx) - reach
-                        || px > ax.max(bx) + reach
-                        || pz < az.min(bz) - reach
-                        || pz > az.max(bz) + reach
+                    if px < ax.min(bx) - cur_reach
+                        || px > ax.max(bx) + cur_reach
+                        || pz < az.min(bz) - cur_reach
+                        || pz > az.max(bz) + cur_reach
                     {
                         continue;
                     }
@@ -359,6 +383,11 @@ impl Kerbs {
                     let dot = rx * pnx + rz * pnz;
                     let dist = d2.sqrt();
                     best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, cx, cz, open_end };
+                    let next_limit2 = (if open_end { d2 + 0.0625 } else { d2 }) + 1e-4;
+                    if next_limit2 < cur_limit2 {
+                        cur_limit2 = next_limit2;
+                        cur_reach = next_limit2.sqrt();
+                    }
                 }
             }
         }
@@ -366,7 +395,7 @@ impl Kerbs {
     }
 }
 
-/// Takes surveyed kerb polylines in the room (`room`; sf/kerbs.mjs): little-endian `KERB`, version 1,
+/// Takes surveyed kerb polylines in the room (`room`; sf/kerbs.ts): little-endian `KERB`, version 1,
 /// polyline count, vertex count, then each polyline as `(flagsAndLen, x0, z0, (m - 1) * (dx_i16, dz_i16))`
 /// in quarter-cells (2.5 cm). Returns polyline count, or -1 on invalid bytes (leaving existing kerbs intact).
 pub fn kerbs() -> i32 {
@@ -433,13 +462,16 @@ pub fn kerbs() -> i32 {
         polys.push((first, header));
     }
     if verts.len() != n_verts { return -1; }
+    let Some(openings) = landings::Openings::read(&bytes, &mut off) else { return -1 };
+    let Some(seams) = walk_seams::Seams::read(&bytes, &mut off, n_verts) else { return -1 };
     let widths = match &bytes[off..] {
         [] => Vec::new(),
         [b'S', b'W', b'0', b'1', w @ ..] if w.len() == n_verts && w.iter().all(|&n| n <= 122) => w.to_vec(),
         _ => return -1,
     };
+    let survey = fit_cache::survey(&bytes);
     if n_polys == 0 {
-        install_kerbs(Kerbs::default());
+        install_kerbs(Kerbs { survey, openings, ..Kerbs::default() });
         bump_gen();
         return 0;
     }
@@ -505,7 +537,7 @@ pub fn kerbs() -> i32 {
             }
         }
     }
-    install_kerbs(Kerbs { widths, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
+    install_kerbs(Kerbs { survey, widths, openings, seams, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
     bump_gen();
     n_polys as i32
 }
@@ -513,12 +545,20 @@ pub fn kerbs() -> i32 {
 // The deferred page survey can settle after the first terrain tiles.
 pub(super) fn install_kerbs(k: Kerbs) {
     STATE.with(|st| state_with_mut(&st.packs, |packs| {
-        for p in packs { walk_widths::apply(p, &k); }
+        let mut bridges = Vec::new();
+        for (i, p) in packs.iter_mut().enumerate() {
+            if !p.lot_edits.bridge_walks.is_empty() {
+                undo_bridge_repairs(p);
+                bridges.push(i);
+            }
+            walk_widths::apply(p, &k);
+        }
+        refresh_skybridges(packs, bridges);
     }));
     STATE.with(|st| state_with_mut(&st.kerbs, |held| *held = k));
 }
 
-/// Takes surveyed elevated bridges, viaducts, ramps and concrete piers in the room (`room`; sf/bridges.mjs, #228).
+/// Takes surveyed elevated bridges, viaducts, ramps and concrete piers in the room (`room`; sf/bridges.ts, #228).
 /// Returns span count, or -1 on invalid bytes (leaving any previously loaded bridges intact).
 pub fn bridges() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
@@ -530,6 +570,25 @@ pub fn bridges() -> i32 {
     STATE.with(|st| st.bridges_loaded.set(true));
     bump_gen();
     n
+}
+
+thread_local! {
+    static BRIDGE_FIELD: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Bridge segments within 512 m of `(x, z)`, binned on a 16 m grid for analytic deck paint & barriers (#2839).
+/// Borrowed through the next call.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_bridge_field(x: i32, z: i32) -> *const f32 {
+    BRIDGE_FIELD.with_borrow_mut(|out| {
+        STATE.with(|st| state_with_ref(&st.bridges, |b| b.pack_field(x, z, out)));
+        out.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_bridge_field_words() -> usize {
+    BRIDGE_FIELD.with_borrow(Vec::len)
 }
 
 /// Elevated bridge deck top cell (`top_g + 1`, matching `feet_at`) at `(x, z)` for OSM `layer`, or `i32::MIN`.
@@ -585,10 +644,8 @@ impl Hero {
     }
 }
 
-/// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
-/// the world's x towards z. 0 where no rule has that sort.
-pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
-    let Some(r) = landmarks::reach(sort) else { return 0 };
+fn make_hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> Option<Hero> {
+    let r = landmarks::reach(sort)?;
     let t = turn as f32 * 1e-6;
     let along = [t.cos(), t.sin()];
     let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
@@ -599,17 +656,35 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
             high[a] = high[a].max(corner[a] + 1);
         }
     }
-    STATE.with(|st| state_with_mut(&st.heroes, |h| h.push(Hero { sort, at: [x, foot, z], along, low, high })));
+    Some(Hero { sort, at: [x, foot, z], along, low, high })
+}
+
+/// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
+/// the world's x towards z. 0 where no rule has that sort.
+pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
+    let Some(h) = make_hero(sort, x, z, foot, turn) else { return 0 };
+    STATE.with(|st| {
+        st.heroes.borrow_mut().push(h);
+        st.bump_hero_epoch();
+    });
     bump_gen();
     1
 }
 
 /// Where a landmark stands: its foot in the world (x, y, z: cells) and how its `u` is turned from east to south, radians.
 pub fn stand(sort: u32) -> Option<[f64; 4]> {
-    STATE.with(|st| state_with_ref(&st.heroes, |all| {
-        let h = all.iter().find(|h| h.sort == sort)?;
+    if sort >= landmarks::HOUSES && STATE.with(|st| st.house_heroes_implicit.get()) {
+        return landmarks::house_stand(sort);
+    }
+    with_hero_index(|all, idx| {
+        let h = if sort >= landmarks::HOUSES {
+            all.get(idx.house_hero_index(sort)?)?
+        } else {
+            let i = idx.authored().iter().copied().find(|&i| all[i as usize].sort == sort)?;
+            &all[i as usize]
+        };
         Some([f64::from(h.at[0]), f64::from(h.at[1]), f64::from(h.at[2]), f64::from(h.along[1].atan2(h.along[0]))])
-    }))
+    })
 }
 
 pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
@@ -622,6 +697,41 @@ pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
             return -1;
         }
         p.roofs.get(bi).map_or(0, FittedRoof::kind_code)
+    }))
+}
+
+/// Original bounds for every row (including non-gables, to detect collisions), then
+/// the fitted section and its transverse unit normal. A single ring must cover at
+/// least 90% of its oriented rectangle to report a usable ridge length.
+#[cfg(feature = "offline-tools")]
+pub fn roof_section(pack_idx: usize, bldg_idx: usize, field: u32) -> f64 {
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let Some(p) = packs.get(pack_idx) else { return f64::NAN };
+        let Some(b) = p.buildings.get(bldg_idx) else { return f64::NAN };
+        if field < 4 {
+            return f64::from([b.low[0], b.low[1], b.high[0], b.high[1]][field as usize]);
+        }
+        let Some(r) = p.roofs.get(bldg_idx) else { return f64::NAN };
+        let RoofKind::Gable { ridge_h, eave_h, slope, ridge_off, along_v } = r.kind else { return f64::NAN };
+        if r.box_count != 0 { return f64::NAN; }
+        let (nx, nz) = if along_v { (r.ux, r.uz) } else { (-r.uz, r.ux) };
+        if field == 12 {
+            let ring = &p.verts[b.first..b.first + b.count];
+            let mut area2 = 0.0;
+            let mut half_depth = 0.0f32;
+            for (i, &[x, z, flags]) in ring.iter().enumerate() {
+                if flags & 4 != 0 && i + 1 < ring.len() { return f64::NAN; }
+                let [a, c, _] = ring[(i + 1) % ring.len()];
+                area2 += f64::from(x) * f64::from(c) - f64::from(z) * f64::from(a);
+                half_depth = half_depth.max(((z as f32 - r.cz) * nx - (x as f32 - r.cx) * nz).abs());
+            }
+            let width = 2.0 * ((ridge_h - eave_h) / slope - ridge_off.abs());
+            let depth = 2.0 * half_depth;
+            if area2.abs() < 1.8 * f64::from(width * depth) { return f64::NAN; }
+            return f64::from(depth);
+        }
+        [eave_h, ridge_h, r.cx, r.cz, nx, nz, slope, ridge_off]
+            .get((field - 4) as usize).map_or(f64::NAN, |&v| f64::from(v))
     }))
 }
 
@@ -939,6 +1049,8 @@ pub(super) struct Pack {
     pub(super) under_leaf_road: Vec<u8>,
     /// In a coarse pack: the wall's kind (its material and colour) of what stands over each sample.
     pub(super) walls: Vec<u16>,
+    /// Whether a coarse pack's samples were made from the generated buildings themselves (sf/far/coarse.ts).
+    pub(super) generated: bool,
     pub(super) buildings: Vec<Building>,
     /// Corners: x, z, and what the side from this corner on looks at (1 open air, 2 the street; 4 ends a ring).
     pub(super) verts: Vec<[i32; 3]>,
@@ -957,6 +1069,13 @@ pub(super) struct Pack {
     pub(super) restored_sidewalk: Vec<u64>,
     /// Reversible land cover changes from the live width survey.
     pub(super) walk_edits: Vec<(u32, u8)>,
+    /// Reversible offsets at the original 1 m survey knots, in 1/32 cells.
+    pub(super) walk_grade: Vec<i16>,
+    /// Verified hillside strips in 50 cm land-cover order.
+    pub(super) walk_back: walk_banks::Benches,
+    pub(super) landings: landings::Landings,
+    pub(super) returns: walk_returns::Returns,
+    pub(super) lot_edits: lot_lines::LotEdits,
     pub(super) pw: i32,
     /// The lowest ground and the highest thing in each patch of 6.4 m.
     pub(super) lows: Vec<i16>,
@@ -970,7 +1089,7 @@ pub(super) struct Pack {
 
 /// An elevated pedestrian skybridge/overpass merged into a 2D building footprint (e.g. Pier 39 over The Embarcadero):
 /// kept open underneath up to `SKYBRIDGE_CLEAR` so roads, cars and streetcars pass freely beneath its elevated deck.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Skybridge {
     pub(super) bldg: usize,
     pub(super) ax: f32,
@@ -1034,12 +1153,14 @@ pub fn cook(strip_wires: bool) -> i32 {
             }
         }));
     }
-    let Some(pack) = pack else { return -1 };
+    let Some(mut pack) = pack else { return -1 };
     STATE.with(|st| state_with_mut(&st.cooked, |out| {
         if out.capacity() > 4 << 20 {
             *out = Vec::new();
         }
         write_bayc(&pack, out);
+        // Keep the base tile unchanged for late surveys and live lot edits.
+        fit_cache::append(&mut pack, out);
         i32::try_from(out.len()).unwrap_or(-1)
     }))
 }
@@ -1052,7 +1173,7 @@ pub fn cooked_ptr() -> *const u8 {
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
     let mut bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    let pack = read(&bytes);
+    let pack = read_placed(&bytes);
     // Keep up to 4 MiB of reusable staging capacity in ROOM so every 1.7-2.2 MiB L0 Bay tile reuses one contiguous
     // slot instead of handing a 2 MiB block to dlmalloc to fragment with NavTile/Ground allocations (#541, #544).
     if bytes.capacity() <= 4 << 20 {
@@ -1063,61 +1184,13 @@ pub fn load() -> i32 {
             }
         }));
     }
-    let Some(mut pack) = pack else { return -1 };
-    STATE.with(|st| {
-        let rules = st.rules.borrow();
-        pack.apply_cleared_lots(&rules.cleared_lots);
-        pack.apply_no_shops(&rules);
-        pack.apply_building_traits(&rules.building_traits);
-        // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
-        // and those beside it on the same line.
-        let mut gone = Vec::new();
-        for (i, b) in pack.buildings.iter_mut().enumerate() {
-            if landmarks::built_over(crate::houses::record::key(b.low, b.high)) {
-                b.eave_med = i32::from(NONE);
-                gone.push(i);
-            }
-        }
-        let lots = landmarks::lot_lines();
-        pack.line_up(&lots);
-        for i in gone {
-            pack.clear_outline(i, &lots);
-        }
-    });
-    // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
-    // Keep its row in the spatial index for kerb projections, but suppress its
-    // generated facade, props and rooms on every tile that carries the row.
-    STATE.with(|st| {
-        if st.landmarks.get() && !pack.buildings.is_empty() {
-            state_with_ref(&st.heroes, |heroes| {
-                for h in heroes.iter().filter(|h| h.along == [1., 0.]) {
-                    if let Some(lot) = landmarks::replacement(h.sort, h.at[0], h.at[2]) {
-                        for b in &mut pack.buildings {
-                            if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
-                                b.eave_med = i32::from(NONE);
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-    // A landmark drawn by hand rarely fills the surveyed outline to the cell. City Hall left a skin of generated shops
-    // and windows standing in front of its own stone (#2318). In San Francisco a landmark covers 95% or more of what it
-    // replaces and 72% or less of anything else.
-    for i in 0..pack.buildings.len() {
-        let b = &pack.buildings[i];
-        if b.special == 0 && b.stands() && landmark_share(&pack, b) >= 0.9 {
-            pack.buildings[i].eave_med = i32::from(NONE);
-        }
-    }
-    STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(&mut pack, k)));
+    let Some((pack, among_houses)) = pack else { return -1 };
     let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
             recycle_pack(p.remove(at));
         }
-        let added_key = (pack.gx0, pack.gz0, pack.gstep);
+        let added_step = pack.gstep;
         let wide = (pack.gw - 1) * pack.gstep;
         STATE.with(|st| st.came.set(Some(([pack.gx0, pack.gz0], [pack.gx0 + wide, pack.gz0 + wide], pack.gstep))));
         let is_fine = pack.tstep > 0 && pack.tstep <= 10 && !pack.class.is_empty();
@@ -1126,7 +1199,10 @@ pub fn load() -> i32 {
         // The finest first: where two packs cover a place, the one that knows it best answers.
         p.sort_by_key(|p| p.gstep);
         if is_fine {
-            refresh_adjacent_skybridges(p, added_key);
+            // Stable sort leaves this tile last among those of its step.
+            let at = p.partition_point(|q| q.gstep <= added_step) - 1;
+            let touch = adjacent_skybridge_tiles(p, at, among_houses);
+            refresh_skybridges(p, touch);
         }
         (p.len() as i32, has_fine_buildings)
     }));
@@ -1138,13 +1214,98 @@ pub fn load() -> i32 {
     held
 }
 
+/// Door selection, the release checker and live tile loads must agree
+/// on the approach. Fit the frontage before grading, then place the room
+/// against the final pavement. Never reuse a fit across a changed outline.
+/// Answers whether any whole building stands on it too.
+pub(super) fn read_placed(bytes: &[u8]) -> Option<(Pack, bool)> {
+    let (mut pack, kept) = read_with_fit(bytes)?;
+    STATE.with(|st| {
+        pack.apply_place_rules(&st.rules.borrow());
+        let mut fitted = None;
+        if fit_cache::matches(&pack, kept) {
+            fitted = fit_cache::restore(&mut pack, kept);
+            if fitted.is_none() {
+                pack = read_with_fit(bytes)?.0;
+                pack.apply_place_rules(&st.rules.borrow());
+            }
+        }
+        let among_houses = fitted.unwrap_or_else(|| {
+            let lots = if pack.is_coarse() { Vec::new() } else { house_lot_lines_for_pack(&pack) };
+            pack.apply_lots(&lots);
+            !lots.is_empty()
+        });
+        Some((pack, among_houses))
+    })
+}
+
 impl Pack {
+    /// Shared by initial ingest and accepted changes of whole-building placement.
+    pub(super) fn apply_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
+        self.fit_lots(lots);
+        STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(self, k)));
+    }
+
+    /// What the place's rules say of the survey's own rows, before anything is fitted to them.
+    pub(super) fn apply_place_rules(&mut self, rules: &PlaceRules) {
+        self.apply_cleared_lots(&rules.cleared_lots);
+        self.apply_no_shops(rules);
+        self.apply_building_traits(&rules.building_traits);
+    }
+
+    pub(super) fn fit_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
+        // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
+        // and those beside it on the same line.
+        let mut gone = Vec::new();
+        for (i, b) in self.buildings.iter_mut().enumerate() {
+            if landmarks::built_over(crate::houses::record::key(b.low, b.high)) {
+                self.lot_edits.hide(i, b);
+                gone.push(i);
+            }
+        }
+        self.apply_fine_lots(lots, &gone);
+        if self.is_coarse() && lots.is_empty() {
+            self.clear_coarse_from_index();
+        } else {
+            self.clear_coarse(lots);
+        }
+        // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
+        // Keep its row in the spatial index for kerb projections, but suppress its
+        // generated facade, props and rooms on every tile that carries the row.
+        if STATE.with(|st| st.landmarks.get()) && !self.buildings.is_empty() {
+            with_hero_index(|heroes, idx| {
+                for &hi in idx.authored() {
+                    let h = &heroes[hi as usize];
+                    if h.along != [1., 0.] {
+                        continue;
+                    }
+                    if let Some(lot) = landmarks::replacement(h.sort, h.at[0], h.at[2]) {
+                        for (i, b) in self.buildings.iter_mut().enumerate() {
+                            if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
+                                self.lot_edits.hide(i, b);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        // A landmark drawn by hand rarely fills the surveyed outline to the cell. City Hall left a skin of generated shops
+        // and windows standing in front of its own stone (#2318). In San Francisco a landmark covers 95% or more of what it
+        // replaces and 72% or less of anything else.
+        for i in 0..self.buildings.len() {
+            let b = &self.buildings[i];
+            if b.special == 0 && b.stands() && landmark_share(self, b) >= 0.9 {
+                self.lot_edits.hide(i, &mut self.buildings[i]);
+            }
+        }
+    }
+
     // A sector worker may never hold the other half of a building. Apply
     // whole-survey decisions on ingest, after either decoder, so even a
     // cached tile cooked without place rules gets the same answer (#1826).
-    fn apply_cleared_lots(&mut self, lots: &[[i32; 4]]) {
+    fn apply_cleared_lots(&mut self, lots: &[[i32; 4]]) -> bool {
         if lots.is_empty() || self.gstep != 10 || self.tstep != 5 {
-            return;
+            return false;
         }
         let mut changed = false;
         for b in &mut self.buildings {
@@ -1154,7 +1315,7 @@ impl Pack {
             }
         }
         if !changed {
-            return;
+            return false;
         }
         // Compact the patch lists in place. Keep row and edge numbers stable.
         let PatchIndex { offsets, data } = &mut self.near;
@@ -1172,6 +1333,7 @@ impl Pack {
             *end = kept as u32;
         }
         data.truncate(kept);
+        true
     }
 
     /// Takes the shop fronts off buildings that no evidence supports (#2319), as the next bake will. Works after either
@@ -1661,6 +1823,11 @@ impl Pack {
             + self.skybridges.capacity() * std::mem::size_of::<Skybridge>()
             + self.restored_sidewalk.capacity() * 8
             + self.walk_edits.capacity() * 8
+            + self.walk_grade.capacity() * 2
+            + self.walk_back.bytes()
+            + self.landings.bytes()
+            + self.returns.bytes()
+            + self.lot_edits.heap_bytes()
             + self.lows.capacity() * 2
             + self.highs.capacity() * 2
             + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
@@ -1670,11 +1837,12 @@ impl Pack {
 
 
 
-pub(super) fn recycle_pack(pack: Pack) {
+pub(super) fn recycle_pack(mut pack: Pack) {
     let (reuse, lean) = STATE.with(|st| (st.reuse_packs.get(), st.lean_recycle.get()));
     if !reuse || !pack.cooked {
         return;
     }
+    pack.buildings.clear();
     // Keep up to two recycled packs (6 MiB total) on page/mover cores so diagonal tile crossings reuse rasters
     // in place instead of fragmenting dlmalloc (#544); lean phone makers cap to 1 pack / 3 MiB (#1613).
     let max_packs: usize = if lean { 1 } else { 2 };
@@ -1737,14 +1905,22 @@ pub(super) const BAYC_VERSION: u32 = 3;
 pub(super) const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
 pub(super) const WIRE_MAX_RADIUS: i32 = 3;
 
+#[cfg(test)]
 pub(super) fn read(b: &[u8]) -> Option<Pack> {
+    read_with_fit(b).map(|(pack, _)| pack)
+}
+
+fn read_with_fit(b: &[u8]) -> Option<(Pack, &[u8])> {
     if b.len() < 4 {
         return None;
     }
     let magic = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     match magic {
-        MAGIC_BAYC => read_bayc(b),
-        MAGIC_BAY1 => read_bay1(b, false),
+        MAGIC_BAYC => {
+            let (tile, fit) = fit_cache::split(b)?;
+            Some((read_bayc(tile)?, fit))
+        }
+        MAGIC_BAY1 => Some((read_bay1(b, false)?, &[])),
         _ => None,
     }
 }
@@ -1792,7 +1968,7 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         p.ground.len() as u32,
         p.top.len() as u32,
         p.under_leaf_road.len() as u32,
-        p.walls.len() as u32,
+        p.walls.len() as u32 | (u32::from(p.generated) << 31),
         p.buildings.len() as u32,
         p.verts.len() as u32,
         p.trunks.len() as u32,
@@ -1808,7 +1984,7 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         stored_lows as u32,
         p.roofs.len() as u32,
         p.roof_boxes.len() as u32,
-        0,
+        0, // The length of what follows the tile (`fit_cache::EXTENT`).
     ];
     for w in head {
         push_u32(out, w);
@@ -1973,7 +2149,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
     let n_ground = h[12] as usize;
     let n_samples = h[13] as usize;
     let n_under_leaf = h[14] as usize;
-    let n_walls = h[15] as usize;
+    let n_walls = (h[15] & !(1 << 31)) as usize;
     let n_buildings = h[16] as usize;
     let n_verts = h[17] as usize;
     let n_trunks = h[18] as usize;
@@ -2026,6 +2202,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
     pack.tz0 = tz0;
     pack.pw = pw;
     pack.bw = bw;
+    pack.generated = h[15] >> 31 != 0;
 
     refill(&mut pack.restored_sidewalk, take(n_restored.checked_mul(8)?)?
         .as_chunks::<8>().0.iter()
@@ -2130,6 +2307,11 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
         read_i16s(&mut pack.highs, take(n_lows.checked_mul(2)?)?);
     }
     pack.walk_edits.clear();
+    pack.walk_grade.clear();
+    pack.walk_back.clear();
+    pack.landings = Default::default();
+    pack.returns = Default::default();
+    pack.lot_edits = Default::default();
     refill(&mut pack.class, take(n_samples)?.iter().copied());
     refill(&mut pack.tint, take(n_samples)?.iter().copied());
     refill(&mut pack.under_leaf_road, take(n_under_leaf)?.iter().copied());
@@ -2463,7 +2645,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             *slot = len;
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, generated: head[15] & 2 != 0, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
@@ -2477,6 +2659,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     booms::lower_booms(&mut top, &p.class, tw, p.tstep, margin, |i, j| p.ground(p.tx0 + i * p.tstep, p.tz0 + j * p.tstep));
     p.top = top;
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
+    trees::believe_heights(&mut p);
     clean_canopy(&mut p, raw_class);
     if p.tstep > 0 {
         for i in 0..p.trunks.len() {
@@ -2617,6 +2800,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         }
     }
     clean_sidewalks(&mut p);
+    settle_yards(&mut p);
     p.fit_segments();
     Some(p)
 }

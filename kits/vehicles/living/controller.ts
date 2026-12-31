@@ -4,7 +4,7 @@ import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
 import { enteredVehicle, offerEnter, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { brandForVehicle } from "../../../engine/page/brands.ts"
 import { heroControlsOf, huskControlsOf, resolveHeroControls } from "../../../engine/page/vehicle-damage.ts"
-import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
+import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.ts"
 import { computeSculptedHiddenMask } from "../../../engine/page/vehicle-damage-map.ts"
 import { syncCockpitWindshieldDamage } from "../../../engine/page/vehicle-damage-glass.ts"
 import { getSculptedCarManifest } from "../../../engine/page/sculpted-car-manifest.ts"
@@ -30,7 +30,7 @@ import {
 import { cabinOf } from "../../../engine/page/car-doors.ts"
 import { type Air } from "../../../engine/page/living/cabin.ts"
 import type { Seat } from "../../../engine/page/link.ts"
-import { recordSeats } from "../../../engine/rules/car-seats.mjs"
+import { recordSeats } from "../../../engine/rules/car-seats.ts"
 import { createTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
 import { createScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { ONE_BLOW } from "../../../engine/page/living/blows.ts"
@@ -1284,7 +1284,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
       // Every seat its model has is in the record, for the world to say who sits where: a rear pair too, behind two front seats, where the model has rear doors. (Eight at most: a bus has more.)
       const model = making.modelId ?? making.husk?.id, seated = o.world ? recordSeats({ scheme: making.controls ?? 'drive', seats: making.seats, size: making.size, motor: making.motor }, !!(model && getSculptedCarManifest(model)?.rig?.doorNodes?.rl)) : undefined
       if (o.world && making.spots) {
-        // The valet of a shared world brings it (#2447, rules/valet.mjs): it answers where it stands, or why it does not come.
+        // The valet of a shared world brings it (#2447, rules/valet.ts): it answers where it stands, or why it does not come.
         const { world } = o, ref = `valet-${Math.random().toString(36).slice(2, 10).padEnd(8, '0')}`, husk = making.husk ? huskControlsOf(making.husk) : null
         const none = (refused: string) => { clearTimeout(timeout); if (hoped.delete(ref)) done({ ...making, id: 0, alive: false, refused }) }
         const timeout = setTimeout(none, 10_000, 'Valet took too long. Try again.')

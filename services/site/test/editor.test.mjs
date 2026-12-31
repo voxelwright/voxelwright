@@ -15,8 +15,8 @@ import {
   renderInlineMarkdown,
   setDraftFlag,
   validatePostSource,
-} from "../lib/editor/markdown.mjs";
-import { handleLocalEditorRequest, isLocalEditorPath } from "../lib/editor/local-store.mjs";
+} from "../lib/editor/markdown.ts";
+import { handleLocalEditorRequest, isLocalEditorPath } from "../lib/editor/local-store.ts";
 
 const POSTS_DIR = path.resolve(import.meta.dirname, "..", "posts");
 

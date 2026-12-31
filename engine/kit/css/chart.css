@@ -1,7 +1,7 @@
 /* ---------- Chart ----------
    A window cut into the panel with the numbers standing in it as light: columns of lamps (a bar
    chart) or a line of lamps (a line chart). The table under it is the chart's numbers, and what
-   a screen reader reads; src/components/chart.js draws the window from it and writes the words
+   a screen reader reads; src/components/chart.ts draws the window from it and writes the words
    on its axes.
      <figure class="vx-chart" data-vx-kind="bar">
        <figcaption>Deploys a day <small>fogline, the week to 24 May</small></figcaption>

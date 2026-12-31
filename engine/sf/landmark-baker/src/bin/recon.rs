@@ -1,4 +1,4 @@
-//! Private reconstruction baker driven by bay/recon/pack.mjs. Use the game's
+//! Private reconstruction baker driven by bay/recon/pack.ts. Use the game's
 //! own terrain, structural solver and codecs. Nothing here runs on the page.
 use std::{
     collections::{BTreeMap, HashSet},

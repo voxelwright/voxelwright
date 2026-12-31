@@ -406,9 +406,12 @@ test('a veiled node is stepped over like an empty one: smaller than the brick it
   const march = functionsOf(modules.vis[0][1]).get('march').body
   const skip = march.slice(march.indexOf('let at = c + reachOf(L).cells;'))
   assert.match(skip, /^let at[^}]*kind = 0u;\s*size = select\(1, 4, whole\);\s*low = select\(c, c & vec3i\(-4\), whole\);\s*\}\s*\}/)
-  // What follows for a kind of 0 is the common step, whose end is past t by eps.
+  // What follows for a kind of 0 is the common step: it either leaves the box or steps strictly past [low, low + size) along the exit axis.
   const step = skip.slice(skip.indexOf('let out = ('))
-  assert.match(step, /faces = [^;]*;\s*t = min\(max\(next, t\), leaveAt\) \+ eps;/)
+  assert.match(
+    step,
+    /let nextT = max\(next, t\);\s*if \(leaveAt <= nextT\) \{[\s\S]*?t = leaveAt;\s*\} else \{[\s\S]*?faces = [^;]*;[\s\S]*?if \(stepX\) \{ cNext\.x = low\.x \+ select\(-1, size, rd\.x > 0\.0\); \}\s*else if \(stepY\) \{ cNext\.y = low\.y \+ select\(-1, size, rd\.y > 0\.0\); \}\s*else \{ cNext\.z = low\.z \+ select\(-1, size, rd\.z > 0\.0\); \}[\s\S]*?t = nextT;\s*nextC = packCell\(cNext\);/,
+  )
   // In a brick a veiled cell falls to the same DDA step as an empty one, before the walk is left.
   const cells = march.slice(march.indexOf('let full = has(leafLo'), march.indexOf('!= kLeaf)) { break; }'))
   assert.match(cells, /if \(full && !through && !\(.*veiled\(.*\)\) \{ leaf = node; [^}]*break; \}\s*if \(side\.x <= side\.y/)
@@ -509,7 +512,8 @@ test('the march has a 1x1 of nothing bound until a veil is set, and each view st
   assert.equal(m.setTreeVeil(null), false)
 
   const visLayouts = stub.layouts.filter((l) => l.entries.some((e) => e.binding === 10 && e.texture?.sampleType === 'uint'))
-  assert.equal(visLayouts.length, 3, 'one for each kind of visibility pass')
+  assert.deepEqual(visLayouts.map((l) => l.label ?? 'march-vis'), ['march-vis', 'march-vis-coarse-bgl1', 'march-vis-flat-bgl1', 'march-vis-edge-bgl1'],
+    'every kind of visibility pass that walks sees the veil (the far walls\' own pass walks nothing)')
 })
 
 // ── The meshes ──

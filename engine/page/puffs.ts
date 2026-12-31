@@ -606,6 +606,8 @@ const LUMPS_TEXELS = (() => {
 export interface Puffs {
   /** A blast `radius` cells across at `at` (the world's finest cells): a flash, a ball of fire, the smoke it leaves. */
   blast(at: readonly [number, number, number], radius: number, prepared?: PreparedSmoke): void
+  /** Feeds only the 32³ Eulerian smoke grid for a blast whose obstacle mask arrived asynchronously (#2855). */
+  blastGrid?(at: readonly [number, number, number], radius: number, prepared: PreparedSmoke): void
   blastRegion(at: readonly [number, number, number]): SmokeRegion | undefined
   /** Dust thrown up where something came down: `count` puffs of a colour (as the screen shows it) round `at`, spreading `radius` cells. */
   dust(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number]): void
@@ -695,6 +697,61 @@ export interface Puffs {
     },
   ): boolean
 }
+
+/** Zero-allocation iterative descending quicksort + insertion sort on `idx[0..count)` keyed by `keys[idx[k]]`. */
+function sortDescByKey(idx: Uint16Array, keys: Float32Array, count: number): void {
+  if (count <= 1) return
+  if (count <= 24) {
+    for (let i = 1; i < count; i++) {
+      const v = idx[i], kv = keys[v]
+      let j = i - 1
+      while (j >= 0 && keys[idx[j]] < kv) { idx[j + 1] = idx[j]; j-- }
+      idx[j + 1] = v
+    }
+    return
+  }
+  const stackLo = sortStackLo, stackHi = sortStackHi
+  let sp = 0
+  stackLo[0] = 0; stackHi[0] = count - 1; sp = 1
+  while (sp > 0) {
+    sp--
+    let lo = stackLo[sp], hi = stackHi[sp]
+    while (hi - lo > 16) {
+      const mid = (lo + hi) >>> 1
+      let a = idx[lo], b = idx[mid], c = idx[hi]
+      let ka = keys[a], kb = keys[b], kc = keys[c]
+      if (ka < kb) { const t = a; a = b; b = t; const tk = ka; ka = kb; kb = tk }
+      if (kb < kc) {
+        const t = b; b = c; c = t; const tk = kb; kb = kc; kc = tk
+        if (ka < kb) { const t2 = a; a = b; b = t2; const tk2 = ka; ka = kb; kb = tk2 }
+      }
+      idx[lo] = a; idx[mid] = b; idx[hi] = c
+      const pivot = kb
+      let i = lo, j = hi
+      for (;;) {
+        while (keys[idx[++i]] > pivot) {}
+        while (keys[idx[--j]] < pivot) {}
+        if (i >= j) break
+        const t = idx[i]; idx[i] = idx[j]; idx[j] = t
+      }
+      if (j - lo < hi - j) {
+        if (j + 1 < hi) { stackLo[sp] = j + 1; stackHi[sp] = hi; sp++ }
+        hi = j
+      } else {
+        if (lo < j) { stackLo[sp] = lo; stackHi[sp] = j; sp++ }
+        lo = j + 1
+      }
+    }
+    for (let i = lo + 1; i <= hi; i++) {
+      const v = idx[i], kv = keys[v]
+      let j = i - 1
+      while (j >= lo && keys[idx[j]] < kv) { idx[j + 1] = idx[j]; j-- }
+      idx[j + 1] = v
+    }
+  }
+}
+const sortStackLo = new Int32Array(64)
+const sortStackHi = new Int32Array(64)
 
 export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher, options?: { defer?: boolean }): Promise<Puffs> {
   const defer = Boolean(options?.defer)
@@ -1268,8 +1325,11 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const pale = rnd(0.36, 0.48)
         puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(2.2, 3.0), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale * 0.96, pale * 0.97, pale], cover: 0.16 })
       }
-      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true, prepared)
+      if (!prepared?.deferSmoke) feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true, prepared)
       billowsInst.spawnBlast(at, r)
+    },
+    blastGrid(at, r, prepared) {
+      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true, prepared)
     },
     dust(at, radius, count, colour) {
       // Thrown out along the ground more than up, and slow to clear: it hangs over where a thing came down for
@@ -1728,9 +1788,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
 
       if (!gridActive) {
-        const sorted = order.subarray(0, n).sort((a, b) => far[b] - far[a])
+        sortDescByKey(order, far, n)
         for (let k = 0; k < n; k++) {
-          const i = sorted[k], o = k * EACH
+          const i = order[k], o = k * EACH
           packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
           packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = coverSeen(i, view.eye)
           packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i] === ATTACHED_JET ? 0 : late[i]
@@ -1763,11 +1823,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         }
         const total = n + gCount
         // Pack index array 0..total-1 sorted back-to-front by allFar.
-        const sortIdx = order.subarray(0, total)
-        for (let k = 0; k < total; k++) sortIdx[k] = k
-        sortIdx.sort((a, b) => allFar[b] - allFar[a])
+        for (let k = 0; k < total; k++) order[k] = k
+        sortDescByKey(order, allFar, total)
         for (let k = 0; k < total; k++) {
-          const tag = allOrder[sortIdx[k]]
+          const tag = allOrder[order[k]]
           const o = k * EACH
           if (tag < MOST) {
             const i = tag

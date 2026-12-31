@@ -6,7 +6,7 @@
 //   node test/shade-class-census.mjs --cpu     the rule, the tile count and the shader as built; no browser, no GPU
 //   node test/shade-class-census.mjs [--dist dist-sf [--built | --code <engine folder>]] [--size 3384x1289] [--png <folder>]
 //        Clay St from Powell on Ultra at render scale 1, by day, at dusk and on a rainy night. Needs a built SF folder
-//        (`node sf/build.mjs --fast --out <dir>`) and a GPU turn. This checkout's page is laid over it unless `--built`.
+//        (`node sf/build.ts --fast --out <dir>`) and a GPU turn. This checkout's page is laid over it unless `--built`.
 //
 // What is counted is the frame's own shade pass: its next draw goes to a texture of this check's, with the page's own flags,
 // jitter and leaf meshes, and is read back in linear light. The same frame's packed surface words are read with it, and the
@@ -277,7 +277,7 @@ async function gpuCensus() {
   const { encodePngRgba } = await import('./clay-tone.mjs')
   const dist = resolve(here, arg('dist', process.env.ENGINE_SF_DIST ?? 'dist-sf')), png = arg('png', ''), size = arg('size', '3384x1289').split('x').map(Number)
   if (size.length !== 2 || !size.every((n) => Number.isInteger(n) && n >= TILE)) { console.error('--size is <width>x<height> in pixels'); return 1 }
-  if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was counted: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`); return 1 }
+  if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was counted: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.ts --fast --out <dir>, and pass --dist <dir>)`); return 1 }
   if (png) mkdirSync(png, { recursive: true })
   const failures = []
   const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -291,7 +291,7 @@ async function gpuCensus() {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
   let site = null, browser = null
   try {
-    site = has('built') ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
+    site = has('built') ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
     browser = await launchChrome({ ...CHROME })
     const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, bypassCSP: true })
     await context.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))

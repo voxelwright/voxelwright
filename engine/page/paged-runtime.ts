@@ -48,7 +48,9 @@ export interface Turn {
   budget: number
   road?: Map<number, number>
   eyeY?: number
-  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; treeMesh?: boolean; fittings?: boolean }
+  /** Current camera/eye horizontal cell `(x, z)` so the paged worker pre-warms its Bay L0 tiles ahead of impacts (#2855). */
+  eye?: readonly [number, number]
+  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean }
 }
 
 export interface Result {
@@ -85,10 +87,10 @@ export class PagedRuntime {
   // The head op's survey. It keeps loading between turns, so a slow tile
   // (`need` waits up to 8 s) no longer holds the seeds or the reply.
   private survey?: { cmd: Command; state: 'pending' | 'ready' | 'missing'; settled: Promise<void> }
-  /** A turn that has spent this long (ms) runs no further op; seeds still go in. */
-  static turnMs = 12
+  /** A turn that has spent this long (ms) stops starting further ops or coarse seeds so arriving blasts post quickly (#2855). */
+  static turnMs = 3.5
   /** How long (ms) a turn samples rubble floors. In a real city one costs < 1 ms cached (#2443). */
-  static floorMs = 4
+  static floorMs = 1
   /** How long (ms) a turn waits for the head op's survey before it replies without it. */
   static surveyGraceMs = 30
   private prepareMs = 0
@@ -106,6 +108,7 @@ export class PagedRuntime {
     if (!core.paged_open(options.words)) throw new Error('Cannot open the paged brick pool')
     core.paged_levels(options.levels)
     core.fine_cells(options.fine ? 1 : 0)
+    core.house_quarters(options.houseQuarters ?? 2)
     if (options.podium) core.world_podium(1)
     core.bay_furniture_drawn(options.furniture ? 1 : 0)
     // This core makes the picture's edited sectors again: without this a blast beside a tree or fitting would bring
@@ -206,8 +209,9 @@ export class PagedRuntime {
     this.blocked = false
     const heldBoxes: Edit['box'][] = []
     const delayed = new Set<string>()
+    const heldSeeds = new Set<string>()
     const kept: Command[] = []
-    let seedsHeld = false, opsHeld = false, hadImpact = false, barrier = Infinity, ran = 0
+    let fineHeld = false, coarseHeld = false, opsHeld = false, hadImpact = false, barrier = Infinity, ran = 0, fineRan = 0, coarseRan = 0, fineMs = 0, coarseMs = 0
     const hasImpactFrom = (from: number) => {
       for (let j = from; j < this.commands.length; j++) {
         const c = this.commands[j]
@@ -229,7 +233,7 @@ export class PagedRuntime {
     // Only resident L0 sectors answer a read (`Store::kind`); one cell of
     // margin covers neighbours. Bounded by the op's own footprint.
     const settle = (box: Edit['box']) => {
-      if (!seedsHeld) return
+      if (!fineHeld) return
       let n = 0
       for (const s of kept) {
         if (s.type === 'seed' && !s.level && touches(s, box)) install(s, 0)
@@ -329,26 +333,62 @@ export class PagedRuntime {
     for (let i = 0; i < this.commands.length; i++) {
       const cmd = this.commands[i]
       if (cmd.type === 'seed') {
-        if (seedsHeld || (delayed.size && delayed.has(sectorKey(cmd)))) { kept.push(cmd); continue }
-        if (!install(cmd, roots.length ? turn.budget : 0)) { seedsHeld = true; kept.push(cmd) }
+        const isFine = cmd.level === 0
+        if ((isFine ? fineHeld : coarseHeld) || (delayed.size && delayed.has(sectorKey(cmd)))) {
+          heldSeeds.add(sectorKey(cmd))
+          kept.push(cmd)
+          continue
+        }
+        // Once an impact committed (and no other impact waits behind it) and the turn spent
+        // `turnMs`, yield ALL trailing seeds (including L0) so the blast reply reaches the page
+        // without burning the rest of the turn on bypassed streaming work (`paged-bricks.ts`
+        // wakes the next turn right away). On non-impact turns keep L0 and coarse L1+ budgets
+        // independent so coarse streaming never starves local L0 residency while bounding total
+        // per-turn upload size so `apply()` never stalls the page frame (#2855).
+        const yieldAfterImpact = hadImpact && !hasImpactFrom(i) && PagedRuntime.turnMs > 0 && performance.now() - started >= PagedRuntime.turnMs
+        const yieldCoarseForImpact = !isFine && !hadImpact && hasImpactFrom(i) && Number.isFinite(PagedRuntime.turnMs) && PagedRuntime.turnMs > 0
+        const yieldByTime = PagedRuntime.turnMs > 0 && (isFine
+          ? (fineRan > 0 && fineMs >= PagedRuntime.turnMs)
+          : (coarseRan > 0 && (coarseMs >= PagedRuntime.turnMs * 0.5 || fineMs + coarseMs >= PagedRuntime.turnMs)))
+        if (yieldAfterImpact || yieldCoarseForImpact || yieldByTime) {
+          if (yieldAfterImpact) { fineHeld = true; coarseHeld = true }
+          else if (isFine) fineHeld = true
+          else coarseHeld = true
+          heldSeeds.add(sectorKey(cmd))
+          kept.push(cmd)
+          continue
+        }
+        const t0 = performance.now()
+        if (!install(cmd, roots.length ? turn.budget : 0)) {
+          if (isFine) fineHeld = true
+          else coarseHeld = true
+          heldSeeds.add(sectorKey(cmd))
+          kept.push(cmd)
+        } else {
+          const dt = performance.now() - t0
+          if (isFine) { fineRan++; fineMs += dt }
+          else { coarseRan++; coarseMs += dt }
+        }
       } else if (cmd.type === 'drop') {
         // Independent releases already ran. Only this sector's new
-        // snapshot must wait behind its delayed release.
-        if (heldBoxes.some(box => touches(cmd, box))) {
+        // snapshot must wait behind its delayed release, and never let a drop
+        // bypass a held earlier seed for the same sector.
+        if (heldBoxes.some(box => touches(cmd, box)) || (heldSeeds.size && heldSeeds.has(sectorKey(cmd)))) {
           delayed.add(sectorKey(cmd))
           kept.push(cmd)
           continue
         }
         c.paged_drop(cmd.x, cmd.y, cmd.z, cmd.level)
-      } else if ((cmd.type === 'furniture' || cmd.type === 'rules') && (seedsHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
+      } else if ((cmd.type === 'furniture' || cmd.type === 'rules') && (fineHeld || coarseHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
         // Seeds behind a furniture or rules switch were made in the new style.
         barrier = i
         break
-      } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs) || (hadImpact && !hasImpactFrom(i))) {
+      } else if (opsHeld || (!(cmd.type === 'edit' && cmd.request?.impact) && ran && performance.now() - started >= PagedRuntime.turnMs) || (hadImpact && !hasImpactFrom(i))) {
         // The first op of a turn always runs, so writes progress even when
-        // seeds spent the time; no later op starts past the turn's time, and
-        // once a blast finishes (with no further blast waiting behind it) reply
-        // immediately instead of burning the turn budget on trailing debris (#2443).
+        // seeds spent the time; impacts never defer behind a pulled overlapping
+        // debris write that spent `turnMs`; no later non-impact op starts past
+        // the turn's time, and once a blast finishes (with no further blast
+        // waiting behind it) reply immediately (#2443, #2855).
         opsHeld = true
         if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture' && cmd.type !== 'rules') heldBoxes.push(footprint(cmd))
         kept.push(cmd)
@@ -367,16 +407,18 @@ export class PagedRuntime {
       }
     }
     this.commands = barrier < this.commands.length ? kept.concat(this.commands.slice(barrier)) : kept
-    // Keep cascade reductions and stale floor refreshes off blast turns so the impact reply
-    // reaches the page immediately; `stats[3]` and `floorsDue` schedule the follow-up turn (#2443).
-    const deferHousekeeping = hadImpact || this.commands.some(c => c.type === 'edit' && c.request?.impact)
+    // Keep cascade reductions and stale floor refreshes off blast turns and off turns that
+    // already spent `turnMs` so arriving impacts post without waiting on housekeeping (#2443, #2855).
+    const overBudget = (ran > 0 || fineRan > 0 || coarseRan > 0) && performance.now() - started >= PagedRuntime.turnMs
+    const deferHousekeeping = hadImpact || overBudget || this.commands.some(c => c.type === 'edit' && c.request?.impact)
     if (!this.blocked && !deferHousekeeping && c.paged_stat(3)) {
-      const n = c.paged_advance(32)
+      const n = c.paged_advance(4)
       if (n === FULL) this.blocked = true
       else if (n < 0) throw new Error('Invalid paged cascade')
       else publish(n)
     }
-    const floors = deferHousekeeping ? [] : this.effects.takeFloors(PagedRuntime.floorMs)
+    const deferFloors = deferHousekeeping || (PagedRuntime.turnMs > 0 && performance.now() - started >= PagedRuntime.turnMs)
+    const floors = deferFloors ? [] : this.effects.takeFloors(PagedRuntime.floorMs)
     const count = c.paged_flush()
     const list = wasmView(Uint32Array, c.memory, c.paged_uploads(), count * 3)
     const ranges = new Uint32Array(count * 2)

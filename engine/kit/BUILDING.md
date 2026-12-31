@@ -11,7 +11,7 @@ The overview is in the guide: [The kit](../../guide/kit.md). The rules every par
 Voxelmorphism turns plain HTML controls into small solids of voxels, lit by one light. The page
 works with no script; the voxels arrive on top and nothing moves when they do.
 
-The look is **lit**: one system of depth and light (`defineLook('lit', …)` in `src/looks/lit.js`).
+The look is **lit**: one system of depth and light (`defineLook('lit', …)` in `src/looks/lit.ts`).
 It follows from a few choices, each with its reason:
 
 - **One surface per region, not a card per block.** A page where every block has its own raised
@@ -26,11 +26,11 @@ It follows from a few choices, each with its reason:
 
 | Tool | What it is | Use it for | How |
 |---|---|---|---|
-| **Key** | A cap standing on a ring of light. The light lies on the surface round its foot and flares when the key goes down. | What you press to make something happen. | `ring()` under a cap; see `key` in `src/looks/lit.js` |
+| **Key** | A cap standing on a ring of light. The light lies on the surface round its foot and flares when the key goes down. | What you press to make something happen. | `ring()` under a cap; see `key` in `src/looks/lit.ts` |
 | **Surface** | One slab. | One per region (a window, a panel, a dialog). Never one per block of content. | `.vx-card` |
 | **Groove** | A thin channel cut into the surface, with light in it. | Parting what is on one surface: header from body, a sidebar, a quote's rule, the mark of the current row. A few per screen. | `.vx-groove` |
 | **Well** | A hole a level below the surface, lit from its rim. | What you put something into (fields), and at most one thing per screen that is read as set apart (a log, code). Tracks and trenches things slide or fill in. | `hole()`; `.vx-recess` |
-| **Float** | A slab above everything, on a light that says what it is. | What appears for a moment: a menu, a notice, a popover. | see `notice` in `src/looks/lit.js` |
+| **Float** | A slab above everything, on a light that says what it is. | What appears for a moment: a menu, a notice, a popover. | see `notice` in `src/looks/lit.ts` |
 | **None** | Words and pictures on the surface. | Most of what a page holds. | plain HTML and CSS |
 
 Rules that follow, each with its reason:
@@ -63,8 +63,8 @@ thing, at the scale of a hand, with the thickness, the edges and the mechanism i
 | What it is | The device | How |
 |---|---|---|
 | What you press | A keycap: a body and a top one voxel smaller all round, on its light | `cap()` on `ring()`. Every cap in the kit is drawn by `cap()`; never draw one with `slab()` |
-| What slides | A knob in a slot, the slot in a bezel that stands a voxel proud; ridges on the knob to grip | `bezel()` round `hole()`; see the switch in `src/looks/lit.js` |
-| What fills | A row of lamps in a slot, each two voxels of light, a voxel apart; one that is not lit is a dark stud | see `bar` in `src/looks/lit.js` |
+| What slides | A knob in a slot, the slot in a bezel that stands a voxel proud; ridges on the knob to grip | `bezel()` round `hole()`; see the switch in `src/looks/lit.ts` |
+| What fills | A row of lamps in a slot, each two voxels of light, a voxel apart; one that is not lit is a dark stud | see `bar` in `src/looks/lit.ts` |
 | What shows a state | A lamp in a collar | `.vx-lamp` |
 | What you type or read in | A window cut into the panel, lit from its rim | `hole()` with a light for its wall |
 | A region | A thick panel, bolted down at its corners | `.vx-card` (bolts come by themselves on a large one) |
@@ -87,7 +87,7 @@ Rules for objects:
 ## 3. Which tool each part uses
 
 Decided, so that the parts read as one system. If you think a row is wrong, build it as written
-and raise it separately. The parts already registered are in `components` in `src/index.js`.
+and raise it separately. The parts already registered are in `components` in `src/index.ts`.
 
 **Core:** button (key), switch (trench with a key), slider, text field (well), card (surface),
 list, dropdown menu (float), dialog (float), tabs (trench of seats, the chosen one a key level
@@ -188,17 +188,15 @@ push-button in a steel collar, its lamp lit when ticked).
 A part is these files:
 
 ```
-src/components/<name>.js     the part
+src/components/<name>.ts     the part
 css/<name>.css               its CSS: layout and the plain version (tools/css.mjs puts it in the kit's one stylesheet)
-showcase/parts/<name>.html   its own page
-tools/parts/<name>.mjs       (if it has behaviour) a check with real input
 ```
 
-Copy the checkbox: `src/components/checkbox.js`, `css/checkbox.css`.
-It is the example to hold yours beside. Read `src/looks/lit.js` for a key, a well, a trench that
-fills, a switch, a float, and `src/core/light.js` for the helpers.
+Copy the checkbox: `src/components/checkbox.ts`, `css/checkbox.css`.
+It is the example to hold yours beside. Read `src/looks/lit.ts` for a key, a well, a trench that
+fills, a switch, a float, and `src/core/light.ts` for the helpers.
 
-A part with "none" as its tool has no `.js` file unless it needs behaviour. For behaviour without
+A part with "none" as its tool has no script unless it needs behaviour. For behaviour without
 voxels, omit `build`: such a part gets no canvas and no model, and it may sit on the same element
 as a part that draws (a context menu on a recess). Put its wiring in `plain(el, on)`, and supply
 `bind(live)` too when it needs the stage.
@@ -206,13 +204,13 @@ as a part that draws (a context menu on a recess). Put its wiring in `plain(el, 
 The kit's one stylesheet, `voxelmorphism.css`, is made from the files in `css/` by
 `node tools/css.mjs`. **Never edit it by hand.** Run the tool after you change a file in `css/`;
 a page then needs only the kit's stylesheet. Register every shipped part in `components` in
-`src/index.js`.
+`src/index.ts`.
 
 Things that exist and should be used, not written again: `.vx-aloud` (words for a screen reader
-only); `place`, `anchored` and `slabOnLight` in `src/components/popover.js` (anything that floats
+only); `place`, `anchored` and `slabOnLight` in `src/components/popover.ts` (anything that floats
 by a trigger); the kit's own parts (`.vx-button`, `.vx-well`, `.vx-groove`, `.vx-lamp`,
 `.vx-recess`, `.vx-tabs`, `.vx-check`, the menu, the dialog, the popover). Read
-`src/index.js` for the whole list; each part's file opens with a comment that
+`src/index.ts` for the whole list; each part's file opens with a comment that
 describes it, usually with its markup.
 
 ```js
@@ -249,7 +247,7 @@ down. The light is upper left.
 Depths come from `live.look` and are never written as numbers in a part. In the lit look a groove
 is 1 down (`groove`), a well 4 down (`well`), a panel 5 thick (`slab`), a key stands 6 (`rise`)
 and goes 4 down when pressed (`travel`), a float 6 (`float`), a dialog 7 (`dialog`). The default
-look's values are `BASE` in `src/core/look.js`.
+look's values are `BASE` in `src/core/look.ts`.
 
 Materials: `chalk` (the surface), `key` (an ordinary cap), `enamel` (the main cap), `floor` (the
 bottom of a well), `slate` (trays, trenches), `gasket` (cover joints and key sockets), `steel`
@@ -257,13 +255,13 @@ bottom of a well), `slate` (trays, trenches), `gasket` (cover joints and key soc
 `light`, `light-warm`, `light-go`, `light-stop`. No new materials and no colours of your own:
 a theme recolours these, and yours would be left behind.
 
-Helpers (from `src/core/light.js`): `ring(part, x, y, z, w, h, material, cornerStep)`,
+Helpers (from `src/core/light.ts`): `ring(part, x, y, z, w, h, material, cornerStep)`,
 `cap(part, x, y, z, w, h, depth, material)` (a keycap), `bezel(m, x, y, w, h, { by, mat })`,
 `hole(live, m, { x, y, w, h, depth, wall, floor })`, `halo(strength)`, `byTheme(live)`,
 `warmth(live)`, `lightName(el, fallback)` (reads `data-vx-light`), `kindOf(el)` (reads
-`data-vx-kind`). Motion (`src/core/motion.js`): springs `PRESS`, `RELEASE`, `SLIDE`, `CALM`.
+`data-vx-kind`). Motion (`src/core/motion.ts`): springs `PRESS`, `RELEASE`, `SLIDE`, `CALM`.
 Sound: `cue('press' | 'release' | 'tick' | 'slide' | 'done' | 'failed')`. Small glyphs:
-`src/core/icons.js`; draw one of your own the same way, as rows of `#` and `.`.
+`src/core/icons.ts`; draw one of your own the same way, as rows of `#` and `.`.
 
 CSS: sizes in voxels, `calc(var(--vx) * n)`, so every edge lands on the grid. A control you can
 press is at least 11 voxels (44 px) in its target. Colours only from the tokens (the lit look's
@@ -271,7 +269,7 @@ block begins `[data-vx-look="lit"]` in `css/_kit.css`). The plain version
 (`:not([data-vx-live])`) must be usable and take exactly the same box: it is what a browser with
 no renderer, or a page with `data-vx-plain`, shows.
 
-Shared files (`css/_kit.css`, `src/index.js`, `src/looks/lit.js`, `src/core/`, `src/engine.js`)
+Shared files (`css/_kit.css`, `src/index.ts`, `src/looks/lit.ts`, `src/core/`, `src/engine.ts`)
 change every part at once. Change them on purpose, and run the gates in [HILL.md](HILL.md) after.
 
 ## 5. The floor: what every part must do
@@ -290,15 +288,14 @@ change every part at once. Change them on purpose, and run the gates in [HILL.md
 
 ## 6. How to work
 
-1. Read this, the checkbox's three files, and the parts of `src/looks/lit.js` nearest yours.
+1. Read this, the checkbox's three files, and the parts of `src/looks/lit.ts` nearest yours.
 2. Write the part. Start with the plain HTML and CSS, then the voxels.
-3. Its page shows it first **in use** (a few lines of a believable product), then **every state**.
-4. Run `PORT=5989 node tools/part.mjs <name>` and open `shots/parts/<name>/sheet.png` yourself
-   (`PORT=5989 node tools/parts.mjs <name> <name>` runs the harness and the checks of several).
-   Fix what it prints, then what you see: the largest fault first. Hold it beside the checkbox's
-   sheet.
-5. Press it: write `tools/parts/<name>.mjs` (copy the shape of `tools/lit-hand.mjs`: a real mouse
-   and real keys through Playwright, `ok` or `FAIL` per line, exit 1 on a failure) and run it.
-6. If it has legends on keys, run `PORT=5989 node tools/crisp.mjs showcase/parts/<name>.html`.
-7. Report what the tools printed on their last run, what is not done or not checked, and any
+3. Stand it in Studio's UI Kit (`/studio/ui-kit`), first **in use** (a few lines of a believable product),
+   then in **every state**. A hardware part also goes into `services/deploy/parts-bench.ts`, which
+   shoots every state in the finishes you ask for.
+4. Look at it yourself at 390 and 1280 px, by day and at night. Fix the largest fault first. Hold it
+   beside the checkbox.
+5. Press it: if it has behaviour, write a check in `engine/test/` with a real mouse and real keys
+   through Playwright, and run it.
+6. Report what the tools printed on their last run, what is not done or not checked, and any
    change a shared file needs.

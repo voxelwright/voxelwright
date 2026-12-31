@@ -2,9 +2,9 @@
 // No GPU, latency, upload stalls, or eviction discounts. Count whole packs including unrequested neighbours.
 import { DriveDetail, drivePackDistance, wantsFarDetail } from '../page/far-stream.ts'
 import { boxAway, farVisibility, prefetchAway, sortFarWants } from '../page/far.ts'
-import { opfsFixture } from './lib/opfs.mjs'
+import { opfsFixture } from './lib/opfs.ts'
 import { tileStore } from '../page/tile-store.ts'
-import { loadSw } from '../../services/deploy/sw-fixture.mjs'
+import { loadSw } from '../../services/deploy/sw-fixture.ts'
 import { decodesBrotli, fetchStored } from '../page/stored.ts'
 import { brotliDecoder } from '../page/brotli.ts'
 import { BUDGETS, lookaheadOf } from '../page/bay.ts'
@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
+import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.ts'
 import { streamGroups, streamPackName } from '../page/stream-packs.ts'
 
 const root = join(import.meta.dirname, '../dist-sf/sf')

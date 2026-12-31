@@ -55,13 +55,13 @@ import type { CompatHarness } from './compat-global.ts'
 import type { FaceAnswer } from './smoother.ts'
 import { FINE, M, POLISHED_BIT, type Core, type Signboards } from '../../../../../engine/page/main/types.ts'
 
-/** Run-length encoded voxel palette and base64 LEB128 runs (`sf/kept.mjs`). */
+/** Run-length encoded voxel palette and base64 LEB128 runs (`sf/kept.ts`). */
 export type Runs = { palette: number[]; runs: string; roles?: string[] }
 
-/** Fine voxel look entry on a kept record (`sf/kept.mjs`). */
+/** Fine voxel look entry on a kept record (`sf/kept.ts`). */
 export type KeptLook = Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string }
 
-/** A kept thing as `sf/kept.mjs` writes it: its body's cells and each part of its look as a palette and runs. */
+/** A kept thing as `sf/kept.ts` writes it: its body's cells and each part of its look as a palette and runs. */
 export type Kept = Omit<Making, 'low' | 'cells' | 'fine' | 'husk' | 'ownWheels'> & {
   wheelProfile?: unknown
   husk?: Making['husk'] | { desktop: unknown; phone?: unknown; wheel?: unknown }
@@ -253,7 +253,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   const storesWanted = !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0'
 
   // ── A realm run alone (#450, local.ts) ─────────────────────────────────
-  // Its living things come from a kept library: each a plain file beside the page (sf/kept.mjs), set down where the
+  // Its living things come from a kept library: each a plain file beside the page (sf/kept.ts), set down where the
   // realm says. Nothing is made: a visitor drives what was kept.
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
@@ -440,7 +440,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         ...(query.get('streetModel') ? { onlyModel: query.get('streetModel')! } : {}),
         // Street life loads and keeps the squares ahead of a fast eye too (#651), and routes the cars the game steers on
         // the city's junction graph (#669, guide/macro-routing.md), which the build folds from the release's street graphs
-        // (sf/build.mjs, `bay/junctions.bin`). Only a race asks for it (`macro.load`): free roam never fetches it.
+        // (sf/build.ts, `bay/junctions.bin`). Only a race asks for it (`macro.load`): free roam never fetches it.
         velocity: () => engineFrame.eyeVelocity,
         // Read and measured in junction-maker.ts, off this thread: the page only adopts the router's tables.
         junctions: junctionsFile ? (opts) => import('../../../../../engine/page/junction-graph.ts').then(({ loadJunctionRouter }) => loadJunctionRouter(bayFile(junctionsFile), opts, () => new Worker(new URL('../../../../../engine/page/junction-maker.ts', import.meta.url), { type: 'module' }))) : undefined,
@@ -563,7 +563,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   // loader clears as soon as `nearPicture` is ready and boards + their screens/letterlight shaders load cleanly right after.
   // The banner planes fly everywhere (their eggs ride on them); the rooftop boards only when asked (boards-gate.ts):
   // `?boards=1` shows the boards anywhere, `?boards=0` leaves boards and planes out, `?boards=edit` opens their editor
-  // (sf/boards.mjs) immediately.
+  // (sf/boards.ts) immediately.
   let signboards: Signboards | null = null
   const boardsWanted = Boolean(LOCAL?.signs && !far && planesHere(query))
   const roofBoards = boardsHere(query)
@@ -581,7 +581,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       done: () => world.editCount,
       edits: () => world.done(),
       editsSince: (from) => world.editsSince(from),
-      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.feet_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
+      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.roof_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
       pose, began, view, canvas, input: controls, hud: over, day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => march.pick(view()),
       aloft: () => { if (me.on) me.walk(false) }, edit: boardsEdit,
       does: (b) => { if (b.does !== 'explore' || !first || first.engaged) return false; enter(false); return true },

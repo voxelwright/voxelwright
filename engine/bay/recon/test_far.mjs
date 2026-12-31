@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { landmarkPaint } from '../../sf/landmarks.mjs'
-import { readFaces } from '../../sf/far/codec.mjs'
-import { spliceFaces } from './far.mjs'
+import { landmarkPaint } from '../../sf/landmarks.ts'
+import { readFaces } from '../../sf/far/codec.ts'
+import { spliceFaces } from './far.ts'
 
 test('removing a roof and a wall preserves each neighbour and shifts every detail cutoff', () => {
   function tile(layer, values) {

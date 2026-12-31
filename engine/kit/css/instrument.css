@@ -3,7 +3,7 @@
 [data-profile="low"] :is(.vx-button,.vx-toggle-button):not([data-vx-live]):not(:disabled,[aria-disabled="true"]) { --_lift: calc(var(--vx) * .75); }
 [data-profile] :is(.vx-button,.vx-toggle-button):not([data-vx-live]):not(:disabled,[aria-disabled="true"]):is(:active,[aria-pressed="true"],[aria-expanded="true"]) { --_lift: calc(var(--vx) * .5); }
 /* The Ridgeline print as the voxels lay it: low hills along the foot of the cap, inside its
-   two-voxel lip and clear of the legend. The strips come from src/looks/fittings.js. */
+   two-voxel lip and clear of the legend. The strips come from src/looks/fittings.ts. */
 [data-caps="field"] :is(.vx-button,.vx-toggle-button):not([data-vx-live]):not(:disabled,[aria-disabled="true"]):not([data-vx-kind],[data-vx-step],[data-lamp]) {
  --_lip: calc(var(--vx) * 2); --_art: calc(var(--vx) * 128) 100%;
  background:

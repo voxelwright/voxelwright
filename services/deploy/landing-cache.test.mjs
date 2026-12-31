@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..')
 const DEPLOY_FILES = [
-  'assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs',
-  'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs', 'og-world.png', 'logo-world.png',
-  'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer',
+  'assemble.ts', 'carry.ts', 'landing.ts', 'world-launch.ts', 'worker.ts', 'access.ts',
+  'feedback-store.ts', 'jev-classifier.ts', 'encoding.ts', 'not-found.ts', 'og-world.png', 'logo-world.png',
+  'manifest.webmanifest', 'public-routes.ts', 'sw.ts', 'icons', 'save-transfer',
 ]
 
 const HOME_HTML = '<!doctype html>\n<html lang="en">\n<body class="home"><h1>Personal</h1></body>\n</html>\n'
@@ -36,7 +36,7 @@ test('assemble --site-only fails when realm/landing/ holds no view (#2423)', (t)
   mkdirSync(join(root, 'realm'), { recursive: true })
   const res = spawnSync(
     process.execPath,
-    [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'],
+    [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'],
     { encoding: 'utf8' },
   )
   assert.equal(res.status, 1, 'missing landing must exit 1')
@@ -51,7 +51,7 @@ test('assemble fails full production assembly when realm/landing/ holds no view 
   put('realm/sf/current.json', '{"release":"p"}')
   const res = spawnSync(
     process.execPath,
-    [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')],
+    [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site')],
     { encoding: 'utf8' },
   )
   assert.equal(res.status, 1, 'production assembly without landing must exit 1')
@@ -65,7 +65,7 @@ test('assemble --site-only succeeds with only cached realm/landing/ and no realm
   put('realm/landing/assets/view-0badf00d.js', 'console.log("landing")')
   put('realm/landing/current.json', '{"version":1}')
   put('realm/landing/releases/p/tiles/0/1_2.bay.br', 'stored-br')
-  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'])
+  execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'])
   const index = readFileSync(join(root, 'dist/index.html'), 'utf8')
   assert.equal(index, HOME_HTML.replace('<html', '<html data-view="/view-0a.json"'))
   assert.equal(readFileSync(join(root, 'dist/assets/view-0badf00d.js'), 'utf8'), 'console.log("landing")')
@@ -139,11 +139,11 @@ function parseHashFilesArgs(keyExpr) {
 
 const REQUIRED_LANDING_FILES = [
   // engine/sf build, landing, bundle, loaders, configs and pin
-  'engine/sf/build.mjs',
-  'engine/sf/landing.mjs',
-  'engine/sf/bundle.mjs',
-  'engine/sf/loading-page.mjs',
-  'engine/sf/page-html.mjs',
+  'engine/sf/build.ts',
+  'engine/sf/landing.ts',
+  'engine/sf/bundle.ts',
+  'engine/sf/loading-page.ts',
+  'engine/sf/page-html.ts',
   'engine/sf/realm.json',
   'engine/sf/boards.json',
   'engine/sf/heroes.json',
@@ -160,7 +160,7 @@ const REQUIRED_LANDING_FILES = [
   'engine/page/sound/dsp.ts',
   'engine/page/sound/ai/manifest.json',
   'engine/kit/tools/css.mjs',
-  'engine/kit/src/index.js',
+  'engine/kit/src/index.ts',
   'engine/core/Cargo.toml',
   'engine/core/Cargo.lock',
   'engine/core/src/lib.rs',
@@ -168,11 +168,11 @@ const REQUIRED_LANDING_FILES = [
   'engine/core/brotli/Cargo.lock',
   'engine/core/engine-sound/Cargo.toml',
   'engine/core/engine-sound/Cargo.lock',
-  'engine/core/build.mjs',
+  'engine/core/build.ts',
   'engine/blocks/renderer.ts',
-  'engine/build/page-paths.mjs',
+  'engine/build/page-paths.ts',
   'engine/runtime/place-manifest.ts',
-  'engine/sound/packs/game-bank.mjs',
+  'engine/sound/packs/game-bank.ts',
   'engine/probe/gpu.ts',
   'engine/package.json',
   'engine/package-lock.json',
@@ -188,7 +188,7 @@ const REQUIRED_LANDING_FILES = [
   'kits/weather/material.ts',
   // data bundle pin, egg overlay helper, and deploy workflow flags
   'services/deploy/data.json',
-  'services/site/lib/egg-overlay.mjs',
+  'services/site/lib/egg-overlay.ts',
   '.github/workflows/deploy.yml',
 ]
 
@@ -203,7 +203,7 @@ const REQUIRED_NON_FILE_TOKENS = [
 
 const EXCLUDED_FROM_LANDING_KEY = [
   'services/site/posts/example/index.md',
-  'services/site/generator/front.mjs',
+  'services/site/generator/front.ts',
   'guide/deploy.md',
   'engine/README.md',
   'kits/open-world/README.md',
@@ -275,7 +275,7 @@ test('deploy.yml caches engine/dist-sf/landing with all required inputs and skip
     assert.ok(verifyLandingKey(mutated).missing.some((m) => m.startsWith('file:')), `removing pattern ${positive} must fail verification`)
   }
 
-  // Ordering: restore sf landing runs before core.wasm, data bundle, parallel tracks, sf/build.mjs, and save sf landing.
+  // Ordering: restore sf landing runs before core.wasm, data bundle, parallel tracks, sf/build.ts, and save sf landing.
   const pos = (needle) => {
     const i = workflow.indexOf(needle)
     assert.ok(i >= 0, `found "${needle}" in deploy.yml`)
@@ -283,9 +283,9 @@ test('deploy.yml caches engine/dist-sf/landing with all required inputs and skip
   }
   assert.ok(pos('- name: restore sf landing') < pos('- name: cache core.wasm'))
   assert.ok(pos('- name: restore sf landing') < pos('- name: cache sf brotli'))
-  assert.ok(pos('node sf/build.mjs --br-only releases/,bay/') < pos('- name: save sf landing'))
+  assert.ok(pos('node sf/build.ts --br-only releases/,bay/') < pos('- name: save sf landing'))
 
-  // Site hit skips core.wasm, data bundle, Rust, binaryen, engine/data/core tracks, and sf/build.mjs.
+  // Site hit skips core.wasm, data bundle, Rust, binaryen, engine/data/core tracks, and sf/build.ts.
   const skipExpr = "inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'"
   for (const step of ['cache core.wasm', 'cache sf brotli']) {
     const block = extractStepBlock(workflow, step)
@@ -298,5 +298,5 @@ test('deploy.yml caches engine/dist-sf/landing with all required inputs and skip
   const parallelBlock = extractStepBlock(workflow, 'site, deploy, data and core in parallel')
   assert.match(parallelBlock, /LANDING_ONLY_HIT: \$\{\{ inputs\.target == 'site' && steps\.landing-cache\.outputs\.cache-hit == 'true' \}\}/)
   assert.match(parallelBlock, /if \[\[ "\$LANDING_ONLY_HIT" != "true" \]\]; then[\s\S]*track engine[\s\S]*track data[\s\S]*track core[\s\S]*fi/)
-  assert.match(workflow, /if: inputs\.target != 'site' \|\| steps\.landing-cache\.outputs\.cache-hit != 'true'\n\s+run: node sf\/build\.mjs --br-only releases\/,bay\//)
+  assert.match(workflow, /if: inputs\.target != 'site' \|\| steps\.landing-cache\.outputs\.cache-hit != 'true'\n\s+run: node sf\/build\.ts --br-only releases\/,bay\//)
 })

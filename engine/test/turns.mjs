@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const kit = new URL('./kit.mjs', import.meta.url).href
-const hubMod = new URL('../studio/game-hub.mjs', import.meta.url).href
+const hubMod = new URL('../studio/game-hub.ts', import.meta.url).href
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 /**
@@ -38,7 +38,7 @@ const exited = (child) => (child.exitCode !== null || child.signalCode !== null 
   } finally { rmSync(home, { recursive: true, force: true }) }
 }
 
-// heavy.mjs holds one slot for the child. The child's quiet() takes the rest.
+// heavy.ts holds one slot for the child. The child's quiet() takes the rest.
 // Change only the inherited reference so the live parent and its heartbeat stay untouched.
 const loan = run(`const back = await turn({ mine: false })
 const child = begin(\`

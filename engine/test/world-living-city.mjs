@@ -1,4 +1,4 @@
-// Live server + world.mjs Living-City AI end-to-end test (#164):
+// Live server + world.ts Living-City AI end-to-end test (#164):
 //   1. Player-made things with `affordances` (top-level and `behaviour.affordances`) register live Smart Object
 //      slots visible via `GET /world/city` and `world.city`, and survive restart.
 //   2. Non-omniscient blast stimulus: witness blocked by a solid concrete wall leaves `heat === 0` and 0 witnesses;

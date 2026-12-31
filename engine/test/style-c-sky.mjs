@@ -576,7 +576,7 @@ if (png) {
 }
 
 const given = arg('dist', process.env.ENGINE_SF_DIST ?? 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given)
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.ts --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
 
 const back = await turn()
 let site = null, browser = null
@@ -585,7 +585,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {
 let fails = ['nothing was measured']
 try {
   if (has('built')) {
-    const { plain } = await import('../player/serve.mjs')
+    const { plain } = await import('../player/serve.ts')
     site = await plain(dist, '127.0.0.1', 0)
   } else {
     site = await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))

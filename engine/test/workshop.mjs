@@ -1,4 +1,4 @@
-// The workshop (#264, workshop/route.mjs, page/workshop.ts): what a model said the engine could not do is shown
+// The workshop (#264, workshop/route.ts, page/workshop.ts): what a model said the engine could not do is shown
 // in the game as a card; the owner of the machine reads the brief a development session would be given and starts
 // it. Checked here: who may (this machine's own door, the secret; never the tailnet's door), that a session starts
 // only on the second step and with exactly the brief that was read, that words a player or a model wrote are a
@@ -10,7 +10,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper } from '../helper.mjs'
+import { helper } from '../helper.ts'
 import { arg, chrome, serve } from './kit.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'engine-workshop-')), journal = join(dir, 'cannot.jsonl')

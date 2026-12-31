@@ -196,8 +196,6 @@ export interface VoxelGIOptions {
   maxAlbedo?: number
   /** Number of à-trous edge-stopping wavelet iterations (`0..3`, default `3` with steps `1, 2, 4`). */
   atrousPasses?: number
-  /** SVGF depth edge-stopping sigma (default `1.5`). */
-  sigmaZ?: number
   /** SVGF luminance-variance edge-stopping sigma (default `4.0`). */
   sigmaL?: number
   /** SVGF normal edge-stopping exponent (default `64.0`). */
@@ -337,7 +335,7 @@ const INJECT_UBO_BYTES = 240
 const MIP_UBO_BYTES = 32
 const TRACE_UBO_BYTES = 256
 const TEMPORAL_UBO_BYTES = 144
-const ATROUS_UBO_BYTES = 48
+const ATROUS_UBO_BYTES = 96
 const FACE_WORDS_PER_VOXEL = 9
 const MARK_UBO_BYTES = 160
 const SPECULAR_UBO_BYTES = 144
@@ -392,7 +390,6 @@ export async function createVoxelGI(
   const maxRadiance = Math.max(1, Math.min(65000, options.maxRadiance ?? 64))
   const maxAlbedo = Math.max(0.05, Math.min(0.95, options.maxAlbedo ?? 0.90))
   const defaultAtrousPasses = Math.max(0, Math.min(3, Math.round(options.atrousPasses ?? 3)))
-  const sigmaZ = Math.max(0.05, options.sigmaZ ?? 1.5)
   const sigmaL = Math.max(0.1, options.sigmaL ?? 4.0)
   const normalPower = Math.max(1, options.normalPower ?? 64.0)
   const maxHistory = Math.max(1, Math.min(64, options.maxHistory ?? 32.0))
@@ -1628,9 +1625,16 @@ export async function createVoxelGI(
         atrousF32[7] = 0
 
         atrousF32[8] = ATROUS_STEPS[i]
-        atrousF32[9] = sigmaZ
+        atrousF32[9] = 0
         atrousF32[10] = sigmaL
         atrousF32[11] = normalPower
+
+        const across = cam.tanHalf * cam.aspect, stepX = 2 * across / renderW, stepY = -2 * cam.tanHalf / renderH
+        for (let k = 0; k < 3; k++) {
+          atrousF32[16 + k] = cam.right[k] * stepX
+          atrousF32[20 + k] = cam.up[k] * stepY
+          atrousF32[12 + k] = cam.forward[k] - cam.right[k] * across + cam.up[k] * cam.tanHalf + 0.5 * (atrousF32[16 + k] + atrousF32[20 + k])
+        }
 
         device.queue.writeBuffer(atrousUbos[i], 0, atrousRaw)
       }

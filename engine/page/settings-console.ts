@@ -39,7 +39,7 @@ export interface RailTab {
   addEventListener(type: 'click' | 'focus' | 'pointercancel' | 'pointerdown', listener: (e: RailEvent) => void): void
 }
 /** What the rail needs of a tab's pane. */
-export interface RailPane { hidden: boolean }
+export interface RailPane { hidden: boolean | string }
 export interface RailKeyEvent { readonly key: string; preventDefault(): void; stopPropagation(): void }
 /** The element that holds the tabs and hears their keys (`role="tablist"`). */
 export interface RailHost { addEventListener(type: 'keydown', listener: (e: RailKeyEvent) => void): void }

@@ -54,16 +54,16 @@ author cuts could come back through them.
 - `maker` is derived from the model id (`claude-*` → Anthropic, `gpt-*`/`o*` → OpenAI,
   `gemini-*` → Google, …) and is `"unknown"` otherwise. Every reply names its agent, so a session
   that switched models or mixed makers says who wrote each turn.
-- `lib/session/format.mjs` validates the shape; the build refuses a file that fails it.
+- `lib/session/format.ts` validates the shape; the build refuses a file that fails it.
 
 ## The pipeline
 
 `npm run session -- import <file> --post <slug> --name <name>` runs, in order:
 
-1. **Parse** (`lib/session/claude-code.mjs`, `codex.mjs`, `chatgpt.mjs`). Thinking, tool output and
+1. **Parse** (`lib/session/claude-code.ts`, `codex.ts`, `chatgpt.ts`). Thinking, tool output and
    images are dropped here and never reach memory as session data.
 2. **Trim**: `--prompts 1-3,7` keeps whole exchanges; `--cut t12` drops turns.
-3. **Redact** (`lib/session/redact.mjs`): private keys, URL credentials, JWTs, API keys (Anthropic,
+3. **Redact** (`lib/session/redact.ts`): private keys, URL credentials, JWTs, API keys (Anthropic,
    OpenAI, GitHub, Slack, AWS, Stripe, Google, Hugging Face, fal), bearer tokens, `secret=…`
    assignments, emails, home paths (`/Users/x`, `/home/x`, `C:\Users\x`, and the dash-encoded
    `-Users-x-` form Claude Code uses for project folders), tailnet host names, machine names, IP

@@ -26,7 +26,7 @@ Depth and opened primary sources live in [sources.md](sources.md) and `reference
 - **Bindings:** Play actions bind by physical `KeyboardEvent.code` (`engine/page/keys.ts` owns `OWN`/`YIELDED`/`FREE`, guarded by `engine/test/keys.mjs`); text inputs and dialogs read `.key`.
 - **Menus & loading:** `radial.ts` and native `<dialog>`s are keyboard-complete (`Enter`/`Space` activate focused controls; global `always` hotkeys yield inside dialogs). Loading (`engine/page/loading.ts`) tracks weighted stages with measured `%`, live elapsed clock, ETA, and current task (Reload only on failure; local builds offer Skip during shader warmup, `#1799`). `failCard` handles unsupported WebGPU, load failures, and GPU loss (modal over everything, pointer released).
 - **Make bar (`engine/page/ask.ts`, `maker.ts`):** Shows world-anchored progress cues, reports `Not made: <why>`, supports stopping in-flight Makes, and supports undo.
-- **Comfort & checks:** `prefers-reduced-motion` is honoured across camera shake, FOV kick, blur, rumble, and dives. Automated guards: `engine/test/sf-hud.mjs`, `hud-glass.mjs`, `drive-touch.mjs`, `keys.mjs`, `engine/kit/tools/feel.mjs`, `select.mjs`, and `recorder.ts` (`hud_overlap`, `hud_safe_area`).
+- **Comfort & checks:** `prefers-reduced-motion` is honoured across camera shake, FOV kick, blur, rumble, and dives. Automated guards: `engine/test/sf-hud.mjs`, `hud-glass.mjs`, `drive-touch.mjs`, `keys.mjs`, `games/voxels-world/test/ui-gates.mjs`, and `recorder.ts` (`hud_overlap`, `hud_safe_area`).
 
 ## Rules
 

@@ -1,6 +1,6 @@
 // Real 3D `.glb` weapon assets (`engine/sf/weapons/*.glb`) and zero-dependency glTF 2.0 parser (#1084).
 //
-// Each shipped `.glb` is normalized by `engine/sf/sketchfab-fetch.mjs` into canonical glTF 2.0 weapon space:
+// Each shipped `.glb` is normalized by `engine/sf/sketchfab-fetch.ts` into canonical glTF 2.0 weapon space:
 //   - Origin (0, 0, 0) = right-hand grip center
 //   - +X = right, +Y = up (sights), -Z = forward (barrel / emitter), units in meters
 // `parseWeaponGlb()` evaluates the rest-pose scene graph and converts positions & normals directly into

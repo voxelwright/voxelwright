@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { summarizeKeys } from './lib/key-to-screen.mjs'
+import { summarizeKeys } from './lib/key-to-screen.ts'
 
 /** Why a run's timings say nothing of the game as it is played, whatever they read: null when they do. */
 export function provesNothing({ shots = false, heldOut = [], contended = [], driverMs = 0, driverMostMs = Infinity, onRefresh = 1 } = {}) {

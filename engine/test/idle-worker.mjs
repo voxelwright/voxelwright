@@ -3,7 +3,7 @@
 // (page/idle-worker.ts). The workers here do the real ones' work and say on which side it was done.
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { makePack } from '../sf/stream-packs.mjs'
+import { makePack } from '../sf/stream-packs.ts'
 
 const origin = 'https://example.test/play/'
 globalThis.location = new URL(origin)

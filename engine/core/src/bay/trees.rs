@@ -11,9 +11,9 @@
 
 use super::vegetation;
 use super::{
-    BUILT, CANOPY, GRASS_HERE, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
+    BUILT, CANOPY, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
     TRUNK_PLANTED, TreeWhat, What, column_for_min_y, cos_sin_turns, foliage_tint, heroes_at,
-    kind_at, lidar_pole, measured_foliage, palm_reach, pick, state_with_ref,
+    kind_at, lidar_pole, measured_foliage, palm_reach, pick,
 };
 use crate::hash::{FastSet, hash, hash3};
 use crate::kinds::{LEAVES, WOOD, colour, kind, material};
@@ -302,14 +302,17 @@ fn trunk_erased_by_landmark(tr: [i32; 4], base_g: i32, is_palm: bool) -> bool {
     if !STATE.with(|st| st.landmarks.get()) {
         return false;
     }
-    let erased_by_mask = STATE.with(|st| {
-        st.heroes.borrow().iter().any(|h| {
-            if tr[0] < h.low[0] || tr[0] > h.high[0] || tr[1] < h.low[1] || tr[1] > h.high[1] {
+    let erased_by_mask = super::with_hero_index(|all, idx| {
+        let mut erased = false;
+        idx.at_point(all, tr[0], tr[1], |h| {
+            let (u, w) = h.local(tr[0], tr[1], 0.0);
+            if landmarks::erases_tree(h.sort, u, w) {
+                erased = true;
                 return false;
             }
-            let (u, w) = h.local(tr[0], tr[1], 0.0);
-            landmarks::erases_tree(h.sort, u, w)
-        })
+            true
+        });
+        erased
     });
     if erased_by_mask {
         return true;
@@ -322,6 +325,109 @@ fn trunk_erased_by_landmark(tr: [i32; 4], base_g: i32, is_palm: bool) -> bool {
         let up = (base_g + 15 - h.at[1]) as f32 * 0.1;
         landmarks::owns_world(h.sort, u, up, 1.5, w)
     })
+}
+
+/// What stands taller than this on its own (1 dm) is no street tree of this city's: its return is a crane's, or the wall's of
+/// the tower beside it. A palm of 177 m stood in a car park where a tower was being built (#2580).
+const LONE_MOST: i32 = 320;
+/// And no wood's tree is taller than this: the blue gums on the hills reach sixty metres.
+const WOOD_MOST: i32 = 600;
+/// A block of the canopy survey (cells of half a metre), and the share of tall crowns within two blocks that makes a wood.
+/// Over downtown's giants it is a hundredth, in the parks and on the hills it is a third and more.
+const WOOD_BLOCK: usize = 32;
+const WOOD_SHARE: f32 = 0.15;
+
+/// Trees no higher than trees grow: measured again as a common one of the street, or of the wood.
+pub(super) fn believe_heights(p: &mut Pack) {
+    if p.tstep != 5 || p.tw < 5 {
+        return;
+    }
+    let tw = p.tw as usize;
+    let wide = tw.div_ceil(WOOD_BLOCK);
+    // (The ground's middle of each block does to count by: on a hill it is two metres out at its rim.)
+    let ground: Vec<i32> = (0..wide * wide).map(|b| {
+        let middle = |k: usize| ((k * WOOD_BLOCK + WOOD_BLOCK / 2).min(tw - 1)) as i32 * p.tstep;
+        p.ground(p.tx0 + middle(b % wide), p.tz0 + middle(b / wide))
+    }).collect();
+    let mut tall = vec![0u32; wide * wide];
+    let mut giants = Vec::new();
+    for j in 0..tw {
+        let row = j * tw;
+        for i in 0..tw {
+            let k = row + i;
+            if p.class[k] & (CANOPY | BUILT) != CANOPY || p.top[k] == NONE { continue; }
+            let b = j / WOOD_BLOCK * wide + i / WOOD_BLOCK;
+            let height = i32::from(p.top[k]) - ground[b];
+            tall[b] += u32::from(height > 200);
+            if height > LONE_MOST - 40 { giants.push(k as u32); }
+        }
+    }
+    // (A pole's return is no tree at any height: it is left out where the trunks are counted.)
+    let tall_trunk = |p: &Pack, t: &[i32; 4]| {
+        let height = t[2] - p.ground(t[0], t[1]);
+        height > LONE_MOST && !lidar_pole(t[3], height)
+    };
+    if giants.is_empty() && !p.trunks.iter().any(|t| tall_trunk(p, t)) {
+        return;
+    }
+    let wood: Vec<bool> = (0..wide * wide).map(|b| {
+        let near = |k: usize| k.saturating_sub(2)..=(k + 2).min(wide - 1);
+        let span = |k: usize| (tw - k * WOOD_BLOCK).min(WOOD_BLOCK);
+        let (mut held, mut all) = (0, 0);
+        for z in near(b / wide) { for x in near(b % wide) {
+            held += tall[z * wide + x];
+            all += span(x) * span(z);
+        } }
+        held as f32 > all as f32 * WOOD_SHARE
+    }).collect();
+    let believed = |height: i32, wood: bool, palm: bool, x: i32, z: i32| {
+        if height <= if wood && !palm { WOOD_MOST } else { LONE_MOST } { return height; }
+        let own = (hash(x >> 6, z >> 6, 2580) % 40) as i32;
+        if palm { 140 + own } else if wood { 420 + own } else { 110 + own }
+    };
+    for k in giants {
+        let (i, j) = (k as usize % tw, k as usize / tw);
+        let (x, z) = (p.tx0 + i as i32 * p.tstep + 2, p.tz0 + j as i32 * p.tstep + 2);
+        let g = p.ground(x, z);
+        p.top[k as usize] = (g + believed(i32::from(p.top[k as usize]) - g, wood[j / WOOD_BLOCK * wide + i / WOOD_BLOCK], false, x, z)) as i16;
+    }
+    for n in 0..p.trunks.len() {
+        let t = p.trunks[n];
+        if !tall_trunk(p, &t) { continue; }
+        let block = |v: i32, o: i32| ((v - o).max(0) / p.tstep) as usize / WOOD_BLOCK;
+        let b = block(t[1], p.tz0).min(wide - 1) * wide + block(t[0], p.tx0).min(wide - 1);
+        let g = p.ground(t[0], t[1]);
+        p.trunks[n][2] = g + believed(t[2] - g, wood[b], t[3] & TRUNK_PALM != 0, t[0], t[1]);
+    }
+}
+
+impl Pack {
+    // The survey's 2.8 m minimum separates young trees from shrubs.
+    // A new paving course can cross that threshold. Keep the measured
+    // tree and its canopy above the new support, retaining the original
+    // survey height for identity, erasure and save-game lookups.
+    // Conversely, lowering the paving does not turn low returns
+    // into new shrubs, or an existing hedge into a tree. A planted
+    // bed keeps its height above the slab as it moves down.
+    pub(super) fn foliage_top(&self, x: i32, z: i32, g: i32, top: i32, paved: bool) -> i32 {
+        if self.walk_grade.is_empty() || !paved && top >= g + 28 {
+            return top;
+        }
+        let old = super::walk_grade::raw(self, (x - self.gx0) as f32, (z - self.gz0) as f32);
+        let old = (old + 0.5).floor() as i32;
+        if top >= old + 28 {
+            top.max(g + 28)
+        } else if paved {
+            top - (old - g).max(0)
+        } else {
+            top
+        }
+    }
+
+    pub(super) fn seated_stem(&self, mut tr: [i32; 4], base: i32) -> [i32; 4] {
+        tr[2] = self.foliage_top(tr[0], tr[1], base, tr[2], false);
+        tr
+    }
 }
 
 /// Samples the pack's canopy survey over one broadleaf pad footprint to determine whether the
@@ -378,7 +484,7 @@ fn sample_pad_survey(
                 continue;
             }
             let g = p.ground(sx, sz);
-            let top_y = i32::from(top_raw);
+            let top_y = p.foliage_top(sx, sz, g, i32::from(top_raw), cls & 7 == PAVEMENT);
             if top_y < g + 28 {
                 continue;
             }
@@ -405,10 +511,11 @@ pub(super) fn emit_trunk(p: &Pack, tr: [i32; 4], out: &mut Vec<TreeWire>) {
         return;
     }
     let is_palm = tr[3] & TRUNK_PALM != 0;
+    let id = tree_id(tr);
+    let tr = p.seated_stem(tr, base_g);
     if tr[2] - base_g < 28 {
         return;
     }
-    let id = tree_id(tr);
     if ERASED.with_borrow(|set| set.contains(&id)) {
         return;
     }
@@ -627,18 +734,20 @@ fn may_hold_hedge(p: &Pack, x: i32, z: i32) -> bool {
     let far = HEDGE_BLOCK - 1;
     samples_over(p, [x, z], [x + far, z + far]).any(|(k, sx, sz)| {
         // Wider than a bed's own heights: `top` slopes between samples and the ground under them.
-        p.class[k] & (CANOPY | BUILT) == CANOPY
-            && p.top[k] != NONE
-            && (-5..40).contains(&(i32::from(p.top[k]) - p.ground(sx, sz)))
+        if p.class[k] & (CANOPY | BUILT) != CANOPY || p.top[k] == NONE {
+            return false;
+        }
+        let g = p.ground(sx, sz);
+        let top = p.foliage_top(sx, sz, g, i32::from(p.top[k]), p.class[k] & 7 == PAVEMENT);
+        (-5..40).contains(&(top - g))
     })
 }
 
 /// Whether no leaf mesh may reach over a column: road as drawn (surveyed kerbs included) or inside a building.
 fn hedge_keeps_off(packs: &[Pack], x: i32, z: i32) -> bool {
     let Some(p) = pick(packs, x, z, 1) else { return false };
-    let raw = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
-    let sdf = if matches!(raw & 7, ROAD | PAVEMENT) {
-        STATE.with(|st| state_with_ref(&st.kerbs, |kerbs| p.resolve_kerb_global(kerbs, x, z)))
+    let sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) {
+        STATE.with(|st| st.resolve_kerb_cached(p, x, z, st.pack_gen.get()))
     } else {
         None
     };
@@ -946,7 +1055,7 @@ pub fn told() -> *const i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bay::{Building, PatchIndex, hero, wall_lengths};
+    use crate::bay::{Building, GRASS_HERE, PatchIndex, hero, wall_lengths};
 
     fn make_pack(origin: [i32; 2], trunks: Vec<[i32; 4]>, canopy_top: Option<i16>) -> Pack {
         let gw = 32i32;
@@ -972,6 +1081,7 @@ mod tests {
             tint: vec![colour(7, 5); (tw * tw) as usize],
             under_leaf_road: Vec::new(),
             walls: Vec::new(),
+            generated: false,
             buildings: Vec::new(),
             verts: Vec::new(),
             edge_len: Vec::new(),
@@ -983,7 +1093,7 @@ mod tests {
             fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(),
             restored_sidewalk: Vec::new(),
-            walk_edits: Vec::new(),
+            walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(),
             pw: 3,
             lows: vec![100; 25],
             highs: vec![300; 25],
@@ -1211,6 +1321,48 @@ mod tests {
         clear_erased();
         STATE.with(|st| st.heroes.borrow_mut().clear());
         landmarks::drop_pack(9047);
+    }
+
+    #[test]
+    fn a_raised_walk_keeps_the_surveyed_tree_and_its_solid_stem() {
+        let tr = [150, 150, 128, 1 | 15 << 8];
+        let mut p = make_pack([0, 0], vec![tr], Some(128));
+        let mut out = vec![];
+        for lift in [0, 1, 2] {
+            p.walk_grade = vec![lift * 32; p.ground.len()];
+            out.clear();
+            emit_trunk(&p, tr, &mut out);
+            let stem = out.iter().find(|r| r.part() == Some(TreePartKind::Stem)).unwrap();
+            assert_eq!(stem.tree_id as u32, tree_id(tr));
+            let g = 100 + i32::from(lift);
+            assert_eq!(stem.y32, g * 32);
+            assert!(out.iter().any(|r| r.part() == Some(TreePartKind::Lobe)));
+            let tree = p.tree_what(&[None; 2], 150, 150, g, 1, PAVEMENT | CANOPY, 0);
+            assert!(matches!(tree, Some(TreeWhat::Crown { trunk: Some(_), .. })));
+        }
+    }
+
+    #[test]
+    fn lowering_a_walk_preserves_its_planters_without_growing_shrubs_in_the_lane() {
+        let mut p = make_pack([0, 0], vec![], Some(104));
+        let leaves = |p: &Pack| {
+            let g = p.ground(150, 150);
+            match p.tree_what(&[None; 2], 150, 150, g, 1, PAVEMENT | CANOPY, 0) {
+                Some(TreeWhat::Crown { foot, top, trunk: None, .. }) => (top + 1 - foot).max(0),
+                None => 0,
+                _ => panic!("unexpected stem"),
+            }
+        };
+        // A low return in a paving sample falls below the 50 cm
+        // planting threshold. A one-metre hedge is a real obstacle.
+        for top in [104, 110, 127] {
+            p.top.fill(top);
+            p.walk_grade.clear();
+            let before = leaves(&p);
+            assert_eq!(before > 0, top > 104);
+            p.walk_grade = vec![-3 * 32; p.ground.len()];
+            assert_eq!(leaves(&p), before, "survey top {top}");
+        }
     }
 
     /// 32 m on flat ground: a road with a planted pavement against it, a hedge row, an uneven bed, lone shrubs,

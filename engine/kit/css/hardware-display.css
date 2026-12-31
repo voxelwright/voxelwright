@@ -18,7 +18,7 @@
     box-shadow: var(--vx-sunk);
     border-radius: 4px;
   }
-  /* Seven segments a digit (src/core/seven-segment.js), each a dark lens until it is driven. */
+  /* Seven segments a digit (src/core/seven-segment.ts), each a dark lens until it is driven. */
   .vx-craft-digits { --vx-lamp: #ff9a46; display: block; block-size: 24px; fill: none; stroke: var(--vx-lens-dark); stroke-width: 2.25; stroke-linecap: round; }
   .vx-craft-digits > g > path:not([data-on]) { opacity: .6; }
   .vx-craft-digits [data-on] { stroke: var(--vx-lamp); }

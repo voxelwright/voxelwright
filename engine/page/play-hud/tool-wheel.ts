@@ -1,6 +1,6 @@
 import { actions } from "../actions.ts"
 import { save } from "../save.ts"
-import { cue as kitCue } from "../../kit/src/core/sound.js"
+import { cue as kitCue } from "../../kit/src/core/sound.ts"
 import { loadExperimentalTools } from "../hud-shell.ts"
 import { BAYS, radial } from "../radial.ts"
 import { unlocked, onUnlock } from "../unlocks.ts"

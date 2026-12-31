@@ -1,7 +1,7 @@
 // #584 End-to-end verification of smooth fine-skin vehicle destruction, breakaway panels,
 // charred wreck hulks, per-corner lamp knockout & one-eyed headlights, windshield shatter,
 // continuous missing-wheel rim sparks, mechanical chassis exposure, and full skin repair.
-// Drives REAL compiled `engine/page/core.wasm` + `engine/page/living.ts` + `engine/sf/chassis.mjs`
+// Drives REAL compiled `engine/page/core.wasm` + `engine/page/living.ts` + `engine/sf/chassis.ts`
 // + `engine/page/skin-clip.ts` + `engine/page/crash-field.ts` + `engine/page/lights.ts` + `engine/page/puffs.ts`.
 //
 //   node kits/test/car-destruction.mjs
@@ -52,7 +52,7 @@ globalThis.GPUTextureUsage ??= { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16, COPY
 const { living } = await import('../vehicles/living/controller.ts')
 const { numbers: motorNumbers } = await import('../../engine/page/living.ts')
 const { FINE_CAR_SPEC, sculptCoupeScript: sculptCoupe } = await import('../../engine/test/fixtures/coupe-shell.ts')
-const { CHASSIS_KINDS, buildMechanicalInterior } = await import('../../engine/sf/chassis.mjs')
+const { CHASSIS_KINDS, buildMechanicalInterior } = await import('../../engine/sf/chassis.ts')
 const { createToldScratch, readInto } = await import('../../engine/page/told.ts')
 const { buildCrashField, crashPointCpu, showCrashGrid } = await import('../../engine/page/crash-field.ts')
 const { createLocalLights } = await import('../../engine/page/lights.ts')

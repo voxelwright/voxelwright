@@ -5,6 +5,12 @@
 //! What the outside calls is at the bottom: plain functions over the instance's own memory,
 //! no generated glue. An instance does one thing at a time; a page runs one in each worker.
 
+// RUSTFLAGS replaces the target's flags in .cargo/config.toml, and the core then builds without SIMD and says nothing (#2872).
+#[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+compile_error!(
+    "engine/core wasm32 builds require +simd128; do not override engine/core/.cargo/config.toml via RUSTFLAGS (pass flags with `cargo --config` instead)."
+);
+
 #[cfg(feature = "test-ffi")]
 pub mod abi_check;
 pub mod acoustics;
@@ -226,6 +232,15 @@ fn apply_l0(s: &mut Scratch, e: &Edit) {
 
 /// One sector's cells as the world stands: the city's rules, then the edits, in order.
 pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]) {
+    if edits.is_empty() {
+        s.start(sx, sy, sz, lod);
+        bodies::stats::built_a_sector();
+        let prev = s.track_thin;
+        s.track_thin = false;
+        city::make(s);
+        s.track_thin = prev;
+        return;
+    }
     fill_of(s, sx, sy, sz, lod, edits.iter());
 }
 
@@ -475,7 +490,10 @@ fn fill_encoded(
     const RUN_CHUNK: usize = 1024;
     s.start(sx, sy, sz, lod);
     if words.is_empty() {
+        let prev = s.track_thin;
+        s.track_thin = false;
         city::make(s);
+        s.track_thin = prev;
         return;
     }
     let sh = lod.min(31);

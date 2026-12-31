@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { component, uncovered } from './doc-coverage.mjs'
-import { navigation, pageProblems, site } from './doc-site.mjs'
-import { mentions } from './doc-mentions.mjs'
-import { fileURLToPath } from 'node:url'
+import { component, uncovered } from './doc-coverage.ts'
+import { navigation, pageProblems, site } from './doc-site.ts'
+import { mentions } from './doc-mentions.ts'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -27,7 +27,7 @@ test('engine, kits, games, and services parts are components of their own', () =
   assert.equal(component('kits/vehicles/index.ts'), 'kits/vehicles')
   assert.equal(component('games/voxels-world/src/runtime.ts'), 'games/voxels-world')
   assert.equal(component('services/master/src/lib.rs'), 'services/master')
-  assert.equal(component('engine/serve.mjs'), 'engine')
+  assert.equal(component('engine/serve.ts'), 'engine')
   assert.equal(component('master/src/lib.rs'), 'master')
   assert.equal(component('package.json'), null)
 })
@@ -112,7 +112,7 @@ function makeCoverageRepo({ withRemote = true } = {}) {
   mkdirSync(repo, { recursive: true })
   git(repo, 'init', '-b', 'main')
   mkdirSync(join(repo, 'scripts'), { recursive: true })
-  copyFileSync(join(REPO_ROOT, 'scripts/doc-coverage.mjs'), join(repo, 'scripts/doc-coverage.mjs'))
+  copyFileSync(join(REPO_ROOT, 'scripts/doc-coverage.ts'), join(repo, 'scripts/doc-coverage.ts'))
   writeFile(repo, 'guide/bindings.json', JSON.stringify(bindings, null, 2) + '\n')
   writeFile(repo, 'guide/stamps.json', '{}\n')
   writeFile(repo, 'guide/engine-page.md', '# Engine page\n')
@@ -138,7 +138,7 @@ function cleanCoverageEnv(env = {}) {
   return { ...cleanEnv, ...env }
 }
 
-function runCoverage(repo, { args = [], env = {}, scriptPath = join(repo, 'scripts/doc-coverage.mjs') } = {}) {
+function runCoverage(repo, { args = [], env = {}, scriptPath = join(repo, 'scripts/doc-coverage.ts') } = {}) {
   return spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: repo,
     encoding: 'utf8',
@@ -148,7 +148,7 @@ function runCoverage(repo, { args = [], env = {}, scriptPath = join(repo, 'scrip
 
 async function runCoverageAsync(repo, { args = [], env = {} } = {}) {
   try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [join(repo, 'scripts/doc-coverage.mjs'), ...args], {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [join(repo, 'scripts/doc-coverage.ts'), ...args], {
       cwd: repo,
       encoding: 'utf8',
       env: cleanCoverageEnv(env),
@@ -236,6 +236,39 @@ test('pull_request honors Docs-unchanged in a commit message and in the PR body'
     })
     assert.equal(shallowRes.status, 0, `expected shallow PR checkout to deepen and pass\nstdout: ${shallowRes.stdout}\nstderr: ${shallowRes.stderr}`)
     assert.match(shallowRes.stdout, /Docs-unchanged \(covers engine\/page\): internal helper not documented/)
+
+    // At depth 2 the merge base is there at once, but the branch's earlier commits are not:
+    // the excuse in the first of two commits must still be found.
+    git(repo, 'checkout', '-b', 'feature/two-commits', headSha)
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 3\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#2877] a later commit with no excuse')
+    const headSha3 = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'checkout', '--detach', baseSha)
+    git(repo, 'merge', '--no-ff', headSha3, '-m', `Merge ${headSha3} into ${baseSha}`)
+    git(repo, 'push', 'origin', 'HEAD:refs/pull/2/merge')
+    const depthTwo = join(scratch, 'depth-two')
+    mkdirSync(depthTwo, { recursive: true })
+    git(depthTwo, 'init')
+    git(depthTwo, 'remote', 'add', 'origin', pathToFileURL(join(scratch, 'origin.git')).href)
+    git(depthTwo, 'fetch', '--no-tags', '--depth=2', 'origin', '+refs/pull/2/merge:refs/remotes/pull/2/merge')
+    git(depthTwo, 'checkout', '--detach', 'FETCH_HEAD')
+    assert.equal(git(depthTwo, 'log', '--format=%s', 'HEAD^2'), '[#2877] a later commit with no excuse', 'the checkout must not hold the first commit yet')
+    writeFileSync(eventPath, JSON.stringify({
+      pull_request: { number: 2, body: '', base: { sha: baseSha }, head: { sha: headSha3 } },
+    }))
+    const depthTwoRes = runCoverage(depthTwo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_BASE_REF: 'main',
+        GITHUB_REF: 'refs/pull/2/merge',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(depthTwoRes.status, 0, `expected a depth-2 checkout to deepen past its first commit\nstdout: ${depthTwoRes.stdout}\nstderr: ${depthTwoRes.stderr}`)
+    assert.match(depthTwoRes.stdout, /Docs-unchanged \(covers engine\/page\): internal helper not documented/)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -321,40 +354,119 @@ test('Docs-unchanged output names every component the excuse covered', () => {
   }
 })
 
-test('docs.mjs prints clean help and actionable errors without stack traces', () => {
-  const runDocs = (...args) => spawnSync(process.execPath, [join(REPO_ROOT, 'scripts/docs.mjs'), ...args], {
+test('docs.ts prints clean help and actionable errors without stack traces', () => {
+  const runDocs = (...args) => spawnSync(process.execPath, [join(REPO_ROOT, 'scripts/docs.ts'), ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
   })
 
   const help = runDocs('--help')
   assert.equal(help.status, 0, `expected --help exit 0, got ${help.status}\nstderr: ${help.stderr}`)
-  assert.match(help.stdout, /node scripts\/docs\.mjs/)
+  assert.match(help.stdout, /node scripts\/docs\.ts/)
   assert.doesNotMatch(help.stderr, /\n\s+at /)
 
   const wrongAction = runDocs('verify', 'guide/checks.md')
   assert.notEqual(wrongAction.status, 0)
   assert.doesNotMatch(wrongAction.stderr, /\n\s+at /)
   assert.match(wrongAction.stderr, /generated/i)
-  assert.match(wrongAction.stderr, /node scripts\/docs\.mjs generate guide\/checks\.md/)
+  assert.match(wrongAction.stderr, /node scripts\/docs\.ts generate guide\/checks\.md/)
 
   const wrongGen = runDocs('generate', 'guide/documentation.md')
   assert.notEqual(wrongGen.status, 0)
   assert.doesNotMatch(wrongGen.stderr, /\n\s+at /)
-  assert.match(wrongGen.stderr, /node scripts\/docs\.mjs verify guide\/documentation\.md/)
+  assert.match(wrongGen.stderr, /node scripts\/docs\.ts verify guide\/documentation\.md/)
 
   const unknown = runDocs('bogus')
   assert.notEqual(unknown.status, 0)
   assert.doesNotMatch(unknown.stderr, /\n\s+at /)
-  assert.match(unknown.stderr, /node scripts\/docs\.mjs/)
+  assert.match(unknown.stderr, /node scripts\/docs\.ts/)
 })
 
-test('docs.mjs inventory includes guide/*.mdx pages', () => {
+/** A repository with two hand-written and two generated pages, none of them stamped, and docs.ts to run in it. */
+function docsFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'vw-docs-pages-'))
+  git(root, 'init', '-b', 'main')
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.ts']) {
+    copyFileSync(join(REPO_ROOT, 'scripts', file), join(root, 'scripts', file))
+  }
+  const json = (rel, value) => writeFile(root, rel, JSON.stringify(value) + '\n')
+  json('package.json', { scripts: { check: 'true' } })
+  json('engine/package.json', {})
+  writeFile(root, 'engine/page/plugins.ts', 'export interface Pass { name: string }\n')
+  writeFile(root, 'scripts/check.ts', '')
+  writeFile(root, 'scripts/checks.ts', "export const CHECKS = [{ name: 'docs' }]\n")
+  writeFile(root, 'src.txt', 'fact\n')
+  json('guide/bindings.json', {
+    'guide/one.md': { 'src.txt': 'file' }, 'guide/two.md': { 'src.txt': 'file' },
+    'guide/checks.md': { 'scripts/checks.ts': 'checks' }, 'guide/plugin-types.md': { 'engine/page/plugins.ts': 'types' },
+  })
+  json('guide/stamps.json', {})
+  json('guide/mention-ignores.json', { 'guide/checks.md': { '--only': 'the fixture has no check runner' }, 'guide/plugin-types.md': { '/render-passes': 'not in the fixture' } })
+  json('guide/docs.json', { navigation: { groups: [{ group: 'G', pages: ['one', 'two', 'checks', 'plugin-types'] }] } })
+  for (const name of ['one', 'two', 'checks', 'plugin-types']) writeFile(root, `guide/${name}.md`, `---\ntitle: ${name}\ndescription: A page.\n---\n\nText.\n`)
+  git(root, 'add', '-A')
+  git(root, 'commit', '-m', 'pages')
+  return {
+    root,
+    run: (...args) => spawnSync(process.execPath, [join(root, 'scripts/docs.ts'), ...args], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, NODE_PATH: join(REPO_ROOT, 'engine', 'node_modules') },
+    }),
+    stamped: () => Object.keys(JSON.parse(readFileSync(join(root, 'guide/stamps.json'), 'utf8'))),
+    changed: () => git(root, 'status', '--porcelain').trim(),
+    [Symbol.dispose]: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
+
+test('docs.ts verify and generate take one page or several (#2883)', () => {
+  using docs = docsFixture()
+  const ok = (args, stdout, stamped) => {
+    const res = docs.run(...args)
+    assert.equal(res.status, 0, res.stderr)
+    assert.equal(res.stdout, stdout)
+    assert.deepEqual(docs.stamped(), stamped)
+  }
+  ok(['verify', 'guide/one.md'], 'Verified guide/one.md\n', ['guide/one.md'])
+  // A page named twice is verified once, and the order given is kept.
+  ok(['verify', 'guide/two.md', 'guide/one.md', 'guide/two.md'], 'Verified guide/two.md\nVerified guide/one.md\n', ['guide/one.md', 'guide/two.md'])
+  ok(['generate', 'guide/checks.md', 'guide/plugin-types.md'], 'Verified guide/checks.md\nVerified guide/plugin-types.md\n', ['guide/checks.md', 'guide/one.md', 'guide/plugin-types.md', 'guide/two.md'])
+  assert.match(readFileSync(join(docs.root, 'guide/checks.md'), 'utf8'), /\| `docs` \| ci \|/)
+  assert.match(readFileSync(join(docs.root, 'guide/plugin-types.md'), 'utf8'), /export interface Pass/)
+})
+
+test('docs.ts refuses a bad page list before it writes anything (#2883)', () => {
+  using docs = docsFixture()
+  for (const [args, ...errors] of [
+    [['verify'], /"verify" needs at least one page path: run `node scripts\/docs\.ts verify PAGE \[PAGE \.\.\.\]`/],
+    [['generate'], /"generate" needs at least one page path: run `node scripts\/docs\.ts generate PAGE \[PAGE \.\.\.\]`/],
+    [['verify', 'guide/one.md', 'guide/none.md'], /"guide\/none\.md" is not in guide\/bindings\.json/],
+    [['verify', 'guide/one.md', 'guide/checks.md', 'guide/none.md'], /"guide\/checks\.md" is a generated page/, /"guide\/none\.md" is not in/],
+    [['generate', 'guide/checks.md', 'guide/one.md'], /"guide\/one\.md" is not a generated page/],
+  ]) {
+    const res = docs.run(...args)
+    assert.equal(res.status, 2, `${args}: ${res.stderr}`)
+    for (const error of errors) assert.match(res.stderr, error)
+    assert.equal(res.stdout, '')
+    assert.equal(docs.changed(), '', `${args} wrote to the repository`)
+  }
+})
+
+test('docs.ts verify exits 1 when one of several pages does not hold, and names only the ones it stamped (#2883)', () => {
+  using docs = docsFixture()
+  writeFile(docs.root, 'guide/one.md', '---\ntitle: one\n---\n\nText.\n')
+  const res = docs.run('verify', 'guide/one.md', 'guide/two.md')
+  assert.equal(res.status, 1, res.stderr)
+  assert.match(res.stderr, /STALE guide\/one\.md\n.*frontmatter needs a description/)
+  assert.equal(res.stdout, 'Verified guide/two.md\n')
+  assert.deepEqual(docs.stamped(), ['guide/two.md'])
+})
+
+test('docs.ts inventory includes guide/*.mdx pages', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'vw-docs-mdx-'))
   try {
     git(scratch, 'init', '-b', 'main')
     mkdirSync(join(scratch, 'scripts'), { recursive: true })
-    for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs', 'json-merge.mjs']) {
+    for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.ts']) {
       copyFileSync(join(REPO_ROOT, 'scripts', file), join(scratch, 'scripts', file))
     }
     writeFile(scratch, 'engine/package.json', '{}\n')
@@ -364,7 +476,7 @@ test('docs.mjs inventory includes guide/*.mdx pages', () => {
     writeFile(scratch, 'guide/docs.json', JSON.stringify({ navigation: { groups: [{ group: 'G', pages: [] }] } }) + '\n')
     writeFile(scratch, 'guide/sample.mdx', '---\ntitle: Sample\ndescription: A sample mdx page.\n---\n\nText.\n')
 
-    const res = spawnSync(process.execPath, [join(scratch, 'scripts/docs.mjs'), 'mentions'], {
+    const res = spawnSync(process.execPath, [join(scratch, 'scripts/docs.ts'), 'mentions'], {
       cwd: scratch,
       encoding: 'utf8',
       env: { ...process.env, NODE_PATH: join(REPO_ROOT, 'engine', 'node_modules') },
@@ -394,7 +506,7 @@ test('setup docs include Playwright Chromium on Linux and uv', () => {
 })
 
 test('the bay README runs mapped_water.py by its path from the repository root', () => {
-  // The sound README's command is checked by the docs gate (node scripts/docs.mjs: missing command file).
+  // The sound README's command is checked by the docs gate (node scripts/docs.ts: missing command file).
   const bayReadme = readFileSync(join(REPO_ROOT, 'engine/bay/README.md'), 'utf8')
   assert.doesNotMatch(bayReadme, /`python mapped_water\.py\b/)
   assert.match(bayReadme, /engine\/bay\/mapped_water\.py/)
@@ -410,7 +522,7 @@ test('doc-coverage runs when invoked through a symlinked path (macOS tmpdir)', (
 
     const linkedRepo = join(scratch, 'linked-repo')
     symlinkSync(repo, linkedRepo)
-    const res = runCoverage(linkedRepo, { scriptPath: join(linkedRepo, 'scripts/doc-coverage.mjs') })
+    const res = runCoverage(linkedRepo, { scriptPath: join(linkedRepo, 'scripts/doc-coverage.ts') })
     assert.equal(res.status, 1, `expected symlinked invocation to run and fail\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
     assert.match(res.stderr, /engine\/page/)
   } finally {

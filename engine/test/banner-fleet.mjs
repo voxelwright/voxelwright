@@ -29,7 +29,7 @@ import {
   sampleStartupStall,
   SKYSCRAPERS,
 } from '../page/banner-fleet.ts'
-import { wrong } from '../sf/boards.mjs'
+import { wrong } from '../sf/boards.ts'
 
 const here = new URL('..', import.meta.url).pathname
 

@@ -39,6 +39,7 @@ const {
   markLoaderDismissed,
   onLatePipelineCompile,
   onPipelineFirstUse,
+  prioritizeUpgradeCompiles,
   runHiddenWarmupFrames,
   setPipelineRegistryMode,
   setPipelineRegistryTier,
@@ -979,6 +980,8 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     dynShadowSource: () => ({ uniform: {}, view: {}, sampler: {} }),
     screen: { view: {} },
     aerialView: {},
+    skyView: {},
+    skyViewSampler: {},
   }
   const worldRef = { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }
 
@@ -1523,4 +1526,90 @@ test('atmosphere-heat-mirage prewarms and warm-dispatches before handoff on enab
     assert.equal(device.createdPipelines.length, 0, 'disabled session compiles 0 pipelines')
     assert.equal(device.dispatches.length, 0, 'disabled session records 0 dispatches')
   }
+})
+
+test('pipelines without a label are named by shader module and entry point in cold-draw telemetry (#2883)', async (t) => {
+  const prevRenderPass = globalThis.GPURenderPassEncoder
+  const prevComputePass = globalThis.GPUComputePassEncoder
+  class RenderPass { setPipeline() {} }
+  class ComputePass { setPipeline() {} }
+  globalThis.GPURenderPassEncoder = RenderPass
+  globalThis.GPUComputePassEncoder = ComputePass
+  t.after(() => {
+    globalThis.GPURenderPassEncoder = prevRenderPass
+    globalThis.GPUComputePassEncoder = prevComputePass
+  })
+  const module = (label) => ({ label })
+  const meta = { warmPhase: 'lazy', allowSync: true }
+  const C = [createComputePipelineAsync, createComputePipeline, 'compute']
+  const R = [createRenderPipelineAsync, createRenderPipeline, 'render']
+  const cases = [
+    [C, { compute: { module: module('fog'), entryPoint: 'cs_blur' } }, ':fog:cs_blur'],
+    [C, { compute: { module: module('fog') } }, ':fog'],
+    [C, { compute: { module: module(''), entryPoint: 'cs_blur' } }, ':cs_blur'],
+    [C, { compute: { module: module('') } }, ''],
+    [C, {}, ''],
+    [R, { vertex: { module: module('rain'), entryPoint: 'vs' }, fragment: { module: module('other'), entryPoint: 'fs', targets: [] } }, ':rain:vs:fs'],
+    [R, { vertex: { module: module('') }, fragment: { module: module('rain'), entryPoint: 'fs', targets: [] } }, ':rain:fs'],
+    [R, { vertex: { module: module('depth'), entryPoint: 'vs' } }, ':depth:vs'],
+    [R, { vertex: { module: module('') } }, ''],
+    [R, {}, ''],
+  ]
+  for (const [[async, sync, kind], descriptor, suffix] of cases) {
+    for (const [create, variant] of [[async, kind], [sync, `${kind}-sync`]]) {
+      const device = makeMockDevice()
+      initPipelineRegistry(device, { activeTier: 'med', mode: 'play' })
+      const expected = `(unlabeled-${variant}${suffix})`
+      const pipeline = await create(device, descriptor, meta)
+      assert.deepEqual(getPipelineRegistrySnapshot(device).undrawnLabels, [expected])
+      markLoaderDismissed(device)
+      new (kind === 'compute' ? ComputePass : RenderPass)().setPipeline(pipeline)
+      assert.deepEqual(getPipelineRegistrySnapshot(device).coldDrawLabels, [expected])
+
+      // A given name always wins over the shader's.
+      const named = makeMockDevice()
+      initPipelineRegistry(named, { activeTier: 'med', mode: 'play' })
+      await create(named, { ...descriptor, label: 'mine' }, { ...meta, shaderId: 'id' })
+      await create(named, descriptor, { ...meta, shaderId: 'id' })
+      assert.deepEqual(getPipelineRegistrySnapshot(named).undrawnLabels, ['mine', 'id'])
+    }
+  }
+})
+
+test('prioritizeUpgradeCompiles promotes matching queued upgrades ahead of older upgrades while staying below idle/first5m (#2855)', async () => {
+  const gates = []
+  const started = []
+  const device = makeMockDevice({
+    asyncGate: (desc) => {
+      started.push(desc.label)
+      const g = Promise.withResolvers()
+      gates.push({ label: desc.label, resolve: g.resolve })
+      return g.promise
+    },
+  })
+  initPipelineRegistry(device, { activeTier: 'high', mode: 'play', upgrades: true, maxConcurrentCompiles: 1, maxHeavyCompiles: 1 })
+  const desc = (label) => ({ label, vertex: { module: { label }, entryPoint: 'vs' }, fragment: { module: { label }, entryPoint: 'fs', targets: [] } })
+  const p0 = createRenderPipelineAsync(device, desc('occupy-slot'), { warmPhase: 'boot' })
+  const pOld = createRenderPipelineAsync(device, desc('march day tile:fallback'), { warmPhase: 'upgrade' })
+  const pActive = createRenderPipelineAsync(device, desc('march night tile:fallback'), { warmPhase: 'upgrade' })
+  const pIdle = createRenderPipelineAsync(device, desc('idle-shader'), { warmPhase: 'idle' })
+  markLoaderDismissed(device)
+
+  assert.deepEqual(started, ['occupy-slot'])
+  prioritizeUpgradeCompiles(device, 'march night tile:')
+  gates.shift().resolve()
+  await p0
+  await new Promise((r) => setTimeout(r, 10))
+  // Idle (priority 3) still runs before promoted upgrade (priority 3.5), which runs before non-promoted upgrade (priority 4).
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader'])
+  gates.shift().resolve()
+  await pIdle
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader', 'march night tile:fallback'])
+  gates.shift().resolve()
+  await pActive
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(started, ['occupy-slot', 'idle-shader', 'march night tile:fallback', 'march day tile:fallback'])
+  gates.shift().resolve()
+  await pOld
 })

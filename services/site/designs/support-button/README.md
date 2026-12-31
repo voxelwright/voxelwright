@@ -4,7 +4,7 @@ A floating "Support" button with no support behind it and no contact route. That
 launcher every site has, and nods to the old "don't press the red button" games. It dodges the pointer, gets
 annoyed when caught, and on a second catch stages a standoff before it leaves.
 
-Only the standalone 3D landing mounts it (`support()` in `generator/pages.mjs`, on the `home` page), in both the
+Only the standalone 3D landing mounts it (`support()` in `generator/pages.ts`, on the `home` page), in both the
 city and the plain view. The landing is built only when the site owns its origin
 (`base: "/"`), so zahynailo.dev does not show it today ([the site guide](../../../../guide/site.md#the-landing)).
 A page includes it like this:
@@ -20,12 +20,12 @@ On the landing, "Plain page" stays the first Tab stop. Tab again to reach Suppor
 
 | File | What it holds |
 | --- | --- |
-| `static/support/support-button.js` | The element: idle, eyes, dodging, lines, presses, keyboard, live region, sound unlock. |
+| `static/support/support-button.ts` | The element: idle, eyes, dodging, lines, presses, keyboard, live region, sound unlock. |
 | `static/support/support-button.css` | Three finishes, light and dark, loaded into the shadow root. |
-| `static/support/standoff.js` | The second-press scene, fetched after the first press. Lettering, fists and bulldozer are our own paths. |
-| `static/support/sound.js` | Every sound, synthesized with Web Audio. Fetched after the first press. |
+| `static/support/standoff.ts` | The second-press scene, fetched after the first press. Lettering, fists and bulldozer are our own paths. |
+| `static/support/sound.ts` | Every sound, synthesized with Web Audio. Fetched after the first press. |
 | `static/support/fonts/` | Fraunces (`unbiased`) and Overpass Mono, both OFL. |
-| `designs/support-button/site-check.mjs` | Browser check against a served build. |
+| `designs/support-button/site-check.ts` | Browser check against a served build. |
 
 ## Attributes
 
@@ -69,7 +69,7 @@ than 520 px it sits one row lower, because the top right usually holds the page'
 Serve a build that has the landing (`base: "/"`), then:
 
 ```sh
-BASE=http://127.0.0.1:5971 PLAYWRIGHT=/path/to/playwright/index.mjs node designs/support-button/site-check.mjs
+BASE=http://127.0.0.1:5971 PLAYWRIGHT=/path/to/playwright/index.mjs node designs/support-button/site-check.ts
 ```
 
 It checks placement, pointer tracking, mouse and touch catches, sound unlock, the reduced-motion comic, and keyboard
@@ -77,5 +77,5 @@ focus and Escape in Chromium and WebKit. `REQUIRE_WORLD=1` requires the live can
 go under `.shots/support/` (or `OUT`).
 
 **This check is out of date.** On the full-screen city the button waits off-screen until the park sign's Support
-control summons it, so the script's first step (a visible Support key on `/`) times out. `scripts/landing/check-eggs.mjs`
+control summons it, so the script's first step (a visible Support key on `/`) times out. `scripts/landing/check-eggs.ts`
 covers the summoned button meanwhile.

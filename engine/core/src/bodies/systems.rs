@@ -18,6 +18,7 @@ impl Bodies {
     /// Sector gathering and region allocation are deferred until the job reaches the front of `support_jobs`,
     /// so enqueuing is O(1) and does not stall the caller or multiply resident Wasm memory (#259, #332).
     pub fn enqueue_support_job(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>) {
+        let _cause = anomalies::scope_explicit();
         let mut job = crate::support::SupportJob::new_deferred(
             low,
             size,
@@ -26,7 +27,7 @@ impl Bodies {
             self.ground.edit_gen,
         );
         job.set_phone(self.tier == Tier::Phone);
-        self.support_jobs.push(job);
+        self.queue_support(job);
     }
 
     pub(crate) fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {

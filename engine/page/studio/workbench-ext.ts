@@ -39,7 +39,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') 
 
 const getWb = (ctx: StudioCtx): AssetWorkbench => {
   const wb = ctx.engine.workbench
-  if (!wb) throw new Error('Asset Workbench not active on this page (open ?stage=workbench or ?studio=1 on local serve.mjs)')
+  if (!wb) throw new Error('Asset Workbench not active on this page (open ?stage=workbench or ?studio=1 on local serve.ts)')
   return wb
 }
 
@@ -123,7 +123,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
               input.min = String(spec.min); input.max = String(spec.max); input.step = '0.01'
               input.value = String(knobs[spec.key])
               input.oninput = () => { val.textContent = Number(input.value).toFixed(2); void wb.patchKnobs({ [spec.key]: Number(input.value) }) }
-              input.ondblclick = () => { input.value = String(spec.defaultValue); input.oninput?.(new Event('input')) }
+              input.ondblclick = () => { input.value = String(spec.defaultValue); input.oninput?.(new InputEvent('input')) }
               row.append(top, input)
               knobBox.append(row)
             }

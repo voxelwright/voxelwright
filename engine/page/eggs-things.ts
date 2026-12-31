@@ -275,16 +275,14 @@ function tv(on: boolean): Born {
  */
 interface Spot { id: ThingId; at: readonly [number, number, number]; facing: number; behind?: boolean }
 const SPOTS: Spot[] = [
-  // On 555 California's roof, where the visitor comes in (sf/boards.json, the EXPLORE board's `stand`: 525240, 670625),
-  // a few steps off: two in the sun past the board's letters (in their shadow the jukebox was a dark box), and a viewer
-  // at the edge looking out over the bay.
-  { id: 'jukebox', at: [525222, 2392, 670735], facing: 20 },
-  { id: 'plane', at: [525255, 2390, 670775], facing: 340 },
-  { id: 'viewer', at: [525262, 2390, 670685], facing: 90, behind: true },
+  // On 555 California's upper roof, by its plant room: two in the sun, and a viewer at the edge looking out over the bay.
+  { id: 'jukebox', at: [525222, 2373, 670735], facing: 20 },
+  { id: 'plane', at: [525255, 2373, 670775], facing: 340 },
+  { id: 'viewer', at: [525252, 2373, 670685], facing: 90, behind: true },
   // On the tower's plaza, under it, where a canopy comes down.
   { id: 'cart', at: [525150, 138, 670470], facing: 135 },
   // On the BLOG board's roof (Broadway), between the park and downtown.
-  { id: 'arcade', at: [518093, 529, 664958], facing: 180 },
+  { id: 'arcade', at: [518093, 533, 664958], facing: 180 },
   // In the park of the first view (the realm's `arrive`: 516466, 664022), out of its picture.
   { id: 'payphone', at: [516466, 831, 663975], facing: 120 },
   { id: 'shield', at: [516430, 845, 664060], facing: 90 },

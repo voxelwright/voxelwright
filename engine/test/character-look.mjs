@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { arg, shotBuffer, start, still } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { decodePng } from './sf-towers.mjs'
 
 const out = arg('out', join(tmpdir(), `character-look-${Date.now()}`)), pack = arg('pack', 'player-one')

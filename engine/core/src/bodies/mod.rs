@@ -39,8 +39,10 @@ pub use living::LIVING_SPEC_FLOATS;
 pub(crate) use living::{SCRAPE_WORDS, WHEELS_WORDS};
 mod pilot;
 mod sleep;
+pub mod anomalies;
 pub(crate) mod stats;
 pub use stats::StepStats;
+#[cfg(any(test, feature = "offline-tools"))] pub mod sim_scenarios;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]
@@ -199,6 +201,10 @@ const HARD: f32 = 8000.0;
 /// A blast this big or bigger is asked about again in a wide box, this many seconds on.
 const FAR_FROM: i32 = 12;
 const FAR_AFTER: f32 = 0.25;
+/// Large charges can start a tower gather immediately. Smaller blasts use
+/// the ordinary gather to check how much of the floor remains first.
+const TALL_CHARGE: i32 = 20;
+const _: () = assert!(FAR_FROM <= TALL_CHARGE);
 /// The page and mover can each retain at most one recent impact history.
 pub(crate) const DISPLAY_HIT_LIMIT: usize = 48;
 
@@ -400,8 +406,11 @@ impl Tier {
 
 /// Maximum recent `Ground` mutations retained for `SupportJob` gather seam repair and finish revalidation.
 /// If a job spans more mutations than this cap, `dropped_mutation_gen` advances and the job falls back to
-/// full live revalidation / full-box re-gather (#259).
-const MUTATION_LOG_CAP: usize = 512;
+/// full live revalidation / full-box re-gather (#259, #2855: large enough that multi-sector fire burn-outs
+/// do not overflow the log inside 1 s and restart active `Far` jobs).
+const MUTATION_LOG_CAP: usize = 4096;
+/// Phone-tier mutation log cap stays compact so retired transient edits shrink edit-index storage (#541, #2855).
+const PHONE_MUTATION_LOG_CAP: usize = 512;
 
 /// Returns `true` when an edit can add solid cells or overwrite an existing solid cell's kind.
 #[inline]
@@ -518,7 +527,9 @@ pub struct Ground {
     pub(crate) edit_gen: u64,
     /// Bounded log of recent mutations `(gen, is_fill, lo, hi)` for `SupportJob` seam repair and finish
     /// revalidation, pruned once older than every active job's tracked generation.
-    recent_mutations: std::collections::VecDeque<(u64, bool, [i32; 3], [i32; 3])>,
+    pub(crate) recent_mutations: std::collections::VecDeque<(u64, bool, [i32; 3], [i32; 3])>,
+    /// Per-tier capacity for `recent_mutations` (`512` on Phone, `4096` on Desktop/Tablet, #2855).
+    pub(crate) mutation_log_cap: usize,
     /// Highest mutation generation evicted or pruned from the front of `recent_mutations`. Any job with
     /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
     dropped_mutation_gen: u64,
@@ -1980,6 +1991,9 @@ pub struct Bodies {
     pub(crate) cut_boxes: Vec<([i32; 3], [i32; 3])>,
     /// Last confirmed ground generation and registry revision checked for wall support.
     fitting_check: (u64, u64),
+    /// Sectors (x, z) somebody built a room into since the last look: the houses there have to say what they hang on that
+    /// wall before it can be asked about.
+    rooms_built: std::collections::BTreeSet<[i32; 2]>,
     /// The tree each car has come to, by the car's id (`meet_trunks`): worked out again as it moves.
     stems: Vec<(u32, trunk::Trunk)>,
     /// What is about to come down over the stems that cars broke.
@@ -2377,7 +2391,7 @@ impl Bodies {
             stress_creaks: Vec::new(),
             pancake_events: Vec::new(),
             cable_snaps: Vec::new(),
-            cut_boxes: Vec::new(), fitting_check: (0, 0), stems: Vec::new(), crowns: Vec::new(), given_back: Vec::new(),
+            cut_boxes: Vec::new(), fitting_check: (0, 0), rooms_built: Default::default(), stems: Vec::new(), crowns: Vec::new(), given_back: Vec::new(),
             cable_live_wires: Vec::new(),
             ragdolls: Vec::new(),
             next_ragdoll: 1,
@@ -2472,6 +2486,7 @@ impl Bodies {
         self.ground.set_keep_limit(keeps);
         self.tier = tier;
         let is_phone = tier == Tier::Phone;
+        self.ground.set_mutation_log_cap(if is_phone { PHONE_MUTATION_LOG_CAP } else { MUTATION_LOG_CAP });
         for job in &mut self.support_jobs {
             job.set_phone(is_phone);
         }

@@ -17,7 +17,7 @@ use crate::fittings::Sort;
 #[derive(Clone, Copy)]
 pub(super) struct Felled {
     at: [i32; 3],
-    fitting: Option<Sort>,
+    pub(super) fitting: Option<Sort>,
 }
 
 /// What a thing takes to come down (joules), and what it weighs (kg).

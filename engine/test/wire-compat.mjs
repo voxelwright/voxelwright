@@ -7,7 +7,7 @@
 // writes its records as the page reads them, in one build, is test/ffi-abi.mjs.)
 //
 // What it cannot see, and you must: a value that means something else while its shape stays (cells become metres, a
-// flag's bit another flag), how the server reads what a page asks (serve/protocol.mjs, serve/world-host.mjs, and the
+// flag's bit another flag), how the server reads what a page asks (serve/protocol.ts, serve/world-host.ts, and the
 // door's own reading of a request), what the server puts in a frame where the page's declaration was not changed with
 // it, and what only the city's features read of a thing's `parts`, `controls` and the like, which are `unknown` here.
 //
@@ -25,7 +25,7 @@ import { PILLAR, link } from '../page/link.ts'
 import { createWheels, readWheels } from '../page/living/tyres.ts'
 import { fits, read } from '../page/told.ts'
 import { CHUNK, CHUNK_LEAST, PROTO, signed, unlike } from '../page/wire.ts'
-import * as protocol from '../serve/protocol.mjs'
+import * as protocol from '../serve/protocol.ts'
 
 const STAMP = new URL('./wire-compat.json', import.meta.url), source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 /** What crosses, by part: anything JSON can hold. */
@@ -60,7 +60,7 @@ parts['record WHEELS, its words'] = fillings.map((fill) => { const out = createW
 // (What else that file says, such as what a slow reader is not sent, is the server's own affair.)
 const kinds = Object.fromEntries(Object.entries(frames).filter(([, v]) => Number.isInteger(v) && v < 256))
 assert.ok(kinds.LOG === 1 && Object.keys(kinds).length >= 13)
-for (const [name, kind] of Object.entries(kinds)) if (name in protocol) assert.equal(protocol[name], kind, `frame ${name} is one number to the page (page/frames.ts) and another to the server (serve/protocol.mjs)`)
+for (const [name, kind] of Object.entries(kinds)) if (name in protocol) assert.equal(protocol[name], kind, `frame ${name} is one number to the page (page/frames.ts) and another to the server (serve/protocol.ts)`)
 parts['frame kinds'] = { ...kinds, PILLAR }
 parts['a frame\'s head'] = protocol.frame(1, 2, Buffer.from('abc')).toString('hex')
 parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('ab:cd') }
@@ -85,7 +85,7 @@ parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('
   for (const m of heard) parts[`JSON ${m.name.text}`] = text(m.type, line.get('Link').getSourceFile())
 
   // What the door says: the fields of whatever it sends on a channel, and of its answers to an admin.
-  const door = parse('door.mjs'), said = new Set()
+  const door = parse('door.ts'), said = new Set()
   const walk = (node, each) => { each(node); ts.forEachChild(node, (n) => walk(n, each)) }
   const fields = (o, under) => {
     for (const p of o.properties) {
@@ -106,7 +106,7 @@ parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('
     if (what && ts.isObjectLiteralExpression(what)) fields(what, to === 'tell' ? 'ctl ' : 'up ')
     if (to === 'refuse' && n.arguments[2]) fields(n.arguments[2], 'ctl refuse.')
   })
-  assert.ok(said.has('ctl pong') && said.has('ctl refuse.proto') && said.has('ctl welcome.you') && said.has('ctl people[].name') && said.has('op bans[].at') && said.has('becomeAdmin ok') && said.has('up stream'), `what the door says was not found in door.mjs: ${[...said].join(', ')}`)
+  assert.ok(said.has('ctl pong') && said.has('ctl refuse.proto') && said.has('ctl welcome.you') && said.has('ctl people[].name') && said.has('op bans[].at') && said.has('becomeAdmin ok') && said.has('up stream'), `what the door says was not found in door.ts: ${[...said].join(', ')}`)
   parts['what the door says'] = [...said].sort()
 }
 
@@ -190,8 +190,8 @@ const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) =
   parts['a hello'] = Object.fromEntries(Object.entries(hello).map(([k, v]) => [k, typeof v]))
 }
 // The master is another program with a protocol of its own: raising PROTO must not cost every server its place on the list.
-const masters = /hello\.proto != (\d+)/.exec(source('../services/master/src/host.rs'))?.[1], ours = /const MASTER_PROTO = (\d+)/.exec(source('door.mjs'))?.[1]
-assert.ok(masters && masters === ours, `door.mjs says protocol ${ours} to a master that speaks ${masters}`)
+const masters = /hello\.proto != (\d+)/.exec(source('../services/master/src/host.rs'))?.[1], ours = /const MASTER_PROTO = (\d+)/.exec(source('door.ts'))?.[1]
+assert.ok(masters && masters === ours, `door.ts says protocol ${ours} to a master that speaks ${masters}`)
 
 // ── The stamp ──
 const now = { proto: PROTO, parts: Object.fromEntries(Object.entries(parts).map(([name, v]) => [name, createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16)])) }

@@ -2,11 +2,11 @@
   "mcpServers": {
     "voxelwright-game": {
       "command": "node",
-      "args": ["engine/studio/mcp.mjs"]
+      "args": ["engine/studio/mcp.ts"]
     },
     "voxelwright-audio": {
       "command": "node",
-      "args": ["engine/sound/workbench/mcp.mjs"]
+      "args": ["engine/sound/workbench/mcp.ts"]
     }
   }
 }

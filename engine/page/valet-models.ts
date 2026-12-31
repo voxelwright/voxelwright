@@ -1,4 +1,4 @@
-// Generated from the drivable street fleet and free Delivery Scooter by sf/valet-fleet.mjs.
+// Generated from the drivable street fleet and free Delivery Scooter by sf/valet-fleet.ts.
 export const fleetModels = {
   "saloon": "Marconi 3",
   "paymo": "Paymo",

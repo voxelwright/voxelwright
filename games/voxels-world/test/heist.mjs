@@ -709,6 +709,19 @@ await check('the thread shows what was said, only adds to it, keeps focus on a l
   p.job.reset(); thread.sync()
   assert.equal(thread.app.badge(), null, 'a reset leaves no unread mark')
 })
+await check('the showroom is laid again with its cars once the world has let its cells go', async () => {
+  const p = await page()
+  try {
+    assert.equal(p.laid.length, 1)
+    for (const how of ['released', 'reset']) {
+      p.live.clear(); p.edits = 100; p.laid.length = 0
+      if (how === 'reset') heistFeature.reset()
+      await p.tick(2)
+      assert.equal(p.laid.length, 1, how)
+      assert.equal(Object.values(heistFeature.shown).filter((c) => c?.alive).length, 3, how)
+    }
+  } finally { over() }
+})
 await check('nothing the boss says names a real person or firm, and each line fits a phone', () => {
   const lines = Object.values(SAYS).flatMap((s) => (typeof s === 'function' ? [s(1200)] : s)).flat()
   for (const l of lines) { assert.ok(l.length <= 190, `${l.length} characters: ${l}`); assert.doesNotMatch(l, /\b(tesla|musk|elon|tusk)\b/i) }

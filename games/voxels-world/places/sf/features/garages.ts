@@ -93,7 +93,7 @@ export interface GaragesFeature extends Feature<'garages', GaragesInit> {
   readonly bays: readonly Bay[]
   /** Whether a column (cells) is in one of them. */
   inRoom(cx: number, cz: number): boolean
-  /** The pins for the map (minimap.ts `markers`). */
+  /** The pins for the map (minimap.ts `markers`): every open garage. */
   markers(): readonly MapMarker[]
   /** The mechanic at work in the bay (people.ts), while a car is in one: `seconds` the people's clock. */
   folk(seconds: number): readonly Person[]
@@ -230,6 +230,8 @@ function onFlank(at: readonly number[], front: readonly number[], along: number,
 
 const site = (id: string) => GARAGES.find((g) => g.id === id) ?? null
 
+const pins = () => { markers = sites.filter((s) => fitted.get(s.id) !== null).map((s) => ({ x: s.x, z: s.z, name: s.name, colour: '#d9822b', glyph: WRENCH })) }
+
 function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) {
   const atX = at ? at[0] / M : null
   const atZ = at ? at[2] / M : null
@@ -288,7 +290,7 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
     fitted.set(bestSite.id, bay)
     if (!bay) {
       console.warn(`garage ${bestSite.id} (${bestSite.name}): its building holds no bay`)
-      markers = markers.filter((m) => m.name !== bestSite!.name || m.x !== bestSite!.x)
+      pins()
     } else {
       const mack = (!!toro || reserved) && bestSite.id === DELIVERY_GARAGE
       let cached = cachedBayEdits.get(bestSite.id)
@@ -421,7 +423,7 @@ export const garagesFeature: GaragesFeature = {
   init(o: GaragesInit) {
     init = o
     sites = o.open.map(site).filter((s): s is GarageSite => !!s)
-    markers = sites.map((s) => ({ x: s.x, z: s.z, name: s.name, colour: '#d9822b', glyph: WRENCH }))
+    pins()
     ui = garageUi({
       pick: (p) => work?.pick(p),
       spray: () => work?.spray(),

@@ -1,12 +1,12 @@
 # How long browsers keep the site's files (Workers static assets reads this at deploy, without
-# running the Worker; scripts/serve.mjs follows it locally).
+# running the Worker; scripts/serve.ts follows it locally).
 # A file not named here keeps the platform default, "public, max-age=0, must-revalidate" with an
 # ETag: the browser checks before reusing it, so a deploy shows at once. Pages, Markdown twins,
 # feeds and every unhashed script stay that way. Only a file whose name changes when its bytes do
 # is kept for good.
 
-# Security headers on every file of the origin (build.mjs keeps "/*" as it is when the site is mounted;
-# src/worker.mjs sets the same on what it answers). The CSP limits only framing, plugins and <base>:
+# Security headers on every file of the origin (build.ts keeps "/*" as it is when the site is mounted;
+# src/worker.ts sets the same on what it answers). The CSP limits only framing, plugins and <base>:
 # the pages' inline scripts (speculation rules, the early theme script) stay allowed.
 /*
   X-Content-Type-Options: nosniff
@@ -33,6 +33,6 @@
 /support/fonts/*
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000
 
-# The front page's stills are asked for by their bytes (generator/home.mjs `?v=`).
+# The front page's stills are asked for by their bytes (generator/home.ts `?v=`).
 /home/stills/*
   Cache-Control: public, max-age=31536000, immutable

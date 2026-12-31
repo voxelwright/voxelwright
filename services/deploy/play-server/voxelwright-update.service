@@ -10,7 +10,7 @@ Type=oneshot
 # and the script are the operator's (install.sh), never ones it has fetched.
 User=vwupdate
 Group=vwupdate
-ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.mjs
+ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update.ts
 StateDirectory=voxelwright-update
 ReadWritePaths=/opt/voxelwright-play/servers
 TimeoutStartSec=15min

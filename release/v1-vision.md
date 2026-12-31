@@ -4,20 +4,45 @@ Canonical product vision, launch bar, and cutline for **Voxels.World — Public 
 
 - **Git owns current truth & gates:** this file holds present-tense product requirements and cutlines (git history is the decision log); [`release/rubric.json`](rubric.json) binds each pillar to automated checks, watched paths, and commit-stamped sign-offs.
 - **GitHub owns work in flight:** Milestone [**Public Release 1**](https://github.com/voxelwright/voxelwright/milestone/14) (`#14`) tracks launch-blocking work under `v1:*` labels.
-- **Live scorecard & queue:** run `node scripts/release-status.mjs` (`--html`, `--snapshot`, or `--next` with optional `--label` / `--lane`). Hardware slot caps live in [`release/lanes.json`](lanes.json).
+- **Live scorecard & queue:** run `node scripts/release-status.ts` (`--html`, `--snapshot`, or `--next` with optional `--label` / `--lane`). Hardware slot caps live in [`release/lanes.json`](lanes.json).
 
-> **North star:** Consistency and fun across the whole vertical slice. Give players something fun to do with cars they love looking at and driving, make collisions fun in their own right, and judge on-foot movement at gameplay speed beside a polished modern open-world game.
+> **North star.** Getting across San Francisco is fun in its own right. Drive the long way in a car you love, or make a shortcut through a building and see where you come out. A friend can follow the route you left behind.
 
 - **No legacy debt (hard rule):** Delete superseded code paths, obsolete labels, and dead compatibility toggles outright. Keep one live architecture, one art direction, and one naming convention.
 
 ---
 
-## Current Focus — Clay St First (`#2504`, `#2590`)
+## Two ways across the same block (`#2504`, `#2590`, [#2959](https://github.com/voxelwright/voxelwright/issues/2959))
 
-Before adding new gameplay features, the first 30–60 seconds of ordinary free roam on **Clay St** (`?start=clay` — wet blue hour downhill toward the Pyramid, red Toro Furia at the kerb, normal traffic) must look and feel great: run, jump, aim, shoot, take a car, smash through café tables, planters, and real destructible voxel storefronts (deep enough to crash through while structural piers hold), get out, and carry on.
+**Ordinary free roam.** The first 30–60 seconds on **Clay St** (`?start=clay`, wet blue hour downhill toward the Pyramid, red Toro Furia at the kerb, normal traffic) must look and feel great. Run, jump, aim, shoot, take a car, crash through café tables and a real voxel storefront, get out and carry on. A glancing hit on a structural pier still feels heavy. Ordinary walking, jumping and driving stay useful alongside powers.
+
+**Make a route.** A wall between you and your destination is a choice. Fire through a door, sprint through the opening, follow a hallway you have never seen and break into a café where people are eating. Head out the front door and take the car outside. On a steep block the upper floor may lead straight to the next street. The surprise comes from how rooms, people, hills and traffic fit together.
+
+**First playable test.** In about 30 seconds, sprint up to a building, punch through the façade, cross a furnished apartment, charge a jump through two ceilings, catch an outside ledge, smash inward through a window, leap back out, crater the street on landing and drive away. Watch one continuous take from the player's camera. Repeat on unfamiliar buildings and slopes, miss a jump and recover, change the route and let a friend follow. The test describes what a player can do freely. There are no scripted holes or required checkpoints.
 
 - **Nothing staged:** normal controls, camera, and city traffic. The intro mission is off by default on first visit (`OPENING_ON_FIRST_VISIT = false`) and stays playable from Settings. No unasked DoorSmash offers until the player signs up in the app. Returning players keep their place and car.
 - **Desktop target on Clay St:** **165 fps** on the owner's desktop (`RTX 4090`, `3384×1289`, Ultra; first stop: steady **82 fps**). Any visible trade-off such as lower internal resolution or upscaling requires owner frame sign-off first.
+
+### When work starts
+
+| Performance milestone | Gameplay work |
+| --- | --- |
+| Step 1 · Exclusive Perf Lab baseline and handoff (`#2883`) | Define scenarios and independent acceptance criteria. Keep the machine free for the baseline. |
+| Step 2 · Shader checks and CI | Start offline Gameplay Lab and Motion Lab work on existing movement and breaches. |
+| Step 3 · Performance acceptance (`#2855`) | Reproduce failures and prepare isolated prototypes. Preserve the measured city and its comparison runs. |
+| Step 4 · GPU improvements | Once Step 3 passes, build and play the full route. Start with reliable breaches and climbing through a window. |
+| Step 5 · SF visual quality | Refine the same route alongside the city art. Test both ordinary and powered play as the city changes. |
+
+Timed runs always have exclusive use of the machine. The 165 fps goal and visual sign-off remain release targets. Neither delays the start of gameplay work after Step 3.
+
+### How each mechanic improves the next one
+
+1. Build the smallest playable move. Watch it in the city at normal speed beside a good reference before reading scores. Mark the first moment it looks or feels wrong, even when every check passes.
+2. Replay the same inputs, build and starting state. Inspect full-size frames, slow motion and a second angle. Trace the fault from the source take through the final skin, contact, world change, sound, camera and return of control. Distinguish a measured cause from a guess.
+3. When the tools miss a visible defect, improve the diagnostic. Keep the failing example, a clean control and a check against an independent bound where measurable. For a judgment of weight, timing or surprise, save the comparison and the review criterion.
+4. Fix the earliest responsible stage and compare the two builds in sync. Try another body, building or approach. Record the rerun command, time to verdict and the lesson in the relevant workflow. A green suite still needs a convincing playthrough.
+
+Gameplay Lab shares scenario IDs and timing across report replay, Motion Lab and [Perf Lab](../guide/perf-lab.md). A saved comparison works offline (`#2960`–`#2962`). The live view connects impact, sound and camera to the first visible break (`#2963`), then shows which solid blocked the player, when the opening became passable and how much speed survived (`#2964`). Keep private recordings local.
 
 ---
 
@@ -46,7 +71,7 @@ Before adding new gameplay features, the first 30–60 seconds of ordinary free 
   - *Road, service & police:* `polygon`, `pious`, `caliber_hawk` (civilian), `caliber_hawk_patrol` (marked police only — livery, light bar, strobes; unmarked never stands in), `jager_t_pose` (white electric robotaxi operated by PayMo, fleet ID `paymo`), `suv`, `scooter` (unified pipeline; no bespoke delivery-only vehicles), `steiner`.
   - *Transit (stays in service when summoned via Valet):* `cable-car`, `bus`, `trolley`, `streetcar`.
   - *Deferred post-launch:* `adler`, `rove`, `kart`, `toro_furia_classic`.
-- **Streets, sidewalks & physical props (`#1418`, `#1420`, `#1430`, `#1450`, `#2418`):** Continuous city-wide pavement over destructible voxels generated algorithmically from city survey data (coherent streets beat noisy raw data; no block-by-block hacks), progressive grip across dry/damp/pooled/paint/rails, authentic SF markings and asphalt wear, walkable sidewalks keeping doors and steep hillside park routes open, breakable SF poles/lamps/signs (downed electrical posts spark and light the street), and soft foliage (`#1447` — wade, drive, and tear through hedges and crowns; trunks stay solid).
+- **Streets, sidewalks & physical props (`#1418`, `#1420`, `#1430`, `#1450`, `#2418`):** Continuous city-wide pavement over destructible voxels generated algorithmically from city survey data (coherent streets beat noisy raw data; no block-by-block hacks), progressive grip across dry/damp/pooled/paint/rails, authentic SF markings and asphalt wear, sidewalks graded along the street from curb to frontage with fitted concrete slabs, continuous returns and flush crossing landings at pedestrian eye height, clear doorways and steep hillside park routes, breakable SF poles/lamps/signs (downed electrical posts spark and light the street), and soft foliage (`#1447` — wade, drive, and tear through hedges and crowns; trunks stay solid).
 
 ---
 
@@ -63,11 +88,17 @@ Before adding new gameplay features, the first 30–60 seconds of ordinary free 
 - **Colour & cladding truth:** Never artificially boost pale wall chroma (`paint.rs`) or apply asymmetric daytime greying; never infer wall cladding from paint hue; keep unknown walls neutral-heavy; preserve vibrant real SF hues and murals strictly where photographed.
 - **Voxel vs. mesh boundary (`#2647`):** Architecture, walk-in interiors, terrain, and load-bearing/enclosing/diggable mass stay 10 cm voxels. People, cars, realistic PBR urban street trees, palms, and hedges (branched bark trunks, botanical leaf cards, tree wells, and wind-synced dappled leaf shadows), cloth awnings, shop signs/lettering, railings, and fire escapes render as clean instanced/analytic meshes backed by core cells and physics.
 - **Truthful San Francisco — Option A & 3-tier building hierarchy (`#2580`, `#1443`, `#2318`):**
-  - Never ship fictional storefronts or invented landmark corners. Verify ordinary building changes side-by-side against calibrated street photos at the same camera (`house_render_judge.mjs`) and on untouched holdout blocks.
+  - Never ship fictional storefronts or invented landmark corners. Verify ordinary building changes side-by-side against calibrated street photos at the same camera (`house_render_judge.ts`) and on untouched holdout blocks.
   - *Tier 1 — Bespoke `LND1` landmarks (`engine/sf/landmark-baker/`):* civic and architectural icons (City Hall, bridges, museums, major towers, churches, libraries — never procedural, never overlaid with generated shops).
   - *Tier 2 — Real-photo & mural overrides:* photographed high-character fronts and architectural murals (architecture, not ads).
   - *Tier 3 — Everyday SF fabric (~180K buildings):* 6-axis compositional Rust grammar + local VLM (zero API spend) + DataSF/lidar priors, starting at Clay & Powell.
-  - *Whole buildings:* one plan makes a building's rooms, floors, stairs, shopfront, sides, and roof, so what the street shows is what a player walks into. The inside has parametric sizes, and a car breaks in wherever it could in real life. Unlike landmarks, houses of one style are "different but similar".
+  - *One building system, no old buildings:* one generator makes every ordinary building in the city, from a cottage to the tallest tower. A tower is a building of another size and style, so it can have its own branches inside the generator but never a separate system. Players never see an old generated building. When a lot, height or shape does not fit, the generator is upgraded until it does. Leaving the old building in place is a failed build.
+  - *Style first:* a style designs the whole building, from the entrance to the roof. The city scan measures lots, slopes, heights and setbacks. It never draws the shape. Check tall buildings against their own photographic evidence.
+  - *Citywide replacement:* reach every building before polishing individual houses. Preserve authored landmarks and photographed fronts.
+  - *Interiors on demand:* a building has one stable plan from the entrance to the roof. The engine can generate and draw the parts players need without keeping every storey in memory. A distant view, a return visit and a new player joining the world must agree on the building and its damage.
+  - *Exploration (`#2967`).* Furnish the rooms a player can reach from any direction. Let a shaft of daylight, a voice through a wall or a view across a stairwell suggest the next route. Check entry through the side and roof as well as the street door.
+  - *Whole buildings:* every interior belongs to the building's plan. The same plan places the rooms, floors, stairs, entrances, windows, shopfronts, sides and roof. What players see through a window is what they find inside. Walking through a door or breaking through a wall takes them into that same space. Room sizes are parametric, so houses of one style can have different layouts. A car can break in wherever it could in real life.
+  - *Business signs and interiors:* a real business name follows the same rule. Its sign identifies a specific entrance and premises within the building. The layout, fittings and stock match the business. A sign over a painted display or an unrelated room fails this requirement.
   - *Real voxel shopfronts (`#1443`, `#2504`):* recessed doors, breakable glass panes, and destructible tenant stock extending into walk-in interiors (deep enough to crash through; no fake parallax swaps on street-level or enterable shops).
   - *Real advertising faces (`#1867`, `#2450`, `#2475`):* keep real SF billboard and shelter frames with stable IDs and separately stored swappable artwork (private media only; destroying all AI billboards unlocks a golden RPG).
 - **Temporal clarity (`#1844`):** Analytical TSR keeps thin wires, lettering, and markings sharp in motion and clears stale history promptly on reveals and lighting shifts.
@@ -85,6 +116,8 @@ Before adding new gameplay features, the first 30–60 seconds of ordinary free 
 
 ## Pillar 5 — On-Foot Combat (`v1:combat`)
 
+- **A usable breach (`#2965`).** A well-placed rocket opens an ordinary wall in time to run through without releasing forward or jumping over the sill. Material, thickness and angle matter. Heavy supports visibly yield to repeated hits. Thin frames lose support with the wall. Preserve the difference between a window sash and a load-bearing beam.
+- **Readable destruction (`#2966`).** Chips, dust, sparks and larger fragments match the struck material and room lighting. Debris settles on the right floor and falls through new holes. Small fragments clear the route. A player can see where to go and trust the collision there.
 - **Core feel:** Competent, responsive cover, aiming, and immediate visual/audio/physical hit feedback on NPCs, cars, and destructible voxel cover.
 - **Third-person aim (`#1421`, `#1427`):** Natural sidearm/longarm carry with free orbit and white center dot; firing raises the weapon and shows the crosshair; hold RMB/L2 for two adjustable shoulder zoom levels; dedicated sniper scope with adjustable magnification and optical edge treatment.
 - **Arsenal (`#1084`, `#2407`):** Real 3D `.glb` weapon models (no placeholders). Page 1 of the 8-bay radial wheel holds the finished arsenal (1 weapon per bay, 1 tap/flick): Fists, 6.7 Pistol, Deagle .50, Mac-10, AK47, AWP, Rocket, Laser. Experimental tools (Lightsaber, Cleave, Fireball, charges, Torch, Wand) live on page 2 behind Experimental settings.
@@ -108,6 +141,7 @@ Before adding new gameplay features, the first 30–60 seconds of ordinary free 
 
 ## Pillar 8 — NPC & Police AI (`v1:ai`)
 
+- **Witnesses (`#2971`).** A diner looks up at a thump overhead, then scrambles away when the ceiling breaks. Perception, distance and danger shape the response. Bystanders, traffic and pursuers adapt to changed paths and resume ordinary life once it is safe.
 - Reasonable pedestrian, traffic, and police reactions to driving, collisions, combat, pursuits, sight-line breaks, and escape, with zero severe gridlock or zombie states. Use plain words (`cops`, `police`, `units`, `cruisers`) — `"Hawk"` is strictly the car model name.
 
 ---
@@ -122,6 +156,10 @@ Disabled on first visit (players start in free roam) and playable anytime from S
 
 ## Pillar 10 — Free-Roam Loops, Recovery & Scope (`v1:loop`)
 
+- **Vertical traversal is in Public Release 1.** The same impact rules apply to a person, a projectile and a moving car. Preserve momentum where the opening is clear. Let a player recover from a resisted strike or a missed landing without getting stuck inside the building.
+  - *Climb and enter (`#2968`).* Catch a ledge, climb past a window and choose to break inward onto that floor. Keep the landing visible and the player in control.
+  - *Punch and shoulder charge (`#2969`).* Tap to leave a small crater. Charge a punch or sprint into a shoulder strike to break through a partition. The body, sound, camera and wall respond at contact.
+  - *Jump and land (`#2970`).* Hold longer to launch higher. Each ceiling costs momentum. A powerful landing can break through another floor or leave a real crater in asphalt. Ordinary steps and hops leave the street intact.
 - **Active loops:** Police chases and shootouts; Garage respray and customization; opt-in DoorSmash deliveries (unified scooter in Valet, upgrades, shared money, North Beach pizza run with reusable breakable shortcuts and ghosts); unjobbed street dares, stunts, and personal records; destructible AI billboards (`#2450`); findable Blender-modeled Jetpack on the Golden Gate's north tower (`#2451`, keeping free camera for Studio/filming); and Auto Stores (reusing Car Podium with preset palm lighting, buy with in-game money plus free **Test Drive**; **Buy button hover note:** *"More ways to earn money coming soon — feel free to drive it off the lot, this one's on us."*).
 - **Recovery (`games/voxels-world/test/sf-recovery.mjs`):** Death → **Wasted**, clear stars, nearest hospital; Bay fall → quick shore fade-to-black; flipped car → flip prompt; stuck → auto prompt + Pause **Unstuck**; busted → nearest PD. Every recovery arrives facing `>= 8 m` of clear street (away from water).
 - **Production hygiene:** Hide unfinished prototypes, dev banners, test boards, and cut modes (Street Races) in public builds.
@@ -130,6 +168,7 @@ Disabled on first visit (players start in free roam) and playable anytime from S
 
 ## Pillar 11 — Public Launch, Multiplayer & Deploy (`v1:public`)
 
+- **Shared shortcuts (`#2972`).** Another player can see the impact, follow the trail and use the same openings until the city repairs them. The server resolves damage once, including on reconnect. Respect protected builds and passive play. Repairs must leave occupants and vehicles safe.
 - **Playing with friends (`#2386`, `#2447`, `#2473`):** Server list and 3-word join links (`voxels.world/<phrase>`) for the project's own invite-gated server, while solo visits work with no server up. Everything fun alone works together: shared sky, cars, passengers with opening doors, unprotected blasts, Valet, chosen bodies, map/minimap, PvP always on unless in ghosted passive mode (zero kill counters), and a self-mending damage timer.
 - **Compatibility & branding:** Friendly WebGPU fallback card for unsupported browsers and in-app social webviews; graceful device-loss, background/resume, and private-browsing handling; voxel-globe mark/favicon, Vox Zakon `voxels.world` wordmark, `/og.png`, visible `CREDITS.md` and `DATA-LICENSES.md`, and the `F8` bug report console.
 - **Same-origin routing (`#1354`):** `https://voxels.world/` (game) and `/studio/*` (`/studio`, `/studio/podium`, `/studio/audio`, `/studio/finish`, `/studio/ui-kit`) with zero-reload `pushState` transitions and clean GPU/RAM teardown; staging mirrors at `dev.voxels.world`; old domains `301`-redirect while preserving Worker `/mcp`, `/api/*`, `/auth/*`, and `/audio/*`.
@@ -140,6 +179,9 @@ Disabled on first visit (players start in free roam) and playable anytime from S
 ## Post-v1 Roadmap & Cutline (Out of Public Release 1)
 
 - **Multiplayer & heists:** Player-hosted public server listings, open stranger servers (moderation/griefing), Cops & Robbers gold-car heist (`#2463`), Marconi Van Ness CEO heist (Xelon Muxx) and AI-company HQ heists, city director, visible repair crews (`#2473`).
-- **Voxel-native gameplay expansion (paused until Clay St look & feel land):** Destructible asphalt and underground digging (`#2540`), roadwork crews and stealable wrecking ball (`#2541`), surface/underwater swimming and motor boats (`#2372`, `#2542`), flyable helicopters (`#2543`), voxel-power racing (`#2544`), tactical voxel warfare (`#2545`), Street Races, systemic car field-engineering (`#1142`).
+- **Rocket jumps and wall driving (`#2981`, `#2979`).** Launch over traffic, aim the car in midair, roll the tires toward a façade and use the boosters to press them into contact. Carry speed along the wall, climb onto the roof or jump across the alley to catch the opposite wall. A nose-first hit is still a crash.
+- **Tire marks.** A friend on the street can see where each wheel touched down. Rolling leaves faint tread in dust or water. Braking, wheelspin and sliding lay down darker rubber that follows the turn. Blow out the wall and the tracks end at the gap as the car carries its momentum into open air.
+- **More ways through the city.** Mounted rockets and reinforced rams open car-sized paths. Spikes, mines and rolling bombs add pursuit options (`#2973`, `#1142`). A drill car can steer up or down while cutting through solid ground and buildings, then burst back into open air (`#2544`). Directional charges, cutting tools, throwable debris and reactive props give players finer control over an opening (`#2974`).
+- **Larger modes and equipment.** Underground resource digging beyond landing craters (`#2540`), roadwork crews and stealable wrecking ball (`#2541`), surface/underwater swimming and motor boats (`#2372`, `#2542`), flyable helicopters (`#2543`), voxel-power racing (`#2544`), tactical voxel warfare (`#2545`), Street Races and systemic car field-engineering (`#1142`).
 - **Shaders, lighting & R&D:** Track C shader and GPU compute roadmap (`#1569`, [`guide/visual-shaders-compute.md`](../guide/visual-shaders-compute.md)), `.vxshader` create-by-talking authoring (`#1525`), Phase 6 GI, decorative set pieces (`W-05`, `NR-05`, Chinatown lanterns), articulated car sub-parts (pop-up headlights, active spoilers, opening hoods), Studio "Ad & Marketing Dept." billboard manager, and Neural Voxel R&D (paired render→photo training from the private archive).
 - **Platform & Places:** Baking non-SF Places (`#1507` — 3-layer engine/kits/games architecture and CI canaries stay active per [`guide/project.md`](../guide/project.md)) and the native desktop frontier engine (`#1759`, [`guide/engine-architecture.md`](../guide/engine-architecture.md#future-expansion-path-native-desktop-frontier-application-out-of-scope)).

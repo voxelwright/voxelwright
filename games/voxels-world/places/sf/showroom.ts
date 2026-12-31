@@ -22,8 +22,11 @@ const hue = (h: number, tone: number) => 16 + (h % 24) * 10 + (tone % 10)
 /** The glass: a real room is seen through this kind, by day and at night (a plain pane draws a lit or a dark window at night, and a polished one is a mirror). */
 export const PANE = k(GLASS, WINDOW_UNLIT_CI)
 
-/** The Marconi store's Van Ness front as a site the garage's measure takes. */
-export const SHOWROOM: GarageSite = { id: 'marconi-van-ness', name: 'Marconi Van Ness', street: 'Van Ness Avenue', ...SHOWROOM_FRONT }
+/**
+ * The Marconi store's Van Ness front as a site the garage's measure takes. The tree taken out before it and the kerb kept
+ * clear are for this very front, so the room is not moved along it: the floor over the building's back half gives way.
+ */
+export const SHOWROOM: GarageSite = { id: 'marconi-van-ness', name: 'Marconi Van Ness', street: 'Van Ness Avenue', ...SHOWROOM_FRONT, pinned: true }
 
 /** The room as the building holds it. `door` is the middle pane, which a car can leave through, and `lane` its middle. */
 export type Showroom = Bay
@@ -163,9 +166,8 @@ export const PANE_SPEED = 15, PANE_LEAD_S = 0.12
 
 /**
  * The sheets a car is about to go through, from either side: where its middle is and moves (cells, cells a second),
- * which way its front points and half its length and width. A shop's front is toughened glass, which goes all at once;
- * left to itself the core breaks only the cells the nose touches, and the rest of the sheet stops the car dead
- * (sf-showroom.mjs measured 56 cells/s in and 2 out).
+ * which way its front points and half its length and width. The page shatters an entire pane of toughened glass.
+ * The core alone can punch a car-sized hole through it and leave part of the sheet standing (sf-showroom.mjs).
  */
 export function panesMet(room: Showroom, at: readonly number[], v: readonly number[], front: readonly number[], half: readonly [length: number, width: number]): number[] {
   const { nx, nz } = room.fit, [lx, lz] = toRoom(room.fit, at[0], at[2]), y = room.fit.floorYCells

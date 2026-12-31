@@ -51,7 +51,7 @@ export interface CameraAndEntryDeps {
   readonly canvas: HTMLCanvasElement
   readonly laid: { readonly w: number; readonly h: number }
   readonly controls: Input
-  readonly core: Pick<Core, 'ground_at' | 'feet_at'>
+  readonly core: Pick<Core, 'ground_at' | 'roof_at'>
   readonly getInner: () => object
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly world: Pick<World, 'update' | 'onPoolBuffer'>
@@ -207,7 +207,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     ? earlyAt
     : stageWorkbench && !query.has('at')
       ? (initialPodiumActive ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0] : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9])
-      : numbers(query, 'at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
+      : numbers(query, 'at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.roof_at(startX, startZ) : 0) / M + 12, startZ / M])
   const look = earlyLook
   /** The eye's angle from top to bottom, degrees. */
   let fov = earlyFov
@@ -309,7 +309,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   }
   setExplores(() => enter(true))
   // voxels.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
-  // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
+  // its published page says so (`data-opens="map"`, deploy/assemble.ts). `?first=1` keeps the first view there.
   // The arrival (#711, homecoming.ts; on unless `?arrival=0`): once the realm is ready the map opens over downtown and
   // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the
   // K3's delivery, the intro's chase, a scenario, a place given by the address or a world joined.

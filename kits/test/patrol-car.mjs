@@ -1,4 +1,4 @@
-// The marked patrol car (#1972, sf/patrol-livery.mjs): a finished car repainted, with a light bar added. On a small made-up
+// The marked patrol car (#1972, sf/patrol-livery.ts): a finished car repainted, with a light bar added. On a small made-up
 // car, what a repaint can get wrong without anybody being told:
 //
 //   1. The door reads the right way round from outside on both sides, and the letters of its picture do not run into each other.
@@ -14,15 +14,15 @@
 //   node ../kits/test/patrol-car.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { readPng, writePng } from '../../engine/sf/detail.mjs'
-import { readGlbParts } from '../../engine/sf/husk-read.mjs'
+import { readPng, writePng } from '../../engine/sf/detail.ts'
+import { readGlbParts } from '../../engine/sf/husk-read.ts'
 import { onlyPolice, pickCivilianPaint } from '../open-world/street/geometry.ts'
 import { MARKED_PATROL } from '../../engine/page/traffic-ai.ts'
-import { checkLamps, checkWeight } from '../../engine/sf/factory-car.mjs'
+import { checkLamps, checkWeight } from '../../engine/sf/factory-car.ts'
 import { withCurb } from '../../engine/page/living/motor.ts'
 import { createLivingFrame } from '../vehicles/living/frame.ts'
 import { createLivingHeard } from '../vehicles/living/heard.ts'
-import { PATROL_CARS, lightBar, paintPatrol, patrolGlb } from '../../engine/sf/patrol-livery.mjs'
+import { PATROL_CARS, lightBar, paintPatrol, patrolGlb } from '../../engine/sf/patrol-livery.ts'
 
 const ok = (what) => console.log(`  ok   ${what}`)
 const decal = readPng(readFileSync(new URL('../../engine/sf/cars/patrol-door.png', import.meta.url)))
@@ -144,7 +144,7 @@ const bar = lightBar(car.bar)
   assert.ok(onlyPolice(marked) && onlyPolice(of(MARKED_PATROL, 'patrol', 'black')) && onlyPolice({ id: MARKED_PATROL }) && !onlyPolice(sedan) && !onlyPolice(of('caliber_hawk', 'black')) && !onlyPolice(of('rove')), 'the marked car is the police\'s alone, and the cars people drive are not')
   assert.notEqual(sedan.variants[pickCivilianPaint(sedan, () => 0, () => 0)].name, 'patrol', 'the older police model is still parked in plain paint')
   // Each list that hands out cars asks that one rule.
-  for (const [file, call] of [['kits/open-world/street/traffic-spawn.ts', '!onlyPolice(m)'], ['kits/open-world/street/models-render.ts', '!onlyPolice(m!)'], ['engine/sf/valet-fleet.mjs', 'onlyPolice({ ...rec, id })']]) assert.ok(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').includes(call), `${file} leaves the marked car out`)
+  for (const [file, call] of [['kits/open-world/street/traffic-spawn.ts', '!onlyPolice(m)'], ['kits/open-world/street/models-render.ts', '!onlyPolice(m!)'], ['engine/sf/valet-fleet.ts', 'onlyPolice({ ...rec, id })']]) assert.ok(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').includes(call), `${file} leaves the marked car out`)
   ok('only the police drive it: traffic, its cast and the Valet leave it out')
 }
 {

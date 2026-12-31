@@ -7,7 +7,7 @@ export default ({ engine, link }: { engine: { wish: { thing(ask: Ask): Promise<D
   once(v: unknown) {
     const w = v as { for?: unknown; wish?: unknown; at?: unknown; hold?: unknown }
     if (!link || !w || w.for !== link.me || typeof w.wish !== 'string' || !w.wish) return
-    if (!engine.asker.known) return engine.hud.notice('To have things made for you here, run node helper.mjs on your machine and open the address it prints', 9000)
+    if (!engine.asker.known) return engine.hud.notice('To have things made for you here, run node helper.ts on your machine and open the address it prints', 9000)
     const at = Array.isArray(w.at) && w.at.length === 3 && w.at.every((n) => Number.isInteger(n)) ? (w.at as [number, number, number]) : null
     // For a hand (#366): the helper is told so (`hand`), and tells the maker what a hand needs; such a thing is kept apart from a standing one of the same words.
     void engine.wish.thing({ wish: w.wish.slice(0, 200), ...(w.hold === true ? { hand: true } : {}), ...(at ? { target: { point: at } } : {}) }).then((done) => {

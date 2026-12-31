@@ -843,7 +843,7 @@ export async function chrome(opts) {
 
 /** Starts the page server on a port of its own; reports it is sent are thrown away unless a file is named. */
 export async function serve(reports = '/dev/null', more = []) {
-  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', reports, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+  const server = spawn('node', ['serve.ts', '--port', '0', '--reports', reports, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   const port = await new Promise((resolve, reject) => {
     server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))
@@ -857,7 +857,7 @@ export async function serve(reports = '/dev/null', more = []) {
  * a word of its own, if nothing failed).
  */
 export async function start(opts) {
-  // ENGINE_SHARED: the check is run in a shared world (world.mjs), on a server of its own that keeps one in a file
+  // ENGINE_SHARED: the check is run in a shared world (world.ts), on a server of its own that keeps one in a file
   // of its own, and every page it opens is in that world. The checks that break things are run this way too
   // (test/shared.mjs): what holds for the worker in the page must hold for the world behind the server.
   const world = process.env.ENGINE_SHARED ? join(tmpdir(), `engine-world-${process.pid}-${Date.now()}.log`) : null
@@ -871,6 +871,8 @@ export async function start(opts) {
     const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: dpr, ...(phone ? { hasTouch: true, isMobile: true, screen: { width: size[0], height: size[1] } } : {}) })
     const p = await context.newPage()
     p.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log(`  page ${m.type()}: ${m.text().slice(0, 600)}`) })
+    // (An effect whose hidden first draw fails stalls the game when it is first seen: #2590 broke the rubble's unseen.)
+    p.on('console', (m) => { if (/hidden warmup effect .* failed/.test(m.text())) failures.push(m.text().slice(0, 300)) })
     p.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
     return p
   }
@@ -993,7 +995,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
         // These retained surfaces can be between submissions. Copying their
         // current texture then hides the last presented image behind a blank.
         if (canvas.matches('.mm-ov, .wm-ov, .mm-gpu, .vx-canvas, [data-hw-overlay]')) continue
-        // `mirrorPage` (lib/mirror.mjs) already lays an ordinary copy over this one.
+        // `mirrorPage` (lib/mirror.ts) already lays an ordinary copy over this one.
         if (canvas.nextElementSibling?.dataset?.hwOverlay === 'mirror') continue
         const box = canvas.getBoundingClientRect()
         if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
@@ -1017,7 +1019,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
           if (requireCanvas && canvas === world) {
             const probe = new OffscreenCanvas(64, 36).getContext('2d')
             probe.drawImage(copy, 0, 0, 64, 36)
-            if (!probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.mjs) before the first goto')
+            if (!probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.ts) before the first goto')
           }
           clones.push({ canvas, box, style, node: copy })
           continue

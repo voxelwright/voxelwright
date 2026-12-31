@@ -1,9 +1,9 @@
 // Wave 3B Crowd & Navigation Runtime Wiring Verification (#164).
 // Proves with the real Rust WASM `core.wasm`:
-//   1. `about.mjs` multi-actor pathfinding around a freshly blasted crater & over a newly placed
+//   1. `about.ts` multi-actor pathfinding around a freshly blasted crater & over a newly placed
 //      voxel bridge simultaneously (no 1-search/tick stall), plus `setThreats`/`fleeVector` panic
 //      flow-field routing and 100% JS fallback compatibility when `core` lacks WASM exports.
-//   2. `about.mjs` bidirectional narrow-doorway crossing (8 opposing actors through a 2.0 m doorway)
+//   2. `about.ts` bidirectional narrow-doorway crossing (8 opposing actors through a 2.0 m doorway)
 //      via batched WASM ORCA/RVO2 with 0 deadlocks and 0 overlaps.
 //   3. `street.ts` dense Ring 1/2 SF pedestrians running batched WASM ORCA/RVO2 mutual avoidance
 //      (including player obstacle avoidance) with 0 overlaps, 0 teleports, and < 1.0 ms step time.
@@ -17,8 +17,8 @@
 //   node kits/test/crowd-wiring.mjs
 import { readFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { about, APART } from '../../engine/about.mjs'
-import { countReads } from '../../engine/test/lib/reads.mjs'
+import { about, APART } from '../../engine/about.ts'
+import { countReads } from '../../engine/test/lib/reads.ts'
 import { street } from '../open-world/street/index.ts'
 import { FLOW_SLICE } from '../open-world/street/ped-flow.ts'
 import { UPKEEP_CELLS, WARM_TILES } from '../../engine/page/nav-warm.ts'
@@ -66,8 +66,8 @@ function makeFooting(core) {
   }
 }
 
-// ── 1. `about.mjs` WASM Multi-Actor Crater Detour, Bridge Crossing, Flow Field & JS Fallback ──
-console.log('1. about.mjs WASM navmesh (crater detour, voxel bridge, flow field & JS fallback)')
+// ── 1. `about.ts` WASM Multi-Actor Crater Detour, Bridge Crossing, Flow Field & JS Fallback ──
+console.log('1. about.ts WASM navmesh (crater detour, voxel bridge, flow field & JS fallback)')
 {
   const core = await freshCore()
   const bx = 700, bz = 4070
@@ -189,7 +189,7 @@ console.log('1. about.mjs WASM navmesh (crater detour, voxel bridge, flow field 
   const fv = getting.fleeVector(bx + 12, fy0, bz + 10)
   check(
     spans > 100 && Array.isArray(fv) && Math.abs(Math.hypot(fv[0], fv[1]) - 1) < 1e-2 && getting.stats.flowActive,
-    `about.mjs setThreats/fleeVector returned unit escape vector (${fv ? fv.map((n) => n.toFixed(2)).join(', ') : 'null'}) over ${spans} spans`,
+    `about.ts setThreats/fleeVector returned unit escape vector (${fv ? fv.map((n) => n.toFixed(2)).join(', ') : 'null'}) over ${spans} spans`,
   )
 
   // Fallback compatibility when `core` is omitted or lacks WASM exports.
@@ -220,8 +220,8 @@ console.log('1. about.mjs WASM navmesh (crater detour, voxel bridge, flow field 
   )
 }
 
-// ── 2. `about.mjs` Bidirectional Narrow-Doorway Crossing via WASM ORCA/RVO2 ──
-console.log('2. about.mjs bidirectional narrow-doorway crossing via WASM RVO2')
+// ── 2. `about.ts` Bidirectional Narrow-Doorway Crossing via WASM ORCA/RVO2 ──
+console.log('2. about.ts bidirectional narrow-doorway crossing via WASM RVO2')
 {
   const core = await freshCore()
   const bx = 700, bz = 4070
@@ -728,7 +728,7 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
     globalThis.document = origDocument
   }
 
-  // 7B. #400 item 9: about.mjs prepareTick subtracts local origin at SF coordinates.
+  // 7B. #400 item 9: about.ts prepareTick subtracts local origin at SF coordinates.
   {
     const coreAbout = await freshCore()
     let aboutOrigin = null
@@ -774,7 +774,7 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
         aboutOrigin && aboutOrigin[0] % 64 === 0 && aboutOrigin[1] % 64 === 0 &&
         Math.abs(aboutOrigin[0] - sfX) <= 64 && Math.abs(aboutOrigin[1] - sfZ) <= 64 &&
         aboutMaxLocal < 200 && a1.at[0] > sfX + 12 && a2.at[0] < sfX - 12,
-      `about.mjs uses local origin (${aboutOrigin}) at SF coords and crosses opposing actors cleanly (maxLocal=${aboutMaxLocal.toFixed(1)}, a1x=${Math.round(a1.at[0])}, a2x=${Math.round(a2.at[0])})`,
+      `about.ts uses local origin (${aboutOrigin}) at SF coords and crosses opposing actors cleanly (maxLocal=${aboutMaxLocal.toFixed(1)}, a1x=${Math.round(a1.at[0])}, a2x=${Math.round(a2.at[0])})`,
     )
   }
 

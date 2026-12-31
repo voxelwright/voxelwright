@@ -21,7 +21,7 @@ flowchart LR
 | [`stage.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/stage.ts) | The page stage. One GPU device and the block pass, and nothing of the world: no sky, no ground, no frame loop. |
 | [`renderer.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/renderer.ts) | The kit's renderer on the page stage: `renderer()` resolves to an object with `draw(frame, canvas)` and `ownsCanvas: true`, or to `null` where there is no WebGPU or no adapter. |
 | [`world.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/world.ts) | `stand(stage, kit, where)` stands a panel of kit parts inside a 3D world, drawn with the world's camera, depth and sun. |
-| [`serve.mjs`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/serve.mjs) | A local server for the kit's showcase on this renderer and for the renderer's own check page. |
+| [`serve.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/serve.ts) | A local server for the kit's showcase on this renderer and for the renderer's own check page. |
 
 ## How a part reaches the screen
 
@@ -54,7 +54,7 @@ In a page the picture is drawn at four samples a pixel and resolved, with a cabi
 
 Glowing cubes (`col.a > 0`) are automatically clustered per part into up to 16 energy-conserving local point lights inside the dynamic uniform slot (`SLOT = 1024` bytes), with zero extra bind groups or per-frame allocations. When a keycap descends into an illuminated groove, its sidewalls naturally brighten from inverse-square distance falloff. Parts with no glowing cubes skip the loop cleanly.
 
-The kit's lit look sets `groundSoft` and per-material finishes (`finishes` in `engine/kit/src/looks/lit.js`), and the kit's stage turns `finishes` into `surfaceBytes: true` on every frame it hands over.
+The kit's lit look sets `groundSoft` and per-material finishes (`finishes` in `engine/kit/src/looks/lit.ts`), and the kit's stage turns `finishes` into `surfaceBytes: true` on every frame it hands over.
 
 ## Losing the device
 
@@ -68,10 +68,10 @@ A part is never shown live without something that can draw it. When a page hands
 
 | Caller | How |
 | --- | --- |
-| The kit's default | `engine/kit/src/engine.js` re-exports `renderer`. `adopt()` asks for it on first use when `navigator.gpu` exists. If it resolves to `null` the kit's own WebGL2 renderer (`engine/kit/src/core/gl.js`) stands in. A root with `data-vx-plain` asks for nothing. |
-| Engine pages | Pages under `engine/page` import the kit's `engine/kit/src/index.js` and call `adopt`, so they take the default path. |
-| The site | `site/static/site.js` calls `use(renderer())` itself, or `use(null)` for a plain page, so a browser without WebGPU gets the plain page and never the WebGL2 stand-in. `site/generator/kit.mjs` bundles `blocks/renderer` beside the kit. |
-| Built folders | `npm run player` (in `engine/`) writes the renderer as plain modules, and `engine/sf/build.mjs` requires them for the San Francisco release. `copyModules` in `engine/kit/browser.mjs` writes the same files for any static host. |
+| The kit's default | `engine/kit/src/engine.ts` re-exports `renderer`. `adopt()` asks for it on first use when `navigator.gpu` exists. If it resolves to `null` the kit's own WebGL2 renderer (`engine/kit/src/core/gl.ts`) stands in. A root with `data-vx-plain` asks for nothing. |
+| Engine pages | Pages under `engine/page` import the kit's `engine/kit/src/index.ts` and call `adopt`, so they take the default path. |
+| The site | `site/static/site.ts` calls `use(renderer())` itself, or `use(null)` for a plain page, so a browser without WebGPU gets the plain page and never the WebGL2 stand-in. `site/generator/kit.ts` bundles `blocks/renderer` beside the kit. |
+| Built folders | `npm run player` (in `engine/`) writes the renderer as plain modules, and `engine/sf/build.ts` requires them for the San Francisco release. `copyModules` in `engine/kit/browser.mjs` writes the same files for any static host. |
 
 ## Why one canvas per part
 
@@ -114,7 +114,7 @@ To see the kit's showcase drawn by this renderer:
 
 ```sh
 cd engine
-node blocks/serve.mjs      # http://127.0.0.1:5990/kit/showcase/
+node blocks/serve.ts      # http://127.0.0.1:5990/kit/showcase/
 ```
 
 The [folder README](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/README.md) has the server's flags.
@@ -125,13 +125,13 @@ Type in the kit has three roles: lettering built from voxels (signs and headings
 
 | Face | Glyph set | Cells | Used for |
 | --- | --- | --- | --- |
-| Vox Block | `block.js` | Capitals 11 cells tall, two-cell stroke | Signs and voxel headings. Inlined in the stylesheet so a heading has the same box with and without voxels. |
-| Vox Sign | `sign.js` (registered as "Vox Sign 2") | Capitals 7 cells tall | The fallback when a column is too narrow for Vox Block. Inlined like Vox Block. |
-| Vox Text | `sentence.js` (the Vox Sentence set) | Capitals 7, x-height 5, lowercase | Legends on keys (`--vx-key-font`), weights 400 and 700. |
-| Vox Zakon | `zakon.js` | Capitals 11 cells tall | A second display face, drawn after Zakon in the same grid. |
-| Vox Zakon Text | `zakon-text.js` (`zakontext`, `zakontextbold`) | Capitals 7, x-height 5 | Key legends in the San Francisco realm, which sets `--vx-key-font` to it in `engine/page/typeface.ts`. The bold is drawn, not smeared. |
+| Vox Block | `block.ts` | Capitals 11 cells tall, two-cell stroke | Signs and voxel headings. Inlined in the stylesheet so a heading has the same box with and without voxels. |
+| Vox Sign | `sign.ts` (registered as "Vox Sign 2") | Capitals 7 cells tall | The fallback when a column is too narrow for Vox Block. Inlined like Vox Block. |
+| Vox Text | `sentence.ts` (the Vox Sentence set) | Capitals 7, x-height 5, lowercase | Legends on keys (`--vx-key-font`), weights 400 and 700. |
+| Vox Zakon | `zakon.ts` | Capitals 11 cells tall | A second display face, drawn after Zakon in the same grid. |
+| Vox Zakon Text | `zakon-text.ts` (`zakontext`, `zakontextbold`) | Capitals 7, x-height 5 | Key legends in the San Francisco realm, which sets `--vx-key-font` to it in `engine/page/typeface.ts`. The bold is drawn, not smeared. |
 
-`zakon-text.js` also holds `zakoncaps`, a compact capitals set the realm draws in voxels; it has no web font. Latin and Ukrainian are drawn in every set; letters shared with Latin are aliases, not copies.
+`zakon-text.ts` also holds `zakoncaps`, a compact capitals set the realm draws in voxels; it has no web font. Latin and Ukrainian are drawn in every set; letters shared with Latin are aliases, not copies.
 
 The other folders in `engine/kit/fonts/` are candidate typefaces from the earlier type study. The kit's stylesheet does not load them.
 

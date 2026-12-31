@@ -22,11 +22,12 @@ pub struct StreetFace {
 }
 
 impl StreetFace {
-    pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
+    /// How far the drawn piece goes past its width, left and right, below its foot and above it.
+    fn margins(&self) -> (f32, f32, f32, f32) {
         // Project the two ends separately. The rail's mitres extend along
         // the street, whereas its projection extends perpendicular to it.
         // Dimensions are in cells, matching the outer panels in shop-joinery.
-        let (left, right, below, above) = match self.form as i32 {
+        match self.form as i32 {
             // The downhill return reaches -4. The cap ends at +38.01.
             // The enamel blade starts in its own band at +39.
             0 => (0.0, 0.0, 4.0, 38.01),
@@ -45,7 +46,11 @@ impl StreetFace {
                  if self.canopy > 0.0 { 4.25 } else { lip }, 0.0, self.height + 2.3)
             }
             _ => (0.0, 0.0, 0.0, self.height),
-        };
+        }
+    }
+
+    pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
+        let (left, right, below, above) = self.margins();
         let mut face = *self;
         let shift = (right - left) * 0.5;
         face.x += self.nz * shift;
@@ -836,9 +841,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             let entry = stoop_spec(b, &p, top - grade)
                 .map(|s| (s.center, s.half_w + 3.5))
                 .or_else(|| (a[2] >> 24 & 8 != 0).then(|| (frontage::paired_entry(p.long), frontage::ENTRY_HALF)));
-            let base = p
-                .shop
-                .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
+            let ends = frontage::bay_ends(b, &p, top);
             let mut clad = false;
             // Anchor upper-storey StreetFace frames (`form 10.0 / 11.0 / 26.0`) to the exact same
             // `upper_storey_band` used by `detail.rs` and `frontage.rs` when `ARC1` `floors` is set (#2580).
@@ -864,6 +867,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 if bottom + band_storey <= grade || bottom >= top - 9 {
                     continue;
                 }
+                let bay = (bottom < ends[1])
+                    .then(|| Some((ends, projected_module(b, &p, up.min(ends[1] - 4), top, up - grade)?)))
+                    .flatten();
                 let Some(wb) = bay_window_layout(b, &p, up, top, up - grade) else {
                     continue;
                 };
@@ -877,9 +883,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     seed: (b.seed + idx as u32 * 3 + floor as u32 * 7) as f32,
                     ..face
                 };
-                if let Some((_, centre, half, canted, _)) =
-                    projected_module(b, &p, up.min(top - 4), top, up - grade)
-                {
+                if let Some(([base, top], (_, centre, half, canted, _))) = bay {
                     if !canted || (centre - along).abs() > 0.15 {
                         continue;
                     }
@@ -889,6 +893,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         continue;
                     }
                     let (span, flat, projection) = frontage::profile(half);
+                    if top - base < 10 {
+                        break;
+                    }
                     // The three painted faces run uninterrupted from the
                     // support to the eaves. Keep each sash as a separate
                     // opening so that it retains its own light and damage.
@@ -911,7 +918,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         };
                         // Only the first sash can have a tall blind apron
                         // above a shop. Later aprons end at their own floor.
-                        let apron = sill - if clad { bottom } else { base };
+                        let apron = sill - if clad { bottom.max(base) } else { base };
                         out.push(StreetFace {
                             ground: (b.base + sill) as f32,
                             height: (head - sill - inset) as f32,

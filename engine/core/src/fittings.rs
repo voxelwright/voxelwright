@@ -100,6 +100,8 @@ pub struct Fitting {
     pub at: [f32; 3],
     /// Eighths of a turn in low 3 bits; bit 3 mirrored (as `Place::turn`).
     pub turn: u8,
+    /// How much further its wall is turned, radians, where that is no eighth of a turn from the building's own way.
+    pub yaw: f32,
     /// `[width, height (awning: drop), out]` in quarter cells.
     pub size: [i16; 3],
     /// `[cloth or board, second stripe or lettering, iron]`.
@@ -252,7 +254,7 @@ impl PlacedFitting {
             form: fitting.form,
             proxy: fitting.proxy,
             pos32,
-            yaw16: wall_yaw16.wrapping_add(local_yaw16),
+            yaw16: wall_yaw16.wrapping_add(local_yaw16).wrapping_add(radians_to_yaw16(fitting.yaw)),
             mirrored,
             size: fitting.size,
             kinds: fitting.kinds,
@@ -473,6 +475,9 @@ pub fn fitting_id(building_key: u64, ordinal: u32) -> u32 {
     if mixed == 0 { 1 } else { mixed }
 }
 
+/// Full collision-free authored fitting identity: `(building_key, ordinal)`.
+pub(crate) type FittingKey = (u64, u32);
+
 /// Converts a `Fitting::turn` byte (low 3 bits = eighths of a turn, bit 3 = mirrored)
 /// into `(yaw16, mirrored)`.
 #[inline]
@@ -575,6 +580,21 @@ fn clamp_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+/// Survey inputs before hashing the building and packing the edge and subpart.
+/// Lot edits move vertices and supports but keep these row attributes and slots.
+/// This distinguishes handle collisions, not arbitrary outlines with identical attributes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct CityPart {
+    pub low: [i32; 2],
+    pub high: [i32; 2],
+    pub base: i32,
+    pub seed: u32,
+    pub count: usize,
+    pub edge: u32,
+    pub category: u32,
+    pub slot: [u32; 2],
+}
+
 /// In-memory fitting registry and reusable FFI query scratch buffers.
 #[derive(Default)]
 pub struct FittingsStore {
@@ -583,8 +603,19 @@ pub struct FittingsStore {
     by_x: OnceCell<(Vec<usize>, i32)>,
     entries: Vec<PlacedFitting>,
     by_id: FastMap<u32, usize>,
-    /// IDs currently owned by city-wide Bay frontage synthesis (kept separate from hand-registered fittings).
-    city_ids: FastSet<u32>,
+    /// Full `(building_key, ordinal)` identity of the currently visible authored entry at `id`.
+    authored_key: FastMap<u32, FittingKey>,
+    /// Deterministic backup list of losing authored fittings colliding on the same 32-bit wire `id`,
+    /// kept sorted by ascending `FittingKey` so collision outcomes never depend on build order.
+    authored_collided: FastMap<u32, Vec<(FittingKey, PlacedFitting)>>,
+    /// Authored fitting damage keyed by full `(building_key, ordinal)`, kept apart from geometry
+    /// so identical rules reloads or cache eviction never restore a fallen fitting (#2580).
+    fallen_authored: FastSet<FittingKey>,
+    /// Only visible survey records. An authored fitting takes precedence on a shared handle.
+    city: FastMap<u32, CityPart>,
+    covered: FastMap<u32, (CityPart, PlacedFitting)>,
+    /// Damage outlives a streaming gap or temporary lot replacement, until the Bay is cleared.
+    fallen_city: FastSet<CityPart>,
     told: Vec<i32>,
     text: Vec<u8>,
 }
@@ -594,16 +625,120 @@ impl FittingsStore {
         Self::default()
     }
 
+    /// Registers or replaces an authored fitting by its full `(building_key, ordinal)` identity.
+    /// If two distinct keys collide on the same 32-bit wire `id`, the smaller `FittingKey` always
+    /// wins regardless of registration order, and the loser is retained in `authored_collided`.
+    pub(crate) fn register_keyed(&mut self, key: FittingKey, mut fitting: PlacedFitting) -> u32 {
+        let id = fitting.id;
+        if self.fallen_authored.contains(&key) {
+            fitting.fallen = true;
+            fitting.lit = false;
+        }
+        if let Some(part) = self.city.remove(&id) {
+            self.covered.insert(id, (part, self.entries[self.by_id[&id]].clone()));
+        }
+        if let Some(&existing_key) = self.authored_key.get(&id) {
+            if existing_key == key {
+                if self.get(id).is_some_and(|f| f.fallen) {
+                    fitting.fallen = true;
+                    fitting.lit = false;
+                    self.fallen_authored.insert(key);
+                }
+                self.put(fitting);
+                return id;
+            }
+            if key < existing_key {
+                // New key wins canonically; demote existing winner to backup list.
+                if let Some(&idx) = self.by_id.get(&id) {
+                    let old = self.entries[idx].clone();
+                    let list = self.authored_collided.entry(id).or_default();
+                    if let Some(slot) = list.iter_mut().find(|(k, _)| *k == existing_key) {
+                        slot.1 = old;
+                    } else {
+                        list.push((existing_key, old));
+                    }
+                    list.retain(|(k, _)| *k != key);
+                    list.sort_unstable_by_key(|(k, _)| *k);
+                }
+                self.authored_key.insert(id, key);
+                self.put(fitting);
+            } else {
+                // Existing key wins canonically; store/update incoming loser without mutating visible entry.
+                let list = self.authored_collided.entry(id).or_default();
+                if let Some(slot) = list.iter_mut().find(|(k, _)| *k == key) {
+                    slot.1 = fitting;
+                } else {
+                    list.push((key, fitting));
+                    list.sort_unstable_by_key(|(k, _)| *k);
+                }
+            }
+            return id;
+        }
+        self.authored_key.insert(id, key);
+        self.put(fitting);
+        id
+    }
+
+    /// Removes the authored fitting with exact full identity `key`, promoting the next colliding
+    /// authored fitting (if any) or restoring a covered city fitting. Preserves `fallen_authored`.
+    pub(crate) fn remove_keyed(&mut self, key: FittingKey) -> bool {
+        let id = fitting_id(key.0, key.1);
+        if self.authored_key.get(&id) == Some(&key) {
+            self.authored_key.remove(&id);
+            if let Some(list) = self.authored_collided.get_mut(&id) {
+                if !list.is_empty() {
+                    let (next_key, mut next_fitting) = list.remove(0);
+                    if list.is_empty() {
+                        self.authored_collided.remove(&id);
+                    }
+                    if self.fallen_authored.contains(&next_key) {
+                        next_fitting.fallen = true;
+                        next_fitting.lit = false;
+                    }
+                    self.authored_key.insert(id, next_key);
+                    self.put(next_fitting);
+                    return true;
+                }
+                self.authored_collided.remove(&id);
+            }
+            if let Some((part, fitting)) = self.covered.remove(&id) {
+                self.city.insert(id, part);
+                self.put(fitting);
+                return true;
+            }
+            return self.erase(id);
+        }
+        if let Some(list) = self.authored_collided.get_mut(&id) {
+            let before = list.len();
+            list.retain(|(k, _)| *k != key);
+            let removed = list.len() != before;
+            if list.is_empty() {
+                self.authored_collided.remove(&id);
+            }
+            return removed;
+        }
+        false
+    }
+
     /// Registers or replaces a fitting by its deterministic `id`. Returns `id`.
     pub fn register(&mut self, mut fitting: PlacedFitting) -> u32 {
         let id = fitting.id;
+        if let Some(part) = self.city.remove(&id) {
+            self.covered.insert(id, (part, self.entries[self.by_id[&id]].clone()));
+        } else if self.get(id).is_some_and(|f| f.fallen) {
+            fitting.fallen = true;
+            fitting.lit = false;
+        }
+        self.authored_key.remove(&id);
+        self.authored_collided.remove(&id);
+        self.put(fitting);
+        id
+    }
+
+    fn put(&mut self, fitting: PlacedFitting) {
+        let id = fitting.id;
         if let Some(&idx) = self.by_id.get(&id) {
-            // Generating an adjacent sector can emit the same record again.
-            if self.entries[idx].fallen {
-                fitting.fallen = true;
-                fitting.lit = false;
-            }
-            if self.entries[idx] == fitting { return id; }
+            if self.entries[idx] == fitting { return; }
             self.entries[idx] = fitting;
         } else {
             let idx = self.entries.len();
@@ -612,11 +747,25 @@ impl FittingsStore {
         }
         self.by_x.take();
         self.revision = self.revision.wrapping_add(1);
-        id
     }
 
-    /// Removes a fitting by `id`. Returns `true` if present.
+    /// Remove an authored fitting. A filtered house placement can have a removal
+    /// claim even when it never registered anything on this handle.
     pub fn remove(&mut self, id: u32) -> bool {
+        if self.city.contains_key(&id) {
+            return false;
+        }
+        self.authored_key.remove(&id);
+        self.authored_collided.remove(&id);
+        if let Some((part, fitting)) = self.covered.remove(&id) {
+            self.city.insert(id, part);
+            self.put(fitting);
+            return true;
+        }
+        self.erase(id)
+    }
+
+    fn erase(&mut self, id: u32) -> bool {
         let Some(idx) = self.by_id.remove(&id) else {
             return false;
         };
@@ -651,36 +800,53 @@ impl FittingsStore {
         self.by_x.take();
         self.entries.clear();
         self.by_id.clear();
-        self.city_ids.clear();
+        self.authored_key.clear();
+        self.authored_collided.clear();
+        self.fallen_authored.clear();
+        self.city.clear();
+        self.covered.clear();
+        self.fallen_city.clear();
         self.told.clear();
         self.text.clear();
     }
 
-    /// Replaces the set of city-wide synthesized fittings with `next`, preserving `fallen` state
-    /// for unchanged IDs and leaving externally registered fittings untouched (#2647, Slice B6).
-    pub fn sync_city(&mut self, next: Vec<PlacedFitting>) {
-        let mut next_ids = FastSet::with_capacity_and_hasher(next.len(), Default::default());
-        for fitting in next {
+    /// Input puts local backing walls first, in stable pack and survey order. Resolve each handle once,
+    /// before mutating the visible record or invalidating the solver index.
+    fn sync_city(&mut self, next: Vec<(CityPart, PlacedFitting)>) {
+        let mut previous = std::mem::take(&mut self.city);
+        self.city.reserve(next.len());
+        self.covered.clear();
+        for (part, mut fitting) in next {
             let id = fitting.id;
-            next_ids.insert(id);
-            self.register(fitting);
-        }
-        if !self.city_ids.is_empty() {
-            let stale: Vec<u32> = self
-                .city_ids
-                .iter()
-                .copied()
-                .filter(|id| !next_ids.contains(id))
-                .collect();
-            let mut removed = false;
-            for id in stale {
-                removed |= self.remove(id);
+            if self.city.contains_key(&id) || self.covered.contains_key(&id) {
+                continue;
             }
-            if removed {
-                self.revision = self.revision.wrapping_add(1);
+            if self.fallen_city.contains(&part) {
+                fitting.fallen = true;
+                fitting.lit = false;
+            }
+            if previous.remove(&id).is_none() && self.by_id.contains_key(&id) {
+                self.covered.insert(id, (part, fitting));
+            } else {
+                self.city.insert(id, part);
+                self.put(fitting);
             }
         }
-        self.city_ids = next_ids;
+        if !previous.is_empty() {
+            for id in previous.into_keys() {
+                self.erase(id);
+            }
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn x_index(&self) -> (&[usize], i32) {
+        let (indices, reach) = self.by_x.get_or_init(|| {
+            let mut indices: Vec<_> = (0..self.entries.len()).collect();
+            indices.sort_unstable_by_key(|&i| self.entries[i].pos32[0]);
+            (indices, self.entries.iter().map(PlacedFitting::reach).max().unwrap_or(0))
+        });
+        (indices.as_slice(), *reach)
     }
 
     /// Queries fittings whose world `(x, z)` falls in `[x, x + size) × [z, z + size)` (cells),
@@ -698,14 +864,15 @@ impl FittingsStore {
         let x1 = x0 + span;
         let z1 = z0 + span;
 
-        let mut matched: Vec<usize> = self
-            .entries
+        let (indices, _) = self.x_index();
+        let lo = indices.partition_point(|&i| i64::from(self.entries[i].pos32[0]) < x0);
+        let hi = lo + indices[lo..].partition_point(|&i| i64::from(self.entries[i].pos32[0]) < x1);
+        let mut matched: Vec<usize> = indices[lo..hi]
             .iter()
-            .enumerate()
-            .filter_map(|(idx, f)| {
-                let px = i64::from(f.pos32[0]);
-                let pz = i64::from(f.pos32[2]);
-                (px >= x0 && px < x1 && pz >= z0 && pz < z1).then_some(idx)
+            .copied()
+            .filter(|&idx| {
+                let pz = i64::from(self.entries[idx].pos32[2]);
+                pz >= z0 && pz < z1
             })
             .collect();
         matched.sort_unstable_by_key(|&idx| self.entries[idx].id);
@@ -792,10 +959,14 @@ pub fn is_drawn() -> bool {
     DRAWN.get()
 }
 
-/// Replaces the city-wide Bay frontage fittings in the thread-local registry while preserving
-/// `fallen` state for surviving IDs and leaving externally registered fittings intact.
-pub(crate) fn sync_city(next: Vec<PlacedFitting>) {
-    STORE.with_borrow_mut(|s| s.sync_city(next));
+/// Dropping the last tile leaves the Bay active. Clearing the world ends its damage history.
+pub(crate) fn sync_city(next: Vec<(CityPart, PlacedFitting)>) {
+    STORE.with_borrow_mut(|s| {
+        if !crate::bay::on() {
+            s.fallen_city.clear();
+        }
+        s.sync_city(next);
+    });
 }
 
 /// An edit may predate a newly streamed fitting. Revisit it even if the ground hasn't changed.
@@ -811,13 +982,9 @@ pub(crate) fn standing(span: Option<[i32; 2]>, mut near: impl FnMut(&PlacedFitti
             if !f.fallen && f.sort != Sort::Plant && near(f) { found.push(f.clone()); }
         };
         if let Some([lo, hi]) = span {
-            let (indices, reach) = s.by_x.get_or_init(|| {
-                let mut indices: Vec<_> = (0..s.len()).collect();
-                indices.sort_unstable_by_key(|&i| s.entries[i].pos32[0]);
-                (indices, s.entries.iter().map(PlacedFitting::reach).max().unwrap_or(0))
-            });
+            let (indices, reach) = s.x_index();
             let start = |x| indices.partition_point(|&i| s.entries[i].pos32[0].div_euclid(POS_SCALE) < x);
-            for &i in &indices[start(lo.saturating_sub(*reach))..start(hi.saturating_add(*reach))] {
+            for &i in &indices[start(lo.saturating_sub(reach))..start(hi.saturating_add(reach))] {
                 visit(&s.entries[i]);
             }
         } else {
@@ -832,9 +999,25 @@ pub(crate) fn standing(span: Option<[i32; 2]>, mut near: impl FnMut(&PlacedFitti
 pub(crate) fn mark_fallen(id: u32) -> bool {
     STORE.with_borrow_mut(|s| {
         let Some(&idx) = s.by_id.get(&id) else { return false };
+        if let Some(&part) = s.city.get(&id) {
+            s.fallen_city.insert(part);
+        }
+        if let Some(&key) = s.authored_key.get(&id) {
+            s.fallen_authored.insert(key);
+        }
         s.entries[idx].lit = false;
         !std::mem::replace(&mut s.entries[idx].fallen, true)
     })
+}
+
+/// Registers an authored fitting with full `(building_key, ordinal)` identity and deterministic collision handling.
+pub(crate) fn register_keyed(key: FittingKey, fitting: PlacedFitting) -> u32 {
+    STORE.with_borrow_mut(|s| s.register_keyed(key, fitting))
+}
+
+/// Removes an authored fitting by exact full `(building_key, ordinal)` identity, preserving damage history.
+pub(crate) fn remove_keyed(key: FittingKey) -> bool {
+    STORE.with_borrow_mut(|s| s.remove_keyed(key))
 }
 
 /// Registers (or replaces by ID) a placed fitting in the thread-local registry.
@@ -842,7 +1025,7 @@ pub fn register(fitting: PlacedFitting) -> u32 {
     STORE.with_borrow_mut(|s| s.register(fitting))
 }
 
-/// Removes a fitting by ID from the thread-local registry.
+/// Removes an authored fitting and reveals any resident city record on its handle.
 pub fn remove(id: u32) -> bool {
     STORE.with_borrow_mut(|s| s.remove(id))
 }
@@ -855,6 +1038,10 @@ pub fn clear() {
 /// Queries the thread-local registry over `[x, x + size) × [z, z + size)` cells and packs
 /// results for `fittings_told()` / `fittings_text()`. Returns the fitting count.
 pub fn tell(x: i32, z: i32, size: i32) -> usize {
+    if size > 0 {
+        let clamped = size.min(MAX_QUERY_SIZE);
+        crate::bay::ensure_house_fittings_in(x, z, x.saturating_add(clamped), z.saturating_add(clamped));
+    }
     let n = STORE.with_borrow_mut(|s| s.tell(x, z, size));
     if n == 0 { return 0; }
     // Drawing cores replay confirmed edits without advancing bodies. Reflect
@@ -896,6 +1083,16 @@ pub fn text_len() -> usize {
 }
 
 #[cfg(test)]
+pub(crate) fn registered_count() -> usize {
+    STORE.with_borrow(FittingsStore::len)
+}
+
+#[cfg(test)]
+pub(crate) fn has_x_index() -> bool {
+    STORE.with_borrow(|s| s.by_x.get().is_some())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
@@ -907,6 +1104,7 @@ mod tests {
             proxy: Proxy::Enclosed,
             at: [12.5, 34.0, 0.0],
             turn: 2 | 8, // 2/8 turn (90 deg), mirrored
+            yaw: 0.0,
             size: [48, 12, 16],
             kinds: [0x0102, 0x0304, 0x0506],
             text: text.map(str::to_owned),
@@ -1175,6 +1373,26 @@ mod tests {
     }
 
     #[test]
+    fn identical_payloads_cannot_identify_a_survey_slot() {
+        clear();
+        crate::bay::begin();
+        let f = PlacedFitting::from_fitting(200, 0, &sample_fitting(None), [0; 3], 0);
+        let part = CityPart {
+            low: [0, 0], high: [20, 30], base: 0, seed: 1, count: 4, edge: 0, category: 2, slot: [1, 0],
+        };
+        sync_city(vec![(part, f.clone())]);
+        assert!(!remove(f.id), "an unplaced authored ordinal cannot delete survey trim");
+        assert!(mark_fallen(f.id));
+        // Balconet module 256 packs into the same eight bits as module zero.
+        let other = CityPart { slot: [1, 256], ..part };
+        sync_city(vec![(other, f.clone())]);
+        STORE.with_borrow(|s| assert_eq!(s.get(f.id), Some(&f)));
+        sync_city(vec![(part, f.clone())]);
+        STORE.with_borrow(|s| assert!(s.get(f.id).unwrap().fallen));
+        crate::bay::clear();
+    }
+
+    #[test]
     fn drawn_toggle_and_sync_city_preserve_external_and_fallen_state() {
         clear();
         set_drawn(false);
@@ -1196,13 +1414,17 @@ mod tests {
         let city_a = PlacedFitting::from_fitting(200, 0, &f, pos, 0);
         let city_b = PlacedFitting::from_fitting(200, 1, &f, pos, 0);
 
+        let part = |side| CityPart {
+            low: [0, 0], high: [20, 30], base: 0, seed: 1, count: 4, edge: 0, category: 1, slot: [side, 0],
+        };
+        crate::bay::begin();
         register(ext.clone());
-        sync_city(vec![city_a.clone(), city_b.clone()]);
+        sync_city(vec![(part(0), city_a.clone()), (part(1), city_b.clone())]);
         assert_eq!(tell(552_000, 665_000, 32), 3);
         assert!(mark_fallen(city_a.id));
 
         // Re-sync keeping city_a and dropping city_b: city_a stays fallen, city_b removed, ext untouched.
-        sync_city(vec![city_a.clone()]);
+        sync_city(vec![(part(0), city_a.clone())]);
         assert_eq!(tell(552_000, 665_000, 32), 2);
         STORE.with_borrow(|s| {
             assert!(s.get(ext.id).is_some(), "external fitting must survive sync_city");
@@ -1210,6 +1432,7 @@ mod tests {
             assert!(s.get(city_a.id).is_some_and(|e| e.fallen), "fallen state must persist");
         });
 
+        crate::bay::clear();
         clear();
     }
 }

@@ -39,10 +39,10 @@ Before filming, read the script as someone who has never heard of the game. If a
 Everything runs through one command. A production is a folder outside git, `~/.village/trailers/<date>-<name>/`, so no song, take or film enters the repository.
 
 ```sh
-T=.agents/skills/trailer/rig/film.mjs P=~/.village/trailers/2026-12-21-san-francisco
+T=.agents/skills/trailer/rig/film.ts P=~/.village/trailers/2026-12-21-san-francisco
 npm --prefix engine run core -- --release                  # a stale core refuses the city's landmarks
-CITY="node engine/sf/build.mjs --fast --out $HOME/.cache/film-rig/dist"
-node engine/heavy.mjs cpu --label "film city" -- $CITY
+CITY="node engine/sf/build.ts --fast --out $HOME/.cache/film-rig/dist"
+node engine/heavy.ts cpu --label "film city" -- $CITY
 node $T new $P                                             # starts from the example: three shots that work
 node $T start $P --dist ~/.cache/film-rig/dist             # about a minute; holds a GPU turn
 node $T shoot $P hill.js                                   # shots/hill.js: a take and a contact sheet
@@ -56,11 +56,11 @@ node $T finish $P ~/trailer.mp4 && node $T check $P ~/trailer.mp4
 
 | File | What it is |
 | --- | --- |
-| `rig/director.js`, `rig/cast.js` | `d`, in the page: camera, places, cars, the player, officers, scanners, cafés, `d.scene`, `d.film`. Read their comments: they are the reference. |
-| `rig/clock.mjs`, `rig/set.mjs` | The page's clock (every frame is 1/60 s and waits for the physics) and the film set that keeps the city loaded. `--code <checkout>` plays a branch's own page, core and clips over a city that is already built. |
-| `rig/edit.mjs` | `film.json`: shots on film frames, overlays, wanted jumps. It refuses a plan that does not add up. |
+| `rig/director.ts`, `rig/cast.ts` | `d`, in the page: camera, places, cars, the player, officers, scanners, cafés, `d.scene`, `d.film`. Read their comments: they are the reference. |
+| `rig/clock.ts`, `rig/set.ts` | The page's clock (every frame is 1/60 s and waits for the physics) and the film set that keeps the city loaded. `--code <checkout>` plays a branch's own page, core and clips over a city that is already built. |
+| `rig/edit.ts` | `film.json`: shots on film frames, overlays, wanted jumps. It refuses a plan that does not add up. |
 | `rig/desk.py` | The sound desk: `hit`, `bed`, `engine`, `duck`, `hush`, `master`. |
-| `rig/overlay.mjs`, `rig/lapse.py` | The phone notification and the browser pull-back; the long-exposure time-lapse. |
+| `rig/overlay.ts`, `rig/lapse.py` | The phone notification and the browser pull-back; the long-exposure time-lapse. |
 | `rig/example/` | A 9-second film that uses all of it. |
 
 The camera is `engine.film.lens` (`games/voxels-world/places/sf/main/film.ts`): while it is set, the page draws from it, and driving, recoil and tumbling cannot move it. Shots go in `shots/*.js`, helpers of your own in `lib/*.js`. How to stage each kind of shot is in [staging](references/staging.md).

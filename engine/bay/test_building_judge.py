@@ -31,8 +31,8 @@ class PairedCapture(unittest.TestCase):
         save(self.poses, {"A": {"street": [1, 2, 3, 90, 0]}, "B": {"street": [4, 5, 6, 8, 0]}})
         engine = self.engine = root/"repo/engine"
         self.enterContext(patch("building_judge.ENGINE", engine))
-        for path in ("page/style.ts", "kit/src/index.ts", "make/maker.mjs", "blocks/renderer.ts", "probe/index.ts",
-                     "package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+        for path in ("page/style.ts", "kit/src/index.ts", "make/maker.ts", "blocks/renderer.ts", "probe/index.ts",
+                     "package.json", "bay/building_faces.ts", "player/serve.ts", "test/style-c-anchors.mjs",
                      "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs"):
             (engine/path).parent.mkdir(parents=True, exist_ok=True)
             (engine/path).write_text("committed")
@@ -631,7 +631,7 @@ with staging_directory(Path(sys.argv[1])) as tmp:
             (engine/"page/brotli.wasm").write_bytes(b"decoder")
             (engine/"kit").mkdir()
             (engine/"kit/voxelmorphism.css").write_text("sheet")
-            for name in ("sf-walks.mjs", "text.mjs"):
+            for name in ("sf-walks.mjs", "text.ts"):
                 shutil.copyfile(HERE.parent/name, engine/name)
             for mode in ("bundled", "unbundled"):
                 dist = p/mode

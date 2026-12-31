@@ -33,7 +33,7 @@ use std::time::Instant;
 
 use village_core::landmarks::{
     self, DeckKnot, DeckStrip, Grid2D, LandmarkPack, LandmarkVolume, OwnsCell,
-    FLAG_HAS_NIGHT, FLAG_OVER_GROUND_Y, FLAG_OWNS_ALL, FLAG_OWNS_OVER_GROUND,
+    FLAG_COATED_GLASS, FLAG_HAS_NIGHT, FLAG_OVER_GROUND_Y, FLAG_OWNS_ALL, FLAG_OWNS_OVER_GROUND,
     MASK_DRAPED_ROAD, MASK_ERASE_TREE_RETURN, MASK_ERASE_TREE_STEM,
     OWNS_ABOVE, OWNS_ALL, OWNS_NONE, OWNS_OUTSIDE_GAP,
 };
@@ -56,7 +56,7 @@ struct LandmarkJob {
 }
 
 const SF_JOBS: &[LandmarkJob] = &[
-    LandmarkJob { id: heroes::SALESFORCE, name: "Salesforce Tower", steps: &[8], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::SALESFORCE, name: "Salesforce Tower", steps: &[16, 8], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::GOLDEN_GATE, name: "Golden Gate Bridge", steps: &[], night_only: false, owns_step_dm: 20, surface_step_dm: 20 },
     LandmarkJob { id: heroes::TRANSAMERICA, name: "Transamerica Pyramid", steps: &[8], night_only: true, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::BAY_BRIDGE, name: "Bay Bridge, western span", steps: &[8, 4], night_only: false, owns_step_dm: 20, surface_step_dm: 0 },
@@ -506,6 +506,9 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
     }
     if matches!(job.id, heroes::JAPANESE_TEA_GARDEN | heroes::BOTANICAL_GARDEN) {
         flags |= FLAG_OVER_GROUND_Y;
+    }
+    if job.id == heroes::SALESFORCE {
+        flags |= FLAG_COATED_GLASS;
     }
 
     let mut volumes = Vec::new();

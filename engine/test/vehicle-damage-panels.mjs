@@ -21,7 +21,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { VehicleDeformation } from '../page/crash-field.ts'
-import { HERO_ALL_PARTS } from '../page/hero-limits.mjs'
+import { HERO_ALL_PARTS } from '../page/hero-limits.ts'
 import { transformPoint } from '../page/husk-car.ts'
 import { car } from '../page/living.ts'
 import {

@@ -33,7 +33,7 @@ import { createJetpack, JET, lies as jetLies, type JetEvent, type Jetpack } from
 import { stepSpring } from './spring.ts'
 import { createSwim, SEA, type Swim } from './swim.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
-import { heldPushes } from '../rules/shoves.mjs'
+import { heldPushes } from '../rules/shoves.ts'
 import { createStepRound } from './step-round.ts'
 import { createTraverse, isEnd, type Asks, type Columns, type Posed, type TakeName, type Takes } from './traverse.ts'
 
@@ -69,7 +69,7 @@ export const BODY: [number, number, number] = [4, 14, 3]
 /** How a person moves until a rule says otherwise: sprints at 7 m/s (jogs at 3.8, walks at 1.5: `PACES`), jumps 0.75 m. */
 export const ON_FOOT: Motor = { front: 0, grip: 1.5, power: 300, top: 70, steer: 0, hover: 0, lift: 0, upright: 30, turns: 8, jump: 38, tough: 2000, feet: [{ at: [2, 0.5, 1.5], reach: 6 }] }
 /**
- * What a body can do, as a rule sets it (`world.person`, rules/bodies.mjs): how fast it runs (cells a second), how
+ * What a body can do, as a rule sets it (`world.person`, rules/bodies.ts): how fast it runs (cells a second), how
  * high it jumps (cells), how high a wall it climbs (cells), how fast it flies, how much of the world's pull it feels.
  */
 export interface Can { pace: number; jump: number; climb: number; fly: number; fall: number; /** Which way is down for it, a way in the world's axes; null for the world's own. */ down: [number, number, number] | null; /** Whether it clings: its down turns to whatever face it walks onto. */ cling: boolean }

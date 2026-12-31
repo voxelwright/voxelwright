@@ -7,12 +7,15 @@ import type { CoreSubset } from './core-abi.d.ts'
 
 type CookCore = CoreSubset<
   'bay_room' | 'bay_cook' | 'bay_cooked',
-  'bay_bridges'
+  'bay_bridges' | 'bay_kerbs' | 'world_rules_load' | 'world_budget'
 >
 
 type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean }
-type CookBridges = { bridges: ArrayBuffer | null }
-type CookMsg = { wasm: WebAssembly.Module | null } | CookBridges | CookAsk
+type DigestAsk = { digestId: number; buf: ArrayBuffer; expectedHash?: string; makeWireBlob?: boolean }
+/** What a tile is fitted to besides itself. The rules may be shared with other workers. */
+export type CookSurveyName = 'bay_bridges' | 'bay_kerbs' | 'world_rules_load'
+type CookSurvey = { survey: CookSurveyName; bytes: ArrayBufferLike }
+type CookMsg = { wasm: WebAssembly.Module | null } | CookSurvey | CookAsk | DigestAsk
 
 const worker = self as unknown as Worker
 const sharedWasm = new URLSearchParams(globalThis.location?.search ?? '').get('wasm') === '1'
@@ -45,7 +48,8 @@ async function openCore(): Promise<CookCore> {
 }
 
 let corePromise: Promise<CookCore> | null = null
-const getCore = (): Promise<CookCore> => (corePromise ??= openCore())
+// (A tile's houses are each asked once for their garages, so this core keeps as few of them built as a phone's.)
+const getCore = (): Promise<CookCore> => (corePromise ??= openCore().then((core) => { core.world_budget?.(2, 4, 0, 0); return core }))
 let queue: Promise<void> = Promise.resolve()
 
 async function handle(ask: CookAsk): Promise<void> {
@@ -81,21 +85,40 @@ async function handle(ask: CookAsk): Promise<void> {
   }
 }
 
-async function installBridges(buf: ArrayBuffer | null): Promise<void> {
-  if (!buf || buf.byteLength === 0) return
+async function installSurvey({ survey, bytes }: CookSurvey): Promise<void> {
   try {
     const core = await getCore()
-    if (!core.bay_bridges) return
-    const bytes = new Uint8Array(buf)
-    const at = core.bay_room(bytes.length)
-    wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
-    if (core.bay_bridges() < 0) {
-      console.error('bridge survey invalid in cook worker; load-time street mound repair disabled')
-    }
+    const install = core[survey]
+    if (!install) return
+    const at = core.bay_room(bytes.byteLength)
+    wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
+    if (install() < 0) console.error(`cook worker rejected ${survey}`)
   } catch (err) {
-    console.error(`bridge survey install failed in cook worker: ${err instanceof Error ? err.message : String(err)}`)
+    console.error(`cook worker ${survey} failed: ${err instanceof Error ? err.message : String(err)}`)
   } finally {
-    releaseBuffer(buf)
+    releaseBuffer(bytes)
+  }
+}
+
+/** Off-thread SHA-256 verification (+ optional wire Blob copy) with zero-copy ArrayBuffer round-trip (#2855). */
+async function handleDigest(ask: DigestAsk): Promise<void> {
+  const { digestId, buf, expectedHash, makeWireBlob } = ask
+  try {
+    let sum: string | null = null
+    if (globalThis.crypto?.subtle) {
+      const hash = await crypto.subtle.digest('SHA-256', buf)
+      sum = [...new Uint8Array(hash)].map((v) => v.toString(16).padStart(2, '0')).join('')
+    }
+    const wireBlob = makeWireBlob && sum && (!expectedHash || sum === expectedHash)
+      ? new Blob([new Uint8Array([0]), buf])
+      : undefined
+    worker.postMessage({ digestId, sum, buf, ...(wireBlob ? { wireBlob } : {}) }, [buf])
+  } catch (err) {
+    try {
+      worker.postMessage({ digestId, error: String((err as Error)?.message ?? err), buf }, [buf])
+    } catch {
+      worker.postMessage({ digestId, error: String((err as Error)?.message ?? err) })
+    }
   }
 }
 
@@ -106,8 +129,12 @@ self.onmessage = (e: MessageEvent<CookMsg>) => {
     deliverWasm(data.wasm ?? null)
     return
   }
-  if ('bridges' in data) {
-    const next = queue.then(() => installBridges(data.bridges))
+  if ('digestId' in data) {
+    void handleDigest(data)
+    return
+  }
+  if ('survey' in data) {
+    const next = queue.then(() => installSurvey(data))
     queue = next.catch(() => {})
     return
   }

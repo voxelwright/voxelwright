@@ -1298,6 +1298,7 @@ await check('#544l: worker.ts scratch preserves all sectors across 16K and >256K
       memory: mem,
       edits_room() { return 64 },
       fine_cells() {},
+      house_quarters() {},
       fine_refused() { return 0 },
       sector_span() {
         const v = new Int32Array(mem.buffer, spanAt, 2)

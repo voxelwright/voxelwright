@@ -153,9 +153,16 @@ pub(crate) fn publish() {
 }
 
 /// What the last `advance` published.
-#[cfg(test)]
+#[cfg(any(test, feature = "offline-tools"))]
 pub(crate) fn told() -> StepStats {
     TOLD.with_borrow(|t| *t)
+}
+
+/// Takes and zeroes the current un-published tally (e.g. counters accumulated during `Bodies::blast`
+/// before the next `advance()` clears `TALLY`).
+#[cfg(any(test, feature = "offline-tools"))]
+pub(crate) fn take_tally() -> StepStats {
+    TALLY.take()
 }
 
 /// Where what was published lies, for the page to read.

@@ -9,6 +9,11 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "sim-lab"
+path = "src/bin/sim_lab.rs"
+required-features = ["offline-tools"]
+
 [features]
 default = ["offline-tools", "test-ffi"]
 # Offline Node-only mesh baking, hero mesh topology/QEM/packing, source gates, and far-bake helpers.
@@ -23,7 +28,7 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Local dev and agent rebuilds (`node core/build.mjs --fast`, the default off CI): no LTO, 16 codegen units, incremental.
+# Local dev and agent rebuilds (`node core/build.ts --fast`, the default off CI): no LTO, 16 codegen units, incremental.
 # Same code and the same panic = "abort", so behaviour matches; only speed and size differ. Production deploys
 # build `--release` (full LTO, one unit).
 [profile.fast-wasm]
@@ -33,7 +38,7 @@ lto = false
 codegen-units = 16
 incremental = true
 
-# Ultra-fast local iteration build (`node core/build.mjs --dev`): opt-level 1, no LTO, no strip, 16 codegen units, incremental.
+# Ultra-fast local iteration build (`node core/build.ts --dev`): opt-level 1, no LTO, no strip, 16 codegen units, incremental.
 # Keeps panic = "abort" and identical semantics while cutting incremental Rust->Wasm compile latency in half.
 [profile.dev-wasm]
 inherits = "release"
@@ -41,6 +46,17 @@ opt-level = 1
 lto = false
 codegen-units = 16
 incremental = true
+strip = false
+
+# Fast native CPU profile for `sim-lab` (`engine/perf/sim-lab.ts`, #2883): opt-level 2, no LTO,
+# incremental, unwind panics so scenario runner diagnostics stay crisp while building in seconds.
+[profile.sim-lab]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
+panic = "unwind"
 strip = false
 
 [profile.test]

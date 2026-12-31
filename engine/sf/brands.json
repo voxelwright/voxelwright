@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Configurable GTA-style parody names, sign palettes, category themes and per-place overrides for San Francisco storefronts. Edit any entry and run `node engine/sf/build.mjs` (or deploy) to regenerate bay/places.json and bay/map.bin automatically.",
+  "about": "Configurable GTA-style parody names, sign palettes, category themes and per-place overrides for San Francisco storefronts. Edit any entry and run `node engine/sf/build.ts` (or deploy) to regenerate bay/places.json and bay/map.bin automatically.",
   "policy": {
     "parodyBigChains": true,
     "keepIndependentNames": true,

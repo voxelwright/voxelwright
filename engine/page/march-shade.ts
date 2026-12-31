@@ -7,7 +7,7 @@
 // rgba16float world normals, and optional rgba16float glass panes MRT.
 //
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
-import type { World } from './world.ts'
+import type { ShaderWorldSpec } from './march-trace/common.ts'
 import { MARKS } from './marks.ts'
 import { asphaltLookWgsl, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
@@ -21,7 +21,7 @@ import { SURFACE_CLASS_WGSL } from './material/surface-class.ts'
 import { WALL_RAIN_WGSL } from './material/wall-rain.ts'
 import { directionalMipLookupWgsl } from './paged-cascade-mips-wgsl.ts'
 import { FOLIAGE_META_PACK_WGSL } from './wind-field-wgsl.ts'
-import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
+import { fineCellWgsl, treeCommonWgsl, STREET_IN_GLASS_WGSL, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import { volumetricCloudsBindings, volumetricCloudsWgsl } from './volumetric-clouds.ts'
 import { shadeTraceWgsl } from './march-shade/trace.ts'
 import { shadeTrackCWgsl } from './march-shade/track-c.ts'
@@ -64,7 +64,7 @@ export interface ShadeCodeDeps {
  * Keeps `litPrimary`, `litPane`, and `litReflect` separated so Metal never duplicates the 200-line primary
  * shading + localLights + worldClear body across reflection/pane loops, preventing the >60 s compile cliff.
  */
-export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean, probe = false, canGroundTrails = true): string {
+export function shadeCode(world: ShaderWorldSpec, deps: ShadeCodeDeps, useF16: boolean, probe = false, canGroundTrails = true): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedShade = `var hit = shadeMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
@@ -158,7 +158,7 @@ override USE_UPPER_WINDOW: bool = true;
 override USE_STUDIO_PODIUM: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
-// Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
+// Debug only (#704, scripts/frame-ledger.ts \`march\`): parts of shading left out for costing them, as bits. The
 // ledger swaps this line through \`march.reshade\`, so what a bit turns off is compiled out, not branched round.
 // 1 floor (the surface's kind as a colour, every target still written), 2 normals fitted from neighbour cells,
 // 4 autotile and bevels, 8 the sun's shadow taps, 16 the night's own lights on walls, 32 road marks and the
@@ -176,16 +176,23 @@ const CLASS_VIEW: bool = false;
 // The class of pixel this pipeline draws (#2646, shade-class.ts): 0 is the monolith, which draws them all. Any other
 // drops the pixels of the other classes and compiles out the code they need (the HAS_ gates).
 override CLASS: u32 = 0u;
-// Debug only (scripts/frame-ledger.mjs): the one class of pixel drawn, whichever code draws it. With CLASS 0 that is the
+// Debug only (scripts/frame-ledger.ts): the one class of pixel drawn, whichever code draws it. With CLASS 0 that is the
 // monolith's code and with CLASS the same number the class's own, on the same pixels.
 const SHADE_ONLY: u32 = 0u;
 // A class also keeps the parts its own pixels reach only here and there (shade-class.ts \`reached\`).
 override CLASS_EXACT: bool = false;
 // Per-pixel class discard gate: true for full-screen CLASS != 0 draws (S6); false for disjoint tiled pure buckets (S7a/S7b).
 override CLASS_CHECK_DISCARD: bool = true;
+// Disjoint tiled bucket index for vsTile (0..5) and compile-time surveyed-wall tag for bucket 5 (#2855).
+override TILE_BUCKET: u32 = 0u;
+override TILE_SURVEYED: bool = false;
 override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;
+// How far behind a pane the sky still lights a thing (from, to, in cells), and how much of it.
+const AT_GLASS = vec3f(4.0, 12.0, 0.9);
+// How far behind a pane (cells) other glass is a window across the room and no longer the same window cut coarser.
+const WINDOW_ACROSS = 20.0;
 // Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
 // real sheeting is ~100x at 0.2 degrees; a chase camera sits further off the headlights' line than a driver).
 const RETRO_GAIN = 24.0;
@@ -281,6 +288,7 @@ ${RING_WGSL}
 ${BESIDE4_WGSL}
 ${AROUND13_WGSL}
 ${VIS_PACK_WGSL}
+${STREET_IN_GLASS_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${SHADE_CLASS_WGSL}
 ${SHADE_CLASS_GATES_WGSL}

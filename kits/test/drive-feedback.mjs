@@ -4,7 +4,7 @@
 // `--both` prints each drive beside the old guess (the Race Tuner's `tyreCues` at 0) and each crash beside the old answers (`crashFeel` at 0).
 //
 //   node ../kits/test/drive-feedback.mjs
-import { crest, createLab, FLAT_STRIP, LAUNCH, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../engine/test/lib/drive-lab.mjs'
+import { crest, createLab, FLAT_STRIP, LAUNCH, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../engine/test/lib/drive-lab.ts'
 import { tellMass } from '../../engine/page/living/motor.ts'
 import { createTyres, feelTyres, hearTyres, restTyres, WHEELS_WORDS } from '../../engine/page/living/tyres.ts'
 import { blowTo, pushOn } from '../../engine/page/living/blows.ts'

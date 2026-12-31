@@ -9,8 +9,8 @@
 //        whatever lay behind it. Where it is drawn, the velocity target must hold TAA's sentinel (2, 2): pixels with
 //        it are counted with the water drawn and with it left out.
 //
-// The far model is San Francisco's, so the fog part opens the SF page from a built site: `--dist DIR` (sf/build.mjs's
-// output), or one this builds (`sf/build.mjs --fast`, with `--staged DIR` passed on where the pin is not staged here).
+// The far model is San Francisco's, so the fog part opens the SF page from a built site: `--dist DIR` (sf/build.ts's
+// output), or one this builds (`sf/build.ts --fast`, with `--staged DIR` passed on where the pin is not staged here).
 //
 //   node test/fog-water-rooms.mjs [--only fog,water] [--dist DIR | --staged DIR] [--out test/out/fog-water-rooms] [--tag new]
 import { spawnSync } from 'node:child_process'
@@ -18,7 +18,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, here, realmShot, start, still } from './kit.mjs'
 import { lookFrom, strikeAt } from './rows.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const only = new Set(arg('only', 'fog-uniform,water').split(','))
 const out = arg('out', join(here, 'test/out/fog-water-rooms'))
@@ -40,7 +40,7 @@ try {
     if (!dist) {
       dist = join(out, 'dist')
       const staged = arg('staged', null)
-      const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--fast', '--out', dist, ...(staged ? ['--staged', staged] : [])], { cwd: here, encoding: 'utf8' })
+      const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--fast', '--out', dist, ...(staged ? ['--staged', staged] : [])], { cwd: here, encoding: 'utf8' })
       if (built.status !== 0) throw new Error(`the SF site was not built: ${(built.stdout + built.stderr).trim().split('\n').at(-1)}`)
     }
     if (!existsSync(join(dist, 'sf', 'index.html'))) throw new Error(`no SF page in ${dist}`)

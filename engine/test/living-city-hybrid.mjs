@@ -5,16 +5,16 @@
 //   3. Zero-omniscience behind wall -> open crime -> interceptable witness window ->
 //      bystander-seen intimidation -> secondary witness -> descriptor Heat ->
 //      tactical dispatch search -> out-of-LOS car/outfit swap -> clean evasion
-//   4. Blackboard-to-engine/mind context builder -> form.mjs:asked() prompt-injection
+//   4. Blackboard-to-engine/mind context builder -> form.ts:asked() prompt-injection
 //      neutralization -> applyMindThought drives StateTree intent/mood/trust/gossip
 //   5. directorSummary() + directorCityBrief() telemetry & sanitization
 //
 //   node engine/test/living-city-hybrid.mjs
-import { createLivingCity } from '../rules/living-city.mjs'
-import { attachAffordances, make } from '../make/maker.mjs'
-import { read as readForm } from '../make/form.mjs'
-import { WISH, directorCityBrief } from '../make/director.mjs'
-import { BEHAVIOR_NOTES, asked, read as readMind } from '../mind/form.mjs'
+import { createLivingCity } from '../rules/living-city.ts'
+import { attachAffordances, make } from '../make/maker.ts'
+import { read as readForm } from '../make/form.ts'
+import { WISH, directorCityBrief } from '../make/director.ts'
+import { BEHAVIOR_NOTES, asked, read as readMind } from '../mind/form.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -32,7 +32,7 @@ const worldKind = (x, y, z) => {
   return 0
 }
 
-// Minimal in-memory World stub matching maker.mjs's World contract for dry make().
+// Minimal in-memory World stub matching maker.ts's World contract for dry make().
 const stubWorld = {
   address: 'stub://living-city',
   at: async ([x, y, z]) => ({ kind: y <= 0 ? 6 : 0, material: y <= 0 ? 6 : 0, ground: 0 }),
@@ -353,10 +353,10 @@ check(
   promptText.includes('CONTEXT:') &&
   !ctxSection.includes('\nSYSTEM:') &&
   !ctxSection.includes('\nNOTES:'),
-  'buildMindContext injects sanitized district/weather/witnessed/nearby_made and neutralizes prompt-injection payloads in form.mjs:asked()'
+  'buildMindContext injects sanitized district/weather/witnessed/nearby_made and neutralizes prompt-injection payloads in form.ts:asked()'
 )
 
-// Parse a mock model reply through form.mjs:read() and apply BEHAVIOR_NOTES via applyMindThought().
+// Parse a mock model reply through form.ts:read() and apply BEHAVIOR_NOTES via applyMindThought().
 const parsedReply = readMind(
   'SAY: Stay back—I saw what you did on this block!\n===\nmood: alarmed\nintent: flee\ntrust_delta: -2\nrumor: yes',
   BEHAVIOR_NOTES

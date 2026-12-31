@@ -438,7 +438,7 @@ def main():
         # columns from the ground up, and a column is no tree to look out from under: within 40 m of the eye only
         # buildings stand. The photograph has none of them in its frame but a few crowns at its bottom corner.
         stands = (ids > 0) | ((over > 2.0) & (dist > 40.0))
-        # Where a landmark's rule stands in the place (heroes.mjs), the lidar's own columns of it are left out.
+        # Where a landmark's rule stands in the place (heroes.ts), the lidar's own columns of it are left out.
         if os.path.exists(f'{DATA}/hero-boxes.json'):
             for box in json.load(open(f'{DATA}/hero-boxes.json')):
                 c = np.array(box['corners'])

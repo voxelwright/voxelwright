@@ -13,11 +13,11 @@ recordings under MIT; `NOTICE` lists all three.
 
 | Path | What it holds |
 | --- | --- |
-| `src/index.js` | The public API and `components`, the list of registered parts |
+| `src/index.ts` | The public API and `components`, the list of registered parts |
 | `src/components/` | One script per part, each opening with a comment that describes it |
-| `src/core/` | The stage, model, materials, light, looks, motion, sound, glyph sets, and the WebGL2 stand-in (`gl.js`) |
-| `src/looks/` | The lit look (`lit.js`), the slim look (`slim.js`), the instrument and its fittings (declared in `package.json` `sideEffects` alongside `src/core/fonts/*.js` so bundlers keep look and font registrations) |
-| `src/engine.js` | Re-exports the engine's WebGPU renderer from `../blocks/renderer.ts` |
+| `src/core/` | The stage, model, materials, light, looks, motion, sound, glyph sets, and the WebGL2 stand-in (`gl.ts`) |
+| `src/looks/` | The lit look (`lit.ts`), the slim look (`slim.ts`), the instrument and its fittings (declared in `package.json` `sideEffects` alongside `src/core/fonts/*.ts` so bundlers keep look and font registrations) |
+| `src/engine.ts` | Re-exports the engine's WebGPU renderer from `../blocks/renderer.ts` |
 | `css/` | `_kit.css` (tokens and the first parts) and one sheet per part |
 | `voxelmorphism.css` | Generated from `css/` by `tools/css.mjs`. Never edit it by hand |
 | `voxelmorphism/hardware-css` | `tools/css.mjs` as an export: `HARDWARE_CSS_FILES` and `hardwareCss()`, for a build that wants the hardware sheets alone (Studio, the blog) |
@@ -53,7 +53,7 @@ stripped, so kit pages run on the engine's renderer straight from the checkout.
 <button class="vx-button">Plant a seed</button>
 <label class="vx-toggle"><input type="checkbox" role="switch"><span class="vx-switch"></span>Water daily</label>
 <script type="module">
-  import { adopt } from './kit/src/index.js';
+  import { adopt } from './kit/src/index.ts';
   adopt();            // call again with a node after you add markup
 </script>
 ```
@@ -65,13 +65,11 @@ folder, then copy the stylesheet, `fonts/` and `NOTICE` beside it.
 
 ## Check a change
 
-Run from `engine/kit` with the showcase server up:
+Run from `engine/kit`:
 
 ```sh
 node tools/css.mjs --check              # voxelmorphism.css is what css/ makes
-PORT=5989 node tools/links.mjs          # every showcase page loads
-PORT=5989 node tools/instrument.mjs     # Signal Desk's controls, lighting, phone layout, renderer choice
-PORT=5989 node tools/parts.mjs          # every part page and every part's own check
+node tools/contrast.mjs                 # the palette's text against its surfaces
 ```
 
 The full set of gates is in [HILL.md](HILL.md). Visual changes follow [DESIGN.md](../../DESIGN.md). The site's tailored build of the kit is checked by

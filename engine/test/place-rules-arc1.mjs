@@ -26,7 +26,7 @@ import {
   encodeBuildingTraits,
   placeRulesBin,
   readBuildingTraits,
-} from '../sf/place-rules.mjs'
+} from '../sf/place-rules.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE = dirname(HERE)

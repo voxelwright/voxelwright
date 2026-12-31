@@ -6,11 +6,11 @@ import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { createWorkbenchHandler } from '../serve/workbench.mjs'
+import { createWorkbenchHandler } from '../serve/workbench.ts'
 import {
   getSculptedCarManifest,
   hasSculptedCarManifest,
@@ -48,7 +48,7 @@ import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculp
 import { answerDecodeAsk } from '../page/sculpted-car-worker.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
-import { seatsOf } from '../rules/car-seats.mjs'
+import { seatsOf } from '../rules/car-seats.ts'
 import { fetchCarsAhead } from '../page/sculpted-car-runtime/fetch-ahead.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)

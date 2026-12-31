@@ -22,12 +22,12 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { SEAT_REACH, STARTS, SWOOP_CLEAR } from '../page/homecoming.ts'
 
 /**
  * Only the billboards module itself: `boards.js` (unbundled, `--code`) or its hashed chunk (`c-boards-<hash>.js`,
- * sf/bundle.mjs). Never `boards-gate.js`, which street-kept.ts imports statically, so aborting it takes tier2 down.
+ * sf/bundle.ts). Never `boards-gate.js`, which street-kept.ts imports statically, so aborting it takes tier2 down.
  */
 export const BOARDS_MODULE = /\/(?:c-)?boards(?:-[0-9a-f]{6,})?\.js(?:\?.*)?$/
 
@@ -79,7 +79,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

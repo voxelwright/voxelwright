@@ -16,7 +16,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const dir = join(tmpdir(), `engine-step-${process.pid}`), out = arg('out', '')
 rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
 if (out) mkdirSync(out, { recursive: true })
-const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms')], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+const server = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms')], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
 const url = await new Promise((resolve, reject) => {
   server.stdout.on('data', (chunk) => { const m = /engine page on (http:\/\/127\.0\.0\.1:\d+)/.exec(String(chunk)); if (m) resolve(m[1]) })
   server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))
@@ -79,7 +79,7 @@ try {
   // What is asked for at home names no realm.
   await page.evaluate(() => globalThis.engine.ask({ wish: 'a bench' }))
   // The step, taken while riding a living thing.
-  // Beside it first: since #2454 the world gives a seat only to someone within reach of the car (rules/car-seats.mjs `canBoard`).
+  // Beside it first: since #2454 the world gives a seat only to someone within reach of the car (rules/car-seats.ts `canBoard`).
   const beside = await page.evaluate(() => {
     const e = globalThis.engine, at = e.alive.where(e.alive.things[0]).at, was = [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10]
     e.me.walk(false); e.pose.x = at[0] / 10; e.pose.z = (at[2] + 25) / 10; e.pose.y = at[1] / 10 + 1.65; e.me.walk(true)

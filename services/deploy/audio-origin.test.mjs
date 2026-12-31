@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { assertSafeRemoteUrl, isPrivateOrReservedIp } from '../../engine/sound/workbench/library.mjs'
-import { createAudioWorkbenchServer } from '../../engine/sound/workbench/server.mjs'
+import { assertSafeRemoteUrl, isPrivateOrReservedIp } from '../../engine/sound/workbench/library.ts'
+import { createAudioWorkbenchServer } from '../../engine/sound/workbench/server.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(dirname(here))
@@ -117,7 +117,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       await proxiedHealth.body?.cancel()
 
       // Hosted mode does not serve local dev static/kit routes even with origin secret.
-      const kitHosted = await fetch(`${srv.url}/kit/src/index.js`, { headers: { 'X-VW-Origin-Secret': originSecret } })
+      const kitHosted = await fetch(`${srv.url}/kit/src/index.ts`, { headers: { 'X-VW-Origin-Secret': originSecret } })
       assert.equal(kitHosted.status, 404)
       await kitHosted.body?.cancel()
 

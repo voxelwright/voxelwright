@@ -157,7 +157,7 @@ timer read "0.01 to 10 ms for the same work". Measured in headless Chrome WebGPU
 1280×720, 19.9% reflective coverage): compacted split reflections `45.99 ms` vs inline `58.76 ms` (`1.28×` faster),
 matte-only scene `0` tiles / `0` indirect workgroups, parity `mirrorRmse = 0.0033`, `matteRmse = 0.0000`, 2×2 Bayer
 temporal rough GGX `f0→1 RMSE 0.0390 → f10→11 0.0084` (`0.22×`), `0` reallocs across dynamic resolution changes.
-Measured 2026-12-05 by `scripts/frame-ledger.mjs --only march` (#704, Embarcadero chase view, 10 PM, M1 Pro): the
+Measured 2026-12-05 by `scripts/frame-ledger.ts --only march` (#704, Embarcadero chase view, 10 PM, M1 Pro): the
 march costs about 23 ms a rendered megapixel of the frame's 31: shading 15.2 (sun shadow taps 5.1, normals fitted from
 neighbour cells 3.4, autotile and bevels 2.7, road marks 2.1, mirrors 1.5, haze 1.2, the lighting itself 3.8), the
 visibility trace 6.8 (the rays the sparse fill could not answer for are 5.5 of it), the beam 1.4, split reflections

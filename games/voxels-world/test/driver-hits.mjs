@@ -1,7 +1,7 @@
 // Whether a driver is hit fairly in a moving car (#2447). The world steps a car and tells where it is thirty times a
 // second and who sits in it ten times, over lines that are late and uneven; a page draws both by its own clock
 // (door-clock.ts, body-track.ts, person-track.ts), meets the box it drew with its own ray (ray-hit.ts), finds the
-// driver in it (friends-hit.ts) and says so; the world looks back to that moment and judges it (engine/rules/hits.mjs).
+// driver in it (friends-hit.ts) and says so; the world looks back to that moment and judges it (engine/rules/hits.ts).
 // All of that is the game's own code. The car, the lines and the clock are played by hand from seeds: across, towards
 // and away from the shooter, on a slope and in a turn, at 5, 15 and 30 m/s. Whoever aims at the driver as they are
 // drawn hits them; whoever aims a metre and a half beside the car as it is drawn does not, nor by saying they did.
@@ -13,10 +13,10 @@ import { doorClock } from '../../../engine/page/door-clock.ts'
 import { shotQueue } from '../../../engine/page/fired.ts'
 import { personTrack } from '../../../engine/page/person-track.ts'
 import { traceWorldRay } from '../../../engine/page/ray-hit.ts'
-import { hits as hitting } from '../../../engine/rules/hits.mjs'
-import { passives } from '../../../engine/rules/passive.mjs'
-import { mark, markHeard } from '../../../engine/rules/sampled.mjs'
-import { hitsTold, ROUND } from '../../../engine/rules/shots.mjs'
+import { hits as hitting } from '../../../engine/rules/hits.ts'
+import { passives } from '../../../engine/rules/passive.ts'
+import { mark, markHeard } from '../../../engine/rules/sampled.ts'
+import { hitsTold, ROUND } from '../../../engine/rules/shots.ts'
 import { createCombatTools } from '../../../kits/combat/combat-tools.ts'
 import { friendsHit } from '../places/sf/main/friends-hit.ts'
 
@@ -95,7 +95,7 @@ async function drive({ on, long, up = 0 }, v, { late = 80, jitter = 30, seed = 1
   for (let t = 0; t < WAIT + lasts; t += t < 600 ? 200 : 2000) at(NOW + t, ping)
   for (let t = 0; t < WAIT + lasts; t += STEP) at(NOW + t + 1, () => {
     const now = clock, p = where(now - NOW)
-    // (Whoever rides is carried ten times a second, and told with the car's place of the same step: things.mjs `carry`.)
+    // (Whoever rides is carried ten times a second, and told with the car's place of the same step: things.ts `carry`.)
     if (now - carried >= 100 - STEP / 2) {
       carried = now
       const b = folk.get('bram'), seat = turned(p.rot, SEAT), f = turned(p.rot, [1, 0, 0])

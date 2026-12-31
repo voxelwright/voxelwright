@@ -1,5 +1,5 @@
 // The sky of zahynailo.dev's view (#2288): night over the city, for everyone who comes (the owner, 22 December 2026). The
-// page's still is of the same hour (services/site/static/home/sky.js), so the live city opens in the light the page is
+// page's still is of the same hour (services/site/static/home/sky.ts), so the live city opens in the light the page is
 // already in, and the visitor's Time fader moves it from there.
 import { createAtmosphere, type Atmosphere } from '../../../../../engine/page/main/atmosphere.ts'
 import type { Core } from '../../../../../engine/page/main/types.ts'

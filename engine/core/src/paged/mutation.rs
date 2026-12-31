@@ -1,21 +1,21 @@
 //! One ordered intent in, absolute BMD2 brick replacements out. Only current
 //! values outlive an edit. Immutable seeds may arrive before or after a write.
-use super::{Arena, Dirty, Error, FastMap, Key, MAGIC, Sector, Store, VERSION, codec::*, sector, surface};
+use super::{Arena, Dirty, Error, FastMap, Key, MAGIC, MAX_EDIT_SECTORS, Sector, Store, VERSION, codec::*, sector, surface};
 use crate::{
     Edit, Scratch,
-    kinds::FINE,
+    kinds::{self, FINE},
     tree::{self, Kind, UNIFORM},
 };
 
 // Ordered ids are part of BMD2, including when eviction restores many
 // sparse bricks into a newly arrived snapshot.
-type Blocks = std::collections::BTreeMap<usize, Image>;
+pub(super) type Blocks = std::collections::BTreeMap<usize, Image>;
 pub(super) type Layer = FastMap<Key, Blocks>;
 
 #[derive(Default)]
 pub(super) struct Overlay {
     pub live: bool,
-    pub sectors: Layer,
+    pub sectors: FastMap<Key, SavedBlocks>,
     pub bricks: usize,
     pub delta_words: usize,
     pub writes: usize,
@@ -42,6 +42,85 @@ pub(super) struct Image {
     pub attrs: Option<[u32; 64]>,
     // Keep nested blocks packed. A street has many identical 4³ grades.
     pub fine: Fine,
+}
+
+// A permanent empty near brick is a tombstone: an old sector arriving
+// tomorrow must still lose these cells. A tower can leave over a million
+// of them. Keep one bit per brick instead of a full cell/attribute image.
+// Temporary images and L2+ parents can have deferred restores and keep their state.
+#[derive(Default, PartialEq)]
+pub(super) struct SavedBlocks {
+    pub(super) images: Blocks,
+    air: Option<Box<Dirty>>,
+}
+
+static AIR: Image = Image { retention: Retention::Permanent, cells: [0; 64], attrs: None, fine: Vec::new() };
+
+impl SavedBlocks {
+    fn cleared(&self, id: usize) -> bool {
+        self.air.as_ref().is_some_and(|mask| mask.0[id / 64] & (1 << (id & 63)) != 0)
+    }
+
+    pub(super) fn get(&self, &id: &usize) -> Option<&Image> {
+        if self.cleared(id) { Some(&AIR) } else { self.images.get(&id) }
+    }
+
+    pub(super) fn contains_key(&self, id: &usize) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.air.is_none()
+    }
+
+    // BMD2 emits ids in increasing order, including interleaved holes.
+    pub(super) fn occupied(&self) -> Dirty {
+        let mut ids = self.air.as_deref().copied().unwrap_or_default();
+        for &id in self.images.keys() {
+            ids.add(id);
+        }
+        ids
+    }
+
+    pub(super) fn retain_ids(&mut self, keep: &Dirty) {
+        self.images.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
+        if let Some(mask) = &mut self.air {
+            for (word, bits) in mask.0.iter_mut().zip(&keep.0) {
+                *word &= bits;
+            }
+            if mask.empty() {
+                self.air = None;
+            }
+        }
+    }
+
+    pub(super) fn remove(&mut self, id: usize) -> bool {
+        if !self.cleared(id) {
+            return self.images.remove(&id).is_some();
+        }
+        let mask = self.air.as_mut().unwrap();
+        mask.0[id / 64] &= !(1 << (id & 63));
+        if mask.empty() {
+            self.air = None;
+        }
+        true
+    }
+
+    /// True for a new brick, including one cleared on its first edit.
+    fn insert(&mut self, level: u32, id: usize, image: Image) -> bool {
+        if level <= 1 && image == AIR {
+            if self.cleared(id) {
+                return false;
+            }
+            self.air.get_or_insert_with(Default::default).add(id);
+            return self.images.remove(&id).is_none();
+        }
+        let cleared = self.cleared(id);
+        if cleared {
+            self.remove(id);
+        }
+        self.images.insert(id, image).is_none() && !cleared
+    }
 }
 
 pub(super) fn index(id: usize, bit: usize) -> usize {
@@ -82,9 +161,103 @@ pub(super) fn load(cells: &[Kind; 64], fine: &Fine, s: &mut Scratch, id: usize) 
     }
 }
 
+#[inline]
+pub(super) fn is_window(k: Kind) -> bool {
+    kinds::material(k) == kinds::GLASS && (k >> 8) >= 248
+}
+
+/// Returns the authored `SurfaceAttr` for a tinted glass cell (`GLASS` with room lit code
+/// `248..=255` and daytime tint swatch `1..=241`), preserving `RUBBLE`/`POLISHED` finish flags on `k`. Returns `None` for
+/// untinted or non-glass cells. A cell cut finer keeps its light codes in its quarter cells, and the tint of them all here.
+/// All glass is as smooth and no metal, so where those are told of another surface a coat tells which way its wall looks
+/// (`scratch::coat`), turned so that plain glass says it is not known.
+#[inline]
+pub(super) fn glass_tint_attr(k: Kind, coat: u16) -> Option<u32> {
+    let tint = coat & 255;
+    if !is_window(k) || coat == 0 || tint >= 242 {
+        return None;
+    }
+    // Clear glass has no coat, and tells its wall all the same.
+    let own = if tint == 0 { k } else { (k & 0xff) | (tint << 8) };
+    Some(surface::surface(own) ^ u32::from(coat >> 8) << 20)
+}
+
+pub(super) fn attrs_from_tints(cells: &[Kind; 64], tints: Option<&[u16; 64]>) -> Option<[u32; 64]> {
+    let tints = tints?;
+    let mut attrs = [0u32; 64];
+    let mut custom = false;
+    for (bit, (&k, &tint)) in cells.iter().zip(tints).enumerate() {
+        if let Some(a) = glass_tint_attr(k, tint) {
+            if !custom {
+                for (prev, &pk) in cells[..bit].iter().enumerate() {
+                    if pk != 0 {
+                        attrs[prev] = surface::surface(pk);
+                    }
+                }
+                custom = true;
+            }
+            attrs[bit] = a;
+        } else if custom && k != 0 {
+            attrs[bit] = surface::surface(k);
+        }
+    }
+    custom.then_some(attrs)
+}
+
+pub(super) fn attrs_from_scratch(s: &Scratch, id: usize, cells: &[Kind; 64]) -> Option<[u32; 64]> {
+    if !s.has_glass_tints() || (s.glass_tint_mid_mask(id >> 6) >> (id & 63)) & 1 == 0 {
+        return None;
+    }
+    let mut attrs = [0u32; 64];
+    let mut custom = false;
+    for (bit, &k) in cells.iter().enumerate() {
+        let tinted = if is_window(k) {
+            glass_tint_attr(k, s.coat(index(id, bit)))
+        } else {
+            None
+        };
+        if let Some(a) = tinted {
+            if !custom {
+                for (prev, &pk) in cells[..bit].iter().enumerate() {
+                    if pk != 0 {
+                        attrs[prev] = surface::surface(pk);
+                    }
+                }
+                custom = true;
+            }
+            attrs[bit] = a;
+        } else if custom && k != 0 {
+            attrs[bit] = surface::surface(k);
+        }
+    }
+    custom.then_some(attrs)
+}
+
+#[inline]
+pub(super) fn read_cold_brick(
+    staged: Option<&Blocks>,
+    overlay: Option<&SavedBlocks>,
+    kept: Option<&super::pristine::Kept>,
+    id: usize,
+) -> ([Kind; 64], Option<[u32; 64]>) {
+    if let Some(img) = staged.and_then(|map| map.get(&id)) {
+        (img.cells, img.attrs)
+    } else if let Some(img) = overlay.and_then(|map| map.get(&id)) {
+        (img.cells, img.attrs)
+    } else if let Some(kept) = kept {
+        kept.brick_cells_and_attrs(id)
+    } else {
+        ([0; 64], None)
+    }
+}
+
 impl Image {
     pub fn coarse(cells: [Kind; 64]) -> Self {
         Self { retention: Retention::Permanent, cells, attrs: None, fine: Vec::new() }
+    }
+
+    pub(super) fn coarse_with_attrs(cells: [Kind; 64], attrs: Option<[u32; 64]>) -> Self {
+        Self { retention: Retention::Permanent, cells, attrs, fine: Vec::new() }
     }
 
     pub(super) fn attr_at(&self, bit: usize) -> u32 {
@@ -99,6 +272,7 @@ impl Image {
 
     pub(super) fn preserve_untouched(&mut self, old: &Self, changed: u64) {
         let Some(old_attrs) = old.attrs else {
+            self.attrs = None;
             return;
         };
         let mut merged = [0u32; 64];
@@ -122,22 +296,27 @@ impl Image {
         self.attrs = custom.then_some(merged);
     }
 
-    pub(super) fn read(s: &Scratch, id: usize) -> Self {
+    pub(super) fn read_plain(s: &Scratch, id: usize) -> Self {
         let mut fine = Vec::new();
         let cells = std::array::from_fn(|bit| {
             let i = index(id, bit);
             let k = s.cells[i];
             if k & FINE != 0 {
-                let Some(block) = s.fine_of.get(&(i as u32)).and_then(|&b| s.fine.get(b as usize)) else {
-                    return k & !FINE;
-                };
                 let mut buf = [0; 273];
-                let (coarse, n) = tree::pack_block(block, &mut buf, &mut [0; 512]);
-                fine.push((bit, !coarse, buf[..n].into()));
+                let Some((eight, n)) = s.pack_fine(i as u32, &mut buf) else { return k & !FINE };
+                fine.push((bit, eight, buf[..n].into()));
             }
             k
         });
         Self { retention: Retention::Permanent, cells, attrs: None, fine }
+    }
+
+    pub(super) fn read(s: &Scratch, id: usize) -> Self {
+        let mut img = Self::read_plain(s, id);
+        if s.has_glass_tints() {
+            img.attrs = attrs_from_scratch(s, id, &img.cells);
+        }
+        img
     }
 
     pub fn load(&self, s: &mut Scratch, id: usize) {
@@ -160,7 +339,7 @@ impl Image {
 
 impl Overlay {
     fn insert(&mut self, key: Key, id: usize, image: Image) {
-        if self.sectors.entry(key).or_default().insert(id, image).is_none() && key.level == 0 {
+        if self.sectors.entry(key).or_default().insert(key.level, id, image) && key.level == 0 {
             self.bricks += 1;
         }
     }
@@ -185,7 +364,8 @@ impl Overlay {
         let Some(patches) = self.sectors.get(&key) else { return Ok((seed, dirty)) };
         let mut data = Vec::new();
         let mut count = 0;
-        for (&id, image) in patches {
+        for id in patches.occupied().ids() {
+            let image = patches.get(&id).unwrap();
             // A final reduction may still need this old image if evicted.
             // A fresh seed already supplies the current base.
             if image.retention == Retention::Restore {
@@ -263,12 +443,12 @@ fn affected(edits: &[Edit]) -> Result<(FastMap<Key, Dirty>, Option<FastMap<Key, 
                         if local.empty() {
                             continue;
                         }
-                        if keys.len() == 256 && !keys.contains_key(&key) {
+                        if keys.len() == MAX_EDIT_SECTORS && !keys.contains_key(&key) {
                             return Err(Error::Invalid);
                         }
                         keys.entry(key).or_default().merge(&local);
                     } else {
-                        if keys.len() == 256 && !keys.contains_key(&key) {
+                        if keys.len() == MAX_EDIT_SECTORS && !keys.contains_key(&key) {
                             return Err(Error::Invalid);
                         }
                         let dirty = keys.entry(key).or_default();
@@ -312,7 +492,7 @@ fn affected(edits: &[Edit]) -> Result<(FastMap<Key, Dirty>, Option<FastMap<Key, 
                                 keys.entry(prev).or_default().merge(&last_dirty);
                                 last_dirty = Dirty::default();
                             }
-                            if keys.len() == 256 && !keys.contains_key(&key) {
+                            if keys.len() == MAX_EDIT_SECTORS && !keys.contains_key(&key) {
                                 return Err(Error::Invalid);
                             }
                             last_key = Some(key);
@@ -527,6 +707,14 @@ impl Store {
         }
         let edits = crate::read_edits(words);
         let (keys, sector_runs) = affected(&edits)?;
+        // A generated L1 wall can span rooms which already read as air at L0.
+        // An aligned permanent clear covers whole L1 bricks. Even if none of
+        // the eight children changed, their parent must be reduced once.
+        const PARENT_SIDE: i32 = 8;
+        let clear_parents = group == 0 && self.filter_to > 0 && edits.iter().all(|e| {
+            matches!(e, Edit::Boxes(boxes) if boxes.iter().all(|b|
+                b.kind == 0 && (b.x0 | b.x1 | b.y0 | b.y1 | b.z0 | b.z1) & (PARENT_SIDE - 1) == 0))
+        });
         let fine = edits.iter().any(|e| matches!(e, Edit::Fine(..)));
         let blast = match edits.as_slice() {
             [Edit::Ball { centre, radius, kind: 0 }] => {
@@ -538,6 +726,7 @@ impl Store {
         let mut damage = FastMap::<Key, Vec<u64>>::default();
         let mut undo = super::retire::Writes::default();
         let mut cold_l1 = FastMap::<(Key, usize), [Kind; 64]>::default();
+        let mut cold_l1_attrs = FastMap::<(Key, usize), [u32; 64]>::default();
         // Group vertically stacked sectors together so cold fills share bay's per-(sx, sz) column cache (#2443).
         let mut ordered_keys: Vec<(Key, Dirty)> = keys.into_iter().collect();
         ordered_keys.sort_unstable_by_key(|(k, _)| (k.x, k.z, k.y));
@@ -550,6 +739,18 @@ impl Store {
                 }
             } else {
                 FastMap::default()
+            };
+            let parent = if clear_parents { self.overlay.sectors.get(&key.parent()) } else { None };
+            let needs_parent = |id: usize, dirty: &Dirty| {
+                // Visit in increasing id order. The low x,z,y bits select
+                // the last sibling. A changed sibling already owns the
+                // reduction. Otherwise save one empty child with zero
+                // damage to carry the clear through eviction and fallback.
+                const LAST: usize = 1 | 4 | 16;
+                const SIBLINGS: u64 = 0x0033_0033;
+                clear_parents && id & LAST == LAST
+                    && dirty.0[id / 64] & (SIBLINGS << ((id & 63) - LAST)) == 0
+                    && !parent.is_some_and(|p| p.cleared(key.parent_brick(id)))
             };
             let resident = self.active.get(&key).filter(|r| !r.provisional);
             if resident.is_none() && !fine {
@@ -590,7 +791,7 @@ impl Store {
                     if group != 0 {
                         removable.with_written_masks(key, &edits, |written_masks| {
                             for (id, old) in prior {
-                                let mut after = Image::read(s, id);
+                                let mut after = Image::read_plain(s, id);
                                 let cell_diff = old.difference(&after);
                                 after.preserve_untouched(&old, cell_diff);
                                 let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
@@ -608,11 +809,11 @@ impl Store {
                         });
                     } else {
                         for (id, old) in prior {
-                            let mut after = Image::read(s, id);
+                            let mut after = Image::read_plain(s, id);
                             let cell_diff = old.difference(&after);
                             after.preserve_untouched(&old, cell_diff);
                             let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
-                            if changed != 0 {
+                            if changed != 0 || needs_parent(id, &sector_dirty) {
                                 damage.entry(key).or_default().push(changed);
                                 sector_dirty.add(id);
                                 patches.entry(key).or_default().insert(id, after);
@@ -686,30 +887,20 @@ impl Store {
                     }
                     if sib_xz == [0; 4] {
                         for p_id in parent_dirty.ids() {
-                            let cells = Self::filter(p_id, |b| {
-                                if let Some(img) = sector_patches.and_then(|m| m.get(&b)) {
-                                    img.cells
-                                } else if let Some(prev) = saved.and_then(|m| m.get(&b)) {
-                                    prev.cells
-                                } else {
-                                    [0; 64]
-                                }
-                            });
+                            let (cells, attrs) = Self::filter(p_id, |b| read_cold_brick(sector_patches, saved, None, b));
                             cold_l1.insert((parent, p_id), cells);
+                            if let Some(a) = attrs {
+                                cold_l1_attrs.insert((parent, p_id), a);
+                            }
                         }
                     } else {
                         super::pristine::with_sector_columns(s, key, sib_xz, |kept, _| {
                             for p_id in parent_dirty.ids() {
-                                let cells = Self::filter(p_id, |b| {
-                                    if let Some(img) = sector_patches.and_then(|m| m.get(&b)) {
-                                        img.cells
-                                    } else if let Some(prev) = saved.and_then(|m| m.get(&b)) {
-                                        prev.cells
-                                    } else {
-                                        kept.brick_cells(b)
-                                    }
-                                });
+                                let (cells, attrs) = Self::filter(p_id, |b| read_cold_brick(sector_patches, saved, Some(kept), b));
                                 cold_l1.insert((parent, p_id), cells);
+                                if let Some(a) = attrs {
+                                    cold_l1_attrs.insert((parent, p_id), a);
+                                }
                             }
                         });
                     }
@@ -754,16 +945,19 @@ impl Store {
                 super::pristine::fill(s, key);
                 let saved = self.overlay.sectors.get(&key);
                 if let Some(saved) = saved {
-                    for (&id, image) in saved {
+                    for id in saved.occupied().ids() {
+                        let image = saved.get(&id).unwrap();
                         image.load(s, id);
                     }
                 }
                 prior.extend(dirty.ids().map(|id| {
-                    let mut img = Image::read(s, id);
                     if let Some(prev) = saved.and_then(|m| m.get(&id)) {
+                        let mut img = Image::read_plain(s, id);
                         img.attrs = prev.attrs;
+                        (id, img)
+                    } else {
+                        (id, Image::read(s, id))
                     }
-                    (id, img)
                 }));
             }
             if prior.is_empty() {
@@ -785,7 +979,7 @@ impl Store {
             if group != 0 {
                 self.removable.with_written_masks(key, &edits, |written_masks| {
                     for (id, old) in prior {
-                        let mut after = Image::read(s, id);
+                        let mut after = Image::read_plain(s, id);
                         let cell_diff = old.difference(&after);
                         after.preserve_untouched(&old, cell_diff);
                         let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
@@ -803,11 +997,11 @@ impl Store {
                 });
             } else {
                 for (id, old) in prior {
-                    let mut after = Image::read(s, id);
+                    let mut after = Image::read_plain(s, id);
                     let cell_diff = old.difference(&after);
                     after.preserve_untouched(&old, cell_diff);
                     let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
-                    if changed != 0 {
+                    if changed != 0 || needs_parent(id, &sector_dirty) {
                         // dirty.ids() and the patch map both enumerate ascending
                         // brick ids. A removable layer is support, not damage.
                         damage.entry(key).or_default().push(changed);
@@ -824,13 +1018,28 @@ impl Store {
                 for id in sector_dirty.ids() {
                     parent_dirty.add(key.parent_brick(id));
                 }
+                let sector_patches = patches.get(&key);
+                let saved = self.overlay.sectors.get(&key);
                 for p_id in parent_dirty.ids() {
-                    let cells = Self::filter(p_id, |b| std::array::from_fn(|bit| s.cells[index(b, bit)]));
+                    let (cells, attrs) = Self::filter(p_id, |b| {
+                        if let Some(img) = sector_patches.and_then(|m| m.get(&b)) {
+                            (img.cells, img.attrs)
+                        } else if let Some(prev) = saved.and_then(|m| m.get(&b)) {
+                            (prev.cells, prev.attrs)
+                        } else {
+                            let c = std::array::from_fn(|bit| s.cells[index(b, bit)]);
+                            let a = attrs_from_scratch(s, b, &c);
+                            (c, a)
+                        }
+                    });
                     cold_l1.insert((parent, p_id), cells);
+                    if let Some(a) = attrs {
+                        cold_l1_attrs.insert((parent, p_id), a);
+                    }
                 }
             }
         }
-        self.publish_with_prefiltered(intent, patches, damage, packet, &cold_l1)?;
+        self.publish_with_prefiltered(intent, patches, damage, packet, &cold_l1, cold_l1_attrs)?;
         self.removable.commit(undo);
         Ok(())
     }
@@ -842,7 +1051,7 @@ impl Store {
         damage: FastMap<Key, Vec<u64>>,
         packet: &mut Vec<u32>,
     ) -> Result<(), Error> {
-        self.publish_with_prefiltered(intent, patches, damage, packet, &FastMap::default())
+        self.publish_with_prefiltered(intent, patches, damage, packet, &FastMap::default(), FastMap::default())
     }
 
     fn publish_with_prefiltered(
@@ -852,13 +1061,14 @@ impl Store {
         damage: FastMap<Key, Vec<u64>>,
         packet: &mut Vec<u32>,
         pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
+        pre_filtered_attrs: FastMap<(Key, usize), [u32; 64]>,
     ) -> Result<(), Error> {
         let mut cold = Vec::new();
         let mut cold_damage = Vec::new();
         let mut releases = Vec::new();
         let mut cold_releases = Vec::new();
         let mut absent = 0;
-        if patches.len() > 256 {
+        if patches.len() > MAX_EDIT_SECTORS {
             return Err(Error::Invalid);
         }
         for (key, images) in &patches {
@@ -885,7 +1095,9 @@ impl Store {
         if !patches.is_empty() {
             // Only the resident subset needs GPU slots. The staging layer
             // also supplies changes beyond the box to the near reductions.
-            self.apply_changes_with_prefiltered(packet, patches, false, pre_filtered)?;
+            super::cascade::with_prefiltered_attrs(pre_filtered_attrs, || {
+                self.apply_changes_with_prefiltered(packet, patches, false, pre_filtered)
+            })?;
         } else {
             // Even a no-op (e.g. a second cut in air) acknowledges its
             // sequence. There is no empty sector on the BMD2 wire.
@@ -944,7 +1156,7 @@ impl Store {
                     let mut need_survey = false;
                     if fast_span {
                         let mut active_secs: [Option<&super::Resident>; 8] = [None; 8];
-                        let mut overlay_secs: [Option<&Blocks>; 8] = [None; 8];
+                        let mut overlay_secs: [Option<&SavedBlocks>; 8] = [None; 8];
                         let mut kept_secs: [Option<&super::pristine::Kept>; 8] = [None; 8];
                         for k in 0..span_secs {
                             let key = Key { x: sx, y: sy_lo + k as i32, z: sz, level: 0 };
@@ -1065,7 +1277,7 @@ impl Store {
                     let px = lx & 3;
                     let pz = lz & 3;
                     let mut active_secs: [Option<&super::Resident>; 4] = [None; 4];
-                    let mut overlay_secs: [Option<&Blocks>; 4] = [None; 4];
+                    let mut overlay_secs: [Option<&SavedBlocks>; 4] = [None; 4];
                     let mut kept_secs: [Option<&super::pristine::Kept>; 4] = [None; 4];
                     for k in 0..n_sec {
                         let key = Key { x: sx, y: sy0 + k as i32, z: sz, level: 0 };
@@ -1148,7 +1360,7 @@ impl Store {
                 let px = lx & 3;
                 let pz = lz & 3;
                 let mut active_secs: [Option<&super::Resident>; 4] = [None; 4];
-                let mut overlay_secs: [Option<&Blocks>; 4] = [None; 4];
+                let mut overlay_secs: [Option<&SavedBlocks>; 4] = [None; 4];
                 let mut kept_secs: [Option<&super::pristine::Kept>; 4] = [None; 4];
                 for k in 0..n_sec {
                     let key = Key { x: sx, y: sy0 + k as i32, z: sz, level: 0 };
@@ -1224,7 +1436,7 @@ impl Store {
                 for x in x0 >> 6..=(x0 + 252) >> 6 {
                     let key = Key { x, y, z, level: 0 };
                     let Some(blocks) = self.overlay.sectors.get(&key) else { continue };
-                    for &id in blocks.keys() {
+                    for id in blocks.occupied().ids() {
                         let [bx, _, bz] = brick_xyz(id);
                         let i = x * 16 + bx as i32 - (x0 >> 2);
                         let j = z * 16 + bz as i32 - (z0 >> 2);

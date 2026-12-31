@@ -15,9 +15,11 @@ publish() (
     args+=(--mode "$mode")
   fi
   if [[ "$mode" == world || "$mode" == world-dev ]]; then
+    # The pinned release as it is: a city with rebuilt buildings (#2580) stops here, before the upload.
+    node buildings.ts check "$folder"
     pin="$(node -p "require('../../engine/sf/pilot/current.json').release")"
     manifest="/$(node -p "require('../../engine/sf/pilot/current.json').manifest")"
-    # (The three words are any friend's link: the game answers at each, public-routes.mjs `phraseRedirects`.)
+    # (The three words are any friend's link: the game answers at each, public-routes.ts `phraseRedirects`.)
     pages=(/ /foggy-pelican-trolley /build.json /current.json "$manifest")
   else
     pages=(/ /blog/ /blog/feed.xml)
@@ -45,13 +47,14 @@ publish() (
     fi
   }
   trap finish EXIT
-  # The blog's posts are in a store of their own: without it every post would be gone from the site (blog-db.mjs).
+  # The blog's posts are in a store of their own: without it every post would be gone from the site (blog-db.ts).
   if [[ -z "$mode" ]]; then
-    node blog-db.mjs
+    node blog-db.ts
   fi
   # zahynailo.dev's "/" brings in the live city: everything it asks for must be in the folder before it goes (#2288).
   if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'data-view=' "$folder/index.html"; then
-    node landing-check.mjs "$folder"
+    node buildings.ts check "$folder"
+    node landing-check.ts "$folder"
   fi
   # Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
   # other's output ("no root config found"). Take turns for the build and upload; the live checks still overlap.
@@ -131,7 +134,7 @@ publish() (
     [[ "$status" == 302 || "$status" == 401 || "$status" == 403 ]]
     # And live: the landing's code, its stylesheets and its city's files answer as the page asks for them (#2288).
     if grep -q 'data-view=' "$folder/index.html"; then
-      node landing-check.mjs "$origin" "$folder"
+      node landing-check.ts "$origin" "$folder"
     fi
     # An empty store answers 503 above; one that lost its published posts still answers, so look for one. After the
     # landing's check, which waits for the version just deployed. Into a file: `curl | grep -q` fails on a long answer.
@@ -152,8 +155,8 @@ publish() (
 case "$target" in
   dev)
     echo "Deploying dev world Worker (voxelwright-dev at https://dev.voxels.world); rolls back if its live check fails." >> "$GITHUB_STEP_SUMMARY"
-    # Pending feedback-database migrations first: the new Worker may read what they add (migrate.mjs).
-    node migrate.mjs dev
+    # Pending feedback-database migrations first: the new Worker may read what they add (migrate.ts).
+    node migrate.ts dev
     publish voxelwright-dev world-dev https://dev.voxels.world dist-world-dev 2>&1 | sed -u 's/^/[voxelwright-dev] /'
     ;;
   site)
@@ -164,7 +167,7 @@ case "$target" in
     # The two Workers are independent, so they deploy and are checked side by side, each with its own scratch files and its
     # own rollback. Each is waited on by itself: one failing never hides the other's outcome, and the step fails if either did.
     echo "Both Workers build one at a time, then are checked side by side; each rolls itself back if its own live check fails." >> "$GITHUB_STEP_SUMMARY"
-    node migrate.mjs production
+    node migrate.ts production
     publish voxelwright world https://voxels.world dist-world 2>&1 | sed -u 's/^/[voxelwright] /' & world=$!
     publish zahynailo "" https://zahynailo.dev dist 2>&1 | sed -u 's/^/[zahynailo] /' & site=$!
     rc=0

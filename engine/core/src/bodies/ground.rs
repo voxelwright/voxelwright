@@ -160,6 +160,7 @@ impl Ground {
             edits: Vec::new(),
             edit_gen: 0,
             recent_mutations: std::collections::VecDeque::new(),
+            mutation_log_cap: MUTATION_LOG_CAP,
             dropped_mutation_gen: 0,
             own_edits: Vec::new(),
             own_count: 0,
@@ -405,6 +406,22 @@ impl Ground {
             self.edit_roles.shrink_to(target);
             self.boxes.shrink_to(target);
             self.run_index.shrink_to(target);
+        }
+        let mut_target = self.recent_mutations.len().max(64);
+        if self.recent_mutations.capacity() > mut_target.saturating_mul(2) {
+            self.recent_mutations.shrink_to(mut_target);
+        }
+    }
+
+    pub(crate) fn set_mutation_log_cap(&mut self, cap: usize) {
+        self.mutation_log_cap = cap.max(64);
+        while self.recent_mutations.len() > self.mutation_log_cap {
+            if let Some((evicted_gen, _, _, _)) = self.recent_mutations.pop_front() {
+                self.dropped_mutation_gen = self.dropped_mutation_gen.max(evicted_gen);
+            }
+        }
+        if self.recent_mutations.capacity() > self.mutation_log_cap.saturating_mul(2) {
+            self.recent_mutations.shrink_to(self.recent_mutations.len().max(64));
         }
     }
 
@@ -816,7 +833,7 @@ impl Ground {
         }
         self.blast_patch = None;
         self.edit_gen = self.edit_gen.saturating_add(1);
-        if self.recent_mutations.len() >= MUTATION_LOG_CAP {
+        if self.recent_mutations.len() >= self.mutation_log_cap {
             if let Some((evicted_gen, _, _, _)) = self.recent_mutations.pop_front() {
                 self.dropped_mutation_gen = self.dropped_mutation_gen.max(evicted_gen);
             }
@@ -1051,6 +1068,19 @@ impl Ground {
         self.edit_roles.iter().zip(&self.boxes).any(|(role, (lo, hi))| {
             matches!(role, EditRole::WalkIn { stocked: true }) && (0..3).all(|i| lo[i] < low[i] + size[i] as i32 && hi[i] > low[i])
         })
+    }
+
+    /// Whether a cell was emptied to build there, by boxes the page laid, as a garage's bay is, and not by the solver or a
+    /// blast. None where nothing has touched the cell, or only a shop's room: that is no damage to the front (`edits_touch`),
+    /// and what hangs over the shop stays. (What the solver cut is told again without its mark when a world is replayed.
+    /// Then it counts as built, and what hung there goes without falling a second time.)
+    pub(super) fn cleared_to_build(&self, at: [i32; 3]) -> Option<bool> {
+        let key = at.map(|v| v.div_euclid(SIDE as i32));
+        let (found, blast) = self.eval_edits_at(at[0], at[1], at[2], key, false)?;
+        let Some((pos, kind)) = found else { return blast.then_some(false) };
+        let i = self.sector_edits[&key][pos] as usize;
+        if self.edit_is_walk_in(i) { return None; }
+        Some(kind == 0 && matches!(self.edits[i], Edit::Boxes(_)) && self.edit_roles[i] != EditRole::Transient)
     }
 
     /// Whether a shop's room put its own air, glass or wood here. What has broken since is looked through: splinters

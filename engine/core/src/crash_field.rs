@@ -1568,7 +1568,7 @@ mod tests {
             Impact { point: [186.364, 12.849, 8.287], inward: corner, closing_speed: 104.0, impulse: 8400.0 },
         ]
     }
-    /// Points on its skin, picked from the workbench render (`workbench.mjs pick`, rest fine cells): the struck
+    /// Points on its skin, picked from the workbench render (`workbench.ts pick`, rest fine cells): the struck
     /// corner's bumper within 5 fine cells of the corner blow's line, the fascia beside the left grille and at the
     /// grille's middle, and the hood from the windscreen's foot (x 130) to the nose.
     const SUV_CORNER: [[f32; 3]; 11] = [[170.7, 21.4, 9.9], [172.3, 23.8, 10.6], [172.4, 19.2, 10.8], [173.9, 18.2, 11.7],

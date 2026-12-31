@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { SHADE_EXTRA_WGSL, BAY_WATER_NORMAL_WGSL, BAY_WATER_REFL } from '../page/march-shade-wgsl.ts'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 
 const read = (p) => readSource(new URL(p, import.meta.url), 'utf8')
 const water = BAY_WATER_NORMAL_WGSL.replace(/\/\/[^\n]*/g, '')

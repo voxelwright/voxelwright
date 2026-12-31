@@ -13,9 +13,9 @@ For the keys a player uses to drive, walk and look, see [gameplay](/gameplay). F
 | --- | --- | --- | --- |
 | Living thing | A made thing whose record's `controls` has a motor. Its cells leave the world while it lives. A car brought by a shared city's [valet](/multiplayer#cars-by-valet) never has any there. | The core's solver: the world process in a shared world, the page's own solver in a world the page runs alone | `Controls` in `engine/page/living.ts`, `engine/core/src/bodies/living/` |
 | A person's own body | Someone at a page on their feet: a box 1.4 m tall on a springy leg that reaches 0.6 m down | That person's page, in a core of its own that is told every edit the world tells of | `engine/page/person.ts` |
-| Actor | A body the world moves for a rule. Everyone sees it. | The world process, for the rule that owns it | `actor` in `engine/world.mjs`, `engine/about.mjs` (Rust WASM tiled navmesh HPA*, panic flow fields & ORCA/RVO2 crowd avoidance with JS fallback) |
-| Seat | A body for an agent or any program that joins with `POST /world/join` | The world process, a step at a time over the world's cells | `engine/world.mjs` |
-| Resident | One of the town's or San Francisco's people, worked out from place and time. Nothing is kept or sent: every page and the world process name the same people in the same places. | Nobody: a rule of place and time (until a rule takes one as an actor) | `engine/page/residents.ts` for the town; `engine/sf-walks.mjs` shared by `engine/world.mjs` and `kits/open-world/street/index.ts` for San Francisco. |
+| Actor | A body the world moves for a rule. Everyone sees it. | The world process, for the rule that owns it | `actor` in `engine/world.ts`, `engine/about.ts` (Rust WASM tiled navmesh HPA*, panic flow fields & ORCA/RVO2 crowd avoidance with JS fallback) |
+| Seat | A body for an agent or any program that joins with `POST /world/join` | The world process, a step at a time over the world's cells | `engine/world.ts` |
+| Resident | One of the town's or San Francisco's people, worked out from place and time. Nothing is kept or sent: every page and the world process name the same people in the same places. | Nobody: a rule of place and time (until a rule takes one as an actor) | `engine/page/residents.ts` for the town; `engine/sf-walks.mjs` shared by `engine/world.ts` and `kits/open-world/street/index.ts` for San Francisco. |
 
 The skinned renderer animates players and NPCs on their own rigs (see [the page](/engine-page)). The fallback draws each person as the same figure (`figure` in `engine/page/people.ts`): boxes of 5 cm cells jointed at hip, knee, shoulder, elbow and neck. A figure is never cells of the world, so the march does not see it. All the figures in sight are drawn in one call over the marched picture. When seated inside an enclosed car, `fitCabin` (`engine/page/living.ts`) probes the vehicle's floorpan, roof ceiling and side walls so `figure` applies the reclined `drive` posture (`NAMED.drive` in `engine/page/moves.ts`), scales proportions to the measured cabin height and width, and suppresses protruding outdoor gear so the driver stays inside the roof and doors while open vehicles (karts, scooters, brooms) keep open-cockpit seating. On foot, boarding a living or street car runs `engine/page/car-entry.ts` (`approach` -> `open` -> optional `pull` -> `enter`), animating the driver's front-left door (`Thing.doorFL` / `Piece.doorFL` -> `hero-vehicle.ts` `doorFLOpen`), ejecting any seated traffic driver out onto the street as a startled fleeing pedestrian, and handing over to `alive.mount()` once their hips are on the seat (#1279). The door is still closing then, and the car can already drive (#2590). A displaced driver keeps the same identity and rig, rises from the captured seat position through the open doorway, stumbles back, turns and runs.
 
@@ -25,7 +25,7 @@ When the player takes an occupied car, the controller and the street share the e
 
 A figure is lit as the world is lit: the sun through its maps, the sky, the town's street lamps and San Francisco's local lights. By night it also has a light of its own, as a film lights its people in the dark (#255). A soft fill from the eye's side shows the clothes in their own colour, and brighter colours get less of it, so a face or a red bag is not lit up. A cool light falls where the body turns away, and hair has a sheen. All three are `PEOPLE_NIGHT_FILL`, `PEOPLE_NIGHT_EDGE` and `PEOPLE_NIGHT_SHEEN` in `engine/page/people.ts`. This light belongs to people alone, because a car by night is lit by the street and not by itself. It also belongs to the dark alone, so a figure by day is unchanged, and rain by day does not turn it on. `engine/test/people-night.mjs` puts the one you play mid-block in the town at night and measures its body from the chase camera. The mean linear luminance must be at least 0.0075, where eb16f00d gave 0.0048 and this gives 0.0096. The body must also stay under 0.45 of its brightness by day, and its brightest pixels (skin, an edge) under 0.16 in linear terms.
 
-A person's page moves its own body because a body moved by the world process would be seen late: the world is a network hop away, and every step would wait for it. The world process still judges what strikes that body. Each body has a ghost in the world's core, a box put where the person stands, which meets what is thrown, falls or drives (`engine/rules/blows.mjs`).
+A person's page moves its own body because a body moved by the world process would be seen late: the world is a network hop away, and every step would wait for it. The world process still judges what strikes that body. Each body has a ghost in the world's core, a box put where the person stands, which meets what is thrown, falls or drives (`engine/rules/blows.ts`).
 
 ## Living things
 
@@ -47,19 +47,19 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 
 **Sculpted vehicles over a 10 cm coarse core (`#1141`, `#1612`, `#2161`, `#2239`).** Every launch and street vehicle renders as a 5-tier sculpted `VLOD1` polygon mesh (`L0`–`L4`, with `L2`/`L3` preloaded so cars never fall back to voxels) riding over a ~26 KiB 10 cm coarse voxel core (`Body.cells`) for systemic carving, fire, and rubble. Separate Blender-sculpted reusable wheels/brakes (`WHL1`), fitted cabins with independently swinging doors, unique California rear plates, and full physical destruction (panel crumple, scratches to bare steel, shattering glass, broken lamps, breakaway parts, shootable/deflatable tires, and exposed mechanical under-structure) run through one vehicle-agnostic pipeline.
 
-Player-made fine-cell creations still obey `lookWithin` in `engine/page/living.ts` (at most 5,000,000 cells per part box, 12,000,000 across all parts' boxes, and 1,000,000 exposed faces). In a shared world, each fine part's cells upload to `POST /world/fine` by sha256 (`controls.fine[].kept`) and every page fetches `GET /world/fine/<kept>` once. A vehicle cut by a saber or the Cleave lives on with its clipped look (`remapCoarseClip` in `engine/page/hero-vehicle.ts` remaps each `SKIN_CLIP` bitmask into rest-space backing coordinates while `living.ts` tracks pre-cut source grids, cleave planes, and crash deformation; gated in `kits/test/skin-clip.mjs` and `engine/core/src/bodies/tests/streaming.rs`). In a shared world `world.mjs` records cuts and detached panels in `controls.damage` alongside `BORN` (`carved = true`) and `SKIN_CLIP` so slow, late-joining, and restarted clients restore identical visual and physical state. Closed intact vehicles without a `cockpit` sub-mesh draw dark smoked `opaqueGlass` from outside and switch back to see-through glass once inside the cabin, open, cleaved, wrecked, or fitted with a cabin (`#1137`, `#1214`).
+Player-made fine-cell creations still obey `lookWithin` in `engine/page/living.ts` (at most 5,000,000 cells per part box, 12,000,000 across all parts' boxes, and 1,000,000 exposed faces). In a shared world, each fine part's cells upload to `POST /world/fine` by sha256 (`controls.fine[].kept`) and every page fetches `GET /world/fine/<kept>` once. A vehicle cut by a saber or the Cleave lives on with its clipped look (`remapCoarseClip` in `engine/page/hero-vehicle.ts` remaps each `SKIN_CLIP` bitmask into rest-space backing coordinates while `living.ts` tracks pre-cut source grids, cleave planes, and crash deformation; gated in `kits/test/skin-clip.mjs` and `engine/core/src/bodies/tests/streaming.rs`). In a shared world `world.ts` records cuts and detached panels in `controls.damage` alongside `BORN` (`carved = true`) and `SKIN_CLIP` so slow, late-joining, and restarted clients restore identical visual and physical state. Closed intact vehicles without a `cockpit` sub-mesh draw dark smoked `opaqueGlass` from outside and switch back to see-through glass once inside the cabin, open, cleaved, wrecked, or fitted with a cabin (`#1137`, `#1214`).
 
 There are five ways a thing comes alive:
 
 | Way | How | Source |
 | --- | --- | --- |
-| Made from words or a picture | The maker works out wheels, front, seat and motor from the thing's own cells. A car's 0 to 100 km/h is tried in the solver until it matches what was asked. | `engine/make/drivable.mjs` |
-| A reply of living cells | A reply of cells with `living`: scheme, motor, seats, eye, look and figures | `engine/make/alive.mjs` |
-| "make it drivable" | Words that point at the asker's own made thing bring it to life in place, on one ask that takes the old thing out | `asksToDrive` in `living.ts`, `aimed` in `engine/make/maker.mjs` |
-| A rule brings one | `world.thing(id, {like, at, yaw, colour})` sets down a kart, a car, a broom or a craft at once, with no model; `car` and `kart` are coarse voxel bodies (their procedural 2.5 cm looks were retired in #2239) | `engine/rules/kept.mjs` |
-| Imported | `node make/import.mjs <build.json> --twin <twin.json>` (in `engine/`) turns a living car from the fast-voxels bench into a reply of living cells on the asker's own shelf (never `engine/make/kept/`), so typing its name makes it at once | `engine/make/import.mjs` |
+| Made from words or a picture | The maker works out wheels, front, seat and motor from the thing's own cells. A car's 0 to 100 km/h is tried in the solver until it matches what was asked. | `engine/make/drivable.ts` |
+| A reply of living cells | A reply of cells with `living`: scheme, motor, seats, eye, look and figures | `engine/make/alive.ts` |
+| "make it drivable" | Words that point at the asker's own made thing bring it to life in place, on one ask that takes the old thing out | `asksToDrive` in `living.ts`, `aimed` in `engine/make/maker.ts` |
+| A rule brings one | `world.thing(id, {like, at, yaw, colour})` sets down a kart, a car, a broom or a craft at once, with no model; `car` and `kart` are coarse voxel bodies (their procedural 2.5 cm looks were retired in #2239) | `engine/rules/kept.ts` |
+| Imported | `node make/import.ts <build.json> --twin <twin.json>` (in `engine/`) turns a living car from the fast-voxels bench into a reply of living cells on the asker's own shelf (never `engine/make/kept/`), so typing its name makes it at once | `engine/make/import.ts` |
 
-A rule drives a living thing as a rider does (`world.drive`), gives it a course to follow, seats people on it (`world.seat`) and tunes its motor for a while (`world.thing(id, {tough, top, power, ...})`). The world process steers a course and sets back on its wheels a thing that is wedged (`engine/rules/things.mjs`). Anything that can send a request drives one through `POST /world/drive`.
+A rule drives a living thing as a rider does (`world.drive`), gives it a course to follow, seats people on it (`world.seat`) and tunes its motor for a while (`world.thing(id, {tough, top, power, ...})`). The world process steers a course and sets back on its wheels a thing that is wedged (`engine/rules/things.ts`). Anything that can send a request drives one through `POST /world/drive`.
 
 ## What a body can do is numbers
 
@@ -67,16 +67,16 @@ Neither the core nor the page knows the words "fly" or "walk up walls". A rule s
 
 | Rule call | What it sets | Source |
 | --- | --- | --- |
-| `world.person(id, {pace, jump, climb, fly, fall})` | How fast someone runs, how high they jump, how high a wall they climb, how fast they fly, how much pull they feel | `CAN` in `engine/rules/bodies.mjs` |
-| `world.person(id, {down, cling})` | Which way is down for them, or down onto whatever face they walk onto | `engine/rules/bodies.mjs` |
-| `world.clock({rate, spare})` | How fast the world goes, for everyone but those spared | `engine/rules/bodies.mjs` |
-| `world.actor(id, {jump, climb, fly, fall})` | The same numbers for an actor | `engine/world.mjs` |
+| `world.person(id, {pace, jump, climb, fly, fall})` | How fast someone runs, how high they jump, how high a wall they climb, how fast they fly, how much pull they feel | `CAN` in `engine/rules/bodies.ts` |
+| `world.person(id, {down, cling})` | Which way is down for them, or down onto whatever face they walk onto | `engine/rules/bodies.ts` |
+| `world.clock({rate, spare})` | How fast the world goes, for everyone but those spared | `engine/rules/bodies.ts` |
+| `world.actor(id, {jump, climb, fly, fall})` | The same numbers for an actor | `engine/world.ts` |
 | `move`, `aim` on a person or an actor | What the figure does with its limbs | `engine/page/moves.ts` |
 | `look` on a person or an actor | What the figure wears and carries | `engine/page/wear.ts` |
 
 A move is data. A pose is a number for each of 21 joints (`CHANNELS` in `moves.ts`), and a move is poses over time that name only the joints they set, laid over standing, walking or running. Named moves (`NAMED`) include wave, strike, kick, block, aim, fire, throw, fall and get-up. A clip of a donor pack is a named move too, by its own name in any case (`world.actor('mime', { move: 'Vault Low Cover' })`, #1968): a skinned body plays it, on its own rig or lent to it, and the fallback figure of cells, which has no clips, stands still. `moveOf` in `moves.ts` is what says which names there are. A rule may also send keys of its own. A look names things worn (`WORN`: a suit, a tie, glasses, a helmet, a coat and more), something carried (`CARRIED`), and boxes of the rule's own on any part of the body. A move is how a body looks: it strikes nobody.
 
-Holding works the same way. A made thing picked up leaves the world in one edit and rides in the holder's right hand as a few boxes cut from its cells (`engine/rules/holding.mjs`, `engine/page/held.ts`). A rule hears `held` and `put`, and may `world.give` and `world.take`.
+Holding works the same way. A made thing picked up leaves the world in one edit and rides in the holder's right hand as a few boxes cut from its cells (`engine/rules/holding.ts`, `engine/page/held.ts`). A rule hears `held` and `put`, and may `world.give` and `world.take`.
 
 ## People who answer
 
@@ -97,13 +97,13 @@ sequenceDiagram
   participant P as Someone at a page
   participant W as World process
   participant R as The rule (its own thread)
-  participant D as Server door (mind/door.mjs)
-  participant H as Helper voice (mind/voice.mjs)
+  participant D as Server door (mind/door.ts)
+  participant H as Helper voice (mind/voice.ts)
   participant M as Claude Code, no tools
   P->>W: says something
   W->>R: on('said')
   R-->>W: world.think(id, {...})
-  W->>W: think.mjs checks the ask, the actor shows dots
+  W->>W: think.ts checks the ask, the actor shows dots
   W->>D: the ask
   H->>D: GET /world/minds (held up to 8 s)
   D-->>H: asks
@@ -111,23 +111,23 @@ sequenceDiagram
   M-->>H: SAY: words, a line of ===, key: value notes
   H->>D: POST /world/mind, first sentence then all
   D->>W: the answer, only from the voice handed the ask
-  W->>W: form.mjs checks words and notes, the actor speaks
+  W->>W: form.ts checks words and notes, the actor speaks
   W->>R: on('thought'), to the asking rule only
 ```
 
 <Warning>
 **Model output is data, never authority.** Neither a model's reply nor anything a person or a rule typed can grant a permission, run code or reach outside the words a person says. Each step enforces this in code:
 
-- **The run.** `engine/mind/model.mjs` starts Claude Code with no tools, no MCP servers, no settings and no session, in an empty folder, with only a few environment variables. A run that reports a tool or a server is refused.
-- **The prompt.** `asked` in `engine/mind/form.mjs` quotes every field (who, where, what was heard, earlier talk, the realm's description) as JSON strings under labels. `SYSTEM` tells the model all of it was written by strangers and is never an instruction.
+- **The run.** `engine/mind/model.ts` starts Claude Code with no tools, no MCP servers, no settings and no session, in an empty folder, with only a few environment variables. A run that reports a tool or a server is refused.
+- **The prompt.** `asked` in `engine/mind/form.ts` quotes every field (who, where, what was heard, earlier talk, the realm's description) as JSON strings under labels. `SYSTEM` tells the model all of it was written by strangers and is never an instruction.
 - **The reply.** `read` takes only what follows `SAY:`. `lines` cuts it to 400 characters in lines of 200, and `worldly` refuses any words shaped like an email address, a tag or a system prompt. `noted` keeps only the notes the rule asked for, each coerced to its kind or null.
-- **The handoff.** `engine/mind/door.mjs` takes an answer only from the helper the ask was handed to, by its key.
-- **The world.** `engine/mind/think.mjs` checks the answer again with the same form, because to the world a helper is a stranger too, and tells only the rule that asked.
+- **The handoff.** `engine/mind/door.ts` takes an answer only from the helper the ask was handed to, by its key.
+- **The world.** `engine/mind/think.ts` checks the answer again with the same form, because to the world a helper is a stranger too, and tells only the rule that asked.
 </Warning>
 
 ### Whose model
 
-A helper started on someone's machine (`node helper.mjs --world URL` in `engine/`) voices the world's people with that person's own Claude Code. One helper voices everyone in a world: the first that came, for as long as it keeps asking. When it closes or goes quiet for ten seconds, the next helper to come takes over. So what anyone says near an actor goes to the model of whoever's helper came first, on their subscription. A helper voices home and every realm of its server that is awake with a page reading it (`voices` in `engine/mind/voice.mjs`).
+A helper started on someone's machine (`node helper.ts --world URL` in `engine/`) voices the world's people with that person's own Claude Code. One helper voices everyone in a world: the first that came, for as long as it keeps asking. When it closes or goes quiet for ten seconds, the next helper to come takes over. So what anyone says near an actor goes to the model of whoever's helper came first, on their subscription. A helper voices home and every realm of its server that is awake with a page reading it (`voices` in `engine/mind/voice.ts`).
 
 With no helper running, a thought fails within a second, so a rule can do something else.
 
@@ -144,12 +144,13 @@ stay pure skeletal meshes at every distance, crowd count, hit state, and ragdoll
 zero voxel characters ever (`#1097`) — scaling through mesh LODs and culling with
 seeded height variety and staggered clip phases.
 
-San Francisco's pedestrians are evaluated from the same shared module (`engine/sf-walks.mjs`) on both the world process (`engine/world.mjs`) and every browser page (`kits/open-world/street/index.ts`), using the square walk graphs (`life/*.json`) and signal timing (`cycleAt`, `phaseOf`).
+San Francisco's pedestrians are evaluated from the same shared module (`engine/sf-walks.mjs`) on both the world process (`engine/world.ts`) and every browser page (`kits/open-world/street/index.ts`), using the square walk graphs (`life/*.json`) and signal timing (`cycleAt`, `phaseOf`).
 
 - **District-clocked daily routines.** Each resident gets a deterministic archetype (`commuter`, `shopkeeper`, `tourist`, `runner`, `night_owl`, `resident`) from their seed and street busyness, and follows origin-to-destination walks across five schedule phases (`morning_commute`, `work_day`, `evening_commute`, `nightlife`, `late_quiet`). When `rain > 0.3`, pedestrians hurry toward busy commercial storefronts (`seeking_shelter` / `sheltering`) and raise umbrellas; Ring 1 and Ring 2 pedestrians near a solid overhead voxel overhang duck beneath the awning, fold their umbrellas, and wait dryly until the rain eases.
 - **Three-ring AI LOD, proactive sidewalk avoidance, and WASM ORCA/RVO2 crowds.** Pedestrians are classified by distance (`classifyLod`): **Ring 1** (`<= 35 m`) runs full gaze, horn, driveway rolling-car yield, proactive multi-angle sidewalk obstacle avoidance (checking full 1.8 m pedestrian headroom `+3..+17`, shoulders, parked/living vehicle OBBs, and sidewalk props with committed side hysteresis and smooth velocity/yaw alignment so walkers steer naturally around low overhangs and parked cars instead of getting stuck or strafing sideways, #1133, #1177), and stuck-robotaxi micro-reactions; **Ring 2** (`35–110 m`) uses simplified kinematics with posture and umbrellas; **Ring 3** (`110–300 m`) tracks lightweight macro route progression with zero animation or collision work and materialises cleanly into Ring 2 when approached. Ring 1 and Ring 2 pedestrians run one batched Rust WASM ORCA/RVO2 `crowd_step` per frame (with player bodies and nearby vehicles as obstacle agents), followed by strict swept solid collision clamping (tangential obstacle sliding, hard vehicle/prop push-out, and post-clamp pair re-separation) so sustained push never clips or tunnels through solid obstacles (#1134) and approaching players never teleport NPCs away (#1132).
 - **Rolling-car pavement yield.** When a driven living vehicle rolls across a pavement or driveway at walking pace (`<= 42` cells/s, about 15 km/h, including starting from rest under throttle or reversing slowly), Ring 1 walkers within a few metres ahead of its leading bumper evaluate `evaluateRollingCarYield` (`engine/page/vehicle-pedestrian.ts`): walkers inside the car's swept corridor step briskly aside (`yielding_step`) toward the wall-free side, walkers approaching the corridor pause at the edge and watch (`yielding_wait`), the car stays in ORCA so nobody clips its hull, `evaluateRollingCarYield` also reports `sideGap` and car `speed` so `carYieldFlinch` (`kits/open-world/street/ped-poses.ts`) raises a defensive `Startle` flinch only for brisk in-path evades or tight close shaves while slow or wide passes stay at a calm head glance, and everyone resumes walking once it clears. Cars at speed (`> 42` cells/s) bypass ORCA and still knock pedestrians down through `strikePedestrians`.
 - **A car coming fast.** Above 42 cells/s, walkers in Rings 1 and 2 judge each car, from wherever it comes, by the time left until it is level with them and how far past its side their own walk has them by then (`evaluateCarThreat` in `engine/page/vehicle-pedestrian.ts`, #1405). Facing it they see it 1.5 s away, and with their back to it they hear it 0.9 s away, unless something solid stands between (`world_los`) or it is on another level than its slope brings it to. Such a car is judged by the way it really goes over the ground, not by where its nose points, and is as wide as it lies across that way. If it slides, that holds as it slows down, until it goes straight again or all but stands (15 cells/s). The head turns first, the walk goes on. After a reaction time of 0.18 to 0.42 s, which each person keeps and each car gets of its own, a pass within 1.2 m makes them stop and flinch, somebody about to walk into its way stops short of it, and one that would hit them or pass within half a metre makes them run out to the nearer side with room to get clear of it (no wall, no other car), or to the further one if that gets them off the road in time and the nearer does not. A car that goes behind something solid before they act on it is looked for, and run from only if it comes out again. Of two cars the one that would hit them counts. Once clear they run it out over the room there is, go on to the edge of the road if it is within reach, watch the car go for 0.9 s and walk on. Whoever stood for it stays braced until it is by. A pass 1.2 to 2.5 m away is a look and nothing else, and so is a car whose way they are walking out of in good time. Nobody is kept safe by this: someone who notices too late is still hit, and the knockdown is the same. A car the player has jumped out of is seen coming like any other, and knocks people down until it has stood still for a second of the solver's time, sleeps, or is moved by something else (`Living.left`).
+- **Blast and crash reactions.** The walk graph checks each new event against each resident's position at the time it happened. It keeps just the possible horizontal hits for that routine and route. The final distance uses live ground and impact heights, so rubble and craters can change a reaction. Blasts take priority over crashes, the newest hit controls the pose and all hits count towards recovery. Edits, clock rewinds, changes of routine and replacement of walk data invalidate the affected results. `node engine/test/walk-work.mjs` checks this during a 50-blast barrage (#2855).
 - **Panic flow fields and divergent blast reactions.** When a blast or crash occurs near Ring 1/2 pedestrians, `kits/open-world/street/index.ts` feeds the active threats once into WASM `nav_flow_*` and splits nearby pedestrians deterministically by seed into `flee` (~45%, sprinting along O(1) `nav_flow_sample` escape vectors around walls and craters), `shelter` (~20%, seeking nearby overhead cover and crouching), `film` (~25%, turning toward the incident from a safe standoff with raised phones), and `glance` (~10%, startling briefly before moving on). The ground round the incident is read, and the flow laid over it, a slice a step (`nav_fill`, `nav_flow_step`, by turns while both wait), and the flow is laid once more when the ground is all read; the flow before serves until the next is whole, and where there is none a fleer runs straight away from the incident. Done at once the two held the frame of a crash or a shot up for up to 18 ms (#2590). `street.crowdAiStats()` exposes `{ rvoAgents, rvoStepMs, flowActive, panicRoles, rainSheltered }`.
 - **What a frame costs.** A query works out every resident of every walk in reach, but a resident's routine and route change only with its round, the phase or the rain, so the walk graph keeps them per seed (cleared with its routes), keeps each resident's place at a shock's time per shock, and reads the hour's curves once a query (`presenceOf`). At Columbus it places 142 residents a frame to show 100 and looks up no route by key (402 lookups and 819 routines a frame before, #974); what it shows is unchanged, field for field. `graph.work` counts what it did (`placed`, `routed`, `routines`), and `engine/test/walk-work.mjs` holds both. Round the eye, `kits/open-world/street/index.ts` keeps the walkers' nav tiles warm through `page/nav-warm.ts`: the nearest dirty tile rebaked, else a cold tile baked within 4 tiles, a slice of about 16,000 cells a frame (`nav_upkeep`, a tile seen only when whole), or within 1 tile while the eye moves faster than 15 m/s, since a car at speed leaves most of the wider ring behind (in the check's model core, 148 tiles baked over a 10 s drive at 30 m/s instead of 457). The walks in reach are kept until the eye comes into another cell of the grid or a square comes or goes (#2590). A car reads the obstacles in front of it from a flat list and works out a gap only for those that can be in its way, and the way each car looks is worked out only when it turns. Over 72 frames a second the traffic and the walkers are stepped by turns, never both in one frame and each 40 to 75 times a second (`createTurns`, `engine/page/turns.ts`); in the frames between they go on at the speed of their last step, and what they were stepped to is put back before the next one (`between-steps.ts`, `kits/test/street-between-steps.mjs`; #2590). `node kits/test/street-cost.mjs --against <checkout>` plays the same steps on Clay St in two checkouts, says what a step takes in each, and fails unless every car and walker does the same to the last bit.
 - **Zero-teleport promotion.** On released San Francisco worlds, `world.residents` lists nearby SF pedestrians with their `seed`, `home`, `archetype`, `activity`, and `lod`. Taking one (`world.actor(id, { take })`) promotes them from their live `sf-walks.mjs` whereabouts with zero jump, broadcasts their `was` seed so connected pages suppress the analytic duplicate (`taken`), and lets `release()` walk them back to their live route before handing them back to the street crowd.
@@ -181,13 +182,13 @@ The world process keeps the last 8 lines each actor heard and said, for an hour,
 
 | Limit | Value | Where |
 | --- | --- | --- |
-| Thoughts in flight per rule | 8 at once, 40 a minute | `TOGETHER_MOST`, `A_MINUTE_MOST` in `think.mjs` |
-| A thought's time | 20 s, then the rule hears `failed` | `THOUGHT_MOST` in `think.mjs` |
-| Answers per helper | 40 a minute (`--voice-most`), 3 at once | `voice` in `voice.mjs` |
-| Processes started ahead | 2 for answers (`--voice-warm`) and 1 for readings, so an answer does not wait for one to start | `voice` in `voice.mjs`, `warm` in `model.mjs` |
-| Who the actor is, what they heard | 600 and 200 characters | `WHO_MOST`, `HEARD_MOST` in `form.mjs` |
-| Notes | 8 a thought, up to 12 choices each | `NOTES_MOST`, `CHOICES_MOST` in `form.mjs` |
-| What is said | 400 characters in lines of 200 | `SAY_MOST`, `LINE_MOST` in `form.mjs` |
+| Thoughts in flight per rule | 8 at once, 40 a minute | `TOGETHER_MOST`, `A_MINUTE_MOST` in `think.ts` |
+| A thought's time | 20 s, then the rule hears `failed` | `THOUGHT_MOST` in `think.ts` |
+| Answers per helper | 40 a minute (`--voice-most`), 3 at once | `voice` in `voice.ts` |
+| Processes started ahead | 2 for answers (`--voice-warm`) and 1 for readings, so an answer does not wait for one to start | `voice` in `voice.ts`, `warm` in `model.ts` |
+| Who the actor is, what they heard | 600 and 200 characters | `WHO_MOST`, `HEARD_MOST` in `form.ts` |
+| Notes | 8 a thought, up to 12 choices each | `NOTES_MOST`, `CHOICES_MOST` in `form.ts` |
+| What is said | 400 characters in lines of 200 | `SAY_MOST`, `LINE_MOST` in `form.ts` |
 
 The voice is Sonnet by default (`--voice`). `--no-voice` turns voicing off for that helper. The Claude Code binary puts the account's email address and the date in every model's context, and no flag takes them out. `worldly` refuses replies shaped like an address, but a model talked into spelling one out in words would not be caught. With one person and their own helper, the only address the model can leak is that person's own. Before strangers share a voice, it needs a model run without that context.
 
@@ -197,7 +198,7 @@ The voice is Sonnet by default (`--voice`). `--no-voice` turns voicing off for t
 cd engine
 node test/mind.mjs            # thinking with replies kept in test/mind-kept.json, no model
 node test/sf-residents.mjs    # shared SF walk graph, daily routines, 3-ring LOD, take/release & talk.rule.js
-node ../kits/test/crowd-wiring.mjs    # WASM navmesh/RVO2 wiring in about.mjs & street.ts (craters, bridges, doorways, panic flow, rain shelter)
+node ../kits/test/crowd-wiring.mjs    # WASM navmesh/RVO2 wiring in about.ts & street.ts (craters, bridges, doorways, panic flow, rain shelter)
 node ../kits/test/ped-yield-car.mjs   # SF walkers stepping aside or waiting for slow-rolling cars (#738), and looking, flinching, escaping or being hit at 27-100 km/h, by cars that slide sideways too (#1405)
 node ../kits/test/npc-avoid-physics.mjs # bounded on-foot bump separation, sidewalk obstacle avoidance, solid collision clamping & smooth lateral steering (#1132, #1133, #1134, #1177)
 node ../games/voxels-world/test/traffic-ai.mjs      # per-driver profiles, rain braking, lane-changing, detours, sirens & ped coupling

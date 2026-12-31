@@ -50,7 +50,7 @@ else {
   const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
   if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`${join(dist, 'sf', 'index.html')} is missing: pass --dist <a built SF folder>`); process.exit(3) }
   if (has('built')) {
-    const { plain } = await import('../player/serve.mjs')
+    const { plain } = await import('../player/serve.ts')
     const served = await plain(dist, '127.0.0.1', 0)
     site = { ...served, commit: 'the built folder', address: `${served.url}/sf/index.html` }
   } else {

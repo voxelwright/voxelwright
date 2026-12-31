@@ -6,7 +6,7 @@ import { palette } from './palette.ts'
 import { DEFAULT_SKY_EXPOSURE } from './style.ts'
 import type { World } from './world.ts'
 import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air, Beacon, NeonLight } from './march/types.ts'
-import { MarchState } from './march/state.ts'
+import { MarchState, marchStates } from './march/state.ts'
 import { DEVICE, BUDGET, BUDGETS } from './bay.ts'
 import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.ts'
 import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, CS_SURFACE_GBUF_ON, TILE_LISTS_ON, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
@@ -16,7 +16,8 @@ import { LANDMARK_LIGHT } from './march/materials.ts'
 import type { Span } from './march/span.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf, classPipelinesReady, classCompileMsSnapshot } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, releaseTileLists, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
-import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
+import { WALL_AT, WALL_WORDS, FAR_WALL_AT, FAR_WALL_WORDS, FAR_WALLS_ON } from './wall-surface.ts'
+import { BRIDGE_AT, BRIDGE_WORDS } from './bridge-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
 import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
@@ -28,8 +29,8 @@ import { createPickTarget, once, pickedHit, probeShade, capturePhoto, saveMainSt
 import { restirOcclusionWgsl } from './march-trace.ts'
 import { warmSdfClay, createMarchDecalSystem } from './march/overlays.ts'
 import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setTreeVeil, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
-import { SIDEWALK_WORDS } from './sidewalks.ts'
-import { ROAD_WORDS } from './road-surface.ts'
+import { SIDEWALK_WORDS } from './walk-field.ts'
+import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { releaseBuffer } from './wasm.ts'
 import { drawMarch } from './march/draw.ts'
@@ -87,6 +88,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.foliageWarpEnabled = (options?.foliageWarp ?? !isPhone) && st.hasCompute
   st.upperWindowEnabled = options?.upperWindow ?? true
   st.layeredAsphaltEnabled = options?.layeredAsphalt ?? !isPhone
+  st.panesLaterEnabled = !isPhone
+  st.nearLaterEnabled = !isPhone && Boolean(st.world.options.surveyedWalls)
+  st.farWallsEnabled = (options?.farWalls ?? (!isPhone && FAR_WALLS_ON)) && Boolean(st.world.options.surveyedWalls)
 
   st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
   st.reflDeps = {
@@ -116,6 +120,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
     ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
     ...(PANES !== 2 ? { GLASS_PANES: PANES } : {}),
+    ...(st.world.options.surveyedWalls ? { FAR_WALLS: st.farWallsEnabled ? 1 : 0 } : {}),
   }
   st.shadeExtraConstants = {
     ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
@@ -266,7 +271,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Shared Buffers & Bind Groups ──
   st.screenTexture = st.device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   st.screen = { texture: st.screenTexture, view: st.screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
-  st.roadBuffer = st.device.createBuffer({ label: 'road survey', size: st.world.options.surveyedWalls ? (WALL_AT + WALL_WORDS) * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const roadBufferWords = WALL_AT + WALL_WORDS + (st.farWallsEnabled ? FAR_WALL_WORDS + BRIDGE_WORDS : 0)
+  st.roadBuffer = st.device.createBuffer({ label: 'road survey', size: st.world.options.surveyedWalls ? roadBufferWords * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const noWalk = new Float32Array(4)
   st.fallbackWaterMap = st.device.createBuffer({ label: 'march-water-fallback', size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM })
   st.runoff = st.world.options.surveyedWalls && st.detailedRain && st.hasCompute && !st.behind && !st.deferNonCritical
@@ -454,6 +460,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     fineScale: st.fineScale,
     get skySh() { return st.extSkyLut?.shBuffer ?? st.skyShFallbackBuf },
     get aerialView() { return st.extSkyLut?.aerialView ?? st.skyAerialFallbackView },
+    get skyView() { return st.extSkyLut?.skyView ?? st.skyViewFallbackView },
+    get skyViewSampler() { return st.extSkyLut?.skyViewSampler ?? st.skyFallbackLinear },
     get moon() { return st.moon },
     set moon(m: Moon) { if (m.disc !== st.moon.disc || m.light !== st.moon.light || (m.fade ?? 1) !== (st.moon.fade ?? 1) || m.sun.some((v, i) => v !== st.moon.sun[i])) { st.moon = m; colours(st) } },
     get overlaySun(): readonly [number, number, number, number] {
@@ -617,22 +625,22 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       await st.tileArgsReadBuf.mapAsync(GPUMapMode.READ, 0, SHADE_TILE_ARGS_BYTES)
       const words = new Uint32Array(st.tileArgsReadBuf.getMappedRange(0, SHADE_TILE_ARGS_BYTES).slice(0))
       st.tileArgsReadBuf.unmap()
-      const tileCounts: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+      const tileCounts: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
       if (gridBytes > 0 && st.tileGridReadBuf) {
         await st.tileGridReadBuf.mapAsync(GPUMapMode.READ, 0, gridBytes)
         const gridWords = new Uint32Array(st.tileGridReadBuf.getMappedRange(0, gridBytes).slice(0))
         st.tileGridReadBuf.unmap()
         for (let i = 0; i < totalTiles; i++) {
           const b = gridWords[i]!
-          tileCounts[b < 5 ? b : 0]++
+          tileCounts[b < 6 ? b : 0]++
         }
       }
-      const counts = [words[1], words[5], words[9], words[13], words[17]] as const
-      const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4]
+      const counts = [words[1], words[5], words[9], words[13], words[17], words[21]] as const
+      const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4] + counts[5]
       return {
         counts,
         tileCounts,
-        vertexCounts: [words[0], words[4], words[8], words[12], words[16]] as const,
+        vertexCounts: [words[0], words[4], words[8], words[12], words[16], words[20]] as const,
         totalSpans,
         totalTiles,
         grid,
@@ -1152,14 +1160,29 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     roadField(knots, walk) {
       if (st.world.options.surveyedWalls) {
         st.device.queue.writeBuffer(st.roadBuffer, 0, knots)
+        const packet = walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk
+        // Publish the same generation on both passes, including an empty
+        // index when leaving the survey. Wall records start after this slot.
+        st.device.queue.writeBuffer(st.roadBuffer, ROAD_BUFFER_WORDS * 4, packet)
         const tail = st.marksBuffer.size - SIDEWALK_WORDS * 4
-        if (tail >= 32) st.device.queue.writeBuffer(st.marksBuffer, tail, walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk)
+        if (tail >= 32) st.device.queue.writeBuffer(st.marksBuffer, tail, packet)
         // A rolled-back core with only the two survey planes has no detail flag.
         if (knots.length === ROAD_WORDS) st.device.queue.writeBuffer(st.roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
       }
     },
     wallField(planes) {
       if (st.world.options.surveyedWalls && planes.length <= WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes)
+    },
+    farWallField(planes) {
+      if (!st.world.options.surveyedWalls || !st.farWallsEnabled || planes.length > FAR_WALL_WORDS) return
+      // (A field with no plane in it, its bins and nothing after them, is told as none: the passes for far walls are then left out.)
+      st.farWallsTold = planes[2] > 0 && planes[3] < planes.length
+      st.device.queue.writeBuffer(st.roadBuffer, FAR_WALL_AT * 4, st.farWallsTold ? planes : new Float32Array(4))
+    },
+    bridgeField(data) {
+      if (!st.world.options.surveyedWalls || !st.farWallsEnabled || data.length > BRIDGE_WORDS) return
+      st.bridgesTold = data[2] > 0
+      st.device.queue.writeBuffer(st.roadBuffer, BRIDGE_AT * 4, data)
     },
     marks(bytes, onFinish) {
       const words = marksGrid(bytes, onFinish, !st.isPhone)
@@ -1259,6 +1282,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     try { await warmUnderwater(st) }
     catch (error) { console.warn('Underwater warmup draw failed', error) }
   }
+  marchStates.set(st.self, st)
   return st.self
 }
 

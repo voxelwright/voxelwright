@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { arg, has, start } from './kit.mjs'
 import { World, SIDE } from '../page/world.ts'
 import { grounded } from '../page/far.ts'
-import { readFaces } from '../sf/far/codec.mjs'
+import { readFaces } from '../sf/far/codec.ts'
 
 const legacy = arg('legacy', null), partial = arg('partial', null)
 const listing = (file) => { const r = JSON.parse(readFileSync(file)); return r.far ?? r }
@@ -26,7 +26,7 @@ const square = (key, xs) => {
   writeFileSync(join(home, 'index.json'), JSON.stringify({ square: key, blocks }))
 }
 const pack = () => {
-  execFileSync(process.execPath, [new URL('../sf/far/pack.mjs', import.meta.url).pathname,
+  execFileSync(process.execPath, [new URL('../sf/far/pack.ts', import.meta.url).pathname,
     '--squares', join(dir, 'squares'), '--heroes', join(dir, 'none'), '--place', join(dir, 'none'), '--out', join(dir, 'out')])
   const result = listing(join(dir, 'out', 'far.json'))
   const { head, words } = readFaces(readFileSync(join(dir, 'out', result.tiles['96_131'][1].path)))

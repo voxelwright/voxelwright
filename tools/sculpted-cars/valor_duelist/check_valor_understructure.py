@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Automated glTF, budget, extras, zero-poke-through BVH clearance verifier + Cycles GPU renderer (#2165).
 
-Run via heavy.mjs (never raw Blender outside heavy.mjs):
+Run via heavy.ts (never raw Blender outside heavy.ts):
   # Geometry & clearance checks only (CPU):
-  node engine/heavy.mjs cpu --label valor-understructure-check-cpu -- \\
+  node engine/heavy.ts cpu --label valor-understructure-check-cpu -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/check_valor_understructure.py -- --no-render
 
   # Full verification + 4 Cycles GPU PNG proof shots:
-  node engine/heavy.mjs gpu --label valor-understructure-check-gpu -- \\
+  node engine/heavy.ts gpu --label valor-understructure-check-gpu -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/check_valor_understructure.py
 """

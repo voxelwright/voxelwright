@@ -1,4 +1,4 @@
-//! Putting the ground back as it was made (#2447, engine/mends.mjs): what of a box is not as its tiles, or the town's
+//! Putting the ground back as it was made (#2447, engine/mends.ts): what of a box is not as its tiles, or the town's
 //! rules, make it. Nothing is remembered of what a cell was before a shot: the ground is asked again.
 use super::*;
 

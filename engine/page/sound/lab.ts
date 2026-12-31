@@ -52,7 +52,7 @@ const syncSourceBtns = () => {
   aiInfo.textContent = s
     ? (s.ready
       ? `manifest loaded: ${s.tracksAvailable} tracks, ${s.bedsAvailable} beds, ${s.sfxAvailable} SFX (${s.decodedBuffers} decoded)`
-      : 'no AI manifest yet — using procedural fallback (run node engine/sound/generate-ai-audio.mjs)')
+      : 'no AI manifest yet — using procedural fallback (run node engine/sound/generate-ai-audio.ts)')
     : 'synth only'
 }
 void voice.ai?.ready.then(syncSourceBtns)
@@ -194,7 +194,7 @@ take(null)
 addEventListener('keydown', (e) => { if (!e.repeat && !(e.target instanceof HTMLTextAreaElement) && out?.key(e.code, true)) e.preventDefault() })
 addEventListener('keyup', (e) => { out?.key(e.code, false) })
 
-// Written by a model: kept replies of one run each (voice.mjs), read through the same check as anything else.
+// Written by a model: kept replies of one run each (voice.ts), read through the same check as anything else.
 const written = section('Written by a model', 'Each of these was written by a model in one reply to the thing\u2019s name and nothing else, and is played as it was written. The instruments open above; the rest play by their buttons.')
 for (const name of ['kalimba', 'theremin', 'steel-drum', 'church-bell', 'wind-chime', 'vase', 'duck']) {
   void fetch(`/page/sound/kept/${name}.json`).then((r) => r.json()).then((kept: { wish: string; sounds: unknown }) => {

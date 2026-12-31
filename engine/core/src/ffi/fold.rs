@@ -1,4 +1,4 @@
-//! What a world's file is made short with (#2447, engine/serve/fold.mjs): `crate::fold`, asked from outside.
+//! What a world's file is made short with (#2447, engine/serve/fold.ts): `crate::fold`, asked from outside.
 
 use super::INSTANCE;
 use crate::fold::LastWords;

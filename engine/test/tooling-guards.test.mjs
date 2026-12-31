@@ -1,0 +1,625 @@
+// The six ways a tool here let a caller fool themselves, each refused or said (#2872). No GPU, browser or core.wasm.
+// `runners` runs these (runners.test.mjs imports this file); by hand: node engine/test/tooling-guards.test.mjs
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
+import { found, moduleOf, plugger } from '../plugins.ts'
+import { openTo } from '../serve/open.ts'
+import { createAssetPlugin } from '../sf/bundle.ts'
+import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
+import { canReuseReleaseCore } from './all.mjs'
+import { EVERY, RULES, covering } from './changed.mjs'
+import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
+import { PLAY_GATE_FLAGS, PLAY_GATE_USAGE, faultRecord, validatePlayGateArgs } from './play-gate.mjs'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const read = (path) => readFileSync(join(ROOT, path), 'utf8')
+const node = (args, options = {}) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', timeout: 60_000, ...options })
+const scratch = (t) => { const dir = mkdtempSync(join(tmpdir(), 'vw-guards-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir }
+
+/** The smallest module there is, stamped. */
+const EMPTY = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+const LEGACY = { rustc: 'rustc 1.2.3', wasmOpt: null, optFlags: null }
+const OPTIMISED = { rustc: 'rustc 1.2.3', wasmOpt: 'wasm-opt version 134', optFlags: '-O3' }
+function dist(dir, stamp, core = 'assets/core-0a1b2c3d.wasm') {
+  mkdirSync(join(dir, 'sf'), { recursive: true })
+  writeFileSync(join(dir, 'sf', 'index.html'), '<!doctype html>')
+  if (core) {
+    mkdirSync(dirname(join(dir, core)), { recursive: true })
+    writeFileSync(join(dir, core), stamp ? stampCore(EMPTY, stamp) : EMPTY)
+  }
+  return dir
+}
+
+test('a core names its Cargo profile, and one stamped before that still reads as it did', async () => {
+  const stamp = { ...LEGACY, profile: 'fast-wasm' }
+  assert.deepEqual(readStamp(stampCore(EMPTY, stamp)), stamp)
+  assert.equal((await coreBuildOf(stampCore(EMPTY, stamp))).profile, 'fast-wasm')
+  assert.deepEqual(readStamp(stampCore(EMPTY, OPTIMISED)), OPTIMISED)
+  assert.ok(!('profile' in await coreBuildOf(stampCore(EMPTY, OPTIMISED))))
+  assert.equal(readStamp(stampCore(EMPTY, { ...LEGACY, profile: 7 })), null)
+  assert.match(read('engine/core/build.ts'), /const stamp = \{[^}]*\bprofile \}/)
+})
+
+test('a built folder is told a release build or not, from the core it serves', (t) => {
+  const dir = scratch(t)
+  const told = (name, stamp, core) => { const { profile, release } = inspectDistCore(dist(join(dir, name), stamp, core)); return [profile, release] }
+  assert.deepEqual(told('release', { ...LEGACY, profile: 'release' }), ['release', true])
+  assert.deepEqual(told('fast', { ...LEGACY, profile: 'fast-wasm' }), ['fast-wasm', false])
+  assert.deepEqual(told('dev', { ...LEGACY, profile: 'dev-wasm' }, 'page/core.wasm'), ['dev-wasm', false])
+  assert.deepEqual(told('old-release', OPTIMISED), ['release', true])
+  assert.deepEqual(told('old-fast', LEGACY), ['non-release', false])
+  assert.deepEqual(told('unstamped', null), ['unstamped', false])
+  assert.deepEqual(told('none', null, null), ['missing', false])
+  assert.equal(devCoreProblem(join(dir, 'release')), null)
+})
+
+test('ab.mjs refuses a folder whose core is not a release build, before it queues anything', (t) => {
+  const dir = scratch(t), good = dist(join(dir, 'good'), { ...LEGACY, profile: 'release' }), bad = dist(join(dir, 'bad'), { ...LEGACY, profile: 'fast-wasm' })
+  // (--out is a file, so a series the guard lets through stops there and never queues a capture.)
+  const out = join(dir, 'a-file')
+  writeFileSync(out, '')
+  const run = (base, cand, ...more) => node(['engine/perf/ab.mjs', 'run', '--base', base, '--cand', cand, '--preset', 'clay-calm', '--out', out, ...more], { env: { ...process.env, VW_HEAVY_JOB: '' } })
+  for (const [base, cand, flag] of [[good, bad, '--cand'], [bad, good, '--base']]) {
+    const r = run(base, cand)
+    assert.equal(r.status, 64, r.stderr)
+    assert.ok(r.stderr.includes(`${flag} ${bad} has a core.wasm of profile "fast-wasm"`), r.stderr)
+    assert.match(r.stderr, /node engine\/core\/build\.ts --release && node engine\/sf\/build\.ts --fast --out <dir>/)
+  }
+  const allowed = run(good, bad, '--allow-dev-wasm')
+  assert.match(allowed.stderr, /ab: warning: --cand .* "fast-wasm"/)
+  assert.doesNotMatch(allowed.stderr, /measures it anyway\)/)
+  assert.doesNotMatch(run(good, good).stderr, /core\.wasm of profile/)
+  assert.equal(node(['engine/perf/ab.mjs', 'run', '--base', bad, '--cand', bad, '--preset', 'clay-calm', '--dry-run']).status, 0)
+  assert.match(node(['engine/perf/ab.mjs', '--help']).stdout, /\[--allow-dev-wasm\]/)
+})
+
+test('the play gate keeps GPU errors and frames from outside the window in its JSON, as a void run', () => {
+  const smooth = { ok: true, failures: [], facts: {} }
+  assert.deepEqual(faultRecord(smooth, { gpuErrors: undefined, outsideWindow: '' }), { verdict: smooth, gpuErrors: [], outsideWindow: false })
+  assert.deepEqual(faultRecord(smooth, { gpuErrors: ['bad bind group'], outsideWindow: '' }), { verdict: { ...smooth, ok: false, void: true, voidReason: 'gpu-error' }, gpuErrors: ['bad bind group'], outsideWindow: false })
+  const outside = faultRecord(smooth, { gpuErrors: [], outsideWindow: 'the frames add up to more' })
+  assert.deepEqual([outside.verdict.void, outside.verdict.voidReason, outside.verdict.ok, outside.outsideWindow], [true, 'outside-window', false, true])
+  assert.equal(faultRecord({ ...smooth, void: 'pid 7 drew too' }, { gpuErrors: ['x'] }).verdict.void, 'pid 7 drew too')
+  const gate = read('engine/test/play-gate.mjs')
+  assert.match(gate, /const out = \{.*\.\.\.faultRecord\(verdict, \{ gpuErrors: got\.gpuErrors, outsideWindow \}\)/)
+  assert.match(gate, /const out = \{.*\bcoreProfile:.*\bstaleDistWarning\b/)
+})
+
+test('a linked build older than the code beside it is said, and only then', (t) => {
+  const dir = scratch(t), repo = join(dir, 'repo'), built = dist(join(dir, 'main-dist'), OPTIMISED), link = join(dir, 'dist-sf')
+  const git = (...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr) }
+  mkdirSync(join(repo, 'engine', 'page'), { recursive: true })
+  mkdirSync(join(repo, 'engine', 'core'), { recursive: true })
+  writeFileSync(join(repo, 'engine', 'page', 'a.ts'), '1')
+  git('init', '-q'); git('add', '.'); git('commit', '-qm', 'one')
+  symlinkSync(built, link)
+  const index = join(built, 'sf', 'index.html'), at = (ms) => utimesSync(index, new Date(ms), new Date(ms))
+  at(Date.now() + 60_000)
+  assert.equal(staleLinkedDist(link, repo), null)
+  at(Date.now() - 3_600_000)
+  assert.match(staleLinkedDist(link, repo), /is a link to .*commit [0-9a-f]+ changed the city's sources after it was built.*--dist <dir>/)
+  assert.ok(staleLinkedDist(`${link}/`, repo), 'a trailing slash is the same link')
+  assert.equal(staleLinkedDist(built, repo), null, 'a folder of its own is not a linked one')
+  at(Date.now() + 60_000)
+  writeFileSync(join(repo, 'engine', 'core', 'b.rs'), '2')
+  assert.match(staleLinkedDist(link, repo), /1 uncommitted change to the city's sources \(engine\/core\/b\.rs\)/)
+  rmSync(join(repo, 'engine', 'core', 'b.rs'))
+  for (const [path, stale] of [['games/voxels-world/places/sf/physics-bridge.ts', true], ['kits/open-world/a.ts', true], ['engine/sf/a.mjs', true], ['engine/kit/a.ts', true], ['engine/runtime/a.ts', true], ['games/voxels-world/test/a.mjs', false], ['guide/a.md', false]]) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    writeFileSync(join(repo, path), '3')
+    assert.equal(Boolean(staleLinkedDist(link, repo)), stale, path)
+    rmSync(join(repo, path))
+  }
+  for (const tool of ['play-gate', 'demolition-memory']) assert.match(read(`engine/test/${tool}.mjs`), /if \(staleDistWarning\) console\.error/, tool)
+})
+
+test('the SF build refuses to write through a link, and leaves what it points at alone', (t) => {
+  const dir = scratch(t), built = dist(join(dir, 'main-dist'), OPTIMISED), link = join(dir, 'dist-sf')
+  symlinkSync(built, link)
+  const r = node(['engine/sf/build.ts', '--fast', '--out', link])
+  assert.equal(r.status, 1, r.stderr)
+  assert.ok(r.stderr.includes(`refusing to build into linked symlink ${link}; pass --out <dir> (e.g. node engine/sf/build.ts --fast --out /tmp/sf-qa)`), r.stderr)
+  assert.deepEqual(readdirSync(built).sort(), ['assets', 'sf'])
+})
+
+test('one file of the core runs its own checks; what the core is built on runs everything', () => {
+  const src = 'engine/core/src/'
+  for (const [file, wanted] of [
+    ['acoustics.rs', ['acoustics', 'sound']], ['ffi/acoustics.rs', ['acoustics']],
+    ['nav/rvo.rs', ['nav-rvo', 'crowd-wiring', 'eqs-perception']], ['ffi/nav.rs', ['nav-rvo']],
+    ['bodies/carve.rs', ['blast', 'blast-core', 'building-damage', 'perf-tape']], ['bodies/living/vehicle/tyres.rs', ['drive-lab', 'fleet-handling']],
+    ['bodies/mod.rs', ['blast', 'even-car', 'wire-compat', 'frame-worker-fixes', 'paged-turns', 'paged-watchdog', 'world-fold']], ['bodies/living/flyer/rotorcraft.rs', ['flight', 'rotorcraft-worker']], ['ffi/living.rs', ['living']],
+  ]) {
+    const { names } = covering([src + file])
+    assert.ok(!names.has(EVERY), file)
+    for (const name of ['core', 'types', 'ffi-abi', ...wanted]) assert.ok(names.has(name), `${file} runs ${name}`)
+  }
+  for (const file of [...['lib', 'abi_check', 'ffi/mod', 'ffi/world', 'kinds', 'simd', 'perception', 'paged/mod', 'support/mod'].map((f) => `${src}${f}.rs`), 'engine/core/Cargo.toml', 'engine/core/build.ts', 'engine/core/.cargo/config.toml']) assert.ok(covering([file]).names.has(EVERY), file)
+  // Every name is a check that exists: a misspelt one would be run by nobody.
+  const checks = new Set([...read('engine/test/all.mjs').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
+  for (const file of ['acoustics.rs', 'nav/mod.rs', 'bodies/mod.rs']) assert.deepEqual([...covering([src + file]).names].filter((name) => !checks.has(name)), [], file)
+})
+
+test('the root check ends by saying it ran no engine code, passed or failed, unless it did', (t) => {
+  // The real script over checks of its own: the repository's would clear the .check logs of a run in progress.
+  const dir = scratch(t)
+  mkdirSync(join(dir, 'scripts'))
+  copyFileSync(join(ROOT, 'scripts/check.ts'), join(dir, 'scripts/check.ts'))
+  writeFileSync(join(dir, 'scripts/json-merge.ts'), 'export const installMergeDriver = () => {}')
+  writeFileSync(join(dir, 'scripts/worktree-link.ts'), 'export const linkNodeModules = () => []')
+  writeFileSync(join(dir, 'scripts/checks.ts'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
+export const ENGINE_PROFILES = {}, PROFILES = { fast: {}, car: {} }, engineCheckNames = () => [], profileProblems = () => [], failureExcerpt = () => ''`)
+  mkdirSync(join(dir, 'test'))
+  writeFileSync(join(dir, 'test/all.mjs'), '')
+  for (const slice of [['--profile=car'], ['--only', 'engine-car']]) {
+    const r = node([join(dir, 'scripts/check.ts'), ...slice], { cwd: dir })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.doesNotMatch(r.stdout, /no engine code/, slice.join(' '))
+  }
+  for (const [args, status] of [[['--only', 'good'], 0], [['--only', 'bad'], 1], [['--profile=fast'], 0]]) {
+    const r = node([join(dir, 'scripts/check.ts'), ...args], { cwd: dir })
+    assert.equal(r.status, status, r.stdout + r.stderr)
+    assert.equal(r.stdout.trimEnd().split('\n').at(-1), 'note: root check covers docs, skills, hygiene and lints only (no engine code). For engine changes run: npm --prefix engine run check -- --changed')
+  }
+})
+
+test('the core does not compile for wasm32 without SIMD', (t) => {
+  const guard = /#\[cfg\(all\(target_arch = "wasm32", not\(target_feature = "simd128"\)\)\)\]\ncompile_error!\([\s\S]*?\);/.exec(read('engine/core/src/lib.rs'))?.[0]
+  assert.ok(guard, 'engine/core/src/lib.rs has the guard')
+  assert.match(read('engine/core/.cargo/config.toml'), /\+simd128/)
+  const dir = scratch(t), file = join(dir, 'guard.rs')
+  writeFileSync(file, `#![no_std]\n${guard}\n`)
+  const rustc = (...more) => spawnSync('rustc', ['--target', 'wasm32-unknown-unknown', '--crate-type', 'lib', '--emit', 'metadata', '--out-dir', dir, ...more, file], { encoding: 'utf8' })
+  const with128 = rustc('-C', 'target-feature=+simd128')
+  if (with128.error || /can't find crate for `core`/.test(with128.stderr)) return t.skip('no rustc with the wasm32-unknown-unknown target here: only the source was read')
+  assert.equal(with128.status, 0, with128.stderr)
+  const without = rustc()
+  assert.notEqual(without.status, 0)
+  assert.match(without.stderr, /engine\/core wasm32 builds require \+simd128/)
+})
+
+// ── A module renamed to TypeScript is treated as it was (#2877). Each on a temporary renamed copy. ──
+
+const put = (dir, path, body) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), body); return join(dir, path) }
+const copy = (from, dir, to = from) => { mkdirSync(dirname(join(dir, to)), { recursive: true }); cpSync(join(ROOT, from), join(dir, to), { recursive: true, filter: (f) => !f.includes('node_modules') }) }
+
+test('--changed follows a helper of the checks that was renamed to .ts (#2877)', (t) => {
+  const dir = scratch(t)
+  copy('engine/test/changed.mjs', dir)
+  put(dir, 'engine/test/zz-lent.ts', 'export const a: number = 1\n')
+  put(dir, 'engine/test/zz-borrows.ts', "import { a } from './zz-lent.ts'\n")
+  put(dir, 'engine/test/zz-read.json', '{}')
+  put(dir, 'engine/test/zz-reads.ts', "const file: string = 'zz-read.json'\n")
+  mkdirSync(join(dir, 'kits/test'), { recursive: true }); mkdirSync(join(dir, 'games/voxels-world/test'), { recursive: true })
+  const r = node(['--input-type=module', '-e', "const { covering } = await import('./engine/test/changed.mjs'); console.log(JSON.stringify(['zz-lent.ts', 'zz-read.json'].map((f) => [...covering(['engine/test/' + f]).names])))"], { cwd: dir })
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(JSON.parse(r.stdout), [['zz-lent', 'zz-borrows'], ['zz-reads']])
+})
+
+test('a rule of --changed, a workflow, a git hook and a shell script name files that are there (#2877)', () => {
+  // A renamed file leaves its rule matching nothing, and its checks are skipped without a word. A name in a group,
+  // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n')
+  const there = (name) => files.some((file) => file.endsWith(name)), gone = []
+  /** Names of files on another machine that a script has to know by their old name: it removes them there. */
+  const OLD = new Set(['services/deploy/play-server/install.sh: update.mjs'])
+  /** Each name a pattern gives with its extension, by itself or in a group. */
+  const named = (pattern) => [...pattern.replaceAll('\\', '').matchAll(/(?:\((?:\?:)?([\w|/-]+)\)|([\w-]+))\.(m?js|ts)\b/g)].flatMap(([, group, one, ext]) => (group ?? one).split('|').map((name) => `${name}.${ext}`))
+  for (const [rule, what] of RULES) {
+    if (!files.some((file) => rule.test(file))) gone.push(`${what}: ${rule} matches no file`)
+    gone.push(...named(rule.source).filter((name) => !there(name)).map((name) => `${what}: ${name}`))
+  }
+  for (const file of files.filter((name) => name.startsWith('.github/workflows/')))
+    gone.push(...named(read(file)).filter((name) => !there(name)).map((name) => `${file}: ${name}`))
+  for (const file of files.filter((name) => (name.endsWith('.sh') || name.startsWith('.githooks/')) && existsSync(join(ROOT, name))))
+    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`) && !OLD.has(`${file}: ${name}`)) gone.push(`${file}: ${name}`)
+  // `$here/pack.mjs` is the file beside the script, whatever else has that name.
+  for (const file of files.filter((name) => name.endsWith('.sh') && existsSync(join(ROOT, name))))
+    for (const [, name] of read(file).matchAll(/\$here\/([\w/-]+\.(?:mjs|ts))\b/g)) if (!files.includes(join(dirname(file), name))) gone.push(`${file}: $here/${name}`)
+  assert.deepEqual(gone, [])
+})
+
+test('a program given to node as text imports a file that is there (#2877)', () => {
+  // `node -e "import('./site.config.mjs')"` resolves from the folder it runs in, so no import check and no converter sees it.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
+  const gone = []
+  for (const file of files.filter((name) => /\.(mjs|ts|sh|yml|json)$/.test(name) && !/(^|\/)test\/|\.test\./.test(name)))
+    for (const [, name] of read(file).matchAll(/\bimport\(\s*\\?["'`]\.{1,2}\/([\w./-]+\.mjs)\\?["'`]/g)) if (!files.some((there) => `/${there}`.endsWith(`/${name.replace(/^(\.\.?\/)+/, '')}`))) gone.push(`${file}: ${name}`)
+  assert.deepEqual(gone, [])
+})
+
+test('a path built from pieces names a file that is there, not one renamed to .ts (#2877)', () => {
+  // A folder and a name given to `join` are no import: neither the type check nor a search for the whole path sees them.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
+  const there = new Set(files.flatMap((file) => file.split('/').map((_, at, parts) => parts.slice(at).join('/')))), gone = []
+  for (const file of files.filter((name) => /\.(m?js|ts)$/.test(name) && !name.startsWith('scripts/typescript/'))) {
+    for (const [, dirs, stem, ext] of read(file).matchAll(/((?:['"`][\w./-]+['"`], *)+)['"`]([\w./-]+)\.(m?js)['"`]/g)) {
+      const path = [...dirs.matchAll(/[\w./-]+/g)].map(([dir]) => dir.replace(/^(\.\.?(\/|$))+/, '')).filter(Boolean).concat(stem).join('/')
+      if (!there.has(`${path}.${ext}`) && there.has(`${path}.ts`)) gone.push(`${file}: ${path}.${ext}`)
+    }
+  }
+  assert.deepEqual(gone, [])
+})
+
+test('a plugin may be world.ts, and one with both is refused by name (#2877)', async (t) => {
+  const dir = scratch(t)
+  put(dir, 'count/world.ts', 'export default () => ({ does: { count: (rule: string): void => {} } })\n')
+  put(dir, 'count/guide.txt', 'world.count({})   counts')
+  put(dir, 'two/world.ts', 'export default () => ({})\n')
+  put(dir, 'two/world.mjs', 'export default () => ({})\n')
+  const [count, two] = found(dir)
+  assert.ok(count.world && !count.error, count.error)
+  assert.match(two.error, /both world\.mjs and world\.ts/)
+  put(dir, 'count/check.ts', '')
+  assert.equal(moduleOf(join(dir, 'count'), 'check'), 'check.ts')
+  const does = new Map(), [loaded] = await plugger({ does, dir, doors: {}, post: () => {} }).load([{ name: 'count', v: count.world }])
+  assert.deepEqual([loaded.error, [...does.keys()]], ['', ['count']])
+})
+
+test('the kit sends a module renamed to .ts as .js, and writes the plain file its package names (#2877)', async (t) => {
+  const dir = scratch(t)
+  for (const path of ['engine/kit/browser.mjs', 'engine/kit/package.json', 'engine/kit/src', 'engine/blocks', 'engine/probe', 'engine/page']) copy(path, dir)
+  const kit = join(dir, 'engine/kit'), theme = join(kit, 'src/core/hardware-theme.js')
+  renameSync(theme, theme.replace(/js$/, 'ts'))
+  put(kit, 'src/typed.ts', 'export const typed: number = 1\n')
+  put(kit, 'src/asks.js', "export { typed } from './typed.ts'\nimport './typed.ts'\n")
+  const { copyModules, plainExports } = await import(pathToFileURL(join(kit, 'browser.mjs')).href)
+  assert.deepEqual(plainExports(), ['src/core/hardware-theme.js'])
+  assert.doesNotThrow(() => new Function(read(join('engine/kit/src/core/hardware-theme.js')).replace(/^export /gm, '')))
+  assert.ok(existsSync(theme), 'the package export is there for npm pack')
+  const out = join(dir, 'out')
+  copyModules(out)
+  for (const path of ['kit/src/engine.js', 'kit/src/typed.js', 'kit/src/core/hardware-theme.js']) assert.ok(existsSync(join(out, path)), path)
+  assert.deepEqual(readdirSync(out, { recursive: true }).filter((f) => f.endsWith('.ts')), [], 'no TypeScript reaches a browser')
+  assert.equal(readFileSync(join(out, 'kit/src/asks.js'), 'utf8'), "export { typed } from './typed.js'\nimport './typed.js'\n")
+  assert.doesNotMatch(readFileSync(join(out, 'kit/src/engine.js'), 'utf8'), /\.ts['"]/)
+})
+
+test('a bundler keeps the looks and fonts the kit imports only for what they register (#2877)', async (t) => {
+  // package.json `sideEffects` names them by extension: with the wrong one esbuild leaves them out and only warns.
+  const { build } = await import('esbuild'), dir = scratch(t)
+  for (const path of ['engine/kit/browser.mjs', 'engine/kit/package.json', 'engine/kit/src', 'engine/blocks', 'engine/probe', 'engine/page']) copy(path, dir)
+  const kit = join(dir, 'engine/kit')
+  const { copyModules } = await import(pathToFileURL(join(kit, 'browser.mjs')).href)
+  copyModules(join(kit, 'browser'))
+  for (const entry of ['src/index.ts', 'browser/kit/src/index.js']) {
+    const { warnings, metafile } = await build({ entryPoints: [join(kit, entry)], absWorkingDir: kit, bundle: true, format: 'esm', write: false, metafile: true, logLevel: 'silent' })
+    assert.deepEqual(warnings.map((w) => w.text), [], entry)
+    const kept = Object.values(metafile.outputs).flatMap(({ inputs }) => Object.keys(inputs)).join('\n')
+    for (const name of ['fonts/sign', 'fonts/sentence', 'fonts/block', 'looks/slim', 'looks/lit']) assert.match(kept, new RegExp(`${name}\\.[jt]s$`, 'm'), `${entry} keeps ${name}`)
+  }
+})
+
+test('the static player strips a module of the kit renamed to .ts (#2877)', (t) => {
+  const dir = scratch(t)
+  // Copies of what is written to; the rest of engine/ as it is, by link.
+  const copied = ['player', 'page', 'kit']
+  for (const name of copied) copy(`engine/${name}`, dir)
+  for (const name of readdirSync(join(ROOT, 'engine'))) if (!copied.includes(name)) symlinkSync(join(ROOT, 'engine', name), join(dir, 'engine', name))
+  put(dir, 'engine/page/core.wasm', 'not read')
+  // main today: build-skew.ts quotes an import in a comment, which the player's walk follows to a file there is not.
+  put(dir, 'engine/page/build-skew.ts', read('engine/page/build-skew.ts').replace("`import('../gtao.ts')`", 'a chunk asked for late'))
+  put(dir, 'engine/kit/src/typed.ts', 'export const typed: number = 1\n')
+  const r = node(['player/build.ts', '--out', 'out'], { cwd: join(dir, 'engine') })
+  assert.equal(r.status, 0, r.stderr)
+  assert.ok(existsSync(join(dir, 'engine/out/kit/src/typed.js')) && !existsSync(join(dir, 'engine/out/kit/src/typed.ts')))
+  assert.doesNotMatch(readFileSync(join(dir, 'engine/out/kit/src/typed.js'), 'utf8'), /number/)
+})
+
+test('the page server serves a renamed module and nothing it did not before (#2877)', () => {
+  for (const [path, ok] of [['rules/shots.ts', true], ['sf-walks.ts', true], ['blocks/renderer.ts', true], ['blocks/serve.ts', false], ['kits/a/build.ts', false], ['server.ts', false]]) {
+    assert.equal(openTo(join(path)).ok, ok, path)
+  }
+})
+
+test('the sound workbench sends /app.js from app.ts, stripped (#2877)', async (t) => {
+  const dir = scratch(t)
+  put(dir, 'pages/app.ts', 'export const typed: number = 1\n')
+  const { createAudioWorkbenchServer } = await import('../sound/workbench/server.ts')
+  const bench = await createAudioWorkbenchServer({ port: 0, pages: join(dir, 'pages'), outDir: join(dir, 'out'), catalogPath: join(dir, 'catalog.json'), stagingDir: join(dir, 'staging'), runtimePath: join(dir, 'runtime.json'), writeRuntimeState: false })
+  t.after(() => bench.close())
+  const res = await fetch(new URL('/app.js', bench.url))
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-type'), /javascript/)
+  const sent = await res.text()
+  assert.match(sent, /export const typed/)
+  assert.doesNotMatch(sent, /number/)
+})
+
+test('the bundler refuses a Node import in a renamed module as in an .mjs one (#2877)', () => {
+  const nodeImports = new Set(), resolvers = []
+  createAssetPlugin({ root: ROOT, tokenForPath: {}, unmapped: new Set(), nodeImports }).setup({ onResolve: (_, fn) => resolvers.push(fn), onLoad: () => {} })
+  resolvers[0]({ kind: 'import-statement', importer: join(ROOT, 'engine/page/a.ts'), path: 'node:fs' })
+  assert.equal(nodeImports.size, 1)
+})
+
+/** Minimal valid Wasm module exporting `abi_layout_json_ptr() -> i32`, distinguishing a full core from a slim `--browser` core. */
+const FULL_CORE = (() => {
+  const exportName = Buffer.from('abi_layout_json_ptr')
+  const exportBody = [1, exportName.length, ...exportName, 0x00, 0x00]
+  return Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, // type 0: () -> i32
+    0x03, 0x02, 0x01, 0x00, // func 0: type 0
+    0x07, exportBody.length, ...exportBody, // export "abi_layout_json_ptr" -> func 0
+    0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x00, 0x0b, // code: i32.const 0; end
+  ])
+})()
+
+test('canReuseReleaseCore keeps a fresh full release core.wasm and refuses slim, stale, deleted-input, non-release, or missing builds (#2883)', (t) => {
+  const dir = scratch(t)
+  const engineDir = join(dir, 'engine')
+  const write = (rel, body) => put(engineDir, rel, body)
+  const setMtime = (rel, ms) => utimesSync(join(engineDir, rel), new Date(ms), new Date(ms))
+  const setTreeMtime = (ms) => {
+    for (const rel of [
+      'core/src/lib.rs',
+      'core/src/bodies/mod.rs',
+      'core/src/bodies',
+      'core/src',
+      'core/Cargo.toml',
+      'core/Cargo.lock',
+      'core/.cargo/config.toml',
+      'core/brotli/src/lib.rs',
+      'core/brotli/src',
+      'core/engine-sound/src/lib.rs',
+      'core/engine-sound/src',
+      'core/build.ts',
+      'page/core-meta.ts',
+    ]) {
+      if (existsSync(join(engineDir, rel))) setMtime(rel, ms)
+    }
+  }
+
+  // Seed core inputs with an older timestamp.
+  const olderMs = Date.now() - 180_000
+  const oldMs = Date.now() - 120_000
+  const freshMs = Date.now() - 60_000
+  const newerMs = Date.now() - 10_000
+  for (const rel of [
+    'core/src/lib.rs',
+    'core/src/bodies/mod.rs',
+    'core/Cargo.toml',
+    'core/Cargo.lock',
+    'core/.cargo/config.toml',
+    'core/brotli/src/lib.rs',
+    'core/engine-sound/src/lib.rs',
+    'core/build.ts',
+    'page/core-meta.ts',
+  ]) {
+    write(rel, '// input\n')
+  }
+  setTreeMtime(oldMs)
+  // Files under target/ must be ignored even when newer than core.wasm.
+  write('core/target/debug/stamp', 'ignored')
+  setMtime('core/target/debug/stamp', newerMs)
+
+  // Missing core/helper wasms -> false.
+  assert.equal(canReuseReleaseCore(engineDir), false)
+  write('page/core.wasm', stampCore(FULL_CORE, { ...LEGACY, profile: 'release' }))
+  setMtime('page/core.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'missing brotli.wasm and engine-sound.wasm')
+
+  write('page/brotli.wasm', EMPTY)
+  write('page/engine-sound.wasm', EMPTY)
+  setMtime('page/brotli.wasm', freshMs)
+  setMtime('page/engine-sound.wasm', freshMs)
+
+  // Fresh full release core + helpers -> true.
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  // Slim `--browser` release core lacking `abi_layout_json_ptr` -> false.
+  write('page/core.wasm', stampCore(EMPTY, { ...LEGACY, profile: 'release' }))
+  setMtime('page/core.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'slim release core without abi_layout_json_ptr must not be reused')
+
+  // Non-release profiles and unstamped core -> false (even with full exports).
+  for (const stamp of [{ ...LEGACY, profile: 'fast-wasm' }, { ...LEGACY, profile: 'dev-wasm' }, null]) {
+    write('page/core.wasm', stamp ? stampCore(FULL_CORE, stamp) : FULL_CORE)
+    setMtime('page/core.wasm', freshMs)
+    assert.equal(canReuseReleaseCore(engineDir), false, `profile=${stamp?.profile ?? 'unstamped'}`)
+  }
+
+  // Restore fresh full release core -> true.
+  write('page/core.wasm', stampCore(FULL_CORE, { ...LEGACY, profile: 'release' }))
+  setMtime('page/core.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  // Stale helper wasm (brotli.wasm or engine-sound.wasm older than inputs while core.wasm is fresh) -> false.
+  setMtime('page/brotli.wasm', olderMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'stale brotli.wasm must trigger rebuild')
+  setMtime('page/brotli.wasm', freshMs)
+  setMtime('page/engine-sound.wasm', olderMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'stale engine-sound.wasm must trigger rebuild')
+  setMtime('page/engine-sound.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  // Newer Rust source, brotli source, or core-meta.ts -> false.
+  setMtime('core/src/bodies/mod.rs', newerMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'newer Rust source must trigger rebuild')
+  setMtime('core/src/bodies/mod.rs', oldMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+  setMtime('core/brotli/src/lib.rs', newerMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'newer brotli source must trigger rebuild')
+  setMtime('core/brotli/src/lib.rs', oldMs)
+  setMtime('page/core-meta.ts', newerMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'newer core-meta.ts must trigger rebuild')
+  setMtime('page/core-meta.ts', oldMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  // Deleting or renaming a file in core/src/ updates the directory mtime and invalidates reuse.
+  renameSync(join(engineDir, 'core/src/bodies/mod.rs'), join(engineDir, 'core/src/bodies/renamed.rs'))
+  assert.equal(canReuseReleaseCore(engineDir), false, 'renaming a file under core/src/ must trigger rebuild')
+  setMtime('core/src/bodies/renamed.rs', oldMs)
+  setMtime('core/src/bodies', oldMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+  rmSync(join(engineDir, 'core/src/bodies/renamed.rs'))
+  assert.equal(canReuseReleaseCore(engineDir), false, 'deleting a file under core/src/ must trigger rebuild')
+
+  // Verify all.mjs wires canReuseReleaseCore before invoking `npm run -s core`.
+  const allSrc = read('engine/test/all.mjs')
+  assert.match(allSrc, /if \(canReuseReleaseCore\(here\)\) \{\s*console\.log\('core: keeping up-to-date release page\/core\.wasm'\)/)
+})
+
+test('sf/build.ts --fast warns on stderr when bundling a non-release page/core.wasm and stays quiet for release (#2883)', (t) => {
+  const dir = scratch(t)
+  // Lightweight symlinked repo mirror with real engine/sf/build.ts + isolated engine/page/ holding synthetic stamped core.wasm.
+  for (const top of ['services', 'kits', 'games']) symlinkSync(join(ROOT, top), join(dir, top))
+  mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
+  mkdirSync(join(dir, 'engine', 'sf'), { recursive: true })
+  for (const name of readdirSync(join(ROOT, 'engine'))) {
+    if (name === 'page' || name === 'sf') continue
+    symlinkSync(join(ROOT, 'engine', name), join(dir, 'engine', name))
+  }
+  for (const name of readdirSync(join(ROOT, 'engine', 'sf'))) {
+    if (name === 'build.ts') copyFileSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
+    else symlinkSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
+  }
+  const wasmNames = new Set(['core.wasm', 'brotli.wasm', 'engine-sound.wasm', 'build-skew.ts'])
+  for (const name of readdirSync(join(ROOT, 'engine', 'page'))) {
+    if (wasmNames.has(name)) continue
+    symlinkSync(join(ROOT, 'engine', 'page', name), join(dir, 'engine', 'page', name))
+  }
+  put(dir, 'engine/page/build-skew.ts', read('engine/page/build-skew.ts').replace("`import('../gtao.ts')`", 'a chunk asked for late'))
+  writeFileSync(join(dir, 'engine', 'page', 'brotli.wasm'), EMPTY)
+  writeFileSync(join(dir, 'engine', 'page', 'engine-sound.wasm'), EMPTY)
+
+  const runFast = (stamp) => {
+    writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), stamp ? stampCore(EMPTY, stamp) : EMPTY)
+    const out = join(dir, 'out-fast')
+    return node([join(dir, 'engine', 'sf', 'build.ts'), '--fast', '--no-bundle', '--out', out, '--staged', join(dir, 'missing-staged')], { cwd: dir })
+  }
+
+  // Non-release core emits WARN sf/build on stderr and continues past the core check (only stops at missing --staged).
+  const fastRun = runFast({ ...LEGACY, profile: 'fast-wasm' })
+  assert.match(fastRun.stderr, /WARN sf\/build: bundling non-release page\/core\.wasm \(profile="fast-wasm"\)/)
+  assert.match(fastRun.stderr, /node engine\/core\/build\.ts --release/)
+  assert.match(fastRun.stderr, /missing-staged.*is missing/)
+
+  // Release core emits no non-release warning.
+  const relRun = runFast({ ...LEGACY, profile: 'release' })
+  assert.doesNotMatch(relRun.stderr, /WARN sf\/build: bundling non-release/)
+  assert.match(relRun.stderr, /missing-staged.*is missing/)
+})
+
+const PLAY_GATE = join(ROOT, 'engine/test/play-gate.mjs')
+/** The gate's own process, in an empty folder, with a browser that cannot start: killed, not exited, if it goes past its flags. */
+const playGate = (dir, args) => node([PLAY_GATE, ...args], { cwd: dir, timeout: 2_000, env: { ...process.env, CHROME_EXECUTABLE_PATH: join(dir, 'no-chrome'), ENGINE_SF_DIST: join(dir, 'no-dist') } })
+
+test('play-gate --help and -h print every flag and exit 0 before anything starts (#2883)', (t) => {
+  const dir = scratch(t)
+  for (const args of [['--help'], ['-h'], ['--shots', 'pictures', '--out', 'x', '--help']]) {
+    const run = playGate(dir, args)
+    assert.equal(run.status, 0, `${args.join(' ')}: ${run.error ?? run.stderr}`)
+    assert.equal(run.stdout.trim(), PLAY_GATE_USAGE.trim())
+  }
+  for (const name of Object.keys(PLAY_GATE_FLAGS)) assert.ok(PLAY_GATE_USAGE.includes(`\n  --${name}`), name)
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test('play-gate refuses the #2855 command at once: each unknown flag named, no ./50 folder (#2883)', (t) => {
+  const dir = scratch(t)
+  const run = playGate(dir, ['--dist', 'd', '--out', 'o.json', '--route', 'clay', '--demolition', '--seconds', '30', '--size', '1920x1080', '--scale', '1', '--tier', 'high', '--gpu-clock', '0', '--warm-sec', '4', '--shots', '50', '--no-fail'])
+  assert.equal(run.status, 2, String(run.error ?? run.stderr))
+  assert.match(run.stderr, /^play-gate: unknown flag --out \(use --json <file>\)\.$/m)
+  assert.match(run.stderr, /unknown flag --size \(use --profile desktop-ultrawide\|desktop\|phone\|owner\|phone-landscape\)/)
+  assert.match(run.stderr, /unknown flag --tier \(use --prefs auto\|min\|med\|high\|ultra\)/)
+  for (const flag of ['scale', 'gpu-clock', 'warm-sec', 'no-fail']) assert.match(run.stderr, new RegExp(`unknown flag --${flag}\\b`))
+  assert.match(run.stderr, /--demolition requires a value \(tower\|shops\|drive\)/)
+  assert.match(run.stderr, /--shots takes a folder for pictures, not a count/)
+  assert.match(run.stderr, /Run with --help for valid flags\.\n$/)
+  assert.equal(run.stderr.trim().split('\n').length, 9, "an unknown flag's value is not a second mistake")
+  assert.deepEqual(readdirSync(dir), [])
+  for (const args of [['--demolition', '--seconds', '30'], ['--dist']]) {
+    const missing = playGate(dir, args)
+    assert.equal(missing.status, 2, String(missing.error ?? missing.stderr))
+    assert.match(missing.stderr, new RegExp(`^play-gate: ${args[0]} requires a value`))
+  }
+})
+
+test('play-gate reads flags as kit.mjs does, and refuses what kit.mjs would pass over (#2883)', () => {
+  const good = [
+    [], ['--seconds', '30', '--json=out.json'], ['--hour', '-1'], ['--hour=-1'], ['--query', ''], ['--query='], ['--query=--a=1'],
+    ['--trace'], ['--trace', 'folder', '--census'], ['--trace', '--json', 'a'], ['--ablate'], ['--ablate=frag:far,nodraw:far', '--burst', '--no-scales'],
+    ['--chrome-arg=--enable-dawn-features=a,b', '--chrome-arg=--c'], ['--shots', './50'], ['--igpu', '--headed'],
+  ]
+  for (const args of good) assert.deepEqual(validatePlayGateArgs(args), { help: false }, args.join(' '))
+  const bad = [
+    [['tower'], /unexpected argument "tower"/], [['--stand', '30'], /unexpected argument "30"/], [['--trace', 'a', 'b'], /unexpected argument "b"/],
+    [['--headed=false'], /--headed takes no value, not "false"/], [['-x'], /unknown flag -x/], [['--'], /unknown flag --\./], [['--constructor'], /unknown flag --constructor/],
+    [['--json='], /--json requires a value/], [['--json', ''], /--json requires a value/], [['--json', '-x'], /--json requires a value.*\n.*unknown flag -x/],
+    [['--seconds', 'soon'], /--seconds takes a number, not "soon"/], [['--seconds', '--seed', '1'], /--seconds requires a value/], [['--trace', '-x'], /unknown flag -x/],
+    [['--shots', '50'], /not a count/], [['--chrome-arg', '--c'], /read only as --chrome-arg=--switch=value/], [['--chrome-arg='], /read only as/],
+  ]
+  for (const [args, message] of bad) assert.throws(() => validatePlayGateArgs(args), { message }, args.join(' '))
+})
+
+test('every play-gate preset of the A/B runner passes the flag check (#2883)', () => {
+  const presets = Object.values(PRESETS).filter((preset) => preset.script === 'test/play-gate.mjs')
+  assert.ok(presets.length >= 8, `${presets.length} presets`)
+  for (const preset of presets) {
+    assert.deepEqual(validatePlayGateArgs(preset.args), { help: false }, preset.name)
+    for (const source of ['/a/dist', 'https://voxels.world/']) assert.deepEqual(validatePlayGateArgs(captureArgs(preset, source, 'a.json').slice(1)), { help: false }, preset.name)
+  }
+})
+
+test('the flags play-gate accepts are the ones its code reads, each of its kind (#2883)', () => {
+  const calls = (path) => [...read(path).matchAll(/(?<![.\w])(arg|has)\((?:'([^']+)')?/g)].map(([, how, name]) => ({ how, name }))
+  const gate = calls('engine/test/play-gate.mjs')
+  assert.ok(gate.length > 50, `${gate.length} calls`)
+  assert.deepEqual(gate.filter((call) => !call.name), [], 'a flag read by a name this test cannot see')
+  // kit.mjs reads `only` for the check runners alone.
+  const kit = calls('engine/test/kit.mjs').filter((call) => call.name && call.name !== 'only')
+  const valued = new Set([...gate, ...kit].filter((call) => call.how === 'arg').map((call) => call.name))
+  const used = new Set([...gate, ...kit].map((call) => call.name))
+  for (const [, name] of read('engine/test/play-gate.mjs').matchAll(/a\.startsWith\('--([\w-]+)='\)/g)) { valued.add(name); used.add(name) }
+  assert.ok(used.has('chrome-arg'))
+  assert.deepEqual(Object.keys(PLAY_GATE_FLAGS).sort(), [...used].sort())
+  for (const name of used) {
+    const { value, optional, eq } = PLAY_GATE_FLAGS[name]
+    assert.equal(Boolean(value || optional || eq), valued.has(name), `--${name} ${valued.has(name) ? 'is read with a value' : 'is a switch'}`)
+    if (value || optional || eq) assert.deepEqual(validatePlayGateArgs([`--${name}=${name === 'shots' ? 'a' : 1}`]), { help: false }, name)
+    if (!value && !eq) assert.deepEqual(validatePlayGateArgs([`--${name}`]), { help: false }, name)
+  }
+})
+
+/** The paths a rule's pattern spells out letter by letter: its branches with a wildcard or a class in them are left out. */
+function spelled(source) {
+  let at = 0
+  const branches = () => {
+    const all = [...branch()]
+    while (source[at] === '|') { at++; all.push(...branch()) }
+    return all
+  }
+  const branch = () => {
+    let said = ['']
+    while (at < source.length && source[at] !== '|' && source[at] !== ')') {
+      let part
+      if (source[at] === '(') { at += source.startsWith('(?:', at) ? 3 : 1; part = branches(); at++ }
+      else if (source[at] === '[') { at = source.indexOf(']', at) + 1; part = [null] }
+      else if (source[at] === '\\') { part = [/\w/.test(source[at + 1]) ? null : source[at + 1]]; at += 2 }
+      else if (source[at] === '^' || source[at] === '$') { part = ['']; at++ }
+      else part = [source[at] === '.' ? null : source[at]], at++
+      if (source[at] === '?') { part = [...part, '']; at++ }
+      else if (/[*+{]/.test(source[at] ?? '')) { at = source[at] === '{' ? source.indexOf('}', at) + 1 : at + 1; part = [null] }
+      said = said.flatMap((a) => part.map((b) => (a === null || b === null ? null : a + b)))
+    }
+    return said
+  }
+  return branches().filter((path) => path !== null)
+}
+
+test('every engine/test/changed.mjs rule names a renamed file by the name it has (#2877)', () => {
+  assert.deepEqual(spelled('^engine\\/(?:a|b-(c|d))(-e)?\\.ts$|^kits\\/[a-z]+\\.ts$|^x\\/.*$|^y\\/z'), ['engine/a-e.ts', 'engine/a.ts', 'engine/b-c-e.ts', 'engine/b-c.ts', 'engine/b-d-e.ts', 'engine/b-d.ts', 'y/z'])
+  const old = RULES.flatMap(([pattern]) => spelled(pattern.source)).filter((path) => {
+    const typed = path.replace(/\.m?js$/, '.ts')
+    return typed !== path && !existsSync(join(ROOT, path)) && existsSync(join(ROOT, typed))
+  })
+  assert.deepEqual(old, [], 'each is TypeScript now: a change to it runs none of the checks its rule names')
+})

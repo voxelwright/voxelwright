@@ -1,15 +1,15 @@
-// Who sits where in a car (#2447): the seats a car has and what they are called (rules/car-seats.mjs), what the world
-// lets a page take (rules/things.mjs), and what the door lets a connection ask (door.mjs `seatConflict`). No browser.
+// Who sits where in a car (#2447): the seats a car has and what they are called (rules/car-seats.ts), what the world
+// lets a page take (rules/things.ts), and what the door lets a connection ask (door.ts `seatConflict`). No browser.
 //
 //   node --test test/car-seats.mjs
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createCarRadio } from '../page/sound/car-radio.ts'
-import { canBoard, radioOf, recordSeats, SEAT_SPEED, SEATS, seatOf, seatsOf, sideOf } from '../rules/car-seats.mjs'
-import { KEPT } from '../rules/kept.mjs'
-import { things } from '../rules/things.mjs'
-import { seatConflict } from '../door.mjs'
+import { canBoard, radioOf, recordSeats, SEAT_SPEED, SEATS, seatOf, seatsOf, sideOf } from '../rules/car-seats.ts'
+import { KEPT } from '../rules/kept.ts'
+import { things } from '../rules/things.ts'
+import { seatConflict } from '../door.ts'
 
 const fleet = readdirSync(new URL('../page/valet/', import.meta.url)).filter((f) => f.endsWith('.json')).map((f) => {
   const j = JSON.parse(readFileSync(new URL(`../page/valet/${f}`, import.meta.url), 'utf8')), o = j.thing ?? j

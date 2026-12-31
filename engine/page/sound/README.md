@@ -18,7 +18,7 @@ The concepts, the patch form, the signal chain and how sound is judged are in [g
 | `ai.ts` | the recorded and generated sample loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
 | `world.ts` | `hearing()`: turns what the page knows (tools, blasts, the solver's report, weather, steps, the driven vehicle, rules' sounds) into plays and bed levels each frame, and picks the place's music |
 | `environment.ts` | maps player foot contacts to surface samples and drives splashes, passing cars/trams/trains/trucks, dog barks, thunder, recorded vocal reactions and location-dependent ambience (city, crowd, playground, park, night, falling water and pier boat idle) |
-| `mixer.ts` | the racing mix: four priority tiers (player, world, radio, city) ducked and dulled by five race flags, with attack and release; pure numbers, no allocation, handed to `dsp.ts` (`DUCK`) and the sample layer by `sound.ts`. Checked by `ears/race-mix.mjs` |
+| `mixer.ts` | the racing mix: four priority tiers (player, world, radio, city) ducked and dulled by five race flags, with attack and release; pure numbers, no allocation, handed to `dsp.ts` (`DUCK`) and the sample layer by `sound.ts`. Checked by `ears/race-mix.ts` |
 | `radio.ts` | the car radio's stations, ducking and station memory, and the pass-by whooshes heard driving fast |
 | `kinds.ts` | the world's own patches: `HIT` and `BREAK` for each of the core's materials, `WORLD` for steps, blasts, tools, vehicle foley, and damped body/car impacts (`bodyBump`, `carBump`, `carCrunch`) |
 | `likes.ts` | `LIKES`: the small kept set of sounds a rule can ask for by a word (`bell`, `drum`, `horn` and others) |
@@ -50,16 +50,16 @@ Open `http://127.0.0.1:5740/page/sound/lab.html` and tap anywhere to start sound
 
 In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=synth` switches between recorded and generated samples (`ai/manifest.json`) and the procedural AudioWorklet fallback, `?music=1` turns the place's music on, `?radio=` picks the car radio's first station (`0`, `1` or a station's id), and `?voices=babble` or `?voices=speech` gives a voice to what people say in a shared world.
 
-The [recorded packs](../../sound/packs/README.md) can be rebuilt from the original ZIP archives. The finished game carries the Sonniss city beds, passing vehicles, thunder, and material impacts in a single recording bundle. To audition the build inputs on the loopback server, run `node engine/serve.mjs --recorded-sound` from the repository root. Surface footsteps, landings, and the new environmental one-shots stay quiet as their clips load.
+The [recorded packs](../../sound/packs/README.md) can be rebuilt from the original ZIP archives. The finished game carries the Sonniss city beds, passing vehicles, thunder, and material impacts in a single recording bundle. To audition the build inputs on the loopback server, run `node engine/serve.ts --recorded-sound` from the repository root. Surface footsteps, landings, and the new environmental one-shots stay quiet as their clips load.
 
 To generate or import AI audio assets into `engine/page/sound/ai/` (Google AI Lyria 3 for music/radio + fal.ai ElevenLabs SFX v3 for beds/SFX):
 
 ```sh
 cd ../..
-node sound/generate-ai-audio.mjs --provider fal --dry-run
-node sound/generate-ai-audio.mjs --provider fal
-GEMINI_API_KEY=... node sound/generate-ai-audio.mjs --provider gemini --only music,radio
-node sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+node sound/generate-ai-audio.ts --provider fal --dry-run
+node sound/generate-ai-audio.ts --provider fal
+GEMINI_API_KEY=... node sound/generate-ai-audio.ts --provider gemini --only music,radio
+node sound/generate-ai-audio.ts --import /path/to/flow-music-exports
 ```
 
 To browse every sound, bed, place music track, and FM radio station interactively — inspect prompts/configs, quickly regenerate with same or tweaked settings, upload local audio files or import from links, audition A/B drafts before saving, and add/remove radio tracks or create new FM stations — launch the local Audio Workbench:
@@ -69,14 +69,14 @@ cd ../..
 npm run audio   # opens http://127.0.0.1:5750 (also mounts Streamable HTTP MCP at POST /mcp)
 ```
 
-The `voxelwright-audio` MCP server (`engine/sound/workbench/mcp.mjs`, configured in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`) exposes all of these operations to AI agents and syncs live with an open workbench browser tab via SSE.
+The `voxelwright-audio` MCP server (`engine/sound/workbench/mcp.ts`, configured in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`) exposes all of these operations to AI agents and syncs live with an open workbench browser tab via SSE.
 
 To ask a model for a thing's sounds, or to stand a kept instrument in a shared world:
 
 ```sh
 cd ../..
-node voice.mjs "a kalimba" --out kalimba.json
-node instrument.mjs piano --world http://127.0.0.1:5764
+node voice.ts "a kalimba" --out kalimba.json
+node instrument.ts piano --world http://127.0.0.1:5764
 ```
 
 ## Check
@@ -94,4 +94,4 @@ node test/ai-audio.mjs  # Google AI Lyria 3 generator/importer + browser Web Aud
 node test/audio-workbench.mjs # Audio Workbench library, HTTP API, stdio & HTTP MCP, radio CRUD, and Chrome UI
 ```
 
-`npm run check` in `engine/` runs all of these. A rule's sounds are checked by `node test/sounded.mjs` and `node plugins/sound/check.mjs`. No check can say whether a sound is good to hear: use the lab.
+`npm run check` in `engine/` runs all of these. A rule's sounds are checked by `node test/sounded.mjs` and `node plugins/sound/check.ts`. No check can say whether a sound is good to hear: use the lab.

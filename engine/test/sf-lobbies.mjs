@@ -1,5 +1,5 @@
 // The server list (#526, page/lobbies.ts), checked as a person uses it: the real master (master/) with dedicated
-// servers (server.mjs) on the built static realm's release, and two stranger pages of the static realm from a plain
+// servers (server.ts) on the built static realm's release, and two stranger pages of the static realm from a plain
 // host of files, joining through the master and data channels. Every step is a key or a click a person makes; the
 // page's state is only read (`engine.*`, the DOM), never driven.
 //
@@ -40,7 +40,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, has, here } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const failures = []
 const step = (what) => console.log(`  · ${what} (${Math.round(process.uptime())} s)`)
@@ -75,10 +75,10 @@ await startMaster()
 stops.push(() => master?.kill('SIGINT'))
 
 // ── Dedicated servers ──
-/** Starts server.mjs and answers its lobby's id and code once the master has listed it, with how to stop it. */
+/** Starts server.ts and answers its lobby's id and code once the master has listed it, with how to stop it. */
 async function dedicated(name, n, ice, more = []) {
   const file = join(scratch, `${n}.log`)
-  const p = spawn('node', ['server.mjs', '--world', file, '--port', String(port(n)), '--master', MASTER, '--name', name, '--admin-password-file', adminFile, '--ice-ports', ice.map(port).join('-'), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+  const p = spawn('node', ['server.ts', '--world', file, '--port', String(port(n)), '--master', MASTER, '--name', name, '--admin-password-file', adminFile, '--ice-ports', ice.map(port).join('-'), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   const said = []
   p.stderr.on('data', (d) => { const t = String(d); if (!/ExperimentalWarning|trace-warnings/.test(t)) process.stderr.write(`  ${name}: ${t}`) })
   const lobby = await new Promise((done, no) => {
@@ -421,7 +421,7 @@ if (!PHONE) {
   await ada.page.click('#lobbies .k-host')
   await ada.page.waitForFunction(() => document.querySelector('#lobbies .cmd').textContent)
   const hosting = await ada.page.evaluate(() => ({ text: document.querySelector('#lobbies section[data-view=host]').textContent, links: document.querySelectorAll('#lobbies section[data-view=host] a').length }))
-  check(/your own machine/.test(hosting.text) && /node server\.mjs/.test(hosting.text) && hosting.links === 0, `Host a server says it runs on your machine, gives the command, and links nothing (${hosting.links} links)`)
+  check(/your own machine/.test(hosting.text) && /node server\.ts/.test(hosting.text) && hosting.links === 0, `Host a server says it runs on your machine, gives the command, and links nothing (${hosting.links} links)`)
   await shot(ada, 'host')
   await ada.page.click('#lobbies .k-back')
 }

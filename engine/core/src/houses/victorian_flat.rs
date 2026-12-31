@@ -16,7 +16,7 @@ use crate::kinds::*;
 const PARLOR_STOREY: i16 = 136;
 const GABLE_PEAK: i16 = 36;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let wood = |h, t| kind(WOOD, colour(h, t));
     // [clapboard body, bright trim, clapboard groove shade, bay/hood accent, front door]
     let [body, trim, shade, accent, door] = pick_scheme(site, 31, &[
@@ -99,7 +99,9 @@ fn plan_of(site: &Site) -> VicPlan {
         bay: upper.bay,
         garages: ground.garages.clone(),
         parapet: common::effective_parapet(&choices, site),
+        gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     VicPlan { plan, ground, upper, choices }
 }
@@ -126,10 +128,10 @@ pub fn house(site: &Site) -> House {
             b,
             &p,
             plan,
+            site,
             &steps,
             ShellOpts {
                 base_band: Some((p.base, band_top)),
-                clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)),
                 legacy_shell: false,
             },
         );
@@ -138,15 +140,12 @@ pub fn house(site: &Site) -> House {
         common::build_roofline(b, &p, plan, &vp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);
         common::roof(b, &p, plan, site, choices, RoofOpts::VICTORIAN);
-        let (left_doors, right_doors) = common::ground_lobby_doors(plan, &vp.ground);
-        rooms::stairs_and_flats(b, &p, plan, site, &left_doors, &right_doors);
+        rooms::stairs_and_flats(b, &p, plan, site, &vp.ground);
         rooms::ground_for_trade(b, &p, plan, &vp.ground, site);
         common::clip_party_overhangs(b, plan, GABLE_PEAK + 32);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    if choices.cladding.brick_wear {
-        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
-    }
+    common::clad_body(&mut b.house, p.body, choices.cladding.brick_wear);
     let lowest = vp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(vp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if vp.upper.bay_mode != EffectiveBay::None || vp.upper.has_turret || vp.ground.trade == HouseTrade::Stoop || vp.ground.garage_stoop { 100 } else { 80 };

@@ -2,18 +2,20 @@
 // assets from a built `--dist` folder (`ENGINE_SF_DIST` or `dist-sf`) while overlaying live TypeScript modules
 // (stripped on the fly with mtime caching), `page/core.wasm` and the page itself (#1924) from a target checkout's
 // `engine/` directory. What still comes from the build is in the server's `served.dist`, and `report()` says it.
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
-import { pageImports } from '../build/page-paths.mjs'
-import { plain } from '../player/serve.mjs'
+import { brotliDecompressSync } from 'node:zlib'
+import { pageImports } from '../build/page-paths.ts'
+import { plain } from '../player/serve.ts'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
 // (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks
 // every import and says which is missing.)
 const GAME_ROOT = /^(kits\/(vehicles|characters|combat|open-world)|games\/voxels-world\/(?:src|places\/sf|biomes|catalog))\/[\w/-]+\.(js|ts)$/
-const OVERLAY_ROOT = /^(page|runtime|render|make|kit|blocks|probe)\/|^[a-z-]+\.(js|mjs)$|^rules\/[a-z-]+\.(js|mjs)$/
+const OVERLAY_ROOT = /^(page|runtime|render|make|kit|blocks|probe)\/|^[a-z-]+\.(js|mjs)$|^rules\/[a-z-]+\.(js|mjs|ts)$/
 const STATIC_ASSET_TYPES = {
   '.css': () => 'text/css; charset=utf-8',
   '.wav': () => 'audio/wav',
@@ -28,7 +30,8 @@ const RULES_PATH = /^bay\/rules(?:-[0-9a-f]{64})?\.bin$/
 // What a build makes from the checkout's sources: one of these served from `dist` may be older than the checkout.
 const CODE = /\.(m?js|ts|wasm|css|html)$/
 
-function loadDistTiles(distDir) {
+/** The release a build stands on: its manifest, and `read` for an object of it by its path there. Undefined where the build names none. */
+function loadDistRelease(distDir) {
   try {
     const pointerPath = join(distDir, 'sf', 'current.json')
     if (!existsSync(pointerPath)) return undefined
@@ -37,7 +40,7 @@ function loadDistTiles(distDir) {
     const manifestPath = join(distDir, 'sf', pointer.manifest)
     if (!existsSync(manifestPath)) return undefined
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    return manifest?.levels?.[0]?.tiles
+    return manifest && { manifest, read: (path) => readFileSync(join(dirname(manifestPath), path)) }
   } catch {
     return undefined
   }
@@ -314,44 +317,79 @@ export async function overlay(dist, code, opts = {}) {
   const liveReloadOn = Boolean(opts?.liveReload)
   let housesPath = opts?.houses ? resolve(opts.houses) : null
   let traitsPath = opts?.traits ? resolve(opts.traits) : null
-  const distTiles = loadDistTiles(distDir)
-  // Lazily load SF rules packers only when live rules/reload is requested so frozen snapshots without `engine/sf/` still load cleanly.
-  const rulesTools = (housesPath || traitsPath || liveReloadOn)
-    ? { ...(await import('../sf/houses.mjs')), ...(await import('../sf/place-rules.mjs')) }
-    : null
-  const wrl1Base = rulesTools ? rulesTools.placeRulesBin(distTiles) : null
-  let rulesCache = null // { key, bytes, houses, ms }
-  const statKey = (p) => {
-    if (!p) return 'none'
-    try { const s = statSync(p); return `${p}:${s.mtimeMs}:${s.size}` } catch { return `${p}:missing` }
-  }
-  const buildLiveRules = (force = false) => {
-    if (!rulesTools) return { key: 'disabled', bytes: Buffer.alloc(0), houses: 0, ms: 0 }
-    const key = `${statKey(housesPath)}|${statKey(traitsPath)}`
-    if (!force && rulesCache && rulesCache.key === key) return rulesCache
-    const t0 = performance.now()
-    try {
-      let housesBuf = Buffer.alloc(0)
-      let houseCount = 0
-      if (housesPath && existsSync(housesPath)) {
-        housesBuf = rulesTools.encodeHouses(rulesTools.readHouses(housesPath))
-        houseCount = housesBuf.length >= 8 ? housesBuf.readUInt32LE(4) : 0
+  // Optional private far-tile overlay (dir with far.json + far/<band>/<x>_<z>.far, or { listing, files } from sf/far/houses.ts).
+  let farManifestRel = null, farReleasePrefix = null, farManifestBody = null, farPointerBody = null
+  let farOldRelease = null, farNewRelease = null, farFiles = null, farDir = null
+  if (opts?.far) {
+    let farListing = null
+    if (typeof opts.far === 'string') {
+      farDir = resolve(opts.far)
+      farListing = JSON.parse(readFileSync(join(farDir, 'far.json'), 'utf8'))
+    } else if (opts.far && typeof opts.far === 'object' && opts.far.listing) {
+      farListing = opts.far.listing
+      farFiles = opts.far.files instanceof Map ? opts.far.files : new Map(Object.entries(opts.far.files ?? {}))
+    }
+    const pointerPath = join(distDir, 'sf', 'current.json')
+    if (farListing && existsSync(pointerPath)) {
+      const pointer = JSON.parse(readFileSync(pointerPath, 'utf8'))
+      if (pointer?.manifest) {
+        farManifestRel = `sf/${pointer.manifest}`
+        farReleasePrefix = `${dirname(farManifestRel)}/`
+        const manifestPath = join(distDir, farManifestRel)
+        if (existsSync(manifestPath)) {
+          const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+          farManifestBody = Buffer.from(JSON.stringify({ ...manifest, far: farListing }))
+          farOldRelease = pointer.release
+          farNewRelease = createHash('sha256').update(farManifestBody).digest('hex')
+          farPointerBody = Buffer.from(JSON.stringify({ ...pointer, release: farNewRelease }))
+        }
       }
-      let traitsBuf = Buffer.alloc(0)
-      if (traitsPath && existsSync(traitsPath)) {
-        traitsBuf = rulesTools.readBuildingTraits(traitsPath)
-      }
-      const base = wrl1Base ?? rulesTools.placeRulesBin(distTiles)
-      const bytes = Buffer.concat([base, housesBuf, traitsBuf])
-      rulesCache = { key, bytes, houses: houseCount, ms: Math.round(performance.now() - t0) }
-      return rulesCache
-    } catch (err) {
-      console.warn(`sf-overlay: live rules pack failed (${err?.message ?? err}); keeping last good pack`)
-      if (rulesCache) return rulesCache
-      const base = wrl1Base ?? rulesTools.placeRulesBin(distTiles)
-      return { key: 'fallback', bytes: base, houses: 0, ms: Math.round(performance.now() - t0) }
     }
   }
+  const distRelease = loadDistRelease(distDir)
+  // Lazily load SF rules packers only when live rules/reload is requested so frozen snapshots without `engine/sf/` still load cleanly.
+  const rulesTools = (housesPath || traitsPath || liveReloadOn)
+    ? { ...(await import('../sf/houses.ts')), ...(await import('../sf/place-rules.ts')) }
+    : null
+  const wrl1Base = rulesTools ? rulesTools.placeRulesBin(distRelease?.manifest.levels?.[0]?.tiles) : null
+  // Without other houses, the ones the release holds stay where they are (#2844).
+  const ownRules = rulesTools && distRelease ? rulesTools.releaseRules(distRelease.manifest, distRelease.read) : wrl1Base
+  let rulesCache = null
+  const statKey = (p) => {
+    if (!p) return 'none'
+    try { const s = statSync(p); return `${p}:${s.ino}:${s.ctimeMs}:${s.mtimeMs}:${s.size}` } catch { return `${p}:missing` }
+  }
+  const buildLiveRules = (force = false, houses = housesPath, traits = traitsPath) => {
+    if (!rulesTools) return { key: 'disabled', bytes: Buffer.alloc(0), houses: 0, ms: 0 }
+    const key = `${statKey(houses)}|${statKey(traits)}|${statKey(wasmPath)}`
+    if (!force && rulesCache?.key === key) return rulesCache
+    const t0 = performance.now()
+    try {
+      const section = houses ? rulesTools.readHouseSection(houses, wasmPath, wrl1Base) : null
+      const ordered = section && rulesTools.hasShopOrder(section)
+      if (rulesCache?.ordered && houses === housesPath && !ordered) {
+        throw new Error('missing HSU1 on re-bake, switch house files to remove the order')
+      }
+      const bytes = Buffer.concat([...(section ? [wrl1Base, section] : [ownRules]), traits && rulesTools.readBuildingTraits(traits)].filter(Boolean))
+      rulesCache = { key, bytes, ordered, houses: section?.readUInt32LE(4) ?? 0, ms: Math.round(performance.now() - t0) }
+      return rulesCache
+    } catch (err) {
+      // Reads can keep serving the last accepted pack. A reload must never announce it as new.
+      if (force || !rulesCache) throw err
+      console.warn(`sf-overlay: live rules pack failed (${err.message}), keeping last good pack`)
+      return rulesCache
+    }
+  }
+  const setRulesFiles = ({ houses, traits } = {}) => {
+    const nextHouses = houses === undefined ? housesPath : houses ? resolve(houses) : null
+    const nextTraits = traits === undefined ? traitsPath : traits ? resolve(traits) : null
+    const packed = buildLiveRules(true, nextHouses, nextTraits)
+    housesPath = nextHouses
+    traitsPath = nextTraits
+    return packed
+  }
+  // Refuse a broken initial file before opening a port.
+  if (housesPath || traitsPath) buildLiveRules()
   const hasLiveRules = () => Boolean(housesPath || traitsPath || liveReloadOn)
 
   // SSE live-reload hub (`/__vw-live/events`) + control endpoints.
@@ -423,11 +461,25 @@ export async function overlay(dist, code, opts = {}) {
   const checkoutPlace = () => (existsSync(sfPlaceFile) ? JSON.parse(readFileSync(sfPlaceFile, 'utf8')) : null)
   // Settled once: a template removed during a run is an error, not a return to the build's page. A frozen renderer
   // snapshot (bay/building_judge.py) copies no .html and not the assembly, so the assembly is loaded only with one.
-  const assembly = existsSync(template) ? await import('../sf/page-html.mjs') : null
+  const assembly = existsSync(template) ? await import('../sf/page-html.ts') : null
+  // The far tiles landmarks ship with the page are the checkout's too, or one rebuilt here is still the build's from afar.
+  let far = []
+  if (assembly && existsSync(join(codeDir, 'sf', 'landmarks', 'far.json'))) {
+    try { far = (await import('../sf/far/own.ts')).ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
+  }
+  const ownFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
+  if (assembly) {
+    const landmarksBr = join(codeDir, 'sf', 'landmarks', 'landmarks.bin.br')
+    if (existsSync(landmarksBr)) {
+      ownFiles.set('bay/landmarks.bin', brotliDecompressSync(readFileSync(landmarksBr)))
+    }
+  }
   /** Where the last page served got each of its parts. */
   let index = null
   const sfIndex = () => {
-    const built = readFileSync(indexHtml, 'utf8')
+    // Other rules than the release's are a trial, and the page is told so: it refuses them otherwise (page/bay/packs.ts).
+    const trial = (html) => (housesPath || traitsPath ? html.replace('"pinned":{', '"pinned":{"trial":1,') : html)
+    const built = trial(readFileSync(indexHtml, 'utf8'))
     const manifest = checkoutPlace()
     if (!assembly) {
       index = { template: 'dist', realm: 'dist', loader: 'dist', placeManifest: built.includes('id="place-manifest"') || !manifest ? 'dist' : 'code' }
@@ -440,8 +492,18 @@ export async function overlay(dist, code, opts = {}) {
       return html
     }
     const parts = assembly.sfPageParts(built)
+    if (farNewRelease && parts.realmJson) {
+      const realm = JSON.parse(parts.realmJson)
+      if (realm.pinned?.release === farOldRelease) realm.pinned.release = farNewRelease
+      if (realm.packs) { delete realm.packs.far0; delete realm.packs.far1; delete realm.packs.landing }
+      parts.realmJson = JSON.stringify(realm)
+    }
     const place = manifest ? assembly.placeManifestTag(manifest) : ''
     index = { template: 'code', realm: parts.realmJson === null ? 'none' : 'dist', loader: parts.loader ? 'dist' : 'none', placeManifest: place ? 'code' : parts.placeManifest ? 'dist' : 'none' }
+    if (far.length && parts.realmJson) {
+      const realm = JSON.parse(parts.realmJson)
+      if (realm.bay) parts.realmJson = JSON.stringify({ ...realm, bay: { ...realm.bay, far: far.map((f) => f.entry) } }).replace(/</g, '\\u003c')
+    }
     // The build asks early for its own hashed core; the page served here loads the checkout's.
     if (existsSync(wasmPath)) parts.preloads = parts.preloads.replace(/\.\.\/assets\/core-[0-9a-f]+\.wasm/, '../page/core.wasm')
     return assembly.assembleSfPage(readFileSync(template, 'utf8'), { ...parts, placeManifest: place || parts.placeManifest, mainScriptHref: `../${entry}.js` })
@@ -449,7 +511,7 @@ export async function overlay(dist, code, opts = {}) {
   // Once before serving, so a page that cannot be made stops the run here and not in a browser.
   sfIndex()
   if (index.template === 'dist') console.warn(`sf-overlay: no ${template}; sf/index.html is the build's own, with its HTML and inline CSS (${indexHtml})`)
-  else if (index.realm === 'dist' && index.loader === 'none') console.warn(`sf-overlay: no loader found in ${indexHtml}: has the build's page changed shape? (sf/page-html.mjs)`)
+  else if (index.realm === 'dist' && index.loader === 'none') console.warn(`sf-overlay: no loader found in ${indexHtml}: has the build's page changed shape? (sf/page-html.ts)`)
 
   const served = { code: new Set(), dist: new Set() }
   const fromDist = (rel) => {
@@ -526,9 +588,7 @@ export async function overlay(dist, code, opts = {}) {
       }
       if (rel === '__vw-live/set-files' && req.method === 'POST' && hasLiveRules()) {
         void readJsonBody(req).then((body) => {
-          if ('houses' in body) housesPath = body.houses ? resolve(body.houses) : null
-          if ('traits' in body) traitsPath = body.traits ? resolve(body.traits) : null
-          const packed = buildLiveRules(true)
+          const packed = setRulesFiles(body)
           const version = notify('rules', body?.note ?? 'files updated')
           const out = Buffer.from(JSON.stringify({ ok: true, version, houses: packed.houses, bytes: packed.bytes.length, ms: packed.ms, housesPath, traitsPath }))
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': out.length })
@@ -566,10 +626,41 @@ export async function overlay(dist, code, opts = {}) {
       res.end(body)
       return true
     }
+    if (farPointerBody && rel === 'sf/current.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': farPointerBody.length })
+      res.end(farPointerBody)
+      return true
+    }
+    if (farManifestBody && farManifestRel && rel === farManifestRel) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': farManifestBody.length })
+      res.end(farManifestBody)
+      return true
+    }
+    if (farManifestBody && farReleasePrefix && rel.startsWith(farReleasePrefix)) {
+      const subRel = rel.slice(farReleasePrefix.length)
+      if (!subRel.includes('..') && subRel.startsWith('far/')) {
+        let body = farFiles?.get(subRel) ?? null
+        if (!body && farDir) {
+          const onDisk = join(farDir, subRel)
+          if (existsSync(onDisk) && statSync(onDisk).isFile()) body = readFileSync(onDisk)
+        }
+        if (body) {
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': body.length })
+          res.end(body)
+          return true
+        }
+      }
+    }
     if (RULES_PATH.test(rel) && (housesPath || traitsPath)) {
       const packed = buildLiveRules()
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': packed.bytes.length })
       res.end(packed.bytes)
+      return true
+    }
+    if (ownFiles.has(rel)) {
+      const bytes = ownFiles.get(rel)
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': bytes.length })
+      res.end(bytes)
       return true
     }
     if (rel === 'sf/index.html') {
@@ -628,10 +719,6 @@ export async function overlay(dist, code, opts = {}) {
     report,
     notify,
     rebuildRules: () => buildLiveRules(true),
-    setRulesFiles: ({ houses, traits } = {}) => {
-      if (houses !== undefined) housesPath = houses ? resolve(houses) : null
-      if (traits !== undefined) traitsPath = traits ? resolve(traits) : null
-      return buildLiveRules(true)
-    },
+    setRulesFiles,
   }
 }

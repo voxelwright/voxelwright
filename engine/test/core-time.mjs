@@ -11,7 +11,7 @@ const core = instance.exports
 // sectors and packet boundaries. No fetch, worker scheduling or receiver time.
 async function pagedMaker() {
   const { createHash } = await import('node:crypto')
-  const { pilotDirectory } = await import('../serve/studio.mjs')
+  const { pilotDirectory } = await import('../serve/studio.ts')
   const dir = pilotDirectory(here, 'tiles')
   const manifest = JSON.parse(await readFile(dir + '/manifest.json'))
   const { size, tiles } = manifest.levels[0]

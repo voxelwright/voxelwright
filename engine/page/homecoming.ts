@@ -18,7 +18,7 @@ export interface Cam { cx: number; cz: number; yaw: number; tilt: number; span: 
 
 /**
  * Where the map opens: over downtown from the north-west, the Transamerica Pyramid, 555 California and the
- * Salesforce Tower standing up out of the Financial District with the Bay Bridge beyond (heroes.json, places.mjs
+ * Salesforce Tower standing up out of the Financial District with the Bay Bridge beyond (heroes.json, places.ts
  * `latLonToWorldM`). Chosen by looking at frames from three candidates (Union Square, the Ferry Building, this).
  */
 export const SCENIC: Cam & { name: string } = { cx: 52790, cz: 66980, yaw: 2.2, tilt: 0.9, span: 2600, name: 'Downtown' }

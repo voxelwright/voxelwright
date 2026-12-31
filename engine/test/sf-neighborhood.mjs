@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = join(here, 'dist-sf')
 const shotsDir = arg('shots', '')
@@ -21,7 +21,7 @@ const check = (ok, what) => {
 }
 
 if (!has('no-build') || !existsSync(join(dist, 'sf/index.html'))) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs')], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts')], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) {
     console.error(built.stdout + built.stderr)
     process.exit(1)

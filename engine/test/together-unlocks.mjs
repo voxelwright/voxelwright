@@ -3,7 +3,7 @@
 // and by the words on the screen. Hers breaks the street for both of them.
 //
 //   node test/together-unlocks.mjs [--out <dir>] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 import { still } from './kit.mjs'
 
 const GOLDEN = 'Golden RPG', PLAIN = 'Rocket'

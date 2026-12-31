@@ -15,6 +15,20 @@ impl Bodies {
         self.out.extend_from_slice(words);
     }
 
+    /// Like `change`, for fire burn-out runs (`WOOD -> CHAR`, `GRASS -> EARTH`, or `-> 0`):
+    /// burn-outs never turn air into solid support, so they must not mark `is_fill = true`
+    /// and restart in-flight `Far` jobs via `refilled_near` (#2855).
+    pub(crate) fn change_burnout(&mut self, runs: Vec<Run>) {
+        let before = self.ground.edit_gen;
+        self.change(runs);
+        if self.ground.edit_gen != before
+            && let Some(last) = self.ground.recent_mutations.back_mut()
+            && last.0 == self.ground.edit_gen
+        {
+            last.1 = false;
+        }
+    }
+
     /// An edit of the solver's own: into its world, and told.
     pub(crate) fn change(&mut self, mut runs: Vec<Run>) {
         if runs.is_empty() {
@@ -50,6 +64,57 @@ impl Bodies {
     /// Compact 3D box-clearing/fill edit (`EDIT_BOXES = 15`, wire tag `5`): 64-500x smaller than 1-cell `Run`s.
     pub(crate) fn change_boxes(&mut self, boxes: Vec<BoxRun>) {
         self.record_boxes(boxes, EDIT_BOXES);
+    }
+
+    /// A wave stays within the sector-aligned tower footprint, but the last
+    /// strips can extend far above it. Count the union in each sector layer
+    /// and cut between layers so the solver and page replay identical edits.
+    pub(super) fn change_tower_boxes(&mut self, low: [i32; 3], boxes: Vec<BoxRun>) {
+        use crate::paged::MAX_EDIT_SECTORS;
+        const NX: usize = TALL_WIDE[0] / SIDE;
+        const NZ: usize = TALL_WIDE[2] / SIDE;
+        const { assert!(NX < 16 && NX * NZ <= MAX_EDIT_SECTORS) };
+        let s = SIDE as i32;
+        let Some(top) = boxes.iter().map(|b| b.y1).max() else { return };
+        let mut bottom = low[1];
+        let mut used = 0;
+        for y in (low[1]..top).step_by(SIDE) {
+            let mut rows = [0u16; NZ];
+            for b in &boxes {
+                if b.y1 <= y || b.y0 >= y + s {
+                    continue;
+                }
+                let x0 = (b.x0 - low[0]) / s;
+                let x1 = (b.x1 - 1 - low[0]) / s;
+                let mask = ((1u16 << (x1 - x0 + 1)) - 1) << x0;
+                let z0 = ((b.z0 - low[2]) / s) as usize;
+                let z1 = ((b.z1 - 1 - low[2]) / s) as usize;
+                for row in &mut rows[z0..=z1] {
+                    *row |= mask;
+                }
+            }
+            let count = rows.iter().map(|row| row.count_ones() as usize).sum::<usize>();
+            if used + count > MAX_EDIT_SECTORS {
+                let mut part = Vec::with_capacity(boxes.len());
+                for b in &boxes {
+                    if b.y0 < y && b.y1 > bottom {
+                        part.push(BoxRun { y0: b.y0.max(bottom), y1: b.y1.min(y), ..*b });
+                    }
+                }
+                self.change_boxes(part);
+                bottom = y;
+                used = 0;
+            }
+            used += count;
+        }
+        let mut boxes = boxes;
+        if bottom != low[1] {
+            boxes.retain_mut(|b| {
+                b.y0 = b.y0.max(bottom);
+                b.y1 > bottom
+            });
+        }
+        self.change_boxes(boxes);
     }
 
     pub(crate) fn record_boxes(&mut self, boxes: Vec<BoxRun>, tag: u32) {
@@ -515,9 +580,10 @@ impl Bodies {
     /// What is no longer held round a point comes loose and is a body. `radius` is how big the blast there was:
     /// what it loosened is thrown from it, small pieces harder than big. Returns how many bodies were made.
     ///
-    /// Runs synchronously for explicit `bodies_release` callers (`make/place.mjs` stand checks and world edit checks).
+    /// Runs synchronously for explicit `bodies_release` callers (`make/place.ts` stand checks and world edit checks).
     /// Blasts, secondary fuses, and impact crushes go through the time-sliced `release_box_below` path (#259).
     pub fn release(&mut self, at: [i32; 3], radius: i32) -> usize {
+        let _cause = anomalies::scope_explicit();
         self.release_box_below_sync(
             at,
             radius,
@@ -569,6 +635,12 @@ impl Bodies {
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
         super::stats::tally(|t| t.sync_releases += 1);
         super::stats::tally(|t| t.sync_cells = t.sync_cells.saturating_add(super::stats::count(size[0] * size[1] * size[2])));
+        if anomalies::enabled() {
+            let cells = super::stats::count(size.iter().product());
+            if cells > anomalies::LARGE_SOLVE_CELLS {
+                anomalies::record(anomalies::EVENT_SOLVE_CELLS_LARGE, 0, 0, cells);
+            }
+        }
         self.wake_in_cells(low, hi, 2);
         #[cfg(test)]
         let t0 = std::time::Instant::now();
@@ -846,18 +918,52 @@ impl Bodies {
         (pieces, dust)
     }
 
+    /// Every support job is queued here.
+    pub(super) fn queue_support(&mut self, job: support::SupportJob) {
+        if anomalies::enabled() {
+            let cells = super::stats::count(job.size().iter().product());
+            if self.support_jobs.is_empty() {
+                anomalies::record(anomalies::EVENT_SUPPORT_REOPENED, 0, 0, cells);
+            }
+            if cells > anomalies::LARGE_SOLVE_CELLS {
+                anomalies::record(anomalies::EVENT_SOLVE_CELLS_LARGE, 0, 0, cells);
+            }
+        }
+        self.support_jobs.push(job);
+    }
+
+    /// Widens an unstarted queued job whose box overlaps this one, if the union stays within the per-tier merged
+    /// ceiling: an already-started job must finish and revalidate first. Whether one took it in.
+    fn widen_queued_support(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>, max_bodies: usize, crush_tag: u32, closed: bool) -> bool {
+        let asked_at = self.ground.edit_gen;
+        let merged = if self.tier == Tier::Phone { [64, 96, 64] } else { crate::SETTLE_MERGED };
+        let telling = anomalies::enabled();
+        self.support_jobs.iter_mut().any(|j| {
+            let before = if telling { j.size().iter().product::<usize>() } else { 0 };
+            if !j.try_merge_unstarted(low, size, shove, max_bodies, asked_at, merged, crush_tag, closed) {
+                return false;
+            }
+            if telling {
+                let cells = j.size().iter().product::<usize>();
+                if cells > before && super::stats::count(cells) > anomalies::LARGE_SOLVE_CELLS {
+                    anomalies::record(anomalies::EVENT_SOLVE_CELLS_LARGE, 0, 0, super::stats::count(cells));
+                }
+            }
+            true
+        })
+    }
+
     /// Queues a support job, or widens one that waits. `closed` as in `SupportJob`.
     fn ask_support(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>, max_bodies: usize, crush_tag: u32, closed: bool) {
         let asked_at = self.ground.edit_gen;
-        let merged = if self.tier == Tier::Phone { [64, 96, 64] } else { crate::SETTLE_MERGED };
-        if self.support_jobs.iter_mut().any(|j| j.try_merge_unstarted(low, size, shove, max_bodies, asked_at, merged, crush_tag, closed)) {
+        if self.widen_queued_support(low, size, shove, max_bodies, crush_tag, closed) {
             return;
         }
         let mut job = support::SupportJob::new_deferred(low, size, shove, max_bodies, asked_at);
         job.set_phone(self.tier == Tier::Phone);
         job.set_crush_tag(crush_tag);
         job.closed = closed;
-        self.support_jobs.push(job);
+        self.queue_support(job);
     }
 
     /// Revalidates a completed [`support::SupportJob`] against live `Ground` mutations (including
@@ -942,6 +1048,9 @@ impl Bodies {
         let [nx, ny, nz] = job.size();
         super::stats::tally(|t| t.forced_jobs += 1);
         super::stats::tally(|t| t.forced_cells = t.forced_cells.saturating_add(super::stats::count(nx * ny * nz)));
+        if anomalies::enabled() {
+            anomalies::record(anomalies::EVENT_FORCED_FLUSH, 0, 0, super::stats::count(nx * ny * nz));
+        }
         while job.needs_gather() {
             let (_, _, cold) = Self::gather_support_job_slice(&mut job, &mut self.ground, usize::MAX, usize::MAX, false, true);
             super::stats::tally(|t| t.cold_sectors += super::stats::count(cold));
@@ -1007,22 +1116,19 @@ impl Bodies {
                 && low[1] < jh[1] && jl[1] < hi[1]
                 && low[2] < jh[2] && jl[2] < hi[2]
         });
-        let at_once = vol <= AT_ONCE_CELLS || (vol <= CRUSH_CELLS && self.support_jobs.len() + 2 >= self.support_job_limit().min(5));
+        // On Desktop/Tablet Bay when the support queue is already idle, settle a stray `[48,96,48]`
+        // falling-wall crush synchronously (~2 ms) instead of reopening `support_jobs` seconds after
+        // a barrage finishes; while blasts are queued or on Phone, keep queueing it normally (#2855).
+        let at_once = vol <= AT_ONCE_CELLS
+            || (vol <= CRUSH_CELLS
+                && (self.support_jobs.len() + 2 >= self.support_job_limit().min(5)
+                    || (self.tier != Tier::Phone && crate::bay::on() && self.support_jobs.is_empty())));
         if at_once && !overlaps_queued {
             return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }
         self.wake_in_cells(low, hi, 2);
         let edits_gen_at = self.ground.edit_gen;
-        // Coalesce with any unstarted queued job whose box overlaps this one and whose union stays within
-        // the per-tier merged ceiling; an already-started job must finish and revalidate first.
-        let max_merged = if self.tier == Tier::Phone {
-            [64, 96, 64]
-        } else {
-            crate::SETTLE_MERGED
-        };
-        if self.support_jobs.iter_mut().any(|j| {
-            j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged, crush_tag, false)
-        }) {
+        if self.widen_queued_support(low, size, Some((at, radius)), max_bodies, crush_tag, false) {
             return 0;
         }
         if self.support_jobs.len() >= self.support_job_limit() {
@@ -1037,7 +1143,7 @@ impl Bodies {
         );
         job.set_phone(self.tier == Tier::Phone);
         job.set_crush_tag(crush_tag);
-        self.support_jobs.push(job);
+        self.queue_support(job);
         0
     }
 
@@ -1149,7 +1255,7 @@ impl Bodies {
             );
             job.set_phone(self.tier == Tier::Phone);
             job.display_only = true;
-            self.support_jobs.push(job);
+            self.queue_support(job);
         }
     }
 
@@ -1215,8 +1321,7 @@ impl Bodies {
         } else {
             self.ground.push(crater, false, None);
         }
-        const { assert!(FAR_FROM <= 20) };
-        let tall = radius >= 20 && Self::tall_far_center(at).is_some();
+        let tall = radius >= TALL_CHARGE && Self::tall_far_center(at).is_some();
         let size = if Self::fitting_chip(in_shop, hit_materials) {
             Self::DISPLAY_SUPPORT
         } else {

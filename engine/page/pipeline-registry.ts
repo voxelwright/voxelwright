@@ -18,9 +18,9 @@ export const WARM_PHASES: readonly WarmPhase[] = ['boot', 'first5m', 'upgrade', 
 const WARM_PHASE_SET: ReadonlySet<string> = new Set(WARM_PHASES)
 
 export interface PipelineRegistrationMeta {
-  /** Mandatory warmup lifecycle phase enforced statically by `scripts/pipeline-registry-lint.mjs`. */
+  /** Mandatory warmup lifecycle phase enforced statically by `scripts/pipeline-registry-lint.ts`. */
   readonly warmPhase: WarmPhase
-  /** Logical shader/module identifier for telemetry (defaults to descriptor.label or '(unlabeled)'). */
+  /** Logical shader/module identifier for telemetry (defaults to descriptor.label, then the shader module and entry points). */
   readonly shaderId?: string
   /** Minimum quality tier at which this pipeline should be prewarmed (defaults to `'min'`). */
   readonly minTier?: QualityTier
@@ -220,9 +220,10 @@ interface IdleQueueEntry {
 }
 
 interface AsyncCompileWaiter {
-  readonly priority: number
+  priority: number
   readonly heavy: boolean
   readonly upgrade: boolean
+  readonly label: string
   readonly start: () => void
 }
 
@@ -501,12 +502,31 @@ function runBoundedAsyncCompile<T>(
       priority,
       heavy,
       upgrade,
+      label,
       start: () => {
         startBoundedAsyncCompile(st, heavy, upgrade, label, run, true).then(resolve, reject)
       },
     })
     drainAsyncCompileWaiters(st)
   })
+}
+
+/**
+ * Promotes waiting `upgrade` pipeline compiles whose label starts with `labelPrefix` ahead of sibling
+ * upgrade sets (e.g. active tiled shade variant ahead of its day/night neighbour) without ever preempting
+ * `boot`, `first5m`, non-upgrade `heavy`, or `idle` compiles (#2855).
+ */
+export function prioritizeUpgradeCompiles(device: GPUDevice, labelPrefix: string): void {
+  const st = stateFor(device)
+  let changed = false
+  for (let i = 0; i < st.asyncCompileWaiters.length; i++) {
+    const w = st.asyncCompileWaiters[i]
+    if (w.upgrade && w.label.startsWith(labelPrefix) && w.priority > 3.5) {
+      w.priority = 3.5
+      changed = true
+    }
+  }
+  if (changed) drainAsyncCompileWaiters(st)
 }
 
 function freeCompileSlot(st: DeviceRegistryState, heavy: boolean, upgrade: boolean): void {
@@ -810,6 +830,26 @@ function trackedAsyncCompile<T>(
 }
 
 /**
+ * Names a pipeline whose descriptor and registration both lack a label by its shader module and entry points, so
+ * telemetry such as `coldDrawLabels` still points at a shader. `(unlabeled-render)` alone when neither is known.
+ */
+function fallbackPipelineLabel(
+  kind: 'render' | 'compute' | 'render-sync' | 'compute-sync',
+  descriptor: GPURenderPipelineDescriptor | GPUComputePipelineDescriptor,
+): string {
+  const parts = 'compute' in descriptor
+    ? [descriptor.compute?.module?.label, descriptor.compute?.entryPoint]
+    : 'vertex' in descriptor
+      ? [
+          descriptor.vertex?.module?.label || descriptor.fragment?.module?.label,
+          descriptor.vertex?.entryPoint,
+          descriptor.fragment?.entryPoint,
+        ]
+      : []
+  return `(${[`unlabeled-${kind}`, ...parts.filter(Boolean)].join(':')})`
+}
+
+/**
  * Creates a render pipeline asynchronously through the central registry.
  * Every non-test render pipeline creation in `engine/` MUST route through this helper.
  */
@@ -818,7 +858,7 @@ export function createRenderPipelineAsync(
   descriptor: GPURenderPipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): Promise<GPURenderPipeline> {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-render)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('render', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const overrideMask = formatOverrideMask(
@@ -850,7 +890,7 @@ export function createComputePipelineAsync(
   descriptor: GPUComputePipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): Promise<GPUComputePipeline> {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-compute)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('compute', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
@@ -876,7 +916,7 @@ export function createRenderPipeline(
   descriptor: GPURenderPipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): GPURenderPipeline {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-render-sync)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('render-sync', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const startedAtMs = perfNow()
@@ -903,7 +943,7 @@ export function createComputePipeline(
   descriptor: GPUComputePipelineDescriptor,
   meta: PipelineRegistrationMeta,
 ): GPUComputePipeline {
-  const label = descriptor.label || meta.shaderId || '(unlabeled-compute-sync)'
+  const label = descriptor.label || meta.shaderId || fallbackPipelineLabel('compute-sync', descriptor)
   assertWarmPhase(meta.warmPhase, label)
   const st = stateFor(device)
   const startedAtMs = perfNow()

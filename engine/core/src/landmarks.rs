@@ -35,6 +35,9 @@ pub const FLAG_HAS_NIGHT: u32 = 1 << 3;
 /// For an axis-aligned reconstruction the 10 cm ownership grid spans exactly
 /// the original survey bounds. Only a loaded replacement hides that row.
 pub const FLAG_REPLACES_LOT: u32 = 1 << 4;
+/// Coated glass: glass cells with a palette colour (`1..=241`) become coated panes carrying
+/// their colour and wall bearing via the standard glass coat encoding (#2580).
+pub const FLAG_COATED_GLASS: u32 = 1 << 5;
 
 /// `mask_grid` per-cell bitflags.
 pub const MASK_ERASE_TREE_STEM: u8 = 1 << 0;
@@ -478,6 +481,57 @@ impl LandmarkVolume {
         let vy = (y * inv).floor() as i32;
         let vw = (w * inv).floor() as i32;
         self.sample_voxel(vu, vy, vw)
+    }
+
+    /// Estimates the horizontal wall normal `(nu, nw)` at voxel `(vu, vy, vw)` in landmark-local space.
+    /// Uses the solid-vs-air gradient over a radius-3 disk for solid volumes, falling back to the
+    /// minor eigenvector of occupied shell voxels for 1-voxel-thick hollow shells (e.g. open crowns).
+    pub fn wall_normal(&self, vu: i32, vy: i32, vw: i32) -> [f32; 2] {
+        let mut gu = 0.0f32;
+        let mut gw = 0.0f32;
+        let mut cxx = 0.0f32;
+        let mut czz = 0.0f32;
+        let mut cxz = 0.0f32;
+        for dw in -3..=3i32 {
+            for du in -3..=3i32 {
+                let r2 = du * du + dw * dw;
+                if r2 == 0 || r2 > 10 {
+                    continue;
+                }
+                if self.sample_voxel(vu + du, vy, vw + dw) != 0 {
+                    let inv = 1.0 / (r2 as f32);
+                    let fdu = du as f32;
+                    let fdw = dw as f32;
+                    gu -= fdu * inv;
+                    gw -= fdw * inv;
+                    cxx += fdu * fdu;
+                    czz += fdw * fdw;
+                    cxz += fdu * fdw;
+                }
+            }
+        }
+        let g2 = gu * gu + gw * gw;
+        if g2 > 4.0 {
+            let inv = g2.sqrt().recip();
+            return [gu * inv, gw * inv];
+        }
+        let trace = cxx + czz;
+        let diff = cxx - czz;
+        let disc = (diff * diff + 4.0 * cxz * cxz).sqrt();
+        if trace > 0.0 && disc > 1e-3 * trace {
+            let lam = 0.5 * (trace - disc);
+            let (nu, nw) = if cxx <= czz { (czz - lam, -cxz) } else { (-cxz, cxx - lam) };
+            let n2 = nu * nu + nw * nw;
+            if n2 > 1e-6 {
+                let inv = n2.sqrt().recip();
+                return [nu * inv, nw * inv];
+            }
+        }
+        if g2 > 1e-6 {
+            let inv = g2.sqrt().recip();
+            return [gu * inv, gw * inv];
+        }
+        [0.0, 0.0]
     }
 
     /// Builds a deduplicated sparse `LandmarkVolume` from a map of `(bx, by, bz) -> [Kind; 64]`.
@@ -969,6 +1023,46 @@ impl LandmarkPack {
     pub fn volume_for_step(&self, step_dm: u16) -> Option<&LandmarkVolume> {
         self.volume_for_step_mode(step_dm, false)
             .or_else(|| self.volume_for_step_mode(step_dm, true))
+    }
+
+    /// Night room light code (`248..=253`) for a coated landmark pane at local `(u, y_up, w)`,
+    /// matching `far.ts` `nightWall`: dark (`248`) inside a lit crown (`y >= night[0]`) and
+    /// office-suite floor/bay runs below it.
+    fn coated_room_ci(&self, u: f32, y_up: f32, w: f32) -> u8 {
+        let has_night = self.flags & FLAG_HAS_NIGHT != 0;
+        if has_night && self.night[7] > 0.0 && y_up >= self.night[0] {
+            return 248;
+        }
+        let storey = if has_night && self.night[10] > 0.0 { self.night[10] } else { 3.5 };
+        let bay = if has_night && self.night[11] > 0.0 { self.night[11] } else { 3.0 };
+        let floor = (y_up / storey).floor() as i32;
+        let side = if u.abs() >= w.abs() {
+            if u >= 0.0 { 0i32 } else { 1 }
+        } else if w >= 0.0 {
+            2
+        } else {
+            3
+        };
+        let along = if side < 2 { w } else { u };
+        let bay_i = (along / bay).floor() as i32;
+        let unit = |h: u32| (h >> 8) as f32 * (1.0 / 16_777_216.0);
+        let hf = unit(crate::hash::hash3(self.id as i32, floor, 7, 11));
+        let busy = if has_night && self.night[10] > 0.0 { 0.42 } else { 0.30 };
+        let floor_share = (busy * (0.2 + 2.4 * hf * hf)).min(0.82);
+        let run = ((bay_i as f32) / 6.0 + hf * 6.0).floor() as i32;
+        let h_run = unit(crate::hash::hash3(self.id as i32 + side * 31, floor, run, 31));
+        if h_run < 1.0 - floor_share {
+            return 248;
+        }
+        let h_bay = unit(crate::hash::hash3(self.id as i32 + side * 77, floor, bay_i, 77));
+        if h_bay < 0.14 {
+            return 248;
+        }
+        let cold = unit(crate::hash::hash3(self.id as i32 + side * 19, floor, run, 5));
+        if cold >= 0.92 {
+            return 253;
+        }
+        249 + (((h_bay - 0.14) / 0.86) * 4.0).clamp(0.0, 3.0) as u8
     }
 
     /// The decks over a place, for cells coarser than 0.4 m: a coarse volume is sampled at its cells' middles, a deck is
@@ -1688,6 +1782,48 @@ struct Registry {
     packs: HashMap<u32, LandmarkPack>,
     loaded_min_step: HashMap<u32, u16>,
     faces: Vec<u32>,
+    houses: crate::houses::store::HouseStore,
+}
+
+#[inline]
+fn register_fittings(fittings: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>) {
+    for (key, fitting) in fittings {
+        crate::fittings::register_keyed(key, fitting);
+    }
+}
+
+#[inline]
+fn remove_fittings(spans: Vec<(u64, u32)>) {
+    for (fkey, count) in spans {
+        for n in 0..count {
+            crate::fittings::remove_keyed((fkey, n));
+        }
+    }
+}
+
+#[inline]
+fn sync_house_fittings(
+    unloaded: Vec<(u64, u32)>,
+    added: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>,
+) {
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
+    }
+    if !added.is_empty() {
+        register_fittings(added);
+    }
+}
+
+#[inline]
+fn with_house<R>(id: u32, f: impl FnOnce(&House) -> R) -> Option<R> {
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.with_house(id, f)?;
+        let unloaded = reg.houses.take_unloaded_fittings();
+        Some((res, unloaded, added))
+    })?;
+    sync_house_fittings(unloaded, new_fittings);
+    Some(res)
 }
 
 thread_local! {
@@ -1767,32 +1903,174 @@ pub fn drop_pack(id: u32) -> i32 {
     i32::from(dropped)
 }
 
-/// Clears all loaded landmark packs and face output scratch.
+/// Clears all loaded landmark packs, on-demand house records/cache, and face output scratch.
 pub fn clear() {
-    REGISTRY.with(|r| {
+    let old_fittings = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         reg.packs.clear();
         reg.loaded_min_step.clear();
         reg.faces.clear();
+        reg.houses.clear()
     });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
 }
 
 pub fn count() -> usize {
-    REGISTRY.with(|r| r.borrow().packs.len())
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        reg.packs.len() + reg.houses.len()
+    })
+}
+
+pub fn house_count() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.len())
+}
+
+pub fn house_lot_sig() -> u64 {
+    REGISTRY.with(|r| r.borrow().houses.lot_sig())
+}
+
+pub fn set_house_budget(bytes: usize) {
+    let unloaded = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.houses.set_budget(bytes);
+        reg.houses.take_unloaded_fittings()
+    });
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
+    }
+}
+
+pub fn house_budget_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.budget_bytes())
+}
+
+pub fn house_cache_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.cache_heap_bytes())
+}
+
+pub fn house_records_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.records_heap_bytes())
+}
+
+pub fn house_built_count() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.built_count())
+}
+
+pub fn house_total_builds() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.total_builds())
+}
+
+pub fn house_build_failures() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.failed_builds())
+}
+
+pub fn ensure_house_fittings(id: u32) {
+    if id < HOUSES {
+        return;
+    }
+    let (unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let added = reg.houses.ensure_fittings(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
 }
 
 pub fn heap_bytes() -> usize {
     REGISTRY.with(|r| {
         let reg = r.borrow();
-        reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>() + reg.faces.capacity() * 4
+        reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>()
+            + reg.faces.capacity() * 4
+            + reg.houses.total_heap_bytes()
     })
 }
 
 pub fn reach(id: u32) -> Option<[f32; 6]> {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.reach(id));
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).map(|p| p.reach))
 }
 
+/// Fetches `reach` for a batch of landmark/house IDs under a single `REGISTRY` borrow.
+pub(crate) fn reaches_into(ids: impl Iterator<Item = u32>, out: &mut Vec<Option<[f32; 6]>>) {
+    out.clear();
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        for id in ids {
+            let reach = if id >= HOUSES {
+                reg.houses.reach(id)
+            } else {
+                reg.packs.get(&id).map(|p| p.reach)
+            };
+            out.push(reach);
+        }
+    });
+}
+
+/// Runs `f(&house, uses_general_plan)` once for a whole building under a single `REGISTRY` borrow and SLRU touch.
+/// Non-generic (`dyn FnMut`) so all sector phases share one `HouseStore::with_house` monomorphization.
+pub(crate) fn with_house_sector(id: u32, f: &mut dyn FnMut(&House, bool)) -> bool {
+    let Some((unloaded, new_fittings)) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let general = reg.houses.uses_general_plan(id);
+        let ((), added) = reg.houses.with_house(id, |h| f(h, general))?;
+        let unloaded = reg.houses.take_unloaded_fittings();
+        Some((unloaded, added))
+    }) else {
+        return false;
+    };
+    sync_house_fittings(unloaded, new_fittings);
+    true
+}
+
+/// Computes pane coats for one column of an already-borrowed `House` (matching `landmarks::coats`).
+pub(crate) fn house_coats_for(house: &House, general: bool, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
+    let mut out = [0; 64];
+    if !general || house.glass == 0 {
+        return out;
+    }
+    let mut told = [None; 64];
+    house.coats((u, w), up, s_m, &mut told);
+    for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
+        let clear = up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q;
+        *coat = told.map_or(if clear { 0 } else { u16::from(house.glass) }, |(tint, [a, o])| {
+            crate::scratch::coat(if clear { 0 } else { tint }, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
+        });
+    }
+    out
+}
+
+/// Evaluates whether landmark or house `id` actually stands over column `(u, w)` at cell size `s_m`.
+/// Returns priority `3` (authored landmark or solid house geometry), `2` (house lot interior / fine trim),
+/// `1` (street clearing only), or `0` (outside actual reach / nothing at this column).
+pub(crate) fn column_presence(id: u32, u: f32, w: f32, s_m: f32) -> u8 {
+    if id < HOUSES {
+        return REGISTRY.with(|r| {
+            let reg = r.borrow();
+            let Some(p) = reg.packs.get(&id) else { return 0 };
+            let r = p.reach;
+            if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] { 3 } else { 0 }
+        });
+    }
+    let (tier, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (tier, added) = reg.houses.column_presence(id, u, w, s_m);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (tier, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    tier
+}
+
 pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         let reg = r.borrow();
         let p = reg.packs.get(&id)?;
@@ -1807,6 +2085,9 @@ pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
 }
 
 pub fn night(id: u32) -> Option<[f32; 12]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1817,26 +2098,47 @@ pub fn night(id: u32) -> Option<[f32; 12]> {
 
 /// `LandmarkShapes::lights` of a loaded pack, one at a time. None past the last, and where a landmark has none.
 pub fn light(id: u32, which: usize) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.lights().get(which).copied()))
 }
 
 pub fn owns(id: u32, u: f32, y: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return false;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns(u, y, w)))
 }
 
 pub fn owns_world(id: u32, u: f32, up: f32, over_g: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return over_g >= 0.0 && REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns_world(u, up, over_g, w)))
 }
 
 pub fn surface_at(id: u32, u: f32, w: f32) -> Option<Kind> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at(u, w)))
 }
 
 pub fn surface_at_world(id: u32, u: f32, w: f32, ground_m: f32) -> Option<Kind> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at_world(u, w, ground_m)))
 }
 
 pub fn tread_at(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id >= HOUSES {
+        if !REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w)) {
+            return None;
+        }
+        return with_house(id, |h| h.dug(u, w)).flatten();
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.tread_at(u, w)))
 }
 
@@ -1844,10 +2146,16 @@ pub fn apron_cap_at(id: u32, u: f32, w: f32) -> Option<f32> {
     if id < HOUSES {
         return None;
     }
-    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.apron_cap_at(u, w)))
+    if !REGISTRY.with(|r| r.borrow().houses.may_have_apron(id, u, w)) {
+        return None;
+    }
+    with_house(id, |h| h.apron_cap(u, w)).flatten()
 }
 
 pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1857,6 +2165,9 @@ pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
 }
 
 pub fn erases_tree_return(id: u32, u: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1866,6 +2177,9 @@ pub fn erases_tree_return(id: u32, u: f32, w: f32) -> bool {
 }
 
 pub fn draped_road(id: u32, u: f32, w: f32, ground_m: f32) -> bool {
+    if id >= HOUSES {
+        return false;
+    }
     REGISTRY.with(|r| {
         r.borrow().packs.get(&id).is_some_and(|p| {
             if p.mask_at(u, w) & MASK_DRAPED_ROAD == 0 {
@@ -1877,6 +2191,9 @@ pub fn draped_road(id: u32, u: f32, w: f32, ground_m: f32) -> bool {
 }
 
 pub fn bridge_deck_m(id: u32, u: f32, w: f32, layer: i32) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.bridge_deck_m(u, w, layer)))
 }
 
@@ -1885,6 +2202,9 @@ pub fn bridge_deck_m(id: u32, u: f32, w: f32, layer: i32) -> Option<f32> {
 /// (`page/march/span.ts`): off the very line those cells were made by, as wide as its strip starts out. None where it has
 /// none, or was baked in cells of its own.
 pub fn deck_top_m(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let pack = registry.packs.get(&id)?;
@@ -1896,35 +2216,52 @@ pub fn deck_top_m(id: u32, u: f32, w: f32) -> Option<f32> {
 /// How high a landmark's upper deck is over its foot at a place, or up to `beside` metres past its edges, and how far
 /// past one that is.
 pub fn deck_beside(id: u32, u: f32, w: f32, beside: f32) -> Option<(f32, f32)> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.decks.iter().find_map(|d| d.height_beside(u, w, beside))))
 }
 
 /// `LandmarkShapes::line` of a loaded pack: where the middle of its roadway is across it at `u`, and how high.
 pub fn line(id: u32, u: f32) -> Option<[f32; 2]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.line(u)))
 }
 
 /// `LandmarkShapes::line_ends` of a loaded pack.
 pub fn line_ends(id: u32) -> Option<[f32; 2]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(LandmarkShapes::line_ends))
 }
 
 /// `LandmarkShapes::mark` of a loaded pack: the `i`th line painted on its roadway.
 pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.mark(i)))
 }
 
 /// `LandmarkShapes::lamp` of a loaded pack; of a whole building, the lamps of its rooms, the last number 2 and up to 1 more
 /// for how warm, and 2 more than that for one that is out of an evening.
 pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
+    if id >= HOUSES {
+        let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+            let mut reg = r.borrow_mut();
+            let (res, added) = reg.houses.lamp(id, i);
+            let unloaded = reg.houses.take_unloaded_fittings();
+            (res, unloaded, added)
+        });
+        sync_house_fittings(unloaded, new_fittings);
+        return res;
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let pack = registry.packs.get(&id)?;
-        if let Some(house) = &pack.house {
-            let lamp = house.lamps.get(i)?;
-            let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
-            return Some([a + house.origin[0], y, o + house.origin[1], if lamp.out { 4.0 } else { 2.0 } + lamp.warm]);
-        }
         pack.shapes.as_ref().and_then(|s| s.lamp(i))
     })
 }
@@ -1933,15 +2270,16 @@ pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
 /// metres of (u, w), between the heights `rows` over its foot.
 pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32, rows: [f32; 2], s_m: f32, out: &mut Vec<u16>) {
     out.clear();
+    if id >= HOUSES {
+        if with_house(id, |house| house.fine_within((u, w), reach, rows, s_m)).unwrap_or(false) {
+            out.push(0);
+        }
+        return;
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let Some(pack) = registry.packs.get(&id) else { return };
-        if let Some(house) = &pack.house {
-            // (It looks its own parts up by where they stand: all it is asked is whether there are any.)
-            if house.fine_within((u, w), reach, rows, s_m) {
-                out.push(0);
-            }
-        } else if let Some(shapes) = &pack.shapes {
+        if let Some(shapes) = &pack.shapes {
             shapes.quartered_within(&Plan { u, w, axis, ground: None }, reach, rows, s_m, out);
         }
     });
@@ -1951,97 +2289,375 @@ pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32,
 /// `over_g` its lowest cell's lower side over the foot and over the ground, and a bit for each whole cell to take from it.
 /// None where the pack has no shapes there.
 pub fn quarters(id: u32, some: &[u16], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, (up, over_g): (f32, f32), near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> u64 {
+    if id >= HOUSES {
+        return with_house(id, |house| house.quarters((u, w), axis, up, s_m, near, out)).unwrap_or(0);
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let Some(pack) = registry.packs.get(&id) else { return 0 };
-        if let Some(house) = &pack.house {
-            return house.quarters((u, w), axis, up, s_m, near, out);
-        }
         let held = pack.shapes.as_ref().map_or(0..0, |s| s.quarters(some, &Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, near, out));
         let (from, to) = (held.start / 4, held.end.div_ceil(4).min(64));
         if from < to { (u64::MAX >> (64 - (to - from))) << from } else { 0 }
     })
 }
 
-/// Stands whole buildings in the world in the place of those it had: each a pack of its own. Answers where each one's
-/// frame is: its id, the cell its corner is in, its foot, and how its front is turned, millionths of a radian.
+/// Stands whole buildings in the world in the place of those it had, keeping records resident without building them
+/// until queried. Answers where each one's frame is: its id, the cell its corner is in, its foot, and how its front
+/// is turned, millionths of a radian.
 pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
-    let mut stood = Vec::with_capacity(sites.len());
-    REGISTRY.with(|r| {
+    raise_with_fitted(sites, None)
+}
+
+/// The optional house is already built for the unique matching site in this slice (`HSU1`), along with its shop uses
+/// so eviction and rebuild remain identical.
+pub(crate) fn raise_with_fitted(
+    sites: &[crate::houses::Site],
+    fitted: Option<(usize, [crate::houses::ShopUse; 3], crate::houses::House)>,
+) -> Vec<(u32, [i32; 2], i32, i32)> {
+    let (stood, old_fittings, new_fittings) = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
-        for old in reg.packs.iter().filter(|(id, _)| **id >= HOUSES).filter_map(|(_, p)| p.house.as_ref()) {
-            let fkey = if old.fitting_key != 0 { old.fitting_key } else { old.key };
-            for n in 0..old.fittings.len() as u32 {
-                crate::fittings::remove(crate::fittings::fitting_id(fkey, n));
-            }
-        }
         reg.packs.retain(|id, _| *id < HOUSES);
-        let mut key_counts: HashMap<u64, u32> = HashMap::new();
-        for (id, site) in (HOUSES..).zip(sites) {
-            let mut house = crate::houses::make(site);
-            let cell = site.corner.map(|v| v.div_euclid(10));
-            let [dx, dz] = [0, 1].map(|i| site.corner[i].rem_euclid(10) as f32 * 0.01);
-            let turn = site.turn as f32 * 1e-6;
-            let (c, s) = (turn.cos(), turn.sin());
-            house.origin = [dx * c + dz * s, dz * c - dx * s];
-            house.key = site.key;
-            let wing_idx = {
-                let entry = key_counts.entry(site.key).or_insert(0);
-                let cur = *entry;
-                *entry += 1;
-                cur
-            };
-            house.fitting_key = if wing_idx == 0 {
-                site.key
-            } else {
-                site.key ^ u64::from(wing_idx).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            };
-            house.lot_lines = Some(site.lot_lines());
-            for fitting in house.hung(site) {
-                crate::fittings::register(fitting);
-            }
-            reg.packs.insert(id, LandmarkPack {
-                id, flags: 0, reach: house.reach(), night: [0.0; 12], volumes: Vec::new(), owns_grid: None, surface_grid: None,
-                tread_grid: None, mask_grid: None, decks: Vec::new(), shapes: None, house: Some(house),
-            });
-            stood.push((id, cell, site.foot, site.turn));
-        }
+        reg.houses.raise(sites, fitted)
     });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
     stood
+}
+
+/// Installs validated raw house bytes directly without decoding `Site`s or allocating per-house metadata (#2580).
+pub(crate) fn raise_raw(
+    raw: crate::houses::store::RawHouses,
+    fitted: Option<(usize, [crate::houses::ShopUse; 3], crate::houses::House)>,
+) {
+    let (old_fittings, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.packs.retain(|id, _| *id < HOUSES);
+        reg.houses.raise_raw(raw, fitted)
+    });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
+}
+
+/// Foot and turn of whole building `id` directly from its raw record, matching `bay::stand`.
+pub(crate) fn house_stand(id: u32) -> Option<[f64; 4]> {
+    REGISTRY.with_borrow(|reg| reg.houses.stand(id))
+}
+
+/// `id` of the `pos`th whole building in ascending key placement order.
+pub(crate) fn house_ordered_id(pos: usize) -> Option<u32> {
+    REGISTRY.with_borrow(|reg| reg.houses.ordered_id(pos))
+}
+
+/// `(id, foot)` of the `pos`th whole building in ascending key placement order.
+pub(crate) fn house_ordered_id_and_foot(pos: usize) -> Option<(u32, i32)> {
+    REGISTRY.with_borrow(|reg| reg.houses.ordered_id_and_foot(pos))
+}
+
+/// Visits `(order_pos, fast_world_aabb)` for all houses in placement order under a single `REGISTRY` borrow.
+pub(crate) fn for_each_house_fast_aabb_in_order(f: impl FnMut(usize, [i32; 4])) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_fast_world_aabb_in_order(f));
+}
+
+/// Exact `(sort, at, along, low, high)` hero geometry of the `pos`th house in placement order.
+#[cfg(test)]
+pub(crate) fn house_exact_hero_by_order(pos: usize) -> Option<(u32, [i32; 3], [f32; 2], [i32; 2], [i32; 2])> {
+    REGISTRY.with_borrow(|reg| reg.houses.exact_hero_by_order(pos))
+}
+
+/// Exact hero geometry of the `pos`th house ONLY if it overlaps `[x0..=x1] × [z0..=z1]` (cache-first, single borrow).
+pub(crate) fn house_hero_in_box_by_order(
+    pos: usize,
+    x0: i32,
+    z0: i32,
+    x1: i32,
+    z1: i32,
+) -> Option<(u32, [i32; 3], [f32; 2], [i32; 2], [i32; 2])> {
+    REGISTRY.with_borrow(|reg| reg.houses.hero_in_box_by_order(pos, x0, z0, x1, z1))
+}
+
+/// Decodes a `Site` on demand for `id` (tests verifying on-demand parity with full decoding).
+#[cfg(test)]
+pub(crate) fn decode_house_site(id: u32) -> Option<crate::houses::Site> {
+    REGISTRY.with_borrow(|reg| reg.houses.decode_site(id))
 }
 
 /// Whether a whole building stands in the world instead of the surveyed outline of these bounds (`houses::record::key`).
 pub(crate) fn built_over(key: u64) -> bool {
-    REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
+    REGISTRY.with(|r| r.borrow().houses.built_over(key))
 }
 
-/// The four sides of every whole building's lot (`houses::Site::lot_lines`).
-pub(crate) fn lot_lines() -> Vec<[crate::houses::record::LotLine; 4]> {
-    REGISTRY.with(|r| r.borrow().packs.values().filter_map(|p| p.house.as_ref()?.lot_lines).collect())
+/// Survey identity and the sides, independent of furniture and shop use.
+pub(crate) fn survey_lot(id: u32) -> Option<(u64, Vec<crate::houses::record::LotLine>)> {
+    REGISTRY.with_borrow(|reg| reg.houses.survey_lot(id))
 }
 
-/// How wide and deep a whole building's lot is, cells.
+/// Match hero placement on both tile load and refresh. IDs preserve file order among sibling wings.
+pub(crate) fn lot_lines() -> Vec<Vec<crate::houses::record::LotLine>> {
+    REGISTRY.with_borrow(|reg| reg.houses.lot_lines())
+}
+
+/// Lot lines for specific house IDs (already in hero placement order), without building any house.
+pub(crate) fn lot_lines_for_ids(ids: &[u32]) -> Vec<Vec<crate::houses::record::LotLine>> {
+    REGISTRY.with_borrow(|reg| reg.houses.lot_lines_for_ids(ids))
+}
+
+/// Streams lot lines for coarse-tile candidates where `want(aabb)` is true, reusing one buffer under one borrow.
+pub(crate) fn for_each_house_lot_lines_filtered(
+    candidates: &[(u32, [i32; 4])],
+    want: impl FnMut([i32; 4]) -> bool,
+    visit: impl FnMut(&[crate::houses::record::LotLine]),
+) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_lot_lines_filtered(candidates, want, visit));
+}
+
+/// Streams outer wall and pitched roof planes for `ids` directly from raw house records without building any house (#2580).
+pub(crate) fn for_each_house_far_walls(
+    ids: &[u32],
+    field_corner: [i32; 2],
+    min_len: f32,
+    emit: impl FnMut(crate::houses::FarWall),
+) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_far_walls(ids, field_corner, min_len, emit));
+}
+
+/// Whether a landmark's or whole building's panes are coated at all.
+pub fn is_coated(id: u32) -> bool {
+    if id < HOUSES {
+        return REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.flags & FLAG_COATED_GLASS != 0));
+    }
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.is_coated(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    res
+}
+
+/// For a coated authored landmark (`FLAG_COATED_GLASS`), computes `(cy, room_kind, coat)` for each row in `rows`
+/// whose cell in `hero_made` is coloured glass (`GLASS` with palette colour `1..=241`).
+pub fn coat_landmark_column(
+    id: u32,
+    (u, w): (f32, f32),
+    axis: [f32; 2],
+    s_m: f32,
+    (up0, over_g0): (f32, f32),
+    rows: std::ops::Range<usize>,
+    hero_made: &[Kind; 64],
+    out: &mut Vec<(usize, Kind, u16)>,
+) {
+    out.clear();
+    if id >= HOUSES {
+        return;
+    }
+    if !rows.clone().any(|cy| {
+        let k = hero_made[cy];
+        crate::kinds::material(k) == crate::kinds::GLASS && (1..242).contains(&(k >> 8))
+    }) {
+        return;
+    }
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        let Some(pack) = reg.packs.get(&id) else {
+            return;
+        };
+        if pack.flags & FLAG_COATED_GLASS == 0 {
+            return;
+        }
+        let step_dm = ((s_m * 10.0).round() as u16).max(1);
+        let by_ground = pack.flags & FLAG_OVER_GROUND_Y != 0;
+        let vol = pack
+            .volume_for_step_mode(step_dm, by_ground)
+            .or_else(|| pack.volume_for_step(step_dm));
+        let inv = vol.map_or(1.0, |v| 10.0 / f32::from(v.step_dm.max(1)));
+        let vu = (u * inv).floor() as i32;
+        let vw = (w * inv).floor() as i32;
+        let mut cached_vy = i32::MIN;
+        let mut cached_world_n = [0.0f32; 2];
+        for cy in rows {
+            let k = hero_made[cy];
+            if crate::kinds::material(k) != crate::kinds::GLASS {
+                continue;
+            }
+            let tint = (k >> 8) as u8;
+            if !(1..242).contains(&tint) {
+                continue;
+            }
+            let y_up = up0 + (cy as f32 + 0.5) * s_m;
+            let y_sample = if by_ground { over_g0 + (cy as f32 + 0.5) * s_m } else { y_up };
+            let world_n = if let Some(v) = vol {
+                let vy = (y_sample * inv).floor() as i32;
+                if vy != cached_vy {
+                    cached_vy = vy;
+                    let [nu, nw] = v.wall_normal(vu, vy, vw);
+                    cached_world_n = [nu * axis[0] - nw * axis[1], nu * axis[1] + nw * axis[0]];
+                }
+                cached_world_n
+            } else {
+                [0.0, 0.0]
+            };
+            let coat = if world_n[0] * world_n[0] + world_n[1] * world_n[1] > 1e-6 {
+                crate::scratch::coat(tint, world_n)
+            } else {
+                u16::from(tint)
+            };
+            let room_ci = pack.coated_room_ci(u, y_up, w);
+            let new_k = (k & 0xff) | (u16::from(room_ci) << 8);
+            out.push((cy, new_k, coat));
+        }
+    });
+}
+
+/// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
+/// lowest side. The clear glass of a shop or a lobby has no tint, and is told its wall alone. `axis` is which way `u` runs in the world.
+pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
+    let mut out = [0; 64];
+    if id < HOUSES {
+        REGISTRY.with(|r| {
+            let reg = r.borrow();
+            let Some(pack) = reg.packs.get(&id) else { return };
+            if pack.flags & FLAG_COATED_GLASS == 0 {
+                return;
+            }
+            let step_dm = ((s_m * 10.0).round() as u16).max(1);
+            let Some(vol) = pack.volume_for_step(step_dm) else { return };
+            let inv = 10.0 / f32::from(vol.step_dm.max(1));
+            let vu = (u * inv).floor() as i32;
+            let vw = (w * inv).floor() as i32;
+            let mut cached_vy = i32::MIN;
+            let mut cached_world_n = [0.0f32; 2];
+            for (row, slot) in out.iter_mut().enumerate() {
+                let y = up + (row as f32 + 0.5) * s_m;
+                let vy = (y * inv).floor() as i32;
+                let k = vol.sample_voxel(vu, vy, vw);
+                if crate::kinds::material(k) != crate::kinds::GLASS {
+                    continue;
+                }
+                let tint = (k >> 8) as u8;
+                if !(1..242).contains(&tint) {
+                    continue;
+                }
+                if vy != cached_vy {
+                    cached_vy = vy;
+                    let [nu, nw] = vol.wall_normal(vu, vy, vw);
+                    cached_world_n = [nu * axis[0] - nw * axis[1], nu * axis[1] + nw * axis[0]];
+                }
+                *slot = if cached_world_n[0] * cached_world_n[0] + cached_world_n[1] * cached_world_n[1] > 1e-6 {
+                    crate::scratch::coat(tint, cached_world_n)
+                } else {
+                    u16::from(tint)
+                };
+            }
+        });
+        return out;
+    }
+    if !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
+        return out;
+    }
+    with_house(id, |house| {
+        if house.glass == 0 {
+            return;
+        }
+        let mut told = [None; 64];
+        house.coats((u, w), up, s_m, &mut told);
+        for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
+            let clear = up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q;
+            *coat = told.map_or(if clear { 0 } else { u16::from(house.glass) }, |(tint, [a, o])| {
+                crate::scratch::coat(if clear { 0 } else { tint }, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
+            });
+        }
+    });
+    out
+}
+
+/// Its garage doors, by their sills, in the house's final frame, wing flips and all. May build the house on demand.
+pub(crate) fn garage_sills(id: u32, mut tell: impl FnMut([f32; 2], crate::houses::GarageSill)) {
+    if id < HOUSES {
+        return;
+    }
+    let (told, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (told, added) = reg.houses.garage_sills(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (told, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    if let Some((origin, sills)) = told {
+        for sill in sills {
+            tell(origin, sill);
+        }
+    }
+}
+
+/// How wide and deep a whole building's lot is, cells (answered from the record without building).
 pub fn house_lot(id: u32) -> Option<[f64; 2]> {
-    REGISTRY.with(|r| Some(r.borrow().packs.get(&id)?.house.as_ref()?.lot.map(|v| f64::from(v) / 4.0)))
+    REGISTRY.with(|r| r.borrow().houses.lot(id))
+}
+
+/// Whether a whole building's street floor is let to the shops the city's directory has there (`House::let_out`),
+/// answered from the record without building.
+pub fn house_let_out(id: u32) -> bool {
+    REGISTRY.with(|r| r.borrow().houses.let_out(id))
+}
+
+/// The `k`th shop front of a whole building, all metres in the landmark's own frame: the middle of it in plan, which way it
+/// looks, how wide it is, its floor over the foot, and where the board with its name hangs (NaN: it has none). May build the
+/// house on demand.
+pub fn house_front(id: u32, k: usize) -> Option<[f32; 9]> {
+    if id < HOUSES {
+        return None;
+    }
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.house_front(id, k);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    res
 }
 
 /// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
 pub fn paves(id: u32, u: f32, w: f32) -> bool {
-    id >= HOUSES && REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.clears(u, w) && !h.in_lot(u, w)))
+    if id < HOUSES {
+        return false;
+    }
+    let (paved, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (paved, added) = reg.houses.paves(id, u, w);
+        (paved, reg.houses.take_unloaded_fittings(), added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    paved
 }
 
 /// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the
-/// landmark's own frame, and whether it looks into a room.
-pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)) {
+/// landmark's own frame, whether it looks into a room, and the paint of the house's boards (`House::boards`).
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::reach` etc.
+pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool, u8)) {
     const M: f32 = 1.0 / crate::houses::Q;
-    REGISTRY.with(|r| {
-        if let Some(house) = r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()) {
-            let [u, w] = house.origin;
-            for f in &house.faces {
-                tell([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors);
-            }
-        }
-    });
+    let Some(faces) = with_house(id, |house| {
+        let [u, w] = house.origin;
+        house
+            .faces
+            .iter()
+            .map(|f| ([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors, house.boards))
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    for (from, to, n, y, indoors, boards) in faces {
+        tell(from, to, n, y, indoors, boards);
+    }
 }
 
 /// `House::light_built` of a whole building: 0 for every other landmark.
@@ -2049,19 +2665,52 @@ pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
     if id < HOUSES {
         return 0;
     }
-    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).map_or(0, |h| h.light_built(at, up)))
+    with_house(id, |h| h.light_built(at, up)).unwrap_or(0)
 }
 
-/// `House::grids` of a whole building.
-pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice)) {
-    REGISTRY.with(|r| {
-        if let Some(house) = r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()) {
-            house.grids().for_each(&mut tell);
-        }
-    });
+/// `House::grids` of a whole building, each with the paint of the house's boards (`House::boards`).
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::*`.
+pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice, u8)) {
+    let Some((grids, boards)) = with_house(id, |house| (house.grids().collect::<Vec<_>>(), house.boards)) else {
+        return;
+    };
+    for grid in grids {
+        tell(grid, boards);
+    }
 }
 
 pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+    if id >= HOUSES {
+        let pad = s_m + 0.1;
+        let inside = REGISTRY.with(|r| {
+            r.borrow().houses.reach(id).is_some_and(|b| {
+                u >= b[0] - pad
+                    && u <= b[3] + pad
+                    && up >= b[1] - pad
+                    && up <= b[4] + pad
+                    && w >= b[2] - pad
+                    && w <= b[5] + pad
+            })
+        });
+        if !inside {
+            return 0;
+        }
+        return with_house(id, |h| h.kind_at((u, w), up, s_m)).unwrap_or(0);
+    }
+    REGISTRY.with(|r| {
+        r.borrow()
+            .packs
+            .get(&id)
+            .map_or(0, |p| p.kind_at_world(u, up, over_g, w, s_m, axis))
+    })
+}
+
+/// Non-building `kind_at_world` for distant (> 20 m) sky-cover and acoustic rays: uses built house geometry
+/// when cached, or falls back to the raw lot footprint & roof envelope without triggering `House::build` (#2855).
+pub fn kind_at_world_no_build(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.kind_at_no_build(id, u, up, w, s_m));
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -2074,11 +2723,96 @@ pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, ax
 /// looking up the pack and searching its bricks, where one beside the bridge took 2: at 90 mph the road ahead never came,
 /// and every coarser box waited behind it (#1972).
 pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axis: [f32; 2], s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
-    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, at, cells, made)))
+    // Evaluate `at` outside the `REGISTRY` borrow so callbacks can never panic on re-entrant reads.
+    let mut ats = [(0.0f32, 0.0f32); 64];
+    ats[0] = at(0);
+    for i in cells.clone() {
+        if i < ats.len() {
+            ats[i] = at(i);
+        }
+    }
+    if id >= HOUSES {
+        return with_house(id, |house| {
+            let (u, w) = place;
+            let mut own = [0; 64];
+            house.column((u, w), ats[0].0, s_m, cells.clone(), &mut own);
+            let in_lot = house.in_lot(u, w);
+            let mut owned = 0u64;
+            for i in cells {
+                if made[i] == 0 {
+                    made[i] = own[i];
+                    let (_, over_g) = ats[i];
+                    owned |= u64::from(own[i] == 0 && over_g >= 0.0 && in_lot) << i;
+                }
+            }
+            owned
+        })
+        .unwrap_or(0);
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, |i| ats[i], cells, made)))
 }
 
 /// What ground a landmark lays is made of where it does not say, as the world has it (`bay::query`).
 pub const LAID: Kind = crate::kinds::kind(crate::kinds::CONCRETE, crate::kinds::colour(2, 7));
+
+/// The cells of a whole building's block for `faces`: a wall in one colour however its bricks have worn, and glass by its coat.
+#[cfg(feature = "offline-tools")]
+fn house_cells(house: &House, s: f32, from: [i32; 3], [gu, gy, gw]: [usize; 3], grid: &mut [Kind]) {
+    let mut column = [0; 64];
+    let mut coats = [None; 64];
+    let glass_from = f32::from(house.glass_from) / crate::houses::Q;
+    for iw in 0..gw {
+        let w = (from[2] + iw as i32 - 1) as f32 * s + s * 0.5;
+        for iu in 0..gu {
+            let u = (from[0] + iu as i32 - 1) as f32 * s + s * 0.5;
+            for low in (0..gy).step_by(64) {
+                let rows = (gy - low).min(64);
+                column.fill(0);
+                let mid = (from[1] + low as i32 - 1) as f32 * s + s * 0.5;
+                house.column((u, w), mid, s, 0..rows, &mut column);
+                let has_glass = column[..rows].iter().any(|&k| crate::kinds::material(k) == crate::kinds::GLASS);
+                if has_glass && house.glass != 0 {
+                    coats.fill(None);
+                    house.coats((u, w), mid - s * 0.5, s, &mut coats);
+                }
+                for (iy, &raw) in column[..rows].iter().enumerate() {
+                    if raw == 0 {
+                        continue;
+                    }
+                    let mut k = raw;
+                    if crate::kinds::material(k) == crate::kinds::GLASS {
+                        let y = mid + iy as f32 * s;
+                        let ci = (k >> 8) as u8;
+                        if y < glass_from {
+                            k = if matches!(ci, 251 | 254 | 255) {
+                                crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::CHARGED
+                            } else {
+                                crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::POLISHED
+                            };
+                        } else if house.glass != 0 {
+                            let coat = coats[iy].map_or(house.glass, |(c, _)| c);
+                            k = if house.board != 0 && house.board != house.glass && coat == house.board {
+                                crate::kinds::kind(crate::kinds::GLASS, house.board) | crate::kinds::POLISHED
+                            } else {
+                                crate::kinds::kind(crate::kinds::GLASS, coat)
+                            };
+                        } else {
+                            k = crate::kinds::kind(crate::kinds::GLASS, if ci < 242 { ci } else { 0 });
+                        }
+                    } else if !house.skins.is_empty() {
+                        for skin in &house.skins {
+                            if skin.to.contains(&k) {
+                                k = skin.of;
+                                break;
+                            }
+                        }
+                    }
+                    grid[((low + iy) * gw + iw) * gu + iu] = k;
+                }
+            }
+        }
+    }
+}
 
 /// Emits outside voxel faces for a block of a loaded landmark pack (for far-bake & audit tools).
 #[cfg(feature = "offline-tools")]
@@ -2090,7 +2824,9 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
     let s = step as f32 * 0.1;
     let (gu, gy, gw) = (nu + 2, ny + 2, nw + 2);
     let mut grid = vec![0u16; gu * gy * gw];
-    let has_pack = REGISTRY.with(|r| {
+    let has_pack = if id >= HOUSES {
+        with_house(id, |house| house_cells(house, s, from, [gu, gy, gw], &mut grid)).is_some()
+    } else { REGISTRY.with(|r| {
         let reg = r.borrow();
         let Some(pack) = reg.packs.get(&id) else {
             return false;
@@ -2139,7 +2875,7 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
             }
         }
         true
-    });
+    }) };
     if !has_pack {
         return 0;
     }

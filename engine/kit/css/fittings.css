@@ -1,5 +1,5 @@
 /* ---------- Fittings ----------
-   Made by tools/fittings-css.mjs from src/looks/fittings.js. Do not edit: edit that, and run it again.
+   Made by tools/fittings-css.mjs from src/looks/fittings.ts. Do not edit: edit that, and run it again.
    An instrument named in the page's HTML is fitted before any script runs, and where none runs:
      <html data-vx-look="lit" data-shell="walnut" data-caps="field" data-profile="high">
    At night (the system's dark setting, or data-theme="dark") the same enclosure has its lights

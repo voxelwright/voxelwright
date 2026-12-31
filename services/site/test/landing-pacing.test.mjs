@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pacing } from "../static/landing/pacing.js";
-import { sound } from "../static/landing/sky.js";
+import { pacing } from "../static/landing/pacing.ts";
+import { sound } from "../static/landing/sky.ts";
 
 const pixels = 2000000;
 test("a fixed 30 fps target on a 120 Hz display skips three of four draws", () => {

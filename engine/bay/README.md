@@ -13,7 +13,7 @@ PY=~/.village/engine/bay/venv/bin/python
 $PY engine/bay/fetch.py 551.7_4183.5      # raw data into ~/.village/engine/bay/raw/<square>/
 $PY engine/bay/bake.py 551.7_4183.5       # the pack and names in ~/.village/engine/bay/packs/
 $PY engine/bay/tiles.py                   # cut every baked square into tiles
-cd engine && node serve.mjs --port 5920   # then open http://127.0.0.1:5920/city?bay=1
+cd engine && node serve.ts --port 5920   # then open http://127.0.0.1:5920/city?bay=1
 ```
 
 `VILLAGE_BAY_ROOT` points these scripts and the page server at another root than `~/.village/engine/bay`.
@@ -44,8 +44,8 @@ Active everyday San Francisco building fidelity runs through the `#2580` Option 
 | `house_views.py` | Cuts rectified wall crops, perspective context views, masks, and exact `?at=&look=&fov=` cameras per front, with drive-slip correction and `doubtful` pose tagging. |
 | `house_observe.py` | Queries a local image-text model (`unsloth/gemma-4-31B-it-unsloth-bnb-4bit` by default via `--model`, with `vllm`/`transformers`, or `--backend mock` for plumbing tests) against rectified crops into strict schema forms with multi-view agreement and content-addressed caching. |
 | `house_priors.py` | Fits and evaluates building priors from parcel/assessor records and photo observations (`--min-views 1|2`, `--exclude-split`, `--holdout-neighbourhood`), enforcing holdout isolation (`noe_holdout`) and `>= +10` percentage point accuracy lift before promotion. |
-| `bake_traits.py` | Deterministic `ARC1` building-trait baker (`--mode priors-only|calibrated`) mapping open-data priors and non-doubtful VLM observations + rectified crop Lab colours into engine palette `Kind`s for `engine/sf/build.mjs --traits`, refusing holdout leaks and in-repo outputs. |
-| `house_render_judge.mjs` | Renders the live game from each photograph's exact camera (via `engine/heavy.mjs gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
+| `bake_traits.py` | Deterministic `ARC1` building-trait baker (`--mode priors-only|calibrated`) mapping open-data priors and non-doubtful VLM observations + rectified crop Lab colours into engine palette `Kind`s for `engine/sf/build.ts --traits`, refusing holdout leaks and in-repo outputs. |
+| `house_render_judge.ts` | Renders the live game from each photograph's exact camera (via `engine/heavy.ts gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
 
 ```sh
 PY=~/.village/engine/bay/venv/bin/python
@@ -55,7 +55,7 @@ $PY engine/bay/house_observe.py --views-manifest ~/.village/ws4/views/clay_powel
   --out ~/.village/ws4/priors/observations/clay_powell --backend mock
 $PY engine/bay/house_priors.py --manifest ~/.village/ws4/census/pilot-manifest.json \
   --out ~/.village/ws4/priors/priors-pilot.json
-node engine/bay/house_render_judge.mjs --manifest ~/.village/ws4/views/clay_powell/views-manifest.json \
+node engine/bay/house_render_judge.ts --manifest ~/.village/ws4/views/clay_powell/views-manifest.json \
   --out ~/.village/ws4/judge/clay_powell --dry-run
 $PY -m unittest discover -s engine/bay -p 'test_house_*.py'
 ```
@@ -90,7 +90,7 @@ Once a city release is staged, score it and promote it as [release.md](../sf/rel
 
 [sf-squares.json](sf-squares.json) lists every 1 km square touching DataSF's shoreline polygons: 155 with lidar and 11 made from planet data. Square corners end in 700 m east and 500 m north in EPSG:26910. A lidar square is one that intersects county land and a populated node of the USGS lidar index; a square without usable samples fails the bake. `coverage.py` regenerates the file and records a hash of each source response. Around every county square the run cuts planet tiles out to 500 m, 4 km and 16 km at the three levels.
 
-During inventory generation, `coverage.py` calls `node engine/sf/landmark-tiles.mjs --json` to find landmark approaches beyond the county coverage. The full bake includes those tile addresses from `landmarkExtras`. After staging, run `node engine/sf/landmark-audit.mjs --manifest PATH` against the candidate's manifest to check coverage.
+During inventory generation, `coverage.py` calls `node engine/sf/landmark-tiles.ts --json` to find landmark approaches beyond the county coverage. The full bake includes those tile addresses from `landmarkExtras`. After staging, run `node engine/sf/landmark-audit.ts --manifest PATH` against the candidate's manifest to check coverage.
 
 ## Retained observations
 
@@ -125,15 +125,15 @@ The SHA-256 per square covers compact JSON rows `[way,bridge,tunnel,layer]` sort
 - **Streets.** `bake.py` grows a carriageway out from every DataSF centreline, and paper streets and stair streets have one with no road under it. `street_detail.py` (`carriageway`) keeps road only where an OSM road reaches it, on every pack (the pilot's frozen ones too). An OSM road is a drivable one (`graph.roads`) or a carriageway closed to cars (`graph.closed`, #580: `highway=busway`, or a drivable non-service way tagged `motor_vehicle=no`, such as car-free Market Street, where buses, taxis and streetcars still run on asphalt). `closed` carries lanes but no car routes over it, and `carriageway` refuses a graph without it rather than paving those streets over (`python -m unittest test_carriageway`):
   - Within half the road's width (1.75 m a lane of the whole road and 3.5 m for parking, at least 5 m) it is road unless it crosses `highway=steps` or a >40% slope outside 2 m of the OSM centreline.
   - Beyond that it is road where the OSM centreline reaches it through road, kerbs, `highway=steps` and >40% slopes being walls, before a DataSF centreline that runs with no OSM road under it does. It never reaches past the end of an OSM road that no road carries straight on from (at a T, past the road across and 1.5 m), nor more than 6 m beyond half the width.
-  - The rest becomes pavement, or grass where the aerial picture is leafy. Open paving and planting within 15 m of a paper street's DataSF centreline (one that runs where no OSM road does) takes its ground from one smooth profile along the nearest paper-street centreline (drivable OSM road centrelines are excluded). A centreline whose ends lie within 15 degrees of an axis, and which runs steadily along it, is read along that axis alone, so the risers run straight across the grid rather than in a stagger and never jump where the line bends. Where the profile itself climbs more than one in ten its paving is marked steps (64 on a pavement sample), only where every ground sample a tread reads was laid from it; raw ground is never terraced. Paving beside the laid street whose own ground stands more than half a metre off the profile (the bank beside Greenwich Street's flight), and more than 3 m from a road, is planted, so the flight keeps one clean edge; and on the laid street each open sample takes the paving or planting most of the open 5 by 5 around it has, twice, so no loose slab or notched edge is left (#425, `node engine/sf/check-steps.mjs`). Along OSM's flights of steps elsewhere (park stairs) the ground rises steadily and never falls back, and they are marked steps too. Nothing within 3 m of a road is marked, so a stepped sidewalk along a road keeps its ramp and a flight's foot is a paved landing with its kerb. The core draws steps unramped, in treads of two cells (20 cm).
+  - The rest becomes pavement, or grass where the aerial picture is leafy. Open paving and planting within 15 m of a paper street's DataSF centreline (one that runs where no OSM road does) takes its ground from one smooth profile along the nearest paper-street centreline (drivable OSM road centrelines are excluded). A centreline whose ends lie within 15 degrees of an axis, and which runs steadily along it, is read along that axis alone, so the risers run straight across the grid rather than in a stagger and never jump where the line bends. Where the profile itself climbs more than one in ten its paving is marked steps (64 on a pavement sample), only where every ground sample a tread reads was laid from it; raw ground is never terraced. Paving beside the laid street whose own ground stands more than half a metre off the profile (the bank beside Greenwich Street's flight), and more than 3 m from a road, is planted, so the flight keeps one clean edge; and on the laid street each open sample takes the paving or planting most of the open 5 by 5 around it has, twice, so no loose slab or notched edge is left (#425, `node engine/sf/check-steps.ts`). Along OSM's flights of steps elsewhere (park stairs) the ground rises steadily and never falls back, and they are marked steps too. Nothing within 3 m of a road is marked, so a stepped sidewalk along a road keeps its ramp and a flight's foot is a paved landing with its kerb. The core draws steps unramped, in treads of two cells (20 cm).
   `ground_stage.py` then replaces this street ground in a staged release, working from whole kerbs instead of a square's own (#2418, below).
 - **Kerbs.** Kerbs and flush crossings are class bits on pavement samples. At level 0 the road surface follows the ground in 2.5 cm steps, except on a flight of steps.
 - **Trees.** Trunks are aligned to the DataSF tree inventory, crown heights reject isolated returns, and the leaf colour comes from NAIP colour and near-infrared.
 - **Fixtures.** Lamps, poles, signs and wires go in each pack's `SFST` trailer. Heights of masts, signs and hydrants are typical values, not measured. A utility span inferred from lidar needs narrow raised returns along it and photo-supported poles at both ends.
 
-For the two measured pitches on 36th Avenue, run `node engine/sf/check-roof-fronts.mjs /path/to/packs/tiles/0` from the repository root after building the core. It samples the compiled heights across each pitch and checks the Mission flat and three low porch sites.
+For the two measured pitches on 36th Avenue, run `node engine/sf/check-roof-fronts.ts /path/to/packs/tiles/0` from the repository root after building the core. It samples the compiled heights across each pitch and checks the Mission flat and three low porch sites.
 
-For a fixed-camera comparison of two built releases, run `node engine/sf/landmark-shots.mjs --dist /path/to/dist-sf --out /path/to/shots` from the repository root for each build. Each image has a sibling JSON file with the requested camera, the rendered eye and forward vector, and the release and renderer digests. The [city pipeline](../../guide/city-pipeline.md#place-and-check-a-landmark) shows how to reproduce a surveyed roof surface and use the neighbourhood poses.
+For a fixed-camera comparison of two built releases, run `node engine/sf/landmark-shots.ts --dist /path/to/dist-sf --out /path/to/shots` from the repository root for each build. Each image has a sibling JSON file with the requested camera, the rendered eye and forward vector, and the release and renderer digests. The [city pipeline](../../guide/city-pipeline.md#place-and-check-a-landmark) shows how to reproduce a surveyed roof surface and use the neighbourhood poses.
 
 ## Lay the street ground again (#2418)
 
@@ -143,7 +143,7 @@ $py engine/bay/fetch.py city                       # once: every kerb and bike p
 $py engine/bay/ground_stage.py STAGE               # the whole city: 25 to 70 minutes with four workers, by how busy the machine is
 $py engine/bay/ground_stage.py STAGE --around 516140 664390 200   # or only near a cell. Repeat for more
 $py engine/bay/ground_stage.py STAGE --resume      # finish a run that was stopped among its near tiles
-node engine/sf/build.mjs --fast --staged STAGE --out DIST
+node engine/sf/build.ts --fast --staged STAGE --out DIST
 ```
 
 It reads the pinned release and the retained archives and changes neither. STAGE holds a full staged release: tiles it did not touch are the pinned ones. `street_surface.py` holds the rules for what lies where, and `ground_stage.py` the heights, the tiles and the graphs' kerbs.
@@ -192,7 +192,7 @@ From the checkout root, use a fresh private build and an unused output directory
 PY=~/.village/engine/bay/venv/bin/python
 RUN=$(mktemp -d)
 npm --prefix engine run core -- --release
-node engine/sf/build.mjs --fast --out "$RUN/dist"
+node engine/sf/build.ts --fast --out "$RUN/dist"
 "$PY" engine/bay/building_judge.py --dist "$RUN/dist" \
   --refs "$REF1" "$REF2" "$REF3" --out "$RUN/default"
 ```
@@ -221,30 +221,30 @@ Wall paint from street photographs works under `~/.village/engine/bay/450-city-p
 | `ground_stage.py`, `street_surface.py` | Lays a staged release's roads, sidewalks and islands again from the citywide survey |
 | `street_width.py` | Reads the width of streets without a surveyed kerb into `sf-street-widths.json` |
 | `tiles.py`, `earth.py` | Cuts packs into tiles. `earth.py` makes tiles anywhere from Overture and Mapterhorn. |
-| `house_census.py`, `house_views.py`, `house_observe.py`, `house_priors.py`, `bake_traits.py`, `house_render_judge.mjs` | Active `#2580` Option A truthful SF building pipeline (census splits, rectified wall views, local VLM observations, priors, deterministic `ARC1` trait baker, and calibrated photo-vs-render judge) |
+| `house_census.py`, `house_views.py`, `house_observe.py`, `house_priors.py`, `bake_traits.py`, `house_render_judge.ts` | Active `#2580` Option A truthful SF building pipeline (census splits, rectified wall views, local VLM observations, priors, deterministic `ARC1` trait baker, and calibrated photo-vs-render judge) |
 | `full_run.py` | The checkpointed city run |
 | `compact_store.py` | zstd storage for tiles, and export of a compact release |
 | `neighbourhood_panel.py`, `recognition.py`, `panel_gate.py`, `render_checks.py` | The recognition panel and its pixel gate |
 | `paint_service.py`, `city_paint.py`, `city_panel.py`, `paint_*.py`, `facade_paint.py`, `frontage.py`, `frontage_tiles.py`, `panoramas.py` | The facade paint survey |
 | `facade_evidence.py`, `evidence_*.py` | Facade evidence from photographs |
-| `shot.mjs`, `quiet.mjs` | Pictures of the baked place, and running a command asynchronously while holding and renewing GPU turn leases (`maxMs` 90 min) |
+| `shot.ts`, `quiet.ts` | Pictures of the baked place, and running a command asynchronously while holding and renewing GPU turn leases (`maxMs` 90 min) |
 
 ## Check a change
 
 ```sh
 ~/.village/engine/bay/venv/bin/python -m unittest discover -s engine/bay -p 'test_*.py'
-node engine/sf/check-carriageway.mjs --dist /path/to/built-sf   # a build of the release (sf/build.mjs --fast --out is enough)
-node engine/sf/check-streets.mjs --dist /path/to/built-sf       # kerbs, asphalt, slopes and widths over a citywide sample of tiles
-node engine/sf/check-street-mounds.mjs --dist /path/to/built-sf # lumps left on roads and pavements over a citywide sample of tiles
+node engine/sf/check-carriageway.ts --dist /path/to/built-sf   # a build of the release (sf/build.ts --fast --out is enough)
+node engine/sf/check-streets.ts --dist /path/to/built-sf       # kerbs, asphalt, slopes and widths over a citywide sample of tiles
+node engine/sf/check-street-mounds.ts --dist /path/to/built-sf # lumps left on roads and pavements over a citywide sample of tiles
 ```
 
 A change to `bake.py`, `street_detail.py`, `tiles.py`, `ground_stage.py` or `street_surface.py` changes tile bytes, so it needs a new release and a panel pass before the pin moves.
 
-`check-carriageway.mjs` reads a built release's level-0 tiles through this checkout's core (`npm --prefix engine run core`). It fails where a 40 m square holds 3 or more asphalt samples (every 2 m) steeper than 25% and more than half a road's width and 6 m from an OSM drivable road: the paper-street ramps of #364. It also lists the OSM ways steeper than 35% over 3 m or bumpier than 4 cm, and fails on them with `--strict-grades`; release 28814519 has 472 such ways, so they are listed rather than failed. It also fails (c) where a known carriageway closed to cars is not asphalt across its middle (`KEPT`: Market Street at 3rd, 0 of 9 m in b029a3e5, #580). `npm run check` runs it on `engine/dist-sf` where that build exists. `--line x0,z0,x1,z1` prints the surface every metre along a line.
+`check-carriageway.ts` reads a built release's level-0 tiles through this checkout's core (`npm --prefix engine run core`). It fails where a 40 m square holds 3 or more asphalt samples (every 2 m) steeper than 25% and more than half a road's width and 6 m from an OSM drivable road: the paper-street ramps of #364. It also lists the OSM ways steeper than 35% over 3 m or bumpier than 4 cm, and fails on them with `--strict-grades`; release 28814519 has 472 such ways, so they are listed rather than failed. It also fails (c) where a known carriageway closed to cars is not asphalt across its middle (`KEPT`: Market Street at 3rd, 0 of 9 m in b029a3e5, #580). `npm run check` runs it on `engine/dist-sf` where that build exists. `--line x0,z0,x1,z1` prints the surface every metre along a line.
 
-`check-streets.mjs` (#1114) reads the same way over a fixed sample of level-0 tiles (every 24th with a through street, or `--box`) and fails where (a) more than 3% of stations every 25 cm along a surveyed straight kerb draw their kerb more than 15 cm off it, (b) more than 2% of lane samples every metre are a palette grey off their street's mean (a grey apart is 40% of the light), (d) more than 10% of street middles draw their carriageway more than 1 m off the surveyed kerb-to-kerb width; it lists where (c) a graded street's lane rises 10 cm or more between neighbouring 10 cm columns more than once a kilometre (fails only with `--strict-slopes`), and reports how many surveyed widths fit their OSM lanes at San Francisco's 3.0 to 3.7 m with parking. Release 28814519, default sample of 78 tiles, through this core: (a) 2.3%, (b) 0% (8.8% before #1114, the aerial's brightness stepped across greys 8 to 12), (c) 54 risers in 33 km, 42 of them on a lumpy lidar stretch of Cesar Chavez Street, (d) 4.8%, 72% plausible. It reads the finest cells only: what coarser cells draw farther off is not measured.
+`check-streets.ts` (#1114) reads the same way over a fixed sample of level-0 tiles (every 24th with a through street, or `--box`) and fails where (a) more than 3% of stations every 25 cm along a surveyed straight kerb draw their kerb more than 15 cm off it, (b) more than 2% of lane samples every metre are a palette grey off their street's mean (a grey apart is 40% of the light), (d) more than 10% of street middles draw their carriageway more than 1 m off the surveyed kerb-to-kerb width; it lists where (c) a graded street's lane rises 10 cm or more between neighbouring 10 cm columns more than once a kilometre (fails only with `--strict-slopes`), and reports how many surveyed widths fit their OSM lanes at San Francisco's 3.0 to 3.7 m with parking. Release 28814519, default sample of 78 tiles, through this core: (a) 2.3%, (b) 0% (8.8% before #1114, the aerial's brightness stepped across greys 8 to 12), (c) 54 risers in 33 km, 42 of them on a lumpy lidar stretch of Cesar Chavez Street, (d) 4.8%, 72% plausible. It reads the finest cells only: what coarser cells draw farther off is not measured.
 
-`check-street-mounds.mjs` (#1115) reads the same way (every 24th level-0 tile, `--every 1` for the whole city, or `--box`), every 50 cm, through the core's `bay_street_probe`. Instead of a blind 2D opening that bleeds across split-level hillside roads and shaves convex crests, it chains ground OSM road edges (`manifest.graph`, skipping bridges and tunnels), fits a 1D asymmetric IRLS smoothing spline along each corridor with junction curvature relaxation and smoothed cross-slope clamped to 18% behind rasterised `kerbs.bin` barriers, and fits a 3 m sidewalk strip along surveyed kerbs plus unkerbed OSM sidewalk lines (covering both concrete `PAVEMENT` and leafy NAIP-NIR `GRASS` tree mounds). It reports corridor mounds (>= 30 cm high over >= 1 m² with a >= 35% side, bound 0; fails with `--strict`), corridor potholes (>= 30 cm deep), off-corridor hillside bank overlaps separately, and mounds over surveyed `STEPS` or within 12 m of a surveyed bridge deck as kept. Pass `--baseline <file.json> --no-regressions` to fail if a repair creates any fresh mound or fresh pothole (matched one-to-one within 5 m against the same `sampleTiles`). Authoritative citywide flattening lives in `street_detail.py` (`street_mounds()` using bounded discrete harmonic interpolation with a pre-commit 35% step guard after `paths()`, plus `trees(..., replace_missing=True)` gated on flattened mounds or NAIP-NIR canopy), pinned by `test_street_mounds.py`, and shipped in the full 155-square SF rebake release `97b6418b9d4b` (default 120-tile sample: `126 -> 111` mounds vs `4ed220c9`, `check-carriageway` pass with Embarcadero `14/14 m` and Broadway `12/12 m`, `check-streets` pass with kerbs off-line `1.9%` and `47` graded lane risers). Each tile is read with 15 m of its neighbours so a mound across a seam is read whole and counted once: in the sampled tile holding its peak, else in the first sampled tile it reaches into.
+`check-street-mounds.ts` (#1115) reads the same way (every 24th level-0 tile, `--every 1` for the whole city, or `--box`), every 50 cm, through the core's `bay_street_probe`. Instead of a blind 2D opening that bleeds across split-level hillside roads and shaves convex crests, it chains ground OSM road edges (`manifest.graph`, skipping bridges and tunnels), fits a 1D asymmetric IRLS smoothing spline along each corridor with junction curvature relaxation and smoothed cross-slope clamped to 18% behind rasterised `kerbs.bin` barriers, and fits a 3 m sidewalk strip along surveyed kerbs plus unkerbed OSM sidewalk lines (covering both concrete `PAVEMENT` and leafy NAIP-NIR `GRASS` tree mounds). It reports corridor mounds (>= 30 cm high over >= 1 m² with a >= 35% side, bound 0; fails with `--strict`), corridor potholes (>= 30 cm deep), off-corridor hillside bank overlaps separately, and mounds over surveyed `STEPS` or within 12 m of a surveyed bridge deck as kept. Pass `--baseline <file.json> --no-regressions` to fail if a repair creates any fresh mound or fresh pothole (matched one-to-one within 5 m against the same `sampleTiles`). Authoritative citywide flattening lives in `street_detail.py` (`street_mounds()` using bounded discrete harmonic interpolation with a pre-commit 35% step guard after `paths()`, plus `trees(..., replace_missing=True)` gated on flattened mounds or NAIP-NIR canopy), pinned by `test_street_mounds.py`, and shipped in the full 155-square SF rebake release `97b6418b9d4b` (default 120-tile sample: `126 -> 111` mounds vs `4ed220c9`, `check-carriageway` pass with Embarcadero `14/14 m` and Broadway `12/12 m`, `check-streets` pass with kerbs off-line `1.9%` and `47` graded lane risers). Each tile is read with 15 m of its neighbours so a mound across a seam is read whole and counted once: in the sampled tile holding its peak, else in the first sampled tile it reaches into.
 
 Both terrain bakes read inland water from the street-detail survey. An OSM multipolygon retains its outer shore and any islands. Eight mapped water features in Golden Gate Park and at the Palace of Fine Arts are retained in `sf-garden-water.json` for older archives of the three survey squares. Each polygon uses the same projected cells as the building footprints. Six still ponds also have measured levels in metres NAVD88. Run `~/.village/engine/bay/venv/bin/python engine/bay/mapped_water.py <inputs-dir>` to reproduce them from retained lidar. Near and distant ground both read these levels.
 
@@ -253,8 +253,8 @@ Both terrain bakes read inland water from the street-detail survey. An OSM multi
 Use the private paired studies from `north_beach.py`. Pass the directory baked with `--experiment segments` as `segments`. For the negative control, bake the same square and places catalogue with `--experiment whole` in a separate directory. Both studies must have manual photo notes disabled. Use a release core that reads the trial segments and fits the shops. The check defaults to the study's saved core. To test a later layout, supply the same `--wasm` file to both commands.
 
 ```sh
-node engine/bay/entrance_check.mjs --study "$segments" --wasm "$wasm"
-node engine/bay/entrance_check.mjs --study "$whole" --frontages "$segments" --wasm "$wasm"
+node engine/bay/entrance_check.ts --study "$segments" --wasm "$wasm"
+node engine/bay/entrance_check.ts --study "$whole" --frontages "$segments" --wasm "$wasm"
 ```
 
 The check verifies the release pins, near tiles, frontage files and street overlays. Each proposed shop beside an explicit entrance needs a newly glazed shopfront at the assigned grade and width. The same shop shifted slightly cannot count as an addition. A study without mixed walls cannot establish preservation.

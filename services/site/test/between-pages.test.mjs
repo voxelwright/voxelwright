@@ -1,12 +1,12 @@
 // Moving between pages: the cache rules, the speculation rules and the view-transition hooks
-// every page carries. The browser side is scripts/check-transitions.mjs.
+// every page carries. The browser side is scripts/check-transitions.ts.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { directoryAssets } from "../scripts/serve.mjs";
+import { build } from "../generator/build.ts";
+import { directoryAssets } from "../scripts/serve.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DEFAULT = "public, max-age=0, must-revalidate";
@@ -19,7 +19,7 @@ const walk = (dir, rel = "") => fs.readdirSync(path.join(dir, rel), { withFileTy
 const files = walk(out).filter((f) => f !== "/_headers");
 const pages = files.filter((f) => f.endsWith("/index.html") || f === "/404.html");
 const assets = directoryAssets(out);
-// site.config.mjs mounts the site under /blog/; "/" is the realm's, not built here
+// site.config.ts mounts the site under /blog/; "/" is the realm's, not built here
 const get = (p, headers) => assets.fetch(new Request("http://site.test" + p, { headers }));
 
 test("only files named by their content are kept for good; pages, twins, feeds and scripts are checked every time", async () => {

@@ -1,4 +1,4 @@
-import type { Floor, PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import { rubbleFloorOf, type Floor, type PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
 
 /** The longest a blast waits (ms) for the world worker's samples before it is shown without them. */
 const IMPACT_SHOWN_MS = 100
@@ -32,5 +32,4 @@ export function impactReveal(reveal: ImpactReveal['show'], sample: () => number 
 }
 
 /** The rubble floor a blast at `at` lays its pieces on: the one `spawnBurst` makes (avbd-rubble.ts) and the worker samples (paged-effects.ts). */
-export const impactFloor = (at: readonly [number, number, number]): Floor =>
-  ({ x: Math.round(at[0]) - 128, z: Math.round(at[2]) - 128, from: Math.round(at[1]) + 8 })
+export const impactFloor = (at: readonly [number, number, number], deferFloor = false): Floor => rubbleFloorOf(at, deferFloor)

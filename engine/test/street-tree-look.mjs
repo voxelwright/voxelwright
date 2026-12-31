@@ -564,7 +564,7 @@ export function runCpuSelfTest() {
 
 async function runGpuGate() {
   const { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } = await import('./kit.mjs')
-  const { mirrorPage } = await import('./lib/mirror.mjs')
+  const { mirrorPage } = await import('./lib/mirror.ts')
   const { decodePng } = await import('./sf-towers.mjs')
 
   const given = arg('dist', process.env.ENGINE_SF_DIST ?? 'dist-sf')
@@ -573,7 +573,7 @@ async function runGpuGate() {
   const [desktopW, desktopH] = parseSize(arg('size', '1280x720'))
 
   if (!existsSync(join(dist, 'sf', 'index.html'))) {
-    console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`)
+    console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.ts --fast --out <dir>, and pass --dist <dir>)`)
     process.exit(1)
   }
   if (outDir) mkdirSync(outDir, { recursive: true })
@@ -588,7 +588,7 @@ async function runGpuGate() {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
   const browser = await launchChrome({ ...CHROME })
   const site = has('built')
-    ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1')
+    ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1')
     : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
 
   const baseQuery = `at=${CLAY_START[0]},120,${CLAY_START[1]}&look=${CLAY_YAW_DEG},0&walk=1&first=0&arrival=0&intro=0&hour=13.5&rain=0&cars=0&people=0&scale=1`

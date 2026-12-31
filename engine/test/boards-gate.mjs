@@ -30,7 +30,7 @@ check('street-kept.ts loads the planes by `planesHere` and hands the rooftop boa
   assert.doesNotMatch(src, /query\.get\('boards'\) !== '0'/)
 })
 check('no page or bundle is told it is the landing: the front page is a module of its own (#2288)', () => {
-  const named = globSync(['page/**/*.ts', 'sf/*.mjs', '../games/voxels-world/places/**/*.ts'], { cwd: here }).filter((rel) => read(rel).includes('VW_LANDING'))
+  const named = globSync(['page/**/*.ts', 'sf/*.{mjs,ts}', '../games/voxels-world/places/**/*.ts'], { cwd: here }).filter((rel) => read(rel).includes('VW_LANDING'))
   assert.deepEqual(named, [])
 })
 check('no other page module reads `?boards=` to show or hide them (only `edit`, which turns the first view off)', () => {

@@ -3,7 +3,7 @@
 // palette to read them with; the answer is its outside faces (fine.ts `faces`), handed back without a copy. Asked with
 // `cells`, the answer is the look's cells themselves instead, for a car brought to life (decoding them on the page's
 // thread cost a frame when someone got in). Asked with `reach`, its faces come with their smooth words too (#38,
-// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs). Asked
+// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.ts). Asked
 // with `cells` and `kit`, the cells come with their look kit (look-kit.ts, #958): what a woken car's look needs found
 // in them, found here rather than on the page's thread as the car is struck.
 import { decodeSurface, faces, facesWithSmooth } from './fine.ts'

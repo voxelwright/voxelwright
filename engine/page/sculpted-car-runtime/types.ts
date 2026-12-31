@@ -157,7 +157,7 @@ export interface SculptedCarRuntimeOptions {
   readonly query?: Pick<URLSearchParams, 'get' | 'has'> | null
   readonly shippedSculpts?: ShippedSculpts
   readonly baseHref?: string
-  /** Shipped 5-tier VLOD1 packages from `realm.sculpted` (`sf/build.mjs`). */
+  /** Shipped 5-tier VLOD1 packages from `realm.sculpted` (`sf/build.ts`). */
   readonly shipped?: readonly ShippedSculptedPackage[]
   /** Per-model pose buffer capacity (defaults to `SCULPTED_MAX_INSTANCES = 256`). */
   readonly maxInstances?: number

@@ -92,6 +92,31 @@ try {
       ['restir', (m) => m.createRestirDI(device)],
       ['volumetric-clouds', (m) => m.createVolumetricClouds(device, [640, 360])],
       ['froxel-fog', (m) => m.createFroxelFog(device)],
+      ['span-fog', (m) => m.spanFog(device, 'rgba16float')],
+      ['road-runoff', async (m) => {
+        const [{ GLOBALS, GLOBALS_BYTES, SUNLIT }, { ROAD_BASIS, ROAD_WORDS }, { SKY_COLUMN, treeCommonWgsl }] = await Promise.all([
+          import('/page/march.ts'), import('/page/road-surface.ts'), import('/page/march-trace.ts'),
+        ])
+        const { STORAGE, UNIFORM, COPY_DST } = GPUBufferUsage
+        const world = {
+          options: { grid: [8, 4, 8] }, stride: 332,
+          topBuffer: device.createBuffer({ size: 332 * 4, usage: STORAGE | COPY_DST }),
+          poolBuffer: device.createBuffer({ size: 16, usage: STORAGE }),
+        }
+        const globals = device.createBuffer({ size: GLOBALS_BYTES, usage: UNIFORM | COPY_DST })
+        const survey = device.createBuffer({ size: ROAD_WORDS * 4, usage: STORAGE | COPY_DST })
+        const sun = device.createTexture({ size: [4, 4, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+        return m.createRoadRunoff(device, world, globals, survey, sun.createView({ dimension: '2d-array' }),
+          GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
+      }],
+      ['sculpted-car-runtime', async (m) => {
+        const { createHuskGpu } = await import('/page/husk-view.ts')
+        const gpu = createHuskGpu(device)
+        const uniform = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+        const rt = m.createSculptedCarRuntime(device, gpu, uniform, ['valor_duelist'])
+        await rt.warm('rgba16float', true, false)
+        return rt
+      }],
       ['taa', (m) => m.createTaa(device, [640, 360])],
       ['wind-field', (m) => m.createWindField(device)],
       ['ground-trails', (m) => m.createGroundTrails(device)],
@@ -161,7 +186,11 @@ try {
   expect('the sweep sets the made pipelines with no validation error',
     r.errors.length === 0 && r.uncaptured.length === 0, `${r.drawn.length} of ${r.before} drawn; ${[...r.errors, ...r.uncaptured].join(' | ')}`)
   expect('both synthetic pipelines are drawn', ['sweep-test compute', 'sweep-test render'].every((label) => r.drawn.includes(label)), r.drawn.join(', '))
-  expect('what stays undrawn is only the layout-auto ones', r.drawn.length + r.undrawn.length === r.before && r.undrawn.every((label) => label === '(unlabeled-compute)'), `${r.undrawn.length} left: ${r.undrawn.join(', ')}`)
+  expect('every made tier pass has an explicit layout and is warmed',
+    r.drawn.length === r.before && r.undrawn.length === 0, `${r.undrawn.length} left: ${r.undrawn.join(', ') || 'none'}`)
+  expect('previously cold-drawing passes are warmed by the sweep',
+    ['froxel-discontinuity', 'road-runoff', 'span-fog', 'span-fog-lay', 'sculpted-car-shadow', 'vol-clouds-occupancy'].every((label) => r.drawn.includes(label)),
+    r.drawn.filter((label) => /froxel-discontinuity|road-runoff|span-fog|sculpted-car-shadow|vol-clouds-occupancy/.test(label)).join(', '))
   expect('a warm draw in play is no cold draw', r.cold.length === 0, r.cold.join(', ') || 'none')
   expect("a swept pipeline's first real use is named to the stall log", r.named, String(r.named))
   expect('frames are drawn during a sweep in play', r.frames >= r.drawn.length / 2, `${r.frames} frames over ${r.drawn.length} warm draws`)

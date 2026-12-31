@@ -1,6 +1,6 @@
 // A world much was done to is still quick to join (#2447). All that is done to a shared world's cells is kept, and told
 // to whoever joins: after one evening's grass fire that was 122 MB, and nobody could. The world's file is folded
-// (serve/fold.mjs, core/src/fold.rs): of each cell the last word, and what stands in an order kept in it.
+// (serve/fold.ts, core/src/fold.rs): of each cell the last word, and what stands in an order kept in it.
 //
 //  - Histories at random (fires a cell at a time, rubble laid and moved, blasts, things, a car that goes whole) come to
 //    the same cells in the real core, folded or not, folded twice too; the bodies that are about at the end are told as
@@ -16,8 +16,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { link, unpacked } from '../page/link.ts'
-import { FOLD_LEAST, fold, foldNext, folded, install, pack, sweep } from '../serve/fold.mjs'
-import { ECHO, LOG, LOG_MOST, frame, kept, words } from '../serve/protocol.mjs'
+import { FOLD_LEAST, fold, foldNext, folded, install, pack, sweep } from '../serve/fold.ts'
+import { ECHO, LOG, LOG_MOST, frame, kept, words } from '../serve/protocol.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -144,7 +144,7 @@ const dir = mkdtempSync(join(tmpdir(), 'engine-fold-')), file = join(dir, 'world
 // ── The server ──
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const serve = async () => {
-  const child = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   let said = ''
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => { said += chunk; const m = /engine page on (http:\/\/127\.0\.0\.1:\d+)/.exec(said); if (m) resolve(m[1]) })

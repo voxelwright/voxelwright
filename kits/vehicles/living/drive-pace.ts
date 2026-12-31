@@ -1,5 +1,5 @@
 // When the driver's axes go to a world on a server (#2387). A stick or a trigger moves on nearly every frame, and a
-// server takes 12 drive requests a second from one page (engine/door.mjs `LIMITS`): told of each, it refused most of
+// server takes 12 drive requests a second from one page (engine/door.ts `LIMITS`): told of each, it refused most of
 // them, the driver letting go among them, and the car went on for a second. So the newest axes go at a steady rate,
 // what is in between is never kept, and letting go does not wait its turn. A world of the page's own is told every frame.
 //

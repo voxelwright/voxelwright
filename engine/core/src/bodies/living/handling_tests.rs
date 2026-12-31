@@ -291,7 +291,7 @@ mod greenwich_shatter_tests {
     ];
     const START: i32 = 1400;
 
-    /// SF fleet SUV (`engine/sf/fleet.mjs` suv: 4.8 m × 1.6 m × 2.2 m steel shell, `tough` 460 in source, 280 in release 28814519).
+    /// SF fleet SUV (`engine/sf/fleet.ts` suv: 4.8 m × 1.6 m × 2.2 m steel shell, `tough` 460 in source, 280 in release 28814519).
     fn suv_with_tough(bodies: &mut Bodies, low: [i32; 3], tough: f32) -> u32 {
         const SIZE: [usize; 3] = [48, 16, 22];
         let mut cells = shell(SIZE, kind(STEEL, OWN));

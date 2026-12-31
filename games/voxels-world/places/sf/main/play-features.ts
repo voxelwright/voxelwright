@@ -688,7 +688,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       const previewHuskOrig = new WeakMap<Thing, { paint: HuskPaintOverride | null | undefined; hadRespray: boolean; baseCoat: number | undefined }>()
       const g = features.registerAndStart(garagesFeatMod.garagesFeature, {
         input: controls,
-        land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
+        land: walkInLand(core, BAY_ON),
         open: garagesOpen,
         driverNote: () => deliveryCtrl.northBeach?.mechanic(deliveryCtrl.upgradesFor(deliveryCtrl.activeVehicleId).fragileShock) ?? '',
         places: ensurePlacesPayload,
@@ -1033,7 +1033,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       const delivering = () => deliveryCtrl.shift.active || !!deliveryCtrl.activeOrders.length || !!deliveryCtrl.northBeach?.active
       let routed: { x: number; z: number; name: string } | null = null
       const h = features.registerAndStart(heistFeature, {
-        land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: core.feet_at },
+        land: walkInLand(core, BAY_ON),
         places: ensurePlacesPayload,
         ready: startGround.ready,
         reach,

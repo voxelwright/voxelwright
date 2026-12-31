@@ -17,7 +17,7 @@ Follow [vehicle-reference-preparation](../vehicle-reference-preparation/SKILL.md
 - Pull or back up private references and latest workable masters via the project's Google Drive (`assets/vehicles/<car_id>/latest/`):
 
 ```sh
-node engine/factory/sculpt/drive-sync.mjs pull <car_id> <run>
+node engine/factory/sculpt/drive-sync.ts pull <car_id> <run>
 ```
 
 ## 2. Generate static prompts deterministically
@@ -25,7 +25,7 @@ node engine/factory/sculpt/drive-sync.mjs pull <car_id> <run>
 Never draft or rewrite sculptor prompts with an LLM. Render the static templates in [references/briefs.md](references/briefs.md) mechanically:
 
 ```sh
-node engine/factory/sculpt/render-prompts.mjs <run>
+node engine/factory/sculpt/render-prompts.ts <run>
 ```
 
 This writes frozen prompt files and a dispatch manifest into `<run>/prompts/`, filling only reference paths, exact official measurements (or nothing), optional curated shared helpers from `tools/sculpted-cars/shared/`, and output paths. Pass `--no-dimensions` if no official figures exist.
@@ -41,7 +41,7 @@ Give each artist a separate normal worktree off `origin/main` (no throwaway stri
 | 2 | Interior & merge | `xhigh` | After Stage 1 | `<run>/interior.blend`, `<run>/car.blend`, `<run>/car.glb` |
 
 - **No visual reviewers and no fix passes.** When Stage 2 finishes, render one studio contact sheet from `car.blend` directly for the owner.
-- Check `node engine/heavy.mjs status` before launch when GPU jobs are active. Record elapsed time and token use in the local dispatch log.
+- Check `node engine/heavy.ts status` before launch when GPU jobs are active. Record elapsed time and token use in the local dispatch log.
 
 ## 4. Additive variants and mods
 
@@ -50,7 +50,7 @@ Always sculpt the clean civilian car first. Never build a police or autonomous v
 For Police gear, autonomous sensor suites, or bolt-on body kits/spoilers, freeze the civilian `car.blend` as read-only and render the additive `variant` template (`high` or `xhigh`):
 
 ```sh
-node engine/factory/sculpt/render-prompts.mjs <run> \
+node engine/factory/sculpt/render-prompts.ts <run> \
   --variant <name> --base <run>/car.blend --refs <variant-refs-dir> --effort xhigh
 ```
 
@@ -67,7 +67,7 @@ After a run finishes, keep both the scripts and the latest workable master organ
 2. **Back up latest workable masters & refs to Google Drive:**
 
 ```sh
-node engine/factory/sculpt/drive-sync.mjs push <car_id> <run>
+node engine/factory/sculpt/drive-sync.ts push <car_id> <run>
 ```
 
 This pushes the run's reference folder and the latest workable `.blend`/`.glb` masters plus a SHA-256 manifest to `assets/vehicles/<car_id>/latest/` while excluding multi-GB scratch render folders.

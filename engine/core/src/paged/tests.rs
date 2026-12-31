@@ -470,6 +470,34 @@ fn mutable_fine_strokes_survive_replacement_of_an_adjacent_cell_and_reseed() {
 }
 
 #[test]
+fn permanent_air_survives_temporary_rubble_and_mixed_brick_reseeding() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let key = Key::default();
+    seed(&mut s, key, 0x2108);
+    s.mutate(1, 0, &mut scratch, &[5, 1, 0, 64, 0, 64, 0, 64, 0], &mut packet).unwrap();
+    assert_eq!(s.overlay.bricks, 4096);
+    assert!(s.overlay.sectors[&key].images.is_empty());
+    let row = |x, kind| [1, 1, x, x + 1, 0, 0, kind];
+    s.mutate(2, 0, &mut scratch, &row(31, 0x5509), &mut packet).unwrap();
+    s.mutate(3, 7, &mut scratch, &row(48, 0x5518), &mut packet).unwrap();
+    assert_eq!(s.overlay.sectors[&key].images.len(), 2);
+    s.retire(4, 7, &mut packet).unwrap();
+    s.remove(key);
+    assert_eq!(s.kind(48, 0, 0), 0);
+    assert_eq!(s.overlay.bricks, 4096);
+    assert_eq!(s.overlay.sectors[&key].images.len(), 1);
+    seed(&mut s, key, 0x3308);
+    for x in 0..64 {
+        assert_eq!(s.kind(x, 0, 0), if x == 31 { 0x5509 } else { 0 });
+    }
+    s.mutate(5, 0, &mut scratch, &row(31, 0), &mut packet).unwrap();
+    assert_eq!(s.overlay.bricks, 4096);
+    assert!(s.overlay.sectors[&key].images.is_empty());
+}
+
+#[test]
 fn an_evicted_multi_brick_paint_is_sorted_when_reinstalled() {
     let mut store = Store::new(1 << 20);
     let key = Key::default();
@@ -1612,6 +1640,38 @@ fn direct_maker_matches_tree_handoff() {
     }
 }
 
+/// A house's quarter cells are kept in blocks of 64 for the maker (`quarter_compact`), in blocks of 512 elsewhere. The
+/// packet a page is sent must not tell which: a writer that knew only the second sent every moulding, sash and shelf of
+/// the city as a whole 10 cm cell.
+#[test]
+fn a_houses_quarter_cells_are_in_the_packet_however_they_are_kept() {
+    let key = Key { x: 0, y: 0, z: 0, level: 0 };
+    let blocks: Vec<(u32, [Kind; 64])> = (0..40).map(|n: u32| {
+        let q = std::array::from_fn(|i| match n % 3 {
+            0 => if i % 16 < 4 { 0x5503 } else { 0 },
+            1 => if i < 32 { 0x5503 } else { 0x2208 },
+            _ => if (i as u32 + n).is_multiple_of(5) { 0 } else { 0x1107 },
+        });
+        (at(3 + n as usize, 9, 20) as u32, q)
+    }).collect();
+    let packet = |compact| {
+        let mut s = crate::scratch::Scratch::new();
+        (s.finer, s.quarter_compact) = (true, compact);
+        s.start(0, 0, 0, 0);
+        assert!(s.sector_quarter_blocks(&blocks));
+        let mut out = vec![];
+        direct::encode(key, &s.cells, Some(&s), &mut out).unwrap();
+        (out, s)
+    };
+    let ((kept, whole), (compact, small)) = (packet(false), packet(true));
+    assert!(kept == compact, "{} words of large blocks, {} of small ones", kept.len(), compact.len());
+    let mut bare = vec![];
+    direct::encode(key, &small.cells, None, &mut bare).unwrap();
+    assert!(compact.len() > bare.len() + 40 * 3, "{} words with quarter cells, {} without", compact.len(), bare.len());
+    let (a, b) = (image_of(&whole), image_of(&small));
+    assert_eq!((0..4096).find(|&id| a[id] != b[id]), None, "a brick as an edit reads it");
+}
+
 #[test]
 fn direct_maker_rejects_bad_levels_before_generation_and_never_stages_a_tree() {
     for (x, level, fine) in [(0, 16, 0), (0, 1, 32), (i32::MIN, 0, 0)] {
@@ -2208,4 +2268,42 @@ fn fittings_drawn_suppresses_ironwork_in_edited_paged_sectors() {
     let restored_store = Store::new(8 << 20);
     assert_eq!(count_escape_steel(&restored_store), solver_steel);
     assert_eq!(count_brackets(&restored_store), solver_brackets);
+}
+
+#[test]
+fn tower_clear_replaces_a_solid_lod_even_where_the_rooms_are_already_empty() {
+    let mut scratch = crate::Scratch::new();
+    let mut packet = Vec::new();
+    let fine = Key { x: -1, y: 128, z: 0, level: 0 };
+    let parent = fine.parent();
+    let wall = 0x0e09;
+    let wave = [5, 1, -16, -8, 8192, 8200, 8, 16, 0];
+    for warm in [true, false] {
+        let mut store = Store::new(1 << 20);
+        if warm {
+            seed(&mut store, fine, 0);
+        }
+        seed(&mut store, parent, wall);
+        store.mutate(1, 0, &mut scratch, &wave, &mut packet).unwrap();
+        let check = |s: &Store| {
+            for x in 56..60 {
+                for y in 0..4 {
+                    for z in 4..8 {
+                        assert_eq!(get(s, parent, [x, y, z]), 0, "coarse wall left in a cleared room, warm={warm}");
+                    }
+                }
+            }
+            assert_eq!(get(s, parent, [55, 0, 4]), wall);
+            assert_eq!(get(s, parent, [60, 3, 7]), wall);
+        };
+        check(&store);
+        assert!(store.damage.iter().all(|&v| v == 0));
+        store.remove(parent);
+        store.remove(fine);
+        seed(&mut store, parent, wall);
+        check(&store);
+        store.mutate(2, 0, &mut scratch, &wave, &mut packet).unwrap();
+        assert_eq!(store.ack, 2);
+        assert!(packet.is_empty(), "repeat clears must coalesce");
+    }
 }

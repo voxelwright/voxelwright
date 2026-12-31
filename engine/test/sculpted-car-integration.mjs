@@ -5,18 +5,18 @@
 // and `cockpit.ts` — both in CI-safe CPU/Wasm mode and real Dawn WebGPU mode (`--gpu`).
 //
 //   node engine/test/sculpted-car-integration.mjs
-//   node engine/heavy.mjs gpu -- node engine/test/sculpted-car-integration.mjs --gpu
+//   node engine/heavy.ts gpu -- node engine/test/sculpted-car-integration.mjs --gpu
 
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { buildCrashField, VehicleDeformation } from '../page/crash-field.ts'
 import { useFineCore } from '../page/fine-core.ts'
-import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.mjs'
+import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import {
   decodeSculptedGlb,
@@ -73,7 +73,7 @@ import {
   verifyCabinCoherence,
 } from '../page/vehicle-damage-understructure.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
-import { createLab, DT, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.mjs'
+import { createLab, DT, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const ok = (msg) => console.log(`  ok   ${msg}`)

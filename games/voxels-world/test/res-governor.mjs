@@ -1196,6 +1196,48 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
     cost.begin(false); const stale = device.createCommandEncoder(); stale.beginRenderPass(d1); cost.resolve(stale, 1); cost.submitted()
     await settle()
     assert.equal(got.length, 1, 'frame cost: stale stamps are not a reading')
+    // A city frame with smoke and debris used to lose every pass after the 96th.
+    // Occupy all four readers before the microtasks can release them.
+    for (let f = 0; f < 4; f++) {
+      assert.equal(cost.begin(false), true)
+      const e = device.createCommandEncoder()
+      for (let i = 0; i < 128; i++) e.beginComputePass()
+      assert.equal(begun.at(-1)?.endOfPassWriteIndex, 255, 'frame cost: stamp the tail of a demolition frame')
+      const base = t0 + ms(10 + f * 5)
+      stamps.set(begun.at(-1).querySet, Array.from({ length: 256 }, (_, i) => base + ms(i / 100)))
+      cost.resolve(e, 1); cost.submitted()
+    }
+    assert.equal(cost.begin(false), false, 'frame cost: no reader available')
+    await settle()
+    assert.equal(cost.passes, 128)
+    assert.equal(cost.sumMs, 1.28)
+    assert.equal(cost.begin(false), true)
+    const crowded = device.createCommandEncoder(), cap = cost.state(B60).capacity
+    crowded.beginComputePass(Object.freeze({ label: 'immutable' }))
+    for (let i = 0; i < cap + 3; i++) crowded.beginComputePass()
+    assert.equal(begun.at(-4)?.endOfPassWriteIndex, cap * 2 - 1)
+    assert.equal(begun.at(-3), null)
+    cost.resolve(crowded, 1); cost.submitted()
+    await settle()
+    const coverage = cost.state(B60)
+    assert.equal(coverage.missed, 6)
+    assert.deepEqual(coverage.misses, { overflow: 3, owned: 1, immutable: 1, outside: 1 })
+    assert.equal(coverage.peakPasses, cap + 4)
+    assert.equal(coverage.busyFrames, 1)
+    assert.equal(coverage.skippedFrames, 1)
+    assert.equal(coverage.overflowFrames, 1)
+    assert.equal(coverage.invalidStamps, 1, 'stale reads are separate from passes that never got a query')
+    assert.equal(got.length, 5, 'overflow never feeds a truncated total to the governor')
+    // A covered loader turn can prepare uploads but skip the draw and its resolve.
+    assert.equal(cost.begin(false), true)
+    const loading = device.createCommandEncoder()
+    for (let i = 0; i < cap + 8; i++) loading.beginComputePass()
+    assert.equal(cost.begin(true), false)
+    const covered = cost.state(B60)
+    assert.equal(covered.misses.overflow, 11)
+    assert.equal(covered.overflowFrames, 1, 'a skipped turn is not a drawn frame')
+    assert.deepEqual(covered.unresolved, { windows: 1, peakPasses: cap + 8, overflow: 8 })
+    assert.equal(covered.peakPasses, cap + 4)
     // Pass times that add up to more than the stretch they lie in (a tile-based GPU): it turns itself off.
     let at = t0 + ms(100)
     for (let i = 0; i < 12 && cost.on; i++) {

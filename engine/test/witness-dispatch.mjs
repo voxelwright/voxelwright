@@ -11,19 +11,19 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createBarkEngine, classifySocialSpeech, districtTone, generateBark } from '../rules/barks.mjs'
-import { door, key } from '../mind/door.mjs'
-import { noted, readNotes } from '../mind/form.mjs'
-import { mind as mindModel } from '../mind/model.mjs'
-import { createSmartObjectRegistry } from '../rules/smart-objects.mjs'
-import { computeSearchWaypoints, createDispatch } from '../rules/dispatch.mjs'
+import { createBarkEngine, classifySocialSpeech, districtTone, generateBark } from '../rules/barks.ts'
+import { door, key } from '../mind/door.ts'
+import { noted, readNotes } from '../mind/form.ts'
+import { mind as mindModel } from '../mind/model.ts'
+import { createSmartObjectRegistry } from '../rules/smart-objects.ts'
+import { computeSearchWaypoints, createDispatch } from '../rules/dispatch.ts'
 import {
   WITNESSED_MOST,
   createMemory,
   descriptorOf,
   descriptorsMatch,
   propagateGossip,
-} from '../rules/memory.mjs'
+} from '../rules/memory.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -387,10 +387,10 @@ const check = (ok, what) => {
     `door leave fails both in-flight and waiting asks immediately (${JSON.stringify(answers)})`,
   )
 
-  // #402 item 2: form.mjs keyed() uses null-prototype so `constructor` note does not read Object.prototype.
+  // #402 item 2: form.ts keyed() uses null-prototype so `constructor` note does not read Object.prototype.
   const protoNote = readNotes('nothing structured', { constructor: { ask: 'x', is: 'words' } })
   const notedPlain = noted({ constructor: { ask: 'x', is: 'words' } }, {})
-  check(!!protoNote.failed && notedPlain.constructor === null, `form.mjs never reads Object.prototype for constructor note (${JSON.stringify({ protoNote, notedPlain })})`)
+  check(!!protoNote.failed && notedPlain.constructor === null, `form.ts never reads Object.prototype for constructor note (${JSON.stringify({ protoNote, notedPlain })})`)
 
   // #402 item 3: dispatch.tick prunes finished witnesses, expired evaded BOLOs, and calm units; memory & smart-objects prune cooldowns & MRU.
   const disp = createDispatch({ witnessTtl: 10, boloTtl: 20 })
@@ -424,7 +424,7 @@ const check = (ok, what) => {
   const penAfter = so.mruPenaltyFor('npc1', so.getSlot('bench#0'), 20)
   check(penBefore > 0 && penAfter === 0, `smart-objects sweepExpired actually deletes stale actorMru entry (before=${penBefore.toFixed(2)}, afterAt20=${penAfter})`)
 
-  // #402 item 3: barks.mjs prunes both maxExchanges overflow and stale (> 2 * escalationWindow) exchanges.
+  // #402 item 3: barks.ts prunes both maxExchanges overflow and stale (> 2 * escalationWindow) exchanges.
   const barksCap = createBarkEngine({ escalationWindow: 10, maxExchanges: 2 })
   barksCap.interact({ actorId: 'npc1', subjectId: 'p1', action: 'greet', now: 0 })
   barksCap.interact({ actorId: 'npc2', subjectId: 'p1', action: 'greet', now: 1 })
@@ -439,7 +439,7 @@ const check = (ok, what) => {
   const afterTtl = barksTtl.interact({ actorId: 'npcA', subjectId: 'p1', action: 'greet', now: 5 })
   check(afterTtl.step === 1, `barks prunes stale exchanges past 2*escalationWindow (step=${afterTtl.step})`)
 
-  // #402 item 1: mind/door.mjs `watch` interval fails both `out` and `waiting` asks when an active voice goes quiet.
+  // #402 item 1: mind/door.ts `watch` interval fails both `out` and `waiting` asks when an active voice goes quiet.
   {
     const origSetInterval = globalThis.setInterval
     const origClearInterval = globalThis.clearInterval
@@ -472,7 +472,7 @@ const check = (ok, what) => {
     }
   }
 
-  // #402 item 2: mind/model.mjs default limit is 20_000 ms (matching think.mjs THOUGHT_MOST), not 30_000 ms.
+  // #402 item 2: mind/model.ts default limit is 20_000 ms (matching think.ts THOUGHT_MOST), not 30_000 ms.
   {
     const origSetTimeout = globalThis.setTimeout
     const binDir = mkdtempSync(join(tmpdir(), 'engine-mind-limit-'))
@@ -500,7 +500,7 @@ const check = (ok, what) => {
     }
     check(
       capturedLimit === 20_000 && /took over 20 s/.test(errMsg),
-      `mind/model.mjs default reply limit is 20 s (capturedLimit=${capturedLimit}, err="${errMsg}")`,
+      `mind/model.ts default reply limit is 20 s (capturedLimit=${capturedLimit}, err="${errMsg}")`,
     )
   }
 }

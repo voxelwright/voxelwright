@@ -75,7 +75,7 @@ if __name__ == "__main__":
         # Probe the same cell centre in the survey and the model.
         us, ws = ([(math.floor(v / cell) + 0.5) * cell for v in coords] for coords in (us, ws))
         query = dict(wasm=str(args.compare_core), sort=landmark["sort"], step=step, us=us, ws=ws)
-        result = subprocess.run(["node", registry.with_name("roof-profile.mjs")], input=json.dumps(query),
+        result = subprocess.run(["node", registry.with_name("roof-profile.ts")], input=json.dumps(query),
                                 capture_output=True, text=True)
         if result.returncode:
             raise SystemExit(result.stderr)

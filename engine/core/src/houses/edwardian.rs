@@ -41,7 +41,9 @@ pub fn plan_of(site: &Site) -> Plan {
         bay: BAY,
         garages: Vec::new(),
         parapet: PARAPET,
+        gable: None,
         wing_seams: 0,
+        yards: 0,
     }
 }
 
@@ -72,11 +74,13 @@ fn over_garages(site: &Site) -> Plan {
         side: Rhythm::default(),
         bay: Bay { w: wide, out: if wide < 116 { 30 } else { 36 } },
         parapet: PARAPET,
+        gable: None,
         wing_seams: 0,
+        yards: 0,
     }
 }
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     // Wall, its trim, the trim's shade, the bays' panels, the shop front.
     let brick = |h, t| kind(BRICK, colour(h, t));
     let wood = |h, t| kind(WOOD, colour(h, t));
@@ -146,7 +150,7 @@ fn legacy_house(site: &Site) -> House {
     b.legacy_lights = true;
     let all = |b: &mut Builder| {
         let steps = halls(&plan);
-        common::shell(b, &p, &plan, &steps, ShellOpts { legacy_shell: true, ..ShellOpts::default() });
+        common::shell(b, &p, &plan, site, &steps, ShellOpts { legacy_shell: true, ..ShellOpts::default() });
         if plan.garages.is_empty() {
             street_storey(b, &p, &plan, site);
         } else {
@@ -164,18 +168,12 @@ fn legacy_house(site: &Site) -> House {
         common::clip_party_overhangs(b, &plan, 8);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    common::push_brick_skin(&mut b.house, p.body, false);
+    common::clad_body(&mut b.house, p.body, true);
     let lowest = plan.low.map_or(plan.lobby.min(plan.hall), |l| l[0]);
     common::finish_house(b, site, &plan, right, lowest, 100, 72)
 }
 
-/// Data-driven Edwardian generator used whenever `HSE1` carries non-zero `wall_ci`, `eave_2dm`, `detail_flags`,
-/// `floors == 0`, expanded trades (`Lobby`, `Cafe`, `Stoop`), or corner `Garages`.
-fn data_driven_house(site: &Site) -> House {
-    let mut p = paint(site);
-    common::apply_paint_overrides(&mut p, site);
-    let right = site.on_street(RIGHT) && !site.on_street(LEFT);
-    let site = &if right { site.mirrored() } else { site.clone() };
+pub(super) fn data_plan(site: &Site) -> common::StoreyPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
@@ -213,9 +211,21 @@ fn data_driven_house(site: &Site) -> House {
         bay: upper.bay,
         garages: gp.garages.clone(),
         parapet: common::effective_parapet(&choices, site),
+        gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
+    common::StoreyPlan { plan, ground: gp, upper, choices }
+}
 
+/// Data-driven Edwardian generator used whenever `HSE1` carries non-zero `wall_ci`, `eave_2dm`, `detail_flags`,
+/// `floors == 0`, expanded trades (`Lobby`, `Cafe`, `Stoop`), or corner `Garages`.
+fn data_driven_house(site: &Site) -> House {
+    let mut p = paint(site);
+    common::apply_paint_overrides(&mut p, site);
+    let right = site.on_street(RIGHT) && !site.on_street(LEFT);
+    let site = &if right { site.mirrored() } else { site.clone() };
+    let common::StoreyPlan { plan, ground: gp, upper, choices } = data_plan(site);
     let mut b = Builder::default();
     let bay_wall = if site.wall_ci > 0 || site.extras.cladding_kind() != Cladding::Auto { p.body } else { p.trim };
     let all = |b: &mut Builder| {
@@ -232,23 +242,21 @@ fn data_driven_house(site: &Site) -> House {
             b,
             &p,
             &plan,
+            site,
             &steps,
-            ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false },
+            ShellOpts { base_band, legacy_shell: false },
         );
         common::build_ground_facade(b, &p, &plan, &gp, site, &choices, base_top);
         common::build_upper_layout(b, &p, &plan, site, &upper, &choices, bay_wall, 50);
         common::build_roofline(b, &p, &plan, &upper, &choices, bay_wall);
         rooms::light_courts(b, &p, &plan);
         common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
-        let (left_doors, right_doors) = common::ground_lobby_doors(&plan, &gp);
-        rooms::stairs_and_flats(b, &p, &plan, site, &left_doors, &right_doors);
+        rooms::stairs_and_flats(b, &p, &plan, site, &gp);
         rooms::ground_for_trade(b, &p, &plan, &gp, site);
         common::clip_party_overhangs(b, &plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    if choices.cladding.brick_wear {
-        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
-    }
+    common::clad_body(&mut b.house, p.body, choices.cladding.brick_wear);
     let lowest = gp.zones.iter().map(|z| z.floor).min().unwrap_or(gp.lobby).min(gp.lobby).min(gp.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if upper.bay_mode != EffectiveBay::None || upper.has_turret || gp.trade == HouseTrade::Stoop || gp.garage_stoop { 100 } else { 80 };
@@ -356,7 +364,7 @@ fn garage_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     for g in &plan.garages {
         let mid = f32::from(g.a[0] + g.a[1]) * 0.5;
         let door = garage_door(b, p, g.door[0], g.door[1]);
-        b.stand(door, mid, f32::from(g.floor), 0.0, 0, false);
+        b.stand_garage(door, mid, f32::from(g.floor), g.door[0]);
         // Where the street has fallen away there is room for lights over the door.
         let over = line - g.floor - g.door[1] - 6;
         if over >= 54 {
@@ -460,7 +468,7 @@ fn side_street(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, from: i16) 
     let garage = plan.d - 90;
     if let Some([floor, h]) = garage_at(plan, site) {
         let door = garage_door(b, p, 104, h);
-        b.at(0.0, f32::from(floor), f32::from(garage), 6, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
+        b.at(0.0, f32::from(floor), f32::from(garage), 6, |b| b.stand_garage(door, 0., 0., 104));
     }
     let n = ((garage - 60 - from) / 80).clamp(0, 3);
     for i in 0..n {
@@ -603,7 +611,7 @@ fn turret(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     b.cut([CUT - 4, mid + ap + 8], [first - SLAB - 9, first - SLAB], [CUT - 4, mid + ap + 8]);
     // Its drum over the roof, the cornice, and an eight-sided roof of slate with a finial.
     b.put(ring(p.trim, [plan.roof(), top], 0));
-    for (kind, y, e, levels) in profile(p) {
+    for (kind, y, e, levels) in profile(b, p) {
         b.put(ring(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
     }
     let bracket = bracket(b, p);

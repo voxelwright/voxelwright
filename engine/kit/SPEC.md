@@ -39,7 +39,7 @@ The following dimensions apply to this look.
 
 ## Slim HUD look
 
-Set `--vx-look: slim` on a region (`src/looks/slim.js`, inheriting from `lit`) for a compact,
+Set `--vx-look: slim` on a region (`src/looks/slim.ts`, inheriting from `lit`) for a compact,
 low-profile hardware tier suited to live gameplay HUDs over a 3D scene:
 
 - Keys rise 3 courses (1.5-course travel) with no outer collar, using `--vx: 2px` so cabinet
@@ -153,7 +153,7 @@ Each part has a sheet of its own in `css/`, and `HARDWARE_CSS_FILES` in `tools/c
 | `hardware-lamp.css` | Domes, states, meters and the LED |
 | `hardware-dial.css`, `hardware-slide.css` | The knob, and the toggle, fader and roller. `.vx-craft-scale` engraves `--vx-craft-ticks` steps either side of a fader's slot |
 | `hardware-octagon.css` | The phone's thumb key |
-| `hardware-module.css`, `hardware-window.css`, `hardware-display.css`, `hardware-swatch.css` | Screwed plates and wells, the glass window (`--vx-craft-cheek` sizes its walnut), readouts and their seven-segment figures `.vx-craft-digits` (`src/core/seven-segment.js`), swatches |
+| `hardware-module.css`, `hardware-window.css`, `hardware-display.css`, `hardware-swatch.css` | Screwed plates and wells, the glass window (`--vx-craft-cheek` sizes its walnut), readouts and their seven-segment figures `.vx-craft-digits` (`src/core/seven-segment.ts`), swatches |
 | `hardware-page.css` | `.vx-rack`: a whole page as the instrument. Pages only, so it is not in the game's CSS |
 
 The light is the CSS twin of the WebGPU pass's. A part states `--vx-depth` (how high it stands or
@@ -165,7 +165,7 @@ border colors of a bevel, and `--vx-lens` with `--vx-glow` for a lamp. It paints
 A page that shows a few parts before the kit's stylesheet can load carries only their rules:
 `hardwareCssFor(['vx-craft-key', ...], ownCss)` in `tools/css.mjs`. The SF loader does.
 
-To look at a part, run `node services/deploy/parts-bench.mjs --out <dir> --part key,lamp`. It writes one
+To look at a part, run `node services/deploy/parts-bench.ts --out <dir> --part key,lamp`. It writes one
 picture a part and finish, with the CSS on the left and the WebGPU pass on the right. It also measures
 every legend against the pixels drawn under it (`tools/drawn-contrast.mjs`) and exits 1 below 4.5:1.
 Add a new part or state to its `PARTS`.
@@ -283,8 +283,8 @@ the emitter, frost spreads its light, and an opaque cap can pass it through a tr
 Apply the same reasoning to validation lights. Check where the bright core sits and how its
 light falls across the field housing when the material changes.
 
-The base palette (`src/core/materials.js`) gives each material a day and night color, grain and
-emission. The lit look replaces several of these colours (`src/looks/lit.js`).
+The base palette (`src/core/materials.ts`) gives each material a day and night color, grain and
+emission. The lit look replaces several of these colours (`src/looks/lit.ts`).
 
 | Material | Day | Night | Job |
 |---|---|---|---|
@@ -342,7 +342,7 @@ emission. The lit look replaces several of these colours (`src/looks/lit.js`).
 | Dialog | 6 | In front of everything, over a scrim of ink at 50% |
 | Well (field) | floor 2 below the page | Takes input |
 
-These are the default look's heights (`BASE` in `src/core/look.js`). The lit look stands a key 6
+These are the default look's heights (`BASE` in `src/core/look.ts`). The lit look stands a key 6
 high with 4 of travel, a card 5, a menu 6, a dialog 7, and cuts a well 4 deep.
 
 - A button is a keycap: a body, and a top one voxel smaller all round. The step is what makes it
@@ -361,12 +361,12 @@ high with 4 of travel, a card 5, a menu 6, a dialog 7, and cuts a well 4 deep.
 - Switches and tabs slide on a spring with a little carry (`k = 420, c = 30`, about 220 ms).
 - Hover lift is half a voxel and only for a mouse. Touch never hovers.
 - **The plain version moves by the same springs.** The stylesheet carries PRESS and RELEASE as
-  `linear()` curves sampled from `src/core/motion.js` (`--vx-press-*`, `--vx-release-*`,
+  `linear()` curves sampled from `src/core/motion.ts` (`--vx-press-*`, `--vx-release-*`,
   `--vx-slide-*`, `springCurve`), so a plain key goes down in about 170 ms at contact and comes back in about
   270 ms with the same 14% carry past rest. Its side is a registered length (`--_lift`), so the
   body follows the face. A mouse resting on a plain key raises it half a voxel: the body grows up
   and to the left and the face stays under the pointer, so the hit box never moves. A plain switch
-  slides on SLIDE the same way. With less motion a plain key or switch changes state at once. `PORT=5989 node tools/feel.mjs` checks all of it.
+  slides on SLIDE the same way. With less motion a plain key or switch changes state at once.
 
 ## 7. Motion: building and breaking
 
@@ -426,7 +426,7 @@ Decide by how often it happens (from the site-craft rules):
   lands on press and the lighter return lands on release. The enclosure voices both through a
   high shelf. Walnut softens the treble and alloy lifts it. Other cues use Web Audio synthesis.
 - **No two strokes sound alike.** Each press and release gets its own voice (`voice()` in
-  `src/core/sound.js`): up to 2.5% of pitch and 12% of level at random, never within a hair of
+  `src/core/sound.ts`): up to 2.5% of pitch and 12% of level at random, never within a hair of
   the stroke before. The cap the hand touched sets the register: a 44 px key is the recording
   as made, a small cap rings up to 7% higher and a wide one up to 10% lower and a little louder.
   A dial's detent is always a small, light stop. `cue('press', { mass })` names the mass (square
@@ -470,7 +470,6 @@ Decide by how often it happens (from the site-craft rules):
   - A board is an object more than a line of text, so on a board every mouse press is play: it
     breaks on the press and brushes at once, and its text is selected by dragging in from
     outside it. `data-vx-press="text"` on a board, or `"play"` on a heading, swaps this.
-  - `PORT=5989 node tools/select.mjs` checks all of it with real pointer input, in two browsers.
 - A dialog may be modal (`showModal()`) or not (`show()`, when the page behind must stay usable
   while a setting changes). Both assemble on entry and break down on exit; only a modal one has a backdrop.
 - A value set from code (`input.value = 3`, `input.checked = true`) is drawn at once, with no
@@ -501,13 +500,13 @@ Decide by how often it happens (from the site-craft rules):
 - If the renderer loses its device and can get no other, it says so (`onfail`) and every part
   goes back to plain CSS at once, with its behaviour. Nothing is ever left live without a face.
 - **A plain key looks like its voxel one.** The Ridgeline print is drawn plain from the same
-  horizon the voxels sample (`ridgeline` in `src/looks/fittings.js`), as a low range along the
+  horizon the voxels sample (`ridgeline` in `src/looks/fittings.ts`), as a low range along the
   foot inside the cap's lip, clear of the legend. A link made a key keeps the key's legend colour
   whatever the page says about links.
 - **A plain slide switch in the lit look is the voxel one.** A steel-edged slate bezel round a dark slot whose far
   walls catch the light, and a seven-voxel ivory paddle with a raised crest and a grip line. It
   travels seven voxels on the SLIDE spring (`--vx-slide-*`), and when it is on the trench behind
-  it is full of light. An instrument's hardware colours (`hardware` in `src/looks/fittings.js`)
+  it is full of light. An instrument's hardware colours (`hardware` in `src/looks/fittings.ts`)
   are the voxels' and the plain version's alike (`--vx-hw-*`).
 - **Behaviour without voxels.** Tabs, a dialog's `data-vx-close` buttons and a menu need script
   to behave. `adopt()` wires that behaviour when the page is plain too (it draws nothing), so a
@@ -519,16 +518,15 @@ Decide by how often it happens (from the site-craft rules):
 
 - Each part has its own small canvas, which sits behind the part's content. So parts layer
   correctly inside dialogs and popovers and scroll with the page for free.
-- **The Voxelwright engine's renderer draws them** (WebGPU, `src/engine.js`), straight into each
+- **The Voxelwright engine's renderer draws them** (WebGPU, `src/engine.ts`), straight into each
   part's canvas. It is the default: a page calls `adopt()` and nothing else. A WebGPU device
   takes a moment to arrive, so every page starts plain and becomes voxels when it does, and
-  nothing moves when that happens. `src/engine.js` re-exports the renderer from
+  nothing moves when that happens. `src/engine.ts` re-exports the renderer from
   `../blocks/renderer.ts` in the same Voxelwright checkout.
-- **Where there is no WebGPU** the kit's own WebGL2 renderer (`src/core/gl.js`) still stands in,
+- **Where there is no WebGPU** the kit's own WebGL2 renderer (`src/core/gl.ts`) still stands in,
   drawing into one hidden canvas and copying. It draws the same picture. It goes when the plain
   version looks right; a browser without WebGPU then gets the plain page.
 - A page that is plain by choice (`data-vx-plain` on the root) asks for no GPU device.
-  `PORT=5989 node tools/default.mjs` checks who draws in each case.
 - At rest nothing runs: no frame loop, no timers. A part is redrawn only when its state changes.
   Parts off screen are not drawn until they come near.
 - Voxels are instanced cubes with per-voxel colour, corner occlusion and a seam; one extra pass
@@ -580,25 +578,17 @@ adopt();
 
 Looking at one screenshot misses motion. Before a motion is done, film it and read every frame.
 
-```sh
-PORT=5989 node tools/film.mjs                 # every scene
-PORT=5989 node tools/film.mjs dialog-open --dark
-```
-
-- Time is stepped by hand (`stage.manual = true`, `stage.advance(1 / 60)`), so the film is the same
-  on any machine. Each scene becomes a contact sheet, with the time on every frame, in the `film` folder of
-  the kit's uncommitted `shots` output.
-- The report reads the voxels themselves and prints, per scene: how long it took to settle against
-  the range this spec gives, and any `no response` (nothing changed on the frame of the input),
-  `pop` (voxels that appear at over a third of their size in one frame), `snap` (a voxel that moves
-  far more in one frame than in the frames around it) or `empty frame`.
-- `rehearsal passed` is necessary, not sufficient. Then read the sheet: does the first frame answer
-  the input, does anything arrive before the thing that carries it, is any frame just noise?
+- Step time by hand (`stage.manual = true`, `stage.advance(1 / 60)`), so the film is the same on any
+  machine, and lay every frame on one sheet with its time.
+- Look for four faults: no response (nothing changed on the frame of the input), a pop (voxels that
+  appear at over a third of their size in one frame), a snap (a voxel that moves far more in one frame
+  than in the frames around it) and an empty frame.
+- Then read the sheet: does the first frame answer the input, does anything arrive before the thing
+  that carries it, is any frame just noise?
 - Do not clear a line by hiding what it points at. The one exception is marked in code: voxels that
   appear inside another solid (`part.covered`), such as a lit track under its knob.
 
-The idea of filming your own work and gating on it comes from Benji Taylor's Stageshow skill
-(MIT). Its own scripts film a React stage; this tool is ours because it has to read a canvas.
+The idea of filming your own work comes from Benji Taylor's Stageshow skill (MIT).
 
 ## 15. Type
 
@@ -617,7 +607,7 @@ text face on top of them.
   set), sized ten voxels to the em and trimmed to the cap line and baseline. A heading therefore
   has the same box with and without voxels, and nothing moves when they arrive. A board cannot
   ask the script which glyph set fits, so a page that knows its own word sets the steps with a
-  container query (see the showcase). `PORT=5989 node tools/shift.mjs <page>` measures what moves.
+  container query (see the showcase).
 - **Text** is IBM Plex Sans, with IBM Plex Mono for code: sturdy at 14 to 20 px, level in its
   box, with a 1 that has a foot. Weights 400 to 700 only; nothing is faux bold. Everything you
   read or type is text.
@@ -637,7 +627,7 @@ text face on top of them.
 
 ## 16. The kit
 
-Every registered part is in `components` in `src/index.js`, grouped in the guide
+Every registered part is in `components` in `src/index.ts`, grouped in the guide
 ([The kit](../../guide/kit.md#the-parts)); which tool each uses is in [BUILDING.md](BUILDING.md).
 A part's file in `src/components/` opens with a comment describing it, usually with its markup.
-Live part previews are in Studio at `/studio/ui-kit`. Button icons are in `src/core/icons.js`.
+Live part previews are in Studio at `/studio/ui-kit`. Button icons are in `src/core/icons.ts`.

@@ -3,7 +3,7 @@
 // street is whole, cell by cell, on both pages, and on that of someone who only joins now.
 //
 //   node test/together-mends.mjs [--out <dir>] [--spot x,z] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const t = await together(['Ada', 'Bram'])
 const { ada, bram } = t, both = [ada, bram]

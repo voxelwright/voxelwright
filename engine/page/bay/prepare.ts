@@ -15,11 +15,16 @@ export function streamLandmarksInto(
   core: Pick<Core, 'memory' | 'bay_room' | 'world_landmark_load' | 'world_landmark_load_min_step'>,
   bytes: TileBuffer | null,
   minStep = 1,
+  required = false,
 ): void {
   const load = minStep > 1 && core.world_landmark_load_min_step
     ? () => core.world_landmark_load_min_step!(minStep)
     : core.world_landmark_load
-  if (!bytes || !load) return
+  const rejected = () => {
+    if (required) throw new Error('core rejected the landmarks this city is bound to')
+    console.warn('streamed landmarks pack rejected by core')
+  }
+  if (!bytes || !load) return required ? rejected() : undefined
   const total = bytes.byteLength
   // Stream LNDB bundles one LND1 pack at a time, largest-first, so `bay_room` only ever stages one
   // pack (~7 MiB max) while decoded Rust structures grow, avoiding a 2x (~55 MiB) Wasm linear-memory peak (#1595).
@@ -46,7 +51,7 @@ export function streamLandmarksInto(
           const { offset, len } = slices[i]
           const at = core.bay_room(len)
           wasmView(Uint8Array, core.memory, at, len).set(new Uint8Array(bytes, offset, len))
-          if (load() < 0) console.warn('streamed landmarks pack rejected by core')
+          if (load() < 0) rejected()
         }
         return
       }
@@ -54,7 +59,7 @@ export function streamLandmarksInto(
   }
   const at = core.bay_room(total)
   wasmView(Uint8Array, core.memory, at, total).set(new Uint8Array(bytes))
-  if (load() < 0) console.warn('streamed landmarks pack rejected by core')
+  if (load() < 0) rejected()
 }
 
 type PrepareOptions = { signal?: AbortSignal; deferSurvey?: boolean; roadMarks?: Uint8Array }
@@ -70,7 +75,13 @@ export function createPreparation(
   /** Resolves once deferred `kerbs.bin` and `bridges.bin` have been ingested into `core` (no-op if already loaded). */
   const surveyReady = (core: object): Promise<void> => surveyWait.get(core) ?? Promise.resolve()
 
+  /** In a rebuilt city (building-inputs.ts) a file that is not there, or that a core cannot take, is another city: an error, never one without it. */
+  const bindsAll = (name: string, bytes: TileBuffer | null, load: unknown): void => {
+    if (packs.buildingInputs && (!bytes || !load)) throw new Error(`core cannot load ${name}, which this city is bound to`)
+  }
+
   function applyKerbs(core: Core, kerbs: TileBuffer | null): void {
+    bindsAll('kerbs.bin', kerbs, core.bay_kerbs)
     if (!opened.includes(core) || !kerbs || !core.bay_kerbs) return
     const at = core.bay_room(kerbs.byteLength)
     wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
@@ -78,6 +89,7 @@ export function createPreparation(
   }
 
   function applyBridges(core: Core, bridges: TileBuffer | null): void {
+    bindsAll('bridges.bin', bridges, core.bay_bridges)
     if (!opened.includes(core) || !bridges || !core.bay_bridges) return
     const at = core.bay_room(bridges.byteLength)
     wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
@@ -86,21 +98,31 @@ export function createPreparation(
 
   function applyLandmarksPack(core: Core, bytes: TileBuffer | null, minStep = 1): void {
     if (!opened.includes(core)) return
-    streamLandmarksInto(core, bytes, minStep)
+    streamLandmarksInto(core, bytes, minStep, !!packs.buildingInputs)
   }
 
   function applyTunnelsPack(core: Core, bytes: TileBuffer | null): void {
+    bindsAll('tunnels.bin', bytes, core.world_tunnel_load)
     if (!opened.includes(core) || !bytes || !core.world_tunnel_load) return
     const at = core.bay_room(bytes.byteLength)
     wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
-    if (core.world_tunnel_load() < 0) console.warn('streamed tunnels pack rejected by core')
+    if (core.world_tunnel_load() < 0) {
+      if (packs.buildingInputs) throw new Error('core rejected the tunnels this city is bound to')
+      console.warn('streamed tunnels pack rejected by core')
+    }
   }
 
   function applyRulesPack(core: Core, bytes: TileBuffer | null): void {
-    if (!opened.includes(core) || !bytes || !core.world_rules_load) return
+    if (!opened.includes(core)) return
+    const required = packs.buildingRules || packs.generated
+    if (required && (!bytes || !core.world_rules_load)) throw new Error('core cannot load required building rules')
+    if (!bytes || !core.world_rules_load) return
     const at = core.bay_room(bytes.byteLength)
     wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
-    if (core.world_rules_load() < 0) console.warn('streamed place rules pack rejected by core')
+    if (core.world_rules_load() < 0) {
+      if (required) throw new Error('core rejected required building rules')
+      console.warn('streamed place rules pack rejected by core')
+    }
   }
 
   function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
@@ -119,14 +141,20 @@ export function createPreparation(
     const core = instance as Core
     opts?.signal?.throwIfAborted()
     opened.push(core)
+    underWay++
     try {
       await prepareRegistered(core, opts)
       return instance as T
     } catch (err) {
       dropped(core)
+      packs.forgetLentRules()
       throw err
+    } finally {
+      underWay--
     }
   }
+  /** How many cores are being prepared now: two of one worker (a core replaced while it opened) may read the same packs. */
+  let underWay = 0
 
   async function prepareRegistered(core: Core, opts?: PrepareOptions) {
     let prepareTracked = false
@@ -144,6 +172,8 @@ export function createPreparation(
       const landmarksP = streamedLandmarks()
       const tunnelsP = streamedTunnels()
       const rulesP = streamedRules()
+      // (Awaited below, after what comes first; one that fails meanwhile is not unhandled.)
+      kerbsP.catch(() => {}); bridgesP.catch(() => {})
       let kerbsReadyNow = false, kerbsNow: TileBuffer | null = null
       let bridgesReadyNow = false, bridgesNow: TileBuffer | null = null
       if (opts?.deferSurvey && env.owns) {
@@ -154,6 +184,12 @@ export function createPreparation(
         Promise.all([heroes(), markedSquares(), landmarksP, landmarkDemandBoxes(), tunnelsP, rulesP]),
         opts?.signal,
       )
+      const bindings = packs.buildingInputs
+      if (packs.buildingRules && !bindings) throw new Error('this city names no files its cells are made of')
+      if (bindings && query.get('heroes') === '0') throw new Error('?heroes=0 leaves landmarks out, and this city is bound to its release')
+      bindsAll('marks-squares.bin', lines, core.bay_marks)
+      // Its kerbs and bridges are waited for: a city that goes on without them is another one.
+      const deferSurvey = !!opts?.deferSurvey && env.owns && !bindings
       applyRulesPack(core, rulBytes)
       applyTunnelsPack(core, tunBytes)
       // Ingest smaller kerbs/bridges packs BEFORE the 24 MB landmarks bundle whenever already available:
@@ -163,7 +199,7 @@ export function createPreparation(
       let bridgesAppliedEarly = false
       let workerKerbs: TileBuffer | null = null
       let workerBridges: TileBuffer | null = null
-      if (opts?.deferSurvey && env.owns) {
+      if (deferSurvey) {
         if (kerbsReadyNow) { applyKerbs(core, kerbsNow); kerbsAppliedEarly = true }
         if (bridgesReadyNow) { applyBridges(core, bridgesNow); bridgesAppliedEarly = true }
       } else {
@@ -179,10 +215,11 @@ export function createPreparation(
       // A server has the full graph up front. If it is damaged, keep the
       // independent coverage file so the world can still start and swap cores.
       if (!opts?.roadMarks || !installMarks(core, opts.roadMarks)) {
+        if (opts?.roadMarks && bindings) throw new Error('core rejected the road marks this city is bound to')
         if (opts?.roadMarks) console.warn('Could not load road marks, continuing without tire contact markings')
         if (lines && !installMarks(core, new Uint8Array(lines), true)) throw new Error('marks this core does not read')
       }
-      if (opts?.deferSurvey && env.owns) {
+      if (deferSurvey) {
         const bDone = bridgesAppliedEarly
           ? Promise.resolve()
           : bridgesP
@@ -213,7 +250,7 @@ export function createPreparation(
         if (env.owns) {
           prepareApplied = true
         } else {
-          packs.releaseWorkerPacks(lndBytes, workerKerbs, workerBridges, lines, tunBytes, rulBytes)
+          packs.releaseWorkerPacks(lndBytes, workerKerbs, workerBridges, lines, tunBytes, rulBytes, underWay > 1)
         }
       }
       for (const name of SQUARES) await take(core, await untilCancelled(whole(`${BASE}${name}.bay`), opts?.signal))
@@ -233,18 +270,23 @@ export function createPreparation(
     const [rulBytes, tunBytes, lndBytes, lmBoxes] = await Promise.all([
       streamedRules(), streamedTunnels(), streamedLandmarks(), landmarkDemandBoxes(),
     ])
-    const stage = (bytes: TileBuffer | null, fn: (() => number) | undefined, label: string) => {
+    const stage = (bytes: TileBuffer | null, fn: (() => number) | undefined, label: string, required = false) => {
+      if (required && (!bytes || !fn)) throw new Error(`core cannot load the ${label} this city is bound to`)
       if (!bytes || !fn) return
       const at = c.bay_room!(bytes.byteLength)
       wasmView(Uint8Array, c.memory!, at, bytes.byteLength).set(new Uint8Array(bytes))
-      if (fn() < 0) console.warn(`streamed ${label} pack rejected by core`)
+      if (fn() < 0) {
+        if (required) throw new Error(`core rejected the ${label} this city is bound to`)
+        console.warn(`streamed ${label} pack rejected by core`)
+      }
     }
-    stage(rulBytes, c.world_rules_load, 'place rules')
-    stage(tunBytes, c.world_tunnel_load, 'tunnels')
+    stage(rulBytes, c.world_rules_load, 'place rules', !!packs.buildingRules || packs.generated)
+    stage(tunBytes, c.world_tunnel_load, 'tunnels', !!packs.buildingInputs)
     streamLandmarksInto(
       { memory: c.memory, bay_room: c.bay_room, world_landmark_load: c.world_landmark_load, world_landmark_load_min_step: c.world_landmark_load_min_step },
       lndBytes,
       lmBoxes ? LANDMARK_STUB_STEP : 1,
+      !!packs.buildingInputs,
     )
   }
 

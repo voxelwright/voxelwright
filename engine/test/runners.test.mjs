@@ -10,8 +10,11 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
-import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.mjs'
-import { createMcpHandler } from '../studio/mcp.mjs'
+import { servePagedSectors } from './lib/paged-sectors.ts'
+import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.ts'
+import { createMcpHandler } from '../studio/mcp.ts'
+// Its tests run with these: what the runners, the builds and the measuring tools refuse (#2872).
+import './tooling-guards.test.mjs'
 const { coreRerunPassed, coreTimingFailures, here } = kit
 
 const runNode = (script, args, extraEnv = {}) =>
@@ -21,6 +24,20 @@ const runNode = (script, args, extraEnv = {}) =>
     encoding: 'utf8',
     timeout: 30_000,
   })
+
+test('the paged sector browser route serves importable JavaScript', async () => {
+  let handler
+  await servePagedSectors({ route(pattern, handle) {
+    assert.equal(pattern, '**/paged-sectors.js')
+    handler = handle
+  } })
+  const response = await handler({ fulfill: (options) => options })
+  assert.equal(response.contentType, 'text/javascript')
+  assert.equal(response.headers['Cross-Origin-Resource-Policy'], 'same-origin')
+  const url = `data:text/javascript;base64,${Buffer.from(response.body).toString('base64')}`
+  const { pagedSectors } = await import(url)
+  assert.equal(typeof pagedSectors, 'function')
+})
 
 test('all.mjs rejects unknown --only names and empty --only with exit 2', () => {
   for (const args of [
@@ -73,6 +90,48 @@ test('all.mjs --changed picks up formerly orphaned suites and flags standalone c
   const standalone = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.mjs' })
   assert.equal(standalone.status, 1, `expected exit 1 when only standalone check changed\n${standalone.stdout}\n${standalone.stderr}`)
   assert.match(standalone.stdout, /node engine\/test\/player\.mjs/)
+})
+
+test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)', () => {
+  const listed = (file) => {
+    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    return r.stdout.trim().split('\n').at(-1).split(', ').sort()
+  }
+  const lab = (...names) => ['types', ...names.map((n) => 'perf-' + n)].sort()
+  assert.deepEqual(listed('engine/perf/ab-lib.mjs'), lab(
+    'ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'sim-gate-unit', 'sim-lab-unit', 'tape',
+    'timeline-unit', 'gpu-counters-unit', 'look-dev-unit', 'shader-audit-unit', 'mobile-telemetry-unit', 'shader-lint-unit', 'roofline-unit', 'shader-qa-unit',
+    'shader-hotswap-unit', 'sass-analyze-unit', 'frame-debug-unit'))
+  assert.deepEqual(listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
+  // A tool the others do not read runs its own check and the one of the command line (#2883).
+  for (const tool of ['timeline', 'gpu-counters', 'mobile-telemetry', 'shader-audit', 'shader-lint', 'roofline', 'shader-qa']) {
+    assert.deepEqual(listed(`engine/perf/${tool}.ts`), lab(tool + '-unit', 'ceilings-unit'), tool)
+  }
+  assert.deepEqual(listed('engine/perf/look-dev.ts'), lab('look-dev-unit', 'shader-qa-unit', 'ceilings-unit'))
+  assert.deepEqual(listed('engine/perf/frame-debug.ts'), lab('frame-debug-unit', 'frame-unit'))
+  assert.deepEqual(listed('engine/perf/sass-analyze.ts'), lab('sass-analyze-unit', 'isa-unit', 'shader-audit-unit', 'shader-lint-unit', 'mcp'))
+  assert.deepEqual(listed('engine/perf/shader-qa.test.ts'), lab('shader-qa-unit'))
+  // mobile-telemetry.ts imports it. The other scripts still select nothing.
+  assert.deepEqual(listed('scripts/report-triage.ts'), lab('mobile-telemetry-unit'))
+  assert.deepEqual([...covering(['scripts/docs.ts']).names], [])
+  for (const file of ['engine/page/shader-hotswap.ts', 'engine/page/shader-hotswap-classify.ts', 'engine/serve/shader-hotswap.ts']) {
+    assert.deepEqual(listed(file), [...lab('shader-hotswap-unit'), 'studio'].sort(), file)
+  }
+})
+
+test('every Perf Lab test file is a check of all.mjs that needs no GPU and no core (#2883)', () => {
+  const src = readFileSync(join(here, 'test/all.mjs'), 'utf8')
+  const files = readdirSync(join(here, 'perf')).filter((f) => /\.test\.(mjs|ts)$/.test(f))
+  assert.ok(files.length >= 24)
+  for (const f of files) {
+    const line = src.split('\n').find((l) => l.includes(`'perf/${f}'`))
+    assert.ok(line, `engine/perf/${f} has no check in test/all.mjs`)
+    assert.match(line, /^  \['perf-[\w-]+', 'node', \['perf\/[^\]]+\], false\b/, `${f} must be a check that does not draw`)
+    // Only the tape's own check replays the core.
+    if (f !== 'tape.test.mjs') assert.match(line, /noCore: true/, f)
+    if (f.endsWith('.ts')) assert.match(line, /'--unit'/, f)
+  }
 })
 
 test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', () => {
@@ -136,7 +195,7 @@ test('a failed SF build can retry the same fresh output directory', () => {
     const dist = join(dir, 'output')
     const missing = join(dir, 'missing-street-manifest.json')
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = runNode('sf/build.mjs', ['--out', dist, '--fresh-out', '--street-manifest', missing])
+      const result = runNode('sf/build.ts', ['--out', dist, '--fresh-out', '--street-manifest', missing])
       assert.equal(result.status, 1)
       assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
       assert.equal(existsSync(dist), false)
@@ -149,7 +208,7 @@ test('a failed SF build can retry the same fresh output directory', () => {
 test('interrupting a fresh SF build leaves its output path available for retry', { timeout: 8000, skip: process.platform === 'win32' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sf-signal-dist-'))
   const out = join(dir, 'output')
-  const builder = pathToFileURL(join(here, 'sf/build-output.mjs')).href
+  const builder = pathToFileURL(join(here, 'sf/build-output.ts')).href
   const script = `
     import { createFreshSfOutput } from ${JSON.stringify(builder)}
     if (!createFreshSfOutput(process.argv[1])) process.exit(2)
@@ -186,7 +245,7 @@ test('standalone SF recovery builds a fresh distribution and reuses one with --n
       const child = createRequire(import.meta.url)('node:child_process')
       child.spawnSync = (_bin, args) => {
         console.log(JSON.stringify(args))
-        if (args[0] === 'sf/build.mjs') mkdirSync(args[2])
+        if (args[0] === 'sf/build.ts') mkdirSync(args[2])
         return { status: 0 }
       }
       syncBuiltinESMExports()
@@ -200,7 +259,7 @@ test('standalone SF recovery builds a fresh distribution and reuses one with --n
     }
     const check = ['../games/voxels-world/test/sf-recovery.mjs', '--dist', dist]
     assert.deepEqual(run('--no-build'), [check])
-    assert.deepEqual(run(), [['sf/build.mjs', '--out', dist, '--fresh-out'], check])
+    assert.deepEqual(run(), [['sf/build.ts', '--out', dist, '--fresh-out'], check])
     assert.deepEqual(run('--no-build'), [check])
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -238,21 +297,34 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
   }
 })
 
+/** A test/ file that is a check or has to say why not: fixtures, declarations and libraries below the folder are not. */
+const isScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures/') && (!f.includes('/') || f.startsWith('unit/') || /\.test\.(mjs|ts)$/.test(f))
+
+test('a check renamed to TypeScript is still found, mapped and listed as it was (#2877)', () => {
+  for (const f of ['falls.ts', 'unit/a.ts', 'feature-cuts/compatibility.test.ts']) assert.ok(isScript(f), f)
+  for (const f of ['fixtures/a.ts', 'kit.d.ts', 'lib/a.ts']) assert.ok(!isScript(f), f)
+  for (const file of ['engine/sf/landing.ts', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.ts']) {
+    assert.deepEqual([...covering([file.replace(/mjs$/, 'ts')]).names], [...covering([file]).names], file)
+  }
+  const player = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.ts' })
+  assert.match(player.stdout, /node engine\/test\/player\.mjs/, 'the script on disk is the one named')
+})
+
 test('every engine/test/ script and kit or game test, including nested units, has a runner or a reason', () => {
   const testDir = join(here, 'test')
   const workflow = readFileSync(join(here, '../.github/workflows/check.yml'), 'utf8')
-  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.mjs)\b/g)) {
+  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.(?:mjs|ts))\b/g)) {
     assert.ok(existsSync(join(here, path)), `CI runs missing engine check ${path}`)
   }
   const files = ['test', '../kits/test', '../games/voxels-world/test'].flatMap((dir) =>
     readdirSync(join(here, dir), { recursive: true })
       // Nested libraries, fixtures and bench inputs are not standalone checks.
-      .filter((f) => f.endsWith('.mjs') && (!f.includes('/') || f.startsWith('unit/') || f.endsWith('.test.mjs')))
+      .filter((f) => isScript(f))
       .map((f) => [f, dir + '/' + f]))
   const referenced = new Set()
   for (const runner of ['all.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']) {
     const src = readFileSync(join(testDir, runner), 'utf8')
-    for (const [, path] of src.matchAll(/['"]((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.mjs)['"]/g)) {
+    for (const [, path] of src.matchAll(/['"]((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.(?:mjs|ts))['"]/g)) {
       referenced.add(path)
     }
   }
@@ -261,13 +333,20 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   const missing = []
   for (const [f, path] of files) {
     if (referenced.has(path)) continue
-    const entry = OUTSIDE_RUNNERS[f]
+    // The list's key stays as it was when a script is renamed to TypeScript (#2877).
+    const entry = OUTSIDE_RUNNERS[f] ?? OUTSIDE_RUNNERS[f.replace(/ts$/, 'mjs')]
     if (!entry || !validKinds.has(entry.kind) || !entry.reason?.trim()) missing.push(path)
   }
   assert.deepEqual(missing, [], `orphan scripts not in any runner or OUTSIDE_RUNNERS: ${missing.join(', ')}`)
 
-  const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.some(([name, path]) => name === f && !referenced.has(path)))
+  const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.some(([name, path]) => (name === f || name.replace(/ts$/, 'mjs') === f) && !referenced.has(path)))
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
+})
+
+test('the shared garage city loader runs the checks for the buildings it opens', () => {
+  const { names } = covering(['games/voxels-world/test/lib/garage-city.mjs'])
+  for (const name of ['house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']) assert.ok(names.has(name), name)
+  assert.ok(!names.has(EVERY))
 })
 
 test('sculpted car runtime modules select the same checks as the entry point', () => {
@@ -287,6 +366,18 @@ test('lighting edits select the CPU regression and leave Phase 6 GPU available b
   const gpu = runNode('test/all.mjs', ['--only', 'phase6-gi-rays-gpu', '--list'])
   assert.equal(gpu.status, 0, gpu.stderr)
   assert.equal(gpu.stdout.trim(), 'all 1: phase6-gi-rays-gpu')
+})
+
+test('whatever puts a thing in the city at a height of its own asks what stands under it (#2580)', () => {
+  const sf = 'games/voxels-world/places/sf/'
+  for (const file of [sf + 'placed-things.ts', sf + 'ad-boards/placed.ts', sf + 'ad-boards/board.ts', sf + 'flight/pads.ts', 'engine/page/boards.ts', 'engine/page/eggs-things.ts',
+    'engine/sf/boards.ts', 'engine/sf/boards.json', 'engine/sf/build.ts', 'engine/sf/placed-things.ts', 'games/voxels-world/test/sf-placed-things.mjs']) {
+    const { names } = covering([file])
+    assert.ok(names.has('sf-placed-things') || names.has(EVERY), file)
+  }
+  // A thing's own module is any module of the page: it keeps every check.
+  assert.ok(covering(['engine/page/eggs-things.ts']).names.has(EVERY))
+  for (const file of ['engine/sf/build.ts', 'engine/sf/placed-things.ts', 'engine/test/placed-things.mjs']) assert.ok(covering([file]).names.has('placed-things'), file)
 })
 
 test('nested test edits select just their registered check', () => {
@@ -313,13 +404,13 @@ test('compiler edits select GPU replay of authoring trials', () => {
   assert.ok(covering(['engine/shader/compile.ts']).names.has('shader-trials'))
 })
 
-test('changed.mjs narrows server/rules/make files and covers car checks on engine/sf/cars.mjs', () => {
-  const cars = covering(['engine/sf/cars.mjs'])
+test('changed.mjs narrows server/rules/make files and covers car checks on engine/sf/cars.ts', () => {
+  const cars = covering(['engine/sf/cars.ts'])
   for (const want of ['sculpt-cars', 'smooth-cars', 'made-cars', 'sf-life', 'street']) {
-    assert.ok(cars.names.has(want), `engine/sf/cars.mjs should cover ${want}`)
+    assert.ok(cars.names.has(want), `engine/sf/cars.ts should cover ${want}`)
   }
 
-  for (const narrow of ['engine/world.mjs', 'engine/serve.mjs', 'engine/plugins.mjs', 'engine/rules/blows.mjs', 'engine/make/rules.mjs']) {
+  for (const narrow of ['engine/world.ts', 'engine/serve.ts', 'engine/plugins.ts', 'engine/rules/blows.ts', 'engine/make/rules.ts']) {
     const cov = covering([narrow])
     assert.ok(!cov.names.has(EVERY), `${narrow} should not expand to EVERY`)
     assert.ok(cov.names.size > 0, `${narrow} should select targeted checks`)
@@ -652,10 +743,10 @@ test('all.mjs passes a shortened TMPDIR to child checks and cleans it up on exit
   const outFile = join(bin, 'child-tmpdir.txt')
   mkdirSync(longTmp, { recursive: true })
   try {
-    const shim = join(bin, 'npx')
+    const shim = join(bin, 'cargo') // what the `core` check runs
     writeFileSync(shim, `#!/bin/sh\nprintf '%s' "$TMPDIR" > "${outFile}"\nexit 0\n`)
     chmodSync(shim, 0o755)
-    const r = runNode('test/all.mjs', ['--only', 'types'], {
+    const r = runNode('test/all.mjs', ['--only', 'core'], {
       PATH: `${bin}:${process.env.PATH ?? ''}`,
       TMPDIR: longTmp,
     })
@@ -766,11 +857,11 @@ error: test failed, to rerun pass \`--lib\`
 })
 
 test('a mesh car registry change runs every gate test that reads it (#798 changed the patrol wheel; only gates-geometry-2 pinned it)', () => {
-  for (const file of ['engine/sf/hero-vehicles.mjs']) {
+  for (const file of ['engine/sf/hero-vehicles.ts']) {
     const { names } = covering([file])
     for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights', 'gates-oracle']) assert.ok(names.has(check), `${file} runs ${check}`)
   }
-  for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights']) assert.ok(covering(['engine/sf/gates/tyres.mjs']).names.has(check))
+  for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights']) assert.ok(covering(['engine/sf/gates/tyres.ts']).names.has(check))
 })
 
 /**
@@ -1237,5 +1328,56 @@ test('idle turn review 6: a resume waits a bounded time for a turn, and closing 
     await nextTask()
     assert.equal(h.getTurnsHeld(), 0)
     await h.hub.closeAll()
+  }
+})
+
+test('changed.mjs selects targeted all.mjs, sf-suite, and standalone checks for froxel-fog, road-runoff, and volumetric-clouds (#2883)', () => {
+  const allChecks = new Set([...readFileSync(join(here, 'test', 'all.mjs'), 'utf8').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
+  const sfChecks = new Set([...readFileSync(join(here, 'test', 'sf-suite.mjs'), 'utf8').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
+  const cases = [
+    {
+      file: 'engine/page/froxel-fog.ts',
+      requiredAll: ['types', 'froxel-seam', 'fog-water-rooms', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check'],
+      expectedSf: ['sf', 'sf-look'],
+      expectedStandalone: ['froxel-fog'],
+    },
+    {
+      file: 'engine/page/road-runoff.ts',
+      requiredAll: ['types', 'road-runoff', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check'],
+      expectedSf: [],
+      expectedStandalone: [],
+    },
+    {
+      file: 'engine/page/volumetric-clouds.ts',
+      requiredAll: ['types', 'volumetric-clouds-look', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check'],
+      expectedSf: ['sf', 'sf-look'],
+      expectedStandalone: ['volumetric-clouds'],
+    },
+  ]
+  for (const { file, requiredAll, expectedSf, expectedStandalone } of cases) {
+    const { names } = covering([file])
+    assert.ok(!names.has(EVERY), `${file} must not fall through to EVERY`)
+    assert.ok(names.size > 0 && names.size < 30, `${file} should select a narrow check set (got ${names.size})`)
+    for (const check of [...requiredAll, ...expectedSf, ...expectedStandalone]) assert.ok(names.has(check), `${file} should include ${check}`)
+
+    // Every selected name must be registered in all.mjs, sf-suite.mjs, or an intentional standalone script in OUTSIDE_RUNNERS.
+    const unknown = [...names].filter((name) => !allChecks.has(name) && !sfChecks.has(name) && !OUTSIDE_RUNNERS[`${name}.mjs`])
+    assert.deepEqual(unknown, [], `${file} selected unknown checks: ${unknown.join(', ')}`)
+
+    const expectedAll = [...names].filter((name) => allChecks.has(name)).sort()
+    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    const listed = r.stdout.trim().split('\n').at(-1).split(', ').sort()
+    assert.deepEqual(listed, expectedAll, `${file} all.mjs --changed --list matches registered all.mjs subset`)
+    for (const standalone of expectedStandalone) {
+      assert.match(r.stdout, new RegExp(`node engine/test/${standalone}\\.mjs`), `${file} hints standalone ${standalone}`)
+    }
+    if (expectedSf.length) {
+      assert.match(r.stdout, /npm --prefix engine run sf -- --changed/, `${file} hints SF suite`)
+      const sfRun = runNode('test/sf-suite.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+      assert.equal(sfRun.status, 0, sfRun.stdout + sfRun.stderr)
+      const sfListed = sfRun.stdout.trim().split('\n').at(-1).split(', ').sort()
+      assert.deepEqual(sfListed, [...expectedSf].sort(), `${file} sf-suite.mjs --changed --list includes live city smoke checks`)
+    }
   }
 })

@@ -1,7 +1,7 @@
 // Workbench, Car Podium, and Valet portrait display pass for 5-tier sculpted VLOD1 vehicles (#2161, #2162, #2163).
 // Renders the vehicle's L0 hero GLB with the exact unified sculpted PBR shader (`SCULPTED_CAR_COLOR_WGSL`),
 // dual main + planar-floor-reflection uniform/pose slots (`slots[0]` / `slots[1]`), flat role-ID debug views
-// (`fs_sculpted_role*`) for `sf/valet-podium.mjs` and `test/valet-portraits.mjs`, and live paint/door/lamp overrides.
+// (`fs_sculpted_role*`) for `sf/valet-podium.ts` and `test/valet-portraits.mjs`, and live paint/door/lamp overrides.
 // Strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import type { HuskCarPose } from './husk-car.ts'

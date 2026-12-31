@@ -1,4 +1,4 @@
-// The sky of a shared world (#2447): page/world-sky.ts is what every page and the world itself work it out by, serve/sky.mjs
+// The sky of a shared world (#2447): page/world-sky.ts is what every page and the world itself work it out by, serve/sky.ts
 // keeps its record, page/shared-sky.ts puts it on a page, and page/sun.ts has the shadows follow it.
 //
 //   node test/world-sky.mjs
@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { skyKeeper } from '../serve/sky.mjs'
+import { skyKeeper } from '../serve/sky.ts'
 import { airClock, bank, sharedSky } from '../page/shared-sky.ts'
 import { SunMaps } from '../page/sun.ts'
 import { skies } from '../page/weather.ts'

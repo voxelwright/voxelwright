@@ -12,13 +12,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { UPHOLSTERY, upholsteryFor } from '../page/husk-materials.ts'
 import * as huskCar from '../page/husk-car.ts'
-import { decodeHuskPack, huskWheels } from '../sf/husk-read.mjs'
+import { decodeHuskPack, huskWheels } from '../sf/husk-read.ts'
 import { drawHuskRanges, movingHuskDoors, writeHuskDoors, GLASS_WGSL, HUSK_WORLD_WGSL } from '../page/husk-view.ts'
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
-import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
-import { assertStablePaint, assertStudioFinish } from './lib/car-inspection.mjs'
-import { readSource } from './lib/page-source.mjs'
+import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.ts'
+import { assertStablePaint, assertStudioFinish } from './lib/car-inspection.ts'
+import { readSource } from './lib/page-source.ts'
 
 const { HUSK_UNIT, HUSK_STREET_MODELS, huskCarHasDamage, huskCarNeedsCarved, huskCarParam, huskCarsParam, huskModelMatrix, huskStreetModels, huskVariantFor, huskVisibleRanges, planHuskLevelsMulti, transformPoint } = huskCar
 /** The budgets a level may hold, triangles (the spec, written here and not read from the builder). */
@@ -97,7 +97,7 @@ function worstGap(pairs, size, matrixOf = huskModelMatrix) {
   return worst
 }
 
-// ── A synthetic manifest: the pack's wheels (sf/husk-read.mjs) and the bake's (sf/wheel-manifest.mjs) ──
+// ── A synthetic manifest: the pack's wheels (sf/husk-read.ts) and the bake's (sf/wheel-manifest.ts) ──
 const wheel = (x, hubY, r) => ({ arch_centre_mm: [x, hubY + 20], default_centre_y_mm: hubY, radius_mm: { default: r }, width_mm: { default: 230 }, default_outer_face_outboard_mm: 890, arch_radius_mm: r + 40, lip_plane_outboard_mm: 920 })
 const manifest = { car_length_mm: 4600, wheels: { wheels: {
   front_left: wheel(1365, 392, 372), front_right: wheel(1365, 392, 372), rear_left: wheel(-1265, 380, 379), rear_right: wheel(-1265, 380, 379),
@@ -440,7 +440,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
 // ── Driver door animation math, range filtering & street pass wiring (#1409) ──
 {
   const { HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_DOOR_OPEN_EPS, huskCarHasOpenDoor, huskDoorModelMatrix } = huskCar
-  const { HERO_PART_ID } = await import('../page/hero-limits.mjs')
+  const { HERO_PART_ID } = await import('../page/hero-limits.ts')
 
   const finishes = new Set()
   for (let seed = 0; seed < 128; seed++) {

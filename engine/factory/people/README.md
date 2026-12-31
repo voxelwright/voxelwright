@@ -4,14 +4,14 @@ Turns a handful of generated or photographed pictures of a person and their clot
 
 ```
 pictures ─ views.py ─ scan.py ─┬─ head:    wrap.py ─ head.py ─┐
- (green backdrop)  (dense mesh) ├─ hair:    align.py ─ hair.py ─┼─ assemble.py ─ character-dress.mjs ─ player-one.chr
+ (green backdrop)  (dense mesh) ├─ hair:    align.py ─ hair.py ─┼─ assemble.py ─ character-dress.ts ─ player-one.chr
                                └─ clothes: garment.py ────────┘   (slots)        (levels, clips, WebP)
 ```
 
 ## Make him again
 
 ```
-node engine/factory/people/make.mjs engine/factory/people/player-one/person.json ~/.village/engine/player-2498/build --only none
+node engine/factory/people/make.ts engine/factory/people/player-one/person.json ~/.village/engine/player-2498/build --only none
 ```
 
 `--only head,hair,jacket` builds those parts again first. `--ship` writes the pack into `engine/sf/characters/` with its manifest line. A head takes about 90 seconds, a garment 80, hair 50, putting them together 20.
@@ -45,16 +45,16 @@ A part that is `like` another in `person.json` says only what differs. The scan 
 ```
 
 ```
-node engine/factory/people/make.mjs …/person.json WORK --only jacket-night,trousers-sand,shoe-night \
+node engine/factory/people/make.ts …/person.json WORK --only jacket-night,trousers-sand,shoe-night \
   --wear top=jacket-night,bottom=trousers-sand,shoes=shoe-night --name player-one-night
 ```
 
 ### Another jacket
 
 1. Three pictures of the garment alone (front, their left side, back) on plain green, held out the way a person would wear it with the arms a little away. Put two heights that are the same two places in each picture into a view file (`player-one/jacket.json` is one).
-2. `python views.py` turns that file and its pictures into `views-puffer` beside the scans, then `scan.py` turns `views-puffer` into `puffer.npz` in the local 3D model's environment (`engine/heavy.mjs ml`, about 5 minutes and 14 GB of the card).
+2. `python views.py` turns that file and its pictures into `views-puffer` beside the scans, then `scan.py` turns `views-puffer` into `puffer.npz` in the local 3D model's environment (`engine/heavy.ts ml`, about 5 minutes and 14 GB of the card).
 3. An entry in `parts`: `kind` (`top`, `bottom` or `shoe`), `slot`, `metres` (what one mark is), `top` (where the first mark sits), `triangles`, `size` of its maps, and the palette.
-4. `make.mjs --only puffer --wear top=puffer`.
+4. `make.ts --only puffer --wear top=puffer`.
 
 No bare arms yet: the shared body has them, but `hands` is all of it that is baked, so a short sleeve needs a `body` part for the forearm first.
 
@@ -76,7 +76,7 @@ A bald head and the same head with hair, three pictures each. `wrap.py` lays the
 
 - **Kept off the repo:** pictures, scans and the shared body, in `~/.village/engine/player-2498/` (`refs/scan`, `scan`, `out`). The base body is MakeHuman's CC0 mesh and skins.
 - **Python** (`VW_PEOPLE_PY`, by default that folder's `.venv`): `numpy scipy opencv-python-headless scikit-image trimesh embreex xatlas fast-simplification networkx`, and `mediapipe` for `wrap.py`.
-- **Memory:** about 5 GB for a head. `make.mjs` runs each step through `engine/heavy.mjs`.
+- **Memory:** about 5 GB for a head. `make.ts` runs each step through `engine/heavy.ts`.
 
 ## Checks
 

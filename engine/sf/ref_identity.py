@@ -1,9 +1,9 @@
-"""SigLIP zero-shot scorer for sf/ref-identity.mjs (#584): which car is in each picture.
+"""SigLIP zero-shot scorer for sf/ref-identity.ts (#584): which car is in each picture.
 
 stdin: {"model": "google/siglip-base-patch16-224", "labels": ["a photo of a ...", ...], "images": ["/abs/a.png", ...]}
 stdout: {"probs": [[p per label, softmax over the labels] per image]}
 CPU only. Run it with a python that has torch, transformers, pillow and sentencepiece (the facade-evidence venv, or the
-one ref-identity.mjs's --help names).
+one ref-identity.ts's --help names).
 """
 import json
 import sys

@@ -12,8 +12,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { helper } from '../helper.mjs'
-import { undo } from '../make.mjs'
+import { helper } from '../helper.ts'
+import { undo } from '../make.ts'
 import { arg, chrome, here, serve } from './kit.mjs'
 import { cardSays, measuredOnly } from './made-cars/card.mjs'
 

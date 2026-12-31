@@ -3,7 +3,7 @@
 // next takes the place of the first; asked for too often the valet says so on her screen; and when she goes, so does it.
 //
 //   node test/together-valet.mjs [--out <dir>] [--spot x,z] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const t = await together(['Ada', 'Bram'], { server: ['--valet-left', '4', '--valet-minute', '4'] })
 /** What a page has of the valet's cars: whose, which, its paint, where it is, whether it is drawn by its mesh, and whether its person sits in it. */

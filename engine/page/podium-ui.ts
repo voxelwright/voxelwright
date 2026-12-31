@@ -1586,7 +1586,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       syncFaderVisual(wrap, input)
       change(v)
     }
-    if (reset !== undefined) input.ondblclick = () => { input.value = String(reset); input.oninput?.(new Event('input')) }
+    if (reset !== undefined) input.ondblclick = () => { input.value = String(reset); input.oninput?.(new InputEvent('input')) }
     box.append(row)
     return input
   }
@@ -1880,7 +1880,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   }
   camRail.addEventListener('click', (e) => {
     const moreBtn = (e.target as Element).closest<HTMLButtonElement>('.cam-more')
-    if (moreBtn) { setMoreOpen(camMorePopover.hidden); return }
+    if (moreBtn) { setMoreOpen(Boolean(camMorePopover.hidden)); return }
     const btn = (e.target as Element).closest<HTMLButtonElement>('[data-camera]')
     if (!btn?.dataset.camera) return
     activeCamId = btn.dataset.camera
@@ -1997,7 +1997,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   renderScene(); renderVariants(); renderCameras(); renderLights(); renderStageAndSun(); renderKnobs()
   if (!plainOnly) {
-    const at = new URL('../kit/src/index.js', import.meta.url).href
+    const at = new URL('../kit/src/index.ts', import.meta.url).href
     void import(at).then((k: Kit) => {
       kit = k
       k.applySlimFinish?.(activeFinish, document.documentElement)

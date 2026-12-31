@@ -34,8 +34,8 @@ def load(path):
 def renderer():
     files = [
         ENGINE / "page/core.wasm",
-        ENGINE / "serve.mjs",
-        HERE / "shot.mjs",
+        ENGINE / "serve.ts",
+        HERE / "shot.ts",
         POSES,
         HERE / "neighbourhoods.json",
         *sorted((ENGINE / "page").rglob("*.ts")),
@@ -84,10 +84,10 @@ def accepted_faces(receipt):
 
 
 def shot(group, places, dest, inputs=None):
-    # The server chooses an available loopback port. shot.mjs uses kit.chrome() / turn().
+    # The server chooses an available loopback port. shot.ts uses kit.chrome() / turn().
     env = {**os.environ, "VILLAGE_BAY_ROOT": str(group)}
     with subprocess.Popen(
-        ["node", "serve.mjs", "--port", "0", "--reports", "/dev/null"],
+        ["node", "serve.ts", "--port", "0", "--reports", "/dev/null"],
         cwd=ENGINE,
         env=env,
         stdout=subprocess.PIPE,
@@ -120,7 +120,7 @@ def shot(group, places, dest, inputs=None):
                 result = subprocess.run(
                     [
                         "node",
-                        "bay/shot.mjs",
+                        "bay/shot.ts",
                         "--square",
                         r["square"],
                         "--name",

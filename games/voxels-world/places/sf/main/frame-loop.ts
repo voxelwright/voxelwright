@@ -6,6 +6,7 @@ import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { readMappedTimestampBuffer, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
+import { FAR_WALLS_ON } from '../../../../../engine/page/wall-surface.ts'
 import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
 import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../../../../../engine/page/bay.ts'
 import { names as streetsNear } from '../bay.ts'
@@ -295,7 +296,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const bayOn = deps.bayOn ?? BAY_ON
   const started = deps.started ?? performance.now()
   const off = deps.off ?? new Set<string>()
-  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.mjs, #704.)
+  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.ts, #704.)
   march.ablate = off
 
   // The GPU's own time for the march, where the device can say: the page's own march, and the march of the world
@@ -447,7 +448,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let lastCoveredDraw = 0
   let marksAsked = false
   let roadProfiles: RoadProfiles | null = null
-  const surveyScheduler = createSurveyScheduler()
+  const surveyScheduler = createSurveyScheduler(undefined, undefined, pacing.tier !== 'phone' && FAR_WALLS_ON)
   const turnBurst = new TurnBurstController()
   const streamHint = createStreamHint(world, farModel)
   let prevEyeSpeedMps = 0
@@ -841,7 +842,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         world.takeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted, isPhone)
         world.urgentTakeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : (isPhone ? 2.0 : 5.0)
       }
-      world.update(worldEye)
+      // Defer starting a new background paged-worker turn inside `world.update()` when this frame
+      // will immediately run `stepFight` + `drawMarch` (`flushFrame`), so arriving rocket impacts
+      // find the worker free and post at `t ≈ 0` instead of waiting on a turn sent 0.8 ms earlier (#2855).
+      const deferPagedSend = Boolean(
+        world.paged && seen.near > 0 && !loaderUp && !podiumActive && !off.has('march') && pose.y <= spaceY,
+      )
+      world.update(worldEye, deferPagedSend)
       if (!podiumActive && seen.near > 0 && now - seen.near >= 3000 && !resetInProgress && getResetWarmFrames() === 0) {
         const newlyLate = world.auditFrustumLateness(worldEye)
         if (newlyLate > 0) telemetry?.recordLateSectorInFrustum(newlyLate, worldEye)
@@ -1008,6 +1015,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         (flags !== taaPrevFlags ? MOTION_CUT.flags : 0) | (march.maps !== taaPrevMaps ? MOTION_CUT['march.maps'] : 0) | (march.under !== taaPrevUnder ? MOTION_CUT['march.under'] : 0) |
         (sceneRenderer.taaNeedsReset ? MOTION_CUT.requested : 0) | (sceneRenderer.taaWasActive ? 0 : MOTION_CUT['was-inactive'])
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
+      world.paged?.pump()
       if (motionOn()) motionSample({
         now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, right: v.right, up: v.up, tanHalf: v.tanHalf, aspect: sceneOut.aspect,
         indoors: !!getWalkInSys()?.inside, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,

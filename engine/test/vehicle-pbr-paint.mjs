@@ -10,12 +10,12 @@
 //      lock, Nyquist flake/peel/swirl AA fade monotonicity, energy conservation, Beer-Lambert depth,
 //      and `writeSculptedPaintOverride` packing / masking / AO ratio preservation including `m.extra0.y`).
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-pbr-paint.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-pbr-paint.mjs --gpu`):
 //   Compiles and executes the unmodified `VEHICLE_PBR_PAINT_WGSL` hooks directly in a WebGPU fragment
 //   render pass with real `dpdx`/`dpdy` footprints and verifies GPU readback outputs across all cases.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { HUSK_PAINT_FINISHES } from '../page/husk-materials.ts'
 import { SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS, writeSculptedPaintOverride } from '../page/sculpted-car-rig.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'

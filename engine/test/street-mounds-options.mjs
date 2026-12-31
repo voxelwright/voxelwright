@@ -1,10 +1,10 @@
-// sf/check-street-mounds.mjs refuses options it cannot read before it reads any release (#1115): a sample that
+// sf/check-street-mounds.ts refuses options it cannot read before it reads any release (#1115): a sample that
 // silently fell back to the default, or read an empty coordinate as 0, would report on tiles nobody asked about.
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-const script = new URL('../sf/check-street-mounds.mjs', import.meta.url).pathname
+const script = new URL('../sf/check-street-mounds.ts', import.meta.url).pathname
 const run = (...args) => spawnSync(process.execPath, [script, '--dist', '/nonexistent-street-mounds-dist', ...args], { encoding: 'utf8' })
 
 for (const [args, says] of [

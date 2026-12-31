@@ -1,12 +1,12 @@
-// Unit tests for fault-injection tagging, scan.mjs filtering, and inbox session anomaly recording (#304).
+// Unit tests for fault-injection tagging, scan.ts filtering, and inbox session anomaly recording (#304).
 // Fast, zero-GPU Node check.
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { here } from './kit.mjs'
-import { listInbox, saveFeedback, saveSession } from '../inbox.mjs'
-import { anomalySignature, briefForCluster, classifyFeedback, feedbackSignature, isFaultInjectionSession, parseSince, scanInbox } from '../scan.mjs'
+import { listInbox, saveFeedback, saveSession } from '../inbox.ts'
+import { anomalySignature, briefForCluster, classifyFeedback, feedbackSignature, isFaultInjectionSession, parseSince, scanInbox } from '../scan.ts'
 import { createRecorder, detectPedestrianGlitches, fitBeaconPayload, formatConsoleArg, isExplosionJump, CRASH_STORAGE_KEY } from '../page/recorder.ts'
 import {
   PHYSICS_REPRO_KINDS,
@@ -16,7 +16,7 @@ import {
   replayUncleanExit,
   splitReplayEdits,
   trafficWaitMsForBundle,
-} from '../replay.mjs'
+} from '../replay.ts'
 import { pushGpuFault } from '../probe/gpu.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
 import { ground as bayGround, hold as bayHold, tally as bayTally, tile as bayTile } from '../page/bay.ts'
@@ -169,13 +169,13 @@ try {
   )
 
   // CLI default vs --include-fault-injection
-  const cliDefault = spawnSync(process.execPath, [join(here, 'scan.mjs'), '--inbox', inboxDir, '--since', 'all', '--json'], { encoding: 'utf8' })
+  const cliDefault = spawnSync(process.execPath, [join(here, 'scan.ts'), '--inbox', inboxDir, '--since', 'all', '--json'], { encoding: 'utf8' })
   const cliDefaultJson = JSON.parse(cliDefault.stdout || '{}')
-  check(cliDefault.status === 0 && cliDefaultJson.totals?.sessionCount === 1 && cliDefaultJson.totals?.skippedFaultInjectionSessions === 1, 'CLI scan.mjs skips fault-injection by default')
+  check(cliDefault.status === 0 && cliDefaultJson.totals?.sessionCount === 1 && cliDefaultJson.totals?.skippedFaultInjectionSessions === 1, 'CLI scan.ts skips fault-injection by default')
 
-  const cliIncluded = spawnSync(process.execPath, [join(here, 'scan.mjs'), '--inbox', inboxDir, '--since', 'all', '--include-fault-injection', '--json'], { encoding: 'utf8' })
+  const cliIncluded = spawnSync(process.execPath, [join(here, 'scan.ts'), '--inbox', inboxDir, '--since', 'all', '--include-fault-injection', '--json'], { encoding: 'utf8' })
   const cliIncludedJson = JSON.parse(cliIncluded.stdout || '{}')
-  check(cliIncluded.status === 0 && cliIncludedJson.totals?.sessionCount === 2 && cliIncludedJson.totals?.skippedFaultInjectionSessions === 0, 'CLI scan.mjs --include-fault-injection includes tagged sessions')
+  check(cliIncluded.status === 0 && cliIncludedJson.totals?.sessionCount === 2 && cliIncludedJson.totals?.skippedFaultInjectionSessions === 0, 'CLI scan.ts --include-fault-injection includes tagged sessions')
 } finally {
   rmSync(inboxDir, { recursive: true, force: true })
 }
@@ -538,11 +538,11 @@ try {
     sessions: 1,
     sampleFile: '/tmp/sample.json',
     sampleId: 's1',
-    replayCmd: 'node engine/replay.mjs /tmp/sample.json',
+    replayCmd: 'node engine/replay.ts /tmp/sample.json',
     messages: [],
     samples: [],
   })
-  check(!/deterministic/i.test(sampleBrief), 'scan.mjs briefForCluster does not call replayer deterministic')
+  check(!/deterministic/i.test(sampleBrief), 'scan.ts briefForCluster does not call replayer deterministic')
 
   // 5b. Traffic wait exceeds vehicle_stuck detector thresholds and includes vehicle_flipped & vehicle_ground_glitch
   check(
@@ -876,7 +876,7 @@ try {
   afterHiddenJetsam.clear()
   const afterClearSnap = await afterHiddenJetsam.snapshot({ reason: 'clear-check' })
   check(!afterClearSnap.anomalies.some((a) => a.kind === 'unclean_exit'), 'clear() removes recoveredCrashAnomaly from subsequent snapshots')
-  // Synchronous enabled false -> true toggle (as in replay.mjs) must re-acquire and hold the tab Web Lock (#395)
+  // Synchronous enabled false -> true toggle (as in replay.ts) must re-acquire and hold the tab Web Lock (#395)
   let lockRequests = 0
   let lockHeld = 0
   let lockChain = Promise.resolve()

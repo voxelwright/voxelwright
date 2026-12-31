@@ -1,7 +1,7 @@
 # Decisions and perception
 
-Our decision code is `engine/rules/statetree.mjs`, `smart-objects.mjs`, `dispatch.mjs`, `memory.mjs` and
-`barks.mjs`, gathered by `living-city.mjs`. In `world.mjs` it observes the actors and answers `/world/city`;
+Our decision code is `engine/rules/statetree.ts`, `smart-objects.ts`, `dispatch.ts`, `memory.ts` and
+`barks.ts`, gathered by `living-city.ts`. In `world.ts` it observes the actors and answers `/world/city`;
 its intents do not move anyone (see [facts.md](facts.md)). The walkers people see are rules of place and time.
 
 ## Choosing an architecture
@@ -54,13 +54,13 @@ its intents do not move anyone (see [facts.md](facts.md)). The walkers people se
   active agents to 16; stimuli are envelopes (attack, decay, sustain, release) plus pulses.
 - Unreal AI Perception sight: sight radius, a larger lose-sight radius (hysteresis), peripheral half angle,
   auto-success range near the last seen place, and a max age after which a stimulus is forgotten.
-- Ours: `sight.mjs` checks head and chest from the eyes, `SIGHT = 600` cells, about 203° in front and 25 cells
-  all round, no separate lose-sight radius; its distance rings are not turned on by either caller. `stimulus.mjs` hears through materials along the
+- Ours: `sight.ts` checks head and chest from the eyes, `SIGHT = 600` cells, about 203° in front and 25 cells
+  all round, no separate lose-sight radius; its distance rings are not turned on by either caller. `stimulus.ts` hears through materials along the
   straight line with linear decay. The Rust versions (`perception.rs`) are unused.
 
 ## Witnesses, memory, gossip
 
-- Ours (`dispatch.mjs`, `memory.mjs`): no omniscience (no witness, no report), a report window the player can
+- Ours (`dispatch.ts`, `memory.ts`): no omniscience (no witness, no report), a report window the player can
   interrupt, descriptors of what was seen instead of who it was, gossip limited to two hops. These are
   observed-only today. No source opened for this skill measures witness systems; judge them against rules 3, 14
   and 16 of SKILL.md.

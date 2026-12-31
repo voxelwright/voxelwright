@@ -1,10 +1,10 @@
-"""The builder of drawn things (#245), run by the helper through uv (make/drawn.mjs `builder`). Started when a wish
+"""The builder of drawn things (#245), run by the helper through uv (make/drawn.ts `builder`). Started when a wish
 is begun, so that its imports are done while the picture is drawn; it then waits for one line on stdin:
 
   {"sheet": "path/to/sheet.png", "long": 224, "out": "path/to/cells.bin"}
 
 and builds the sheet with `long` cells along its longest side. It writes the cells to `out` as bytes, four to a
-cell (red, green, blue, and 255 where the cell is filled, 0 where it is air), in a reply's order (make/cells.mjs:
+cell (red, green, blue, and 255 where the cell is filled, 0 where it is air), in a reply's order (make/cells.ts:
 x fastest, then z from the front, then y up), with its front at z 0 as the view from above says, turned (not
 mirrored) when the sheet drew it the other way. Then it prints one line of JSON: what it found (`sheet.build`'s
 info, with `size` [w, h, d] and `turned`), or {"why": ...} when the sheet will not build. Then it ends.

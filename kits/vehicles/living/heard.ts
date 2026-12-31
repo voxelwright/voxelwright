@@ -1,5 +1,5 @@
 // Solver answer & told-stream ingestion (heard), husk car pose export, hit handling, and forget.
-import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.mjs"
+import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.ts"
 import { clipHeroPlane, detachedPanelsPartMask, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroPlane, type WornHero } from "../../../engine/page/hero-vehicle.ts"
 import { coarsePlaneToHeroPlane, damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { isSculptedCarId, parseDetachedPanelSkinClip } from "../../../engine/page/vehicle-damage-map.ts"

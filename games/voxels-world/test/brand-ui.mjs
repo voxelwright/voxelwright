@@ -8,7 +8,7 @@ import { autoStoreHtml } from '../places/sf/auto-store-ui.ts'
 import { STORE_CARS } from '../places/sf/auto-stores.ts'
 import { BRAND_IDS, brandForBake, brandForCar, brandForCarName, brandForVehicle } from '../../../engine/page/brands.ts'
 import { carModels } from '../../../engine/page/summon.ts'
-import { brandForCar as atlasBrandForCar } from '../../../engine/sf/badges.mjs'
+import { brandForCar as atlasBrandForCar } from '../../../engine/sf/badges.ts'
 
 const engine = new URL('../../../engine/', import.meta.url)
 const brandsDir = new URL('page/brands/', engine)

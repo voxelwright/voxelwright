@@ -16,15 +16,15 @@ Checked against `main` at `f6c6b401`, issue #304 and this machine. The code wins
 ## Skills and how they are found
 
 - One source: `.agents/skills/<name>/SKILL.md`, read natively by Codex and Antigravity; Claude Code reads
-  `.claude/skills/<name>`, relative links made by `node scripts/skills.mjs link` (#312). 38 skills on this date.
-- What decides loading is the frontmatter `description`. `scripts/skills.mjs` parses frontmatter with its own
+  `.claude/skills/<name>`, relative links made by `node scripts/skills.ts link` (#312). 38 skills on this date.
+- What decides loading is the frontmatter `description`. `scripts/skills.ts` parses frontmatter with its own
   reader (`parseFrontmatter`), which does not treat ` #` as a comment. A YAML parser does: an unquoted description
   containing ` #` is cut there. Six skills' descriptions contain ` #` on this date (`claude-code-headless`,
   `facade-evidence`, `fal-model-api`, `lobby-transport`, `master-server`, `seat-transport`), and the session's
-  skill listing showed them cut before the issue number. `skills.mjs check` passes them. PyYAML's `safe_load` also rejects four more descriptions outright for an unquoted
+  skill listing showed them cut before the issue number. `skills.ts check` passes them. PyYAML's `safe_load` also rejects four more descriptions outright for an unquoted
   `: ` (`raw-webgpu`, `rust-wasm-core`, `sf-sky`, `site-craft`); Claude Code's listing still shows those whole, so
   its parser is more lenient there, but other tools may not be.
-- `node scripts/skills.mjs for <path>...` lists the skills bound to a path in `guide/bindings.json`. This is how a
+- `node scripts/skills.ts for <path>...` lists the skills bound to a path in `guide/bindings.json`. This is how a
   builder's brief gets its skills (`lead-orchestration`, "Dispatching").
 - Skill sizes vary from 20 lines (`documentation-maintenance`) to 3,209 lines (`cell-engine`). A skill's body
   enters the context whole when it loads.
@@ -49,7 +49,7 @@ Checked against `main` at `f6c6b401`, issue #304 and this machine. The code wins
 
 ## Dispatch and its record
 
-- `.claude/hooks/dispatch-log.mjs`, a PostToolUse hook in `.claude/settings.json`, appends one row per
+- `.claude/hooks/dispatch-log.ts`, a PostToolUse hook in `.claude/settings.json`, appends one row per
   `delegate_task` or `t3_thread_launch` to `.agents/dispatch-log.jsonl` in the project directory (`gitignore`d).
 - It is per checkout. On knz-omarchy at 19:35 UTC on this date the rows were spread over nine worktrees' logs (73
   rows), and nothing gathers them.

@@ -266,7 +266,7 @@ export interface ResolvedSculptedTierAsset {
   readonly sha256: string | null
 }
 
-/** Shipped 5-tier VLOD1 package descriptor emitted into `realm.sculpted` by `sf/build.mjs` (#2161, #2175). */
+/** Shipped 5-tier VLOD1 package descriptor emitted into `realm.sculpted` by `sf/build.ts` (#2161, #2175). */
 export interface ShippedSculptedPackage {
   readonly id: string
   readonly format: 'vlod1'

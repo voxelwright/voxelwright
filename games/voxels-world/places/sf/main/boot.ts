@@ -1,5 +1,6 @@
 // Early lobby join gating, GPU + WASM core boot, quality/tier resolution, WASM budgets,
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
+import { grassGroundArrived } from '../../../../../engine/page/grass-touched.ts'
 import { openGpu, WebGpuUnavailable, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { describe, environment, type Report } from '../../../../../engine/probe/tell.ts'
 import { goneWhenLeft } from '../../../../../engine/page/left-page.ts'
@@ -26,7 +27,7 @@ import {
   TIER_CODE,
   where,
 } from '../../../../../engine/page/bay.ts'
-import { confirmPatch, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
+import { confirmPatch, houseQuartersFor, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -213,6 +214,8 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     bay_road_field_words: 0,
     bay_wall_field: 2,
     bay_wall_field_words: 0,
+    bay_far_wall_field: 2,
+    bay_far_wall_field_words: 0,
     bay_upper_window_at: 3,
     bay_upper_window_ptr: 0,
     bay_sidewalks: 2,
@@ -225,6 +228,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     surface4_at: 2,
     top_at: 2,
     feet_at: 2,
+    roof_at: 2,
     paving_at: 2,
     bay_tunnel_y: 2,
     hero_night: 2,
@@ -233,6 +237,10 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     hero_mark: 3,
     hero_light: 2,
     hero_lamp: 3,
+    whole_house_count: 0,
+    whole_house_lot_sig: 0,
+    houses_near: 3,
+    houses_near_ptr: 0,
     world_kind: 3,
     world_solid: 3,
     world_stops: 3,
@@ -258,20 +266,26 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
   const optionalQueries = new Set([
-    'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_upper_window_at', 'bay_upper_window_ptr', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
+    'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_far_wall_field', 'bay_far_wall_field_words', 'bay_upper_window_at', 'bay_upper_window_ptr', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
     'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
     'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_columns', 'world_axis_hit', 'world_ped_blocked',
     'acoustics_room_begin', 'acoustics_room_step', 'acoustics_path_begin', 'acoustics_path_step',
+    'whole_house_count', 'whole_house_lot_sig', 'houses_near', 'houses_near_ptr',
   ])
+  // A rollback to a core from before `roof_at` (#2844): that city's roofs are its survey's, which `feet_at` stands on.
+  const exported = (k: string): unknown => {
+    const has = inner as unknown as Record<string, unknown>
+    return has[k] ?? (k === 'roof_at' ? has.feet_at : undefined)
+  }
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      [...new Set([...Object.keys(inner), ...optionalQueries])].map((k) => {
-        const raw = (inner as unknown as Record<string, unknown>)[k]
+      [...new Set([...Object.keys(inner), ...optionalQueries, 'roof_at'])].map((k) => {
+        const raw = exported(k)
         if (typeof raw !== 'function' && !optionalQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
-          fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
+          fn = exported(k) as (...a: number[]) => number
         })
         const arity = CORE_ARITY[k]
         const value =
@@ -792,8 +806,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   applyMainBudget(getInner())
   if (podiumActive) getInner().world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
-  // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
-  setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
+  // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.ts).
+  setTaken((c, x0, z0, size) => {
+    ;(c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
+    grassGroundArrived(x0, z0, size)
+  })
   // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, single L1 tile under the eye
   // matching mover.ts so L1 corners never spike to 4 packs against `pageKeep[1] = 1`, no L2) one place at a time (#255, #544).
   // A bigger device is also given the place ahead of a fast eye (`velocity`, cells a second).
@@ -875,6 +892,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world
       // without one pays nothing (world.ts `bricksLater`).
       bricks: query.get('bricks') === '1' || (BAY_ON && query.get('bricks') !== '0'),
+      houseQuarters: bounded(query.get('housequarters'), houseQuartersFor(devPoolMb), 0, 2, true),
       fineSun: query.get('bricks') === '1' && query.get('finesun') !== '0',
       // Shadows at the thing's own grain are dear where a fine thing fills the view (#372: 47% of the frame against 30% without, a car 5 m off and a house front), so they are for `?finesun=1`; without, a fine thing shades as its cells of 10 cm.
       bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,

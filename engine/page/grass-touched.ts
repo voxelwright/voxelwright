@@ -11,3 +11,18 @@ export function touchGrass(state: { grassNeedsRefresh: boolean; grassTouched: Ce
   state.grassTouched.length = 0
   state.grassNeedsRefresh = true
 }
+
+// A main-page L0 tile can arrive after the grass sampled coarse ground.
+// Notify live patches only. A renderer created later samples the new rule
+// on its first fill, and a worker has no patch to invalidate.
+type Arrival = (x: number, z: number, side: number) => void
+const patches = new Set<Arrival>()
+
+export function watchGrassGround(arrive: Arrival): () => void {
+  patches.add(arrive)
+  return () => patches.delete(arrive)
+}
+
+export function grassGroundArrived(x: number, z: number, side: number): void {
+  for (const arrive of patches) arrive(x, z, side)
+}

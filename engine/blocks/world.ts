@@ -34,7 +34,7 @@ export async function stand(on: Stage, kit: string, where: Standing): Promise<HT
     sheet.onload = () => done(); sheet.onerror = () => failed(new Error('the kit\'s stylesheet could not be read'))
     document.head.append(sheet)
   })
-  const { use, adopt, ready, LIGHTS } = await import(new URL('src/index.js', base).href) as { use(r: unknown): Promise<unknown>; adopt(root?: Element): unknown; ready(): Promise<{ lives: Map<Element, { canvas: HTMLCanvasElement; faceZ: number; vx: number; el: HTMLElement }> } | null>; LIGHTS: { day: Light; night: Light } }
+  const { use, adopt, ready, LIGHTS } = await import(new URL('src/index.ts', base).href) as { use(r: unknown): Promise<unknown>; adopt(root?: Element): unknown; ready(): Promise<{ lives: Map<Element, { canvas: HTMLCanvasElement; faceZ: number; vx: number; el: HTMLElement }> } | null>; LIGHTS: { day: Light; night: Light } }
 
   // The panel as a page would hold it: laid out by the browser and seen by nobody. `visibility: hidden` keeps it
   // from screen readers too.

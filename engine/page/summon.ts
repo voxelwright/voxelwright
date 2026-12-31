@@ -23,7 +23,7 @@ export interface SummonLand {
 }
 
 export interface SummonOptions {
-  /** In a shared world its valet brings the car (#2447, rules/valet.mjs): it is told the clear places near the player, nearest first, and picks one that is free there. */
+  /** In a shared world its valet brings the car (#2447, rules/valet.ts): it is told the clear places near the player, nearest first, and picks one that is free there. */
   shared?: boolean
   event?(kind: 'summon' | 'summon_result', data?: Record<string, unknown>): void
   introGate?(): boolean

@@ -1,6 +1,6 @@
 // What a visitor of zahynailo.dev may find once the picture stands (#2288): the windows that hold something, the banner
 // planes' own jokes, the videos on the towers and the line that is typed to the city. The page asks for this module when
-// the browser is idle and the city whole (services/site/static/home/home.js), so none of it is ever waited for.
+// the browser is idle and the city whole (services/site/static/home/home.ts), so none of it is ever waited for.
 //
 // The eggs are the engine's (eggs.ts), told the little a page with a still eye can answer: nobody walks, nothing breaks,
 // and the page's own key in its dock opens the grid of windows.
@@ -81,7 +81,7 @@ export async function extras(live: LiveView, o: ExtrasOptions): Promise<Extras> 
     calm() {}, darkBoards: (on) => { boards.dark = on }, still: () => true,
     pieces: inner.pieces, smoke, debris, hud: { notice: o.notice, cue: () => ({ text: '', remove() {} }) } as unknown as Hud,
     fov: () => inner.fov, setFov: (deg) => { inner.fov = deg },
-    feet: () => null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel,
+    feet: () => null, ground: (x, z) => core.roof_at(Math.round(x), Math.round(z)), far: farModel,
     overrideScale: (scale) => { inner.scaled = scale },
     setPortal: inner.setPortal, hush: o.hush, windowEffect: o.glow,
   })

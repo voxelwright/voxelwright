@@ -1,5 +1,5 @@
 // The realm's build hard-links the city's files and their Brotli copies out of ~/.village where the disk cannot share
-// blocks (sf/release-files.mjs, #2423), so a write in place to its output would change the owner's originals. Here a
+// blocks (sf/release-files.ts, #2423), so a write in place to its output would change the owner's originals. Here a
 // small release is placed as the build places it, then written over as the build writes, and the originals are read
 // back: (a) their bytes are the same after every such write; (b) a write in place, which this cannot stop, is found by
 // `changed()`, which fails the build; (c) links are followed, dot names left out, and a refused way falls to the next;
@@ -11,9 +11,9 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { aside } from '../sf/build-aside.mjs'
-import { kerbsBytes, kerbsIn } from '../sf/kerbs.mjs'
-import { releaseFiles, sumFiles, writeApart } from '../sf/release-files.mjs'
+import { aside } from '../sf/build-aside.ts'
+import { kerbsBytesIn } from '../sf/kerbs.ts'
+import { releaseFiles, sumFiles, writeApart } from '../sf/release-files.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -94,7 +94,7 @@ try {
     const graphs = join(root, 'graphs')
     mkdirSync(graphs)
     const { bytes } = await aside('kerbs', { graphs })
-    check(Buffer.isBuffer(bytes) && bytes.equals(kerbsBytes(kerbsIn(graphs))), 'a job aside makes what it makes in line')
+    check(Buffer.isBuffer(bytes) && bytes.equals(kerbsBytesIn(graphs)), 'a job aside makes what it makes in line')
     threw = null
     try { await aside('kerbs', { graphs: join(root, 'no-graphs') }) } catch (error) { threw = error.code }
     check(threw === 'ENOENT', 'and its error comes back')

@@ -1,4 +1,4 @@
-"""Turns measured fronts into whole buildings, ready for pack.mjs. Nothing about a building is typed in.
+"""Turns measured fronts into whole buildings, ready for pack.ts. Nothing about a building is typed in.
 
     block.py RELEASE_DIST OUT [ID ...]      every front of ROOT/fronts, or the ones named
 

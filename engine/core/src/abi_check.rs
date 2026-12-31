@@ -21,6 +21,7 @@ use crate::bay::street_faces::StreetFace;
 use crate::bay::trees::{TREE_STRIDE, TreeWire};
 use crate::bay::upper_rooms::UpperWindowInfo;
 use crate::bodies::StepStats;
+use crate::bodies::anomalies::AnomalyRecord;
 use crate::fittings::{FITTING_STRIDE, FittingWire};
 use crate::paged::{Bmd2Header, BrickRecord, Key, Publication, Upload};
 use crate::sbv::DynamicSbvDesc;
@@ -73,6 +74,8 @@ const _: () = assert!(size_of::<FittingWire>() == FITTING_STRIDE * 4);
 const _: () = assert!(size_of::<FittingWire>() == 64);
 const _: () = assert!(size_of::<TreeWire>() == TREE_STRIDE * 4);
 const _: () = assert!(size_of::<TreeWire>() == 48);
+const _: () = assert!(size_of::<AnomalyRecord>() == 24);
+const _: () = assert!(align_of::<AnomalyRecord>() == 4);
 
 /// `"Name":{"size":N,"floats":F,"offsets":{"field":N,…}}`, one per `#[repr(C)]` mirror. `floats` is `size / 4`, the count of
 /// 32-bit lanes the other side reads, which is what the TypeScript `*_FLOATS` constants say.
@@ -350,6 +353,7 @@ pub fn layout_json() -> String {
     layout!(s, FittingWire, id, meta, x32, y32, z32, yaw_mirror, width_height, out_mass, kinds01, kind2_pad, text_offset, text_len, anchor01, anchor23, seed, reserved);
     layout!(s, TreeWire, tree_id, meta, x32, y32, z32, rx32, ry32, rz32, yaw, seed, kinds, veil_y);
     layout!(s, StepStats, substeps, slices, bodies, awake, ragdolls, projectiles, shock_waves, shrapnel, detonations, ballistic_events, born, rested, fractures, contacts, voxel_queries, pair_points, sector_builds, edits, support_jobs, support_left, support_done, gather_slices, solve_slices, cold_sectors, solve_cells, sync_releases, sync_cells, forced_jobs, forced_cells, far_sectors, far_solves, far_gathered, far_releases, far_cells, tall_columns, tall_solves, fuses_fired, far_left, rubble_cells, rubble_left, fire_cells, body_flames, water_cells, bay_columns, contact_builds, support_builds, far_builds, tall_builds, break_builds, rest_builds, tall_cells);
+    layout!(s, AnomalyRecord, event_kind, cause_tag, body_id, material_kind, box_cells, tick);
     s.pop(); // the last comma
     s.push_str("},\"streams\":{");
     streams_json(&mut s);
@@ -409,6 +413,7 @@ mod tests {
             "\"DynamicSbvDesc\":{\"size\":64,\"floats\":16,",
             "\"FittingWire\":{\"size\":64,\"floats\":16,",
             "\"TreeWire\":{\"size\":48,\"floats\":12,",
+            "\"AnomalyRecord\":{\"size\":24,",
             "\"CrashImpact\":{\"size\":32,\"floats\":8,\"offsets\":{\"point\":0,\"inward\":12,\"closing_speed\":24,\"impulse\":28}}",
         ] {
             assert!(j.contains(needle), "{needle} missing from {j}");

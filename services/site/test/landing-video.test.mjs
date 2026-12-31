@@ -2,12 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { eggOverlay, landingVideos } from "../lib/egg-overlay.mjs";
-import { moody, MOOD, PALETTES, reads, lampsUnder, fogUnder } from "../static/landing/mood.js";
-import { fitVideo, videoProgram } from "../static/landing/video.js";
-import { pictureSize } from "../static/landing/screen.js";
+import { eggOverlay, landingVideos } from "../lib/egg-overlay.ts";
+import { moody, MOOD, PALETTES, reads, lampsUnder, fogUnder } from "../static/landing/mood.ts";
+import { fitVideo, videoProgram } from "../static/landing/video.ts";
+import { pictureSize } from "../static/landing/screen.ts";
 
-// The Globals block as place.js fills it: 56 floats, each its own index.
+// The Globals block as place.ts fills it: 56 floats, each its own index.
 const globals = () => Float32Array.from({ length: 56 }, (_, i) => i / 100 + 0.01);
 
 test("every palette is the ordinary scene at mood 0", () => {

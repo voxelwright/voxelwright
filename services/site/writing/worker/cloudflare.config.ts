@@ -7,7 +7,7 @@ export default defineConfig({
     name: "site-writing-spike",
     compatibilityDate: "2026-11-13",
     compatibilityFlags: ["nodejs_compat"],
-    entrypoint: "./src/index.mjs",
+    entrypoint: "./src/index.ts",
     env: {
       DB: bindings.d1(),
       FILES: bindings.r2(),

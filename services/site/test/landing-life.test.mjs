@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { city } from "../static/landing/shaders.js";
-import { surveyCamera, project } from "../static/landing/survey.js";
+import { city } from "../static/landing/shaders.ts";
+import { surveyCamera, project } from "../static/landing/survey.ts";
 import {
   windowsShader,
   windowClock,
@@ -13,7 +13,7 @@ import {
   WANDER,
   BOB,
   SPREAD,
-} from "../static/landing/life.js";
+} from "../static/landing/life.ts";
 
 const index = JSON.parse(readFileSync(new URL("../static/landing/place.json", import.meta.url)));
 const bytes = gunzipSync(readFileSync(new URL("../static/landing/ina.faces.gz", import.meta.url)));

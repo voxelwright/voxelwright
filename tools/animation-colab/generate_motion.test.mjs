@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { buildColabPlan, executePlan, parseCliArgs, slugifyPromptName } from './generate_motion.mjs'
+import { buildColabPlan, executePlan, parseCliArgs, slugifyPromptName } from './generate_motion.ts'
 
-const SCRIPT = fileURLToPath(new URL('./generate_motion.mjs', import.meta.url))
+const SCRIPT = fileURLToPath(new URL('./generate_motion.ts', import.meta.url))
 const PY_SCRIPT = fileURLToPath(new URL('./hymotion_colab.py', import.meta.url))
 
 test('slugifyPromptName normalizes prompt text into safe file stems', () => {

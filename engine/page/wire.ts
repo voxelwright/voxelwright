@@ -1,10 +1,10 @@
-// The door's wire (#526), one copy for both ends: engine/door.mjs on node-datachannel's polyfill, and door.ts in the
+// The door's wire (#526), one copy for both ends: engine/door.ts on node-datachannel's polyfill, and door.ts in the
 // browser (the lobby-transport skill: the same code on the W3C API at both ends).
 
 /**
  * What a page and a server must agree on to read each other: raised when either would misread the other, and only then,
  * since every deploy leaves pages and servers of different commits talking. test/wire-compat.mjs asks at each change to
- * what crosses. It is not the master's protocol, which has a number of its own (door.mjs `MASTER_PROTO`).
+ * what crosses. It is not the master's protocol, which has a number of its own (door.ts `MASTER_PROTO`).
  */
 export const PROTO = 1
 /** What a page of one protocol is told by, or says of, a server of another: which of the two is older, and what to do. Null where they agree, or a number is not known. */

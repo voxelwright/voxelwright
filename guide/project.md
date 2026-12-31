@@ -9,11 +9,11 @@ Voxelwright has five active parts: the engine, its UI kit, the master server, th
 flowchart LR
   Core["engine/core<br/>Rust core"] -->|core.wasm| Page["engine/page<br/>WebGPU page"]
   Bay["engine/bay<br/>Python city bake"] -->|tiles| Release["engine/sf<br/>pinned release"]
-  Release -->|sf/build.mjs| Realm["engine/dist-sf<br/>static realm"]
+  Release -->|sf/build.ts| Realm["engine/dist-sf<br/>static realm"]
   Page --> Realm
   Kit["engine/kit<br/>Voxelmorphism"] -->|realm controls| Realm
   Kit -->|npm dependency| Site["services/site<br/>generator"]
-  Realm -->|assemble.mjs| Deploy["services/deploy<br/>Cloudflare Workers"]
+  Realm -->|assemble.ts| Deploy["services/deploy<br/>Cloudflare Workers"]
   Site -->|services/site/dist| Deploy
   Page -->|lobbies| Master["services/master<br/>lobby list"]
 ```

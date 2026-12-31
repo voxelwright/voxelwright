@@ -1,4 +1,4 @@
-// The valet of a shared world (#2447): what a page may ask of it, whose cars it keeps and when they go (rules/valet.mjs,
+// The valet of a shared world (#2447): what a page may ask of it, whose cars it keeps and when they go (rules/valet.ts,
 // on made-up people), and the real server on the generated town: a car comes without a cell of the world changing, the
 // next takes its place, a second person at the same kerb gets theirs beside it, one asked for too often is refused in
 // words, and a car whose person has gone is cleared, out of the world's file too. No page, no GPU.
@@ -8,10 +8,10 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { serve } from './kit.mjs'
-import { car, folder } from './lib/fleet-record.mjs'
-import { valetAsk, VALET_MOST } from '../serve/valet.mjs'
-import { HERE } from '../serve/protocol.mjs'
-import { meet, valet } from '../rules/valet.mjs'
+import { car, folder } from './lib/fleet-record.ts'
+import { valetAsk, VALET_MOST } from '../serve/valet.ts'
+import { HERE } from '../serve/protocol.ts'
+import { meet, valet } from '../rules/valet.ts'
 import { parked } from '../page/living/parked.ts'
 
 const failures = []

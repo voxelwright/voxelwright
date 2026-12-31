@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     # What the deployed folder is made from; a merge that changes none of it leaves the site as it is. Markdown
-    # is documentation, and the blog's posts are not in the build (services/deploy/blog-store.mjs).
+    # is documentation, and the blog's posts are not in the build (services/deploy/blog-store.ts).
     paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', '!services/site/posts/**']
   workflow_dispatch:
     inputs:
@@ -52,7 +52,7 @@ jobs:
     timeout-minutes: 60
     environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'staging' }}
     steps:
-      # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
+      # Shallow: the builds read no history (core/build.ts only needs HEAD's tree). The release job keeps full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -65,13 +65,13 @@ jobs:
       # Site-only deploys only read engine/dist-sf/landing/ (#2423). Exact-match only (never restore-keys): a near match
       # would ship a stale landing. GITHUB_SHA stays out of the key so unchanged engine commits hit; a reused landing
       # keeps the realm.commit of the commit that built its exact bytes. dev and production check with lookup-only so
-      # they skip downloading before sf/build.mjs clears engine/dist-sf/, then save when the key is new.
+      # they skip downloading before sf/build.ts clears engine/dist-sf/, then save when the key is new.
       - name: restore sf landing
         id: landing-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/dist-sf/landing
-          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/site/lib/egg-overlay.mjs', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
+          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/site/lib/egg-overlay.*s', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
           lookup-only: ${{ inputs.target != 'site' }}
 
       # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.village/engine/sf/br
-          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/kerbs.mjs', 'engine/sf/bridges.mjs', 'engine/sf/tunnels.mjs', 'engine/sf/place-rules.mjs', 'engine/sf/wires.mjs', 'engine/sf/junctions.mjs', 'engine/sf/places.mjs', 'engine/sf/map.mjs', 'engine/sf/far/own.mjs') }}
+          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.ts', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.ts', 'engine/sf/kerbs.ts', 'engine/sf/bridges.ts', 'engine/sf/tunnels.ts', 'engine/sf/place-rules.ts', 'engine/sf/wires.ts', 'engine/sf/junctions.ts', 'engine/sf/places.ts', 'engine/sf/map.ts', 'engine/sf/far/own.ts') }}
           restore-keys: |
             sf-br-v1-${{ runner.os }}-
       - name: install rust toolchain
@@ -187,7 +187,7 @@ jobs:
           track deploy bash -c 'cd services/deploy && npm ci && npm test'
           if [[ "$LANDING_ONLY_HIT" != "true" ]]; then
             track engine bash -c 'cd engine && npm ci --ignore-scripts'
-            track data node services/deploy/data.mjs fetch
+            track data node services/deploy/data.ts fetch
             if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release && npm run core:browser -- --out page/core.browser.wasm'; fi
           fi
           rc=0
@@ -197,15 +197,15 @@ jobs:
             if (( code != 0 )); then rc=1; echo "::error::${names[$i]} track failed"; fi
           done
           exit $rc
-      # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.mjs drops the rest), so only those are compressed.
+      # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.ts drops the rest), so only those are compressed.
       - if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
-        run: node sf/build.mjs --br-only releases/,bay/
+        run: node sf/build.ts --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.ts
         working-directory: engine
         env:
           VW_REQUIRE_WASM_OPT: '1'
 
       # Assemble target folder(s) before deploying.
-      # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.mjs, #1732): a page open
+      # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.ts, #1732): a page open
       # on them still loads its lazy chunks after this deploy. Dev is behind Access, hence the service token.
       - name: assemble deploy folders
         env:
@@ -215,13 +215,13 @@ jobs:
         run: |
           printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
-            node assemble.mjs --dev --carry-from https://dev.voxels.world
-            node ../../engine/sound/packs/game-bank.mjs dist-world-dev/page/sound/ai
+            node assemble.ts --dev --carry-from https://dev.voxels.world
+            node ../../engine/sound/packs/game-bank.ts dist-world-dev/page/sound/ai
           elif [[ "$TARGET" == site ]]; then
-            node assemble.mjs --site-only
+            node assemble.ts --site-only
           else
-            node assemble.mjs --carry-from https://voxels.world
-            node ../../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
+            node assemble.ts --carry-from https://voxels.world
+            node ../../engine/sound/packs/game-bank.ts dist-world/page/sound/ai
           fi
         working-directory: services/deploy
       - name: deploy and check Workers
@@ -266,9 +266,9 @@ jobs:
       - name: record GitHub release
         run: |
           if [[ -n "$RELEASE_NOTES" ]]; then
-            printf '%s\n' "$RELEASE_NOTES" | node release.mjs --notes-file -
+            printf '%s\n' "$RELEASE_NOTES" | node release.ts --notes-file -
           else
-            node release.mjs
+            node release.ts
           fi
         working-directory: services/deploy
         env:
@@ -277,7 +277,7 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
 
   # The dedicated server of the commit that has just gone live, for the shared server to follow
-  # (play-server/update.mjs). Built after the site, in a job of its own: a failure here is red, and takes nothing back.
+  # (play-server/update.ts). Built after the site, in a job of its own: a failure here is red, and takes nothing back.
   server:
     needs: deploy
     if: >-
@@ -302,7 +302,7 @@ jobs:
           key: core-wasm-v4-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
           fail-on-cache-miss: true
       - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libarchive-tools # bsdtar
-      - run: node scripts/packages.mjs --only server --platforms linux-x64 --built-core
+      - run: node scripts/packages.ts --only server --platforms linux-x64 --built-core
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server

@@ -20,7 +20,7 @@ pub mod vehicle;
 pub mod walker;
 
 pub use flyer::FlyerState;
-pub(in crate::bodies) use surface::ray;
+pub(in crate::bodies) use surface::{ray, ray_unpredicted};
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
 pub(crate) use vehicle::Rub;
@@ -104,7 +104,7 @@ pub struct Foot {
     pub surf: f32,
     pub(super) surf_cell: [i32; 3],
     /// What the surface under it is laid with, where that may be smoother than its cells (`bay::road::profile_on`).
-    pub(super) laid: Option<u8>,
+    pub(super) laid: Option<Kind>,
     pub(super) rubble: bool,
     pub(super) sheltered: Option<bool>,
     pub(super) relief: f32,
@@ -140,7 +140,7 @@ struct Told {
     share: Option<f32>,
 }
 
-/// Whether what moves touches a living thing (#2447, `rules/harm.mjs`): it stands on the world and meets its walls either way.
+/// Whether what moves touches a living thing (#2447, `rules/harm.ts`): it stands on the world and meets its walls either way.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Spared {
     /// It meets everything, as all things do.
@@ -1071,7 +1071,7 @@ impl Bodies {
     }
 
     /// Spawns a living body of cells with its low corner at `low`. A streetcar is 143 cells long (#1861); its whole
-    /// box still holds no more cells than a cube 96 on a side. `engine/world.mjs` `grid` keeps the same limit.
+    /// box still holds no more cells than a cube 96 on a side. `engine/world.ts` `grid` keeps the same limit.
     pub fn spawn(&mut self, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3], take: bool) -> u32 {
         self.spawned = 0;
         if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 160) || cells.len() > 96 * 96 * 96 {

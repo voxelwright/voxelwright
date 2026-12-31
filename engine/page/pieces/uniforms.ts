@@ -105,7 +105,7 @@ export function createPieceUniforms(
           }
           texture = device.createTexture({
             label: 'pieces-crash-field',
-            size: built.dims,
+            size: [...built.dims],
             dimension: '3d',
             format: 'rgba16float',
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,

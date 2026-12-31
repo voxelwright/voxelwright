@@ -1,6 +1,6 @@
 // Which letter keys are whose (#246): the page's own, the page's but given way to a realm's offer, and the ones the
 // page hands to offers that asked for no key. One list, read by the page (hands.ts) and by the world's process
-// (rules/hands.mjs, which refuses a rule's offer the page's own). `node test/keys.mjs` reads the page's code for
+// (rules/hands.ts, which refuses a rule's offer the page's own). `node test/keys.mjs` reads the page's code for
 // every letter key it listens for and fails on one that is not written here, or that is also handed out.
 //
 // This file is read by the page and by the world's process alike.

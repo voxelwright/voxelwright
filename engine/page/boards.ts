@@ -2,7 +2,7 @@
 //
 // Where each board stands and what it is are data (sf/boards.json, in the realm's record as `signs`): a board names
 // its building by a point on its roof, its type, its size, which way it faces and what it says. Nothing here places
-// one: `propose` only offers roofs to whoever is editing (`?boards=edit`, sf/boards.mjs), and the file is what counts.
+// one: `propose` only offers roofs to whoever is editing (`?boards=edit`, sf/boards.ts), and the file is what counts.
 //
 //   lettering   letters of lamp on panels of wood, one panel and one steel post a letter, all cells of the world,
 //               set in the realm's lettering face (typeface.ts: a glyph set of the kit's, a cell of it a square of cells):
@@ -98,7 +98,7 @@ export interface Board {
   turn?: number
   /** A logo: `roof` stands on the roof on a frame (`at` is the middle of its frame's foot on the roof as the far model draws it), `wall` lies flush on a wall (`at` is the middle of its lower edge). `wall` where not said. */
   mount?: 'roof' | 'wall'
-  /** A logo: the building's wall as the far model draws it is where `at` is (sf/boards.mjs `seat`); its wall as cells is found where they are drawn, within this many metres of that, out or in (20 where not said). */
+  /** A logo: the building's wall as the far model draws it is where `at` is (sf/boards.ts `seat`); its wall as cells is found where they are drawn, within this many metres of that, out or in (20 where not said). */
   search?: number
   /** A logo's mark: one of logos.ts `MARKS`. */
   logo?: string
@@ -301,9 +301,9 @@ function asRowsFlat(xs: Int32Array, ys: Int32Array, zs: Int32Array, ks: Uint16Ar
 /**
  * A board's cells. Its face lies on a plane of the grid of 8 cells, and a phone's letters (the compact set, 8 cells a
  * cell) on that grid too, so that the world's coarser copies of it, which is what a far eye is shown, hold whole
- * letters and not a smear of them.
+ * letters and not a smear of them. `device` is the page's own, but for a build, which asks for each.
  */
-export function shape(b: Board, text = 'text' in b.content ? b.content.text : '', face?: Lettering): Shape {
+export function shape(b: Board, text = 'text' in b.content ? b.content.text : '', face?: Lettering, device: typeof DEVICE = DEVICE): Shape {
   if (b.type === 'logo' || b.type === 'neon') {
     // A face alone, flat on a wall: `at` is the middle of its lower edge, a little out from the wall.
     // (On a roof it stands on its frame's legs: its own lower edge is that much over the roof. A neon sign's lower edge is its point.)
@@ -350,7 +350,7 @@ export function shape(b: Board, text = 'text' in b.content ? b.content.text : ''
     // whole cells allow (4 cells, 2.8 m): from the park it is its face, never its cells, and at 8 cells (5.6 m) or 5 it
     // stood under a phone's column of tools.
     const said = lettered(text, face), metres = (b.size as number) * M
-    const px = (cell = face.size === 'display' ? Math.max(2, Math.round(metres / face.set.cap)) : DEVICE === 'phone' && Math.round(metres / DISPLAY_CAP) >= 4 ? Math.max(8, Math.round(metres / face.set.cap / 8) * 8) : DEVICE === 'phone' ? Math.max(4, Math.round(metres / face.set.cap)) : Math.max(4, Math.ceil(metres / face.set.cap))), line = face.layout(said)
+    const px = (cell = face.size === 'display' ? Math.max(2, Math.round(metres / face.set.cap)) : device === 'phone' && Math.round(metres / DISPLAY_CAP) >= 4 ? Math.max(8, Math.round(metres / face.set.cap / 8) * 8) : device === 'phone' ? Math.max(4, Math.round(metres / face.set.cap)) : Math.max(4, Math.ceil(metres / face.set.cap))), line = face.layout(said)
     // Each glyph where the face sets it, but never so close to the one before that their boxes share a column: a
     // letter is a part of its own, on a panel of its own (the face's kerning may tuck one under the next). What a
     // glyph is pushed along by that, everything after it is pushed too, a word space with it.
@@ -768,7 +768,7 @@ export async function boards(o: Needs): Promise<Boards> {
     o.kept?.(boxes.length ? [0, 1, 2].map((k) => Math.min(...boxes.map((b) => b[k])) - grow).concat([3, 4, 5].map((k) => Math.max(...boxes.map((b) => b[k])) + grow)) : null)
   }
   /**
-   * A logo's seat. Its `at` is on the wall the far model draws (sf/boards.mjs `seat` measured it). Nearer than the far
+   * A logo's seat. Its `at` is on the wall the far model draws (sf/boards.ts `seat` measured it). Nearer than the far
    * model's handover the tower is cells, whose wall is the city's outline and not the lidar's: there the sign lies on
    * that wall, found by walking in through the cells at five points of the sign (the outermost of them: the plane of
    * its piers), 40 cm proud of it. Looked for twice a second while the eye is near and it is not found (the cells may not be made yet).
@@ -2112,7 +2112,7 @@ export async function boards(o: Needs): Promise<Boards> {
     change,
     remove(id: string) { const at = records.findIndex((b) => b.id === id); if (at < 0) return; drop(id); records.splice(at, 1); listLinks() },
     file,
-    /** To the tool that serves the page (sf/boards.mjs edit), which writes sf/boards.json; from any other host, as a file to keep. */
+    /** To the tool that serves the page (sf/boards.ts edit), which writes sf/boards.json; from any other host, as a file to keep. */
     async save() {
       const body = JSON.stringify(file(), null, 2) + '\n'
       const put = await fetch(new URL('boards.json', location.href), { method: 'PUT', body }).then((r) => r.ok, () => false)

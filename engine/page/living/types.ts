@@ -1,5 +1,5 @@
 // Living vehicle types, schemes, motor packing, controls validation, drive tuning, and constants (#1500).
-import { isWornLook } from "../hero-limits.mjs"
+import { isWornLook } from "../hero-limits.ts"
 import { damageOf, heroControlsOf, huskControlsOf, type CoreHurt, type SharedHuskRef, type VehicleDamageSnapshot } from "../vehicle-damage.ts"
 import type { VehicleHero } from "../hero-vehicle.ts"
 import { withCurb } from "./motor.ts"
@@ -132,9 +132,9 @@ export interface Controls {
   /** Optional explicit powertrain class. */ powertrain?: Powertrain
   /** The prize wheels (rims.ts), told by name: what they look like is each page's own. */ rims?: 'bronze'
   /** Null: no license plate, only its mounts. A plate's name is not told: every player's own car of a model would claim one plate. */ plate?: null
-  /** Compact durable vehicle damage snapshot written by `world.mjs` (#1151). */ damage?: VehicleDamageSnapshot
+  /** Compact durable vehicle damage snapshot written by `world.ts` (#1151). */ damage?: VehicleDamageSnapshot
   rest?: { at: [number, number, number]; rot: [number, number, number, number] }
-  /** Written by the world the first time anyone gets on it or drives it, a rider or a rule (#245): kept in its record, so a better version of it never takes its place (make.mjs `asPut`). */ driven?: true
+  /** Written by the world the first time anyone gets on it or drives it, a rider or a rule (#245): kept in its record, so a better version of it never takes its place (make.ts `asPut`). */ driven?: true
 }
 /**
  * A part of a living thing's look in cells finer than its own (#245): it rides on the body, and the body's own cells
@@ -187,16 +187,16 @@ export const kindsOf = (f: Fine): Uint16Array | null => {
   return kinds.length === f.size[0] * f.size[1] * f.size[2] ? kinds : null
 }
 /**
- * What a look may be, whoever's record says it: a kept car's bake, a thing made by typing (make/alive.mjs) and a
+ * What a look may be, whoever's record says it: a kept car's bake, a thing made by typing (make/alive.ts) and a
  * look from the shared world. Each limit is on what a look costs a page, counted over the parts a page wears (a
- * part of `per` 4 or more: hero-limits.mjs `isWornLook`; the coarser levels are small and drawn far), except the
+ * part of `per` 4 or more: hero-limits.ts `isWornLook`; the coarser levels are small and drawn far), except the
  * box of a part, which holds for every part:
  *
  * - `FINE_PARTS`: at most 8 parts.
  * - `FINE_PART_CELLS`, 5 million cells in a part's box. The box, not what is filled, is what grows the page's dense
  *   copies of a part (2 bytes a cell, held twice for a worn cabin), the smoother's Wasm (22-26 bytes a cell of the box
  *   padded 7 a side, measured in Node on the Polygon's 6.74 million cell cabin: 194 MB, peaking as the car is worn)
- *   and the shared world's dense send (door.mjs and serve.mjs `FINE_MOST`, 16 MB a part). 5 million is a ratchet just
+ *   and the shared world's dense send (door.ts and serve.ts `FINE_MOST`, 16 MB a part). 5 million is a ratchet just
  *   above today's largest worn part (the Polygon's cabin, cropped to its cells with its floor slab cut: 4.29 million,
  *   #584), not a phone measurement: about 150 MB of smoother and 10 MB a dense copy.
  * - `FINE_CELLS`, 12 million cells in all the worn parts' boxes.
@@ -210,8 +210,8 @@ export const kindsOf = (f: Fine): Uint16Array | null => {
 export const FINE_PARTS = 8, FINE_PART_CELLS = 5_000_000, FINE_CELLS = 12_000_000, FINE_FACES = 1_000_000
 const KEPT = /^[0-9a-f]{64}$/
 const cellsOf = (f: { size: readonly number[] }) => f.size[0] * f.size[1] * f.size[2]
-/** Which looks a page wears is hero-limits.mjs's (`wornLooks`); the bake counts those against `lookWithin`. */
-export { FINE_LOOK_PER, isWornLook, wornLooks } from "../hero-limits.mjs"
+/** Which looks a page wears is hero-limits.ts's (`wornLooks`); the bake counts those against `lookWithin`. */
+export { FINE_LOOK_PER, isWornLook, wornLooks } from "../hero-limits.ts"
 /** Which of a look's limits its parts break by their sizes alone (null for none), in words for a warning or an error. */
 export function fineOver(parts: readonly { size: readonly number[]; per: number }[]): string | null {
   if (parts.length > FINE_PARTS) return `${parts.length} parts (most ${FINE_PARTS})`
@@ -278,8 +278,8 @@ export function controlsOf(value: unknown): Controls | null {
 /**
  * Whether words ask to drive a thing already made, pointed at and nothing more ("make it drivable", "let me drive
  * it", "make this driveable"). When what is aimed at is the asker's own made thing and not alive (the helper says:
- * make.mjs `aimed`), the page sends them to the helper as a thing (page/making.ts), and the helper brings it to life
- * where it stands (helper.mjs); aimed at anything else they are read as any words are. One rule for both. Words
+ * make.ts `aimed`), the page sends them to the helper as a thing (page/making.ts), and the helper brings it to life
+ * where it stands (helper.ts); aimed at anything else they are read as any words are. One rule for both. Words
  * that name what they mean ("make the dragon alive", "can I ride the horse") or say more ("drive it off the cliff", "let me drive it home")
  * are not this: they go where such words always went (a new thing, the realm's rules).
  */
@@ -395,7 +395,7 @@ export function stepPoliceHornSiren(s: PoliceHornSirenState, isPolice: boolean, 
   s.honkWas = wantHorn
   return s
 }
-/** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
+/** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.ts): names of numbers. */
 export interface Facts { asked?: Record<string, number>; measured?: Record<string, number> }
 /** A record's facts as one line for a card: its top speed and 0 to 100, as measured or else as asked ("240 km/h, 0 to 100 in 6.3 s"), or ''. */
 export function factsLine(value: unknown): string {
@@ -418,7 +418,7 @@ export interface CabinFit {
   halfW: number
 }
 
-export interface Thing extends Making { id: number; alive: boolean; /** How much of a ghost it is, 0 to 1: somebody in passive mode drives it (ghost-look.ts). */ ghost?: number; /** In a shared world: nobody at this page can hurt it, by the server's word: whoever drives it is passive, or this page's person is and somebody drives it (rules/passive.mjs). */ spared?: boolean; /** Why a shared world's valet did not bring it, in words for the player. */ refused?: string; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** The count of answers that moved time when it was last told of (`Living.asleep`). */ toldAt?: number; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean; /** Latest durable damage snapshot received from `world.mjs` (#1151). */ durableDamage?: VehicleDamageSnapshot; /** Last durable damage revision reconciled onto this vehicle's visual state (#1151). */ appliedDamageRev?: number; /** Prefix count of `durableDamage.impacts` already reconciled (#1151). */ appliedSnapImpacts?: number; /** Live impacts applied via transient `STRUCK`/`hit` not yet matched to a durable snapshot entry (#1151). */ unmatchedLiveImpacts?: { at: [number, number, number]; speed: number }[]; /** Front-left (driver) door swing angle in radians (`0` closed, #1279). */ doorFL?: number; doorFR?: number; /** The rear ones. */ doorRL?: number; doorRR?: number; /** Optional 32-bit HERO_PART_ID visibility override for HSK1 meshes (e.g. Bay 2 frunk reveal). */ partMask?: number; /** 6-bit authoritative `vehicle.rs` detached panels bitmask persisted even when `looks: []` (#2166). */ detachedPanels?: number; /** 4-bit shattered glass zone bitmask (`0: front, 1: rear, 2: left, 3: right`) persisted even when `looks: []` (#2166). */ shatteredGlass?: number; /** Live per-wheel tire puncture/deflation/shredding state streamed from `mover.ts` / `world.mjs` (#2168). */ /** What the core told of its panels, wheels and hull since it was last whole, in a world of one's own (#2590). */ coreHurt?: CoreHurt; tireState?: { pressure: [number, number, number, number]; punctured: number; shredded: number }; /** Per-pane shattered bitmask (`1 << SCULPTED_PANE_ID`) for single-fire sculpted glass shard bursts (#2186, #2189). */ shatteredPaneMask?: number }
+export interface Thing extends Making { id: number; alive: boolean; /** How much of a ghost it is, 0 to 1: somebody in passive mode drives it (ghost-look.ts). */ ghost?: number; /** In a shared world: nobody at this page can hurt it, by the server's word: whoever drives it is passive, or this page's person is and somebody drives it (rules/passive.ts). */ spared?: boolean; /** Why a shared world's valet did not bring it, in words for the player. */ refused?: string; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** The count of answers that moved time when it was last told of (`Living.asleep`). */ toldAt?: number; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean; /** Latest durable damage snapshot received from `world.ts` (#1151). */ durableDamage?: VehicleDamageSnapshot; /** Last durable damage revision reconciled onto this vehicle's visual state (#1151). */ appliedDamageRev?: number; /** Prefix count of `durableDamage.impacts` already reconciled (#1151). */ appliedSnapImpacts?: number; /** Live impacts applied via transient `STRUCK`/`hit` not yet matched to a durable snapshot entry (#1151). */ unmatchedLiveImpacts?: { at: [number, number, number]; speed: number }[]; /** Front-left (driver) door swing angle in radians (`0` closed, #1279). */ doorFL?: number; doorFR?: number; /** The rear ones. */ doorRL?: number; doorRR?: number; /** Optional 32-bit HERO_PART_ID visibility override for HSK1 meshes (e.g. Bay 2 frunk reveal). */ partMask?: number; /** 6-bit authoritative `vehicle.rs` detached panels bitmask persisted even when `looks: []` (#2166). */ detachedPanels?: number; /** 4-bit shattered glass zone bitmask (`0: front, 1: rear, 2: left, 3: right`) persisted even when `looks: []` (#2166). */ shatteredGlass?: number; /** Live per-wheel tire puncture/deflation/shredding state streamed from `mover.ts` / `world.ts` (#2168). */ /** What the core told of its panels, wheels and hull since it was last whole, in a world of one's own (#2590). */ coreHurt?: CoreHurt; tireState?: { pressure: [number, number, number, number]; punctured: number; shredded: number }; /** Per-pane shattered bitmask (`1 << SCULPTED_PANE_ID`) for single-fire sculpted glass shard bursts (#2186, #2189). */ shatteredPaneMask?: number }
 
 /**
  * The Race Tuner's handling and camera knobs (race-tuner.ts `KNOBS`) as the driven car takes them. The defaults change

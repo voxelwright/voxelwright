@@ -9,12 +9,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, test } from 'node:test'
-import { bytesToB64url, clearJwksCache } from './access.mjs'
-import { blogStoreProblem } from './blog-db.mjs'
-import { longValue, postSql, readPosts } from './blog-import.mjs'
-import { createBlogStore, RENDER_MAX_BYTES } from './blog-store.mjs'
-import { createZahynailoWorker } from './zahynailo-worker.mjs'
-import { createClient } from '../site/scripts/blog.mjs'
+import { bytesToB64url, clearJwksCache } from './access.ts'
+import { blogStoreProblem } from './blog-db.ts'
+import { longValue, postSql, readPosts } from './blog-import.ts'
+import { createBlogStore, RENDER_MAX_BYTES } from './blog-store.ts'
+import { createZahynailoWorker } from './zahynailo-worker.ts'
+import { createClient } from '../site/scripts/blog.ts'
 
 const TEAM = 'https://owner.cloudflareaccess.com', AUD = 'aud', OWNER = 'owner@zahynailo.dev', ORIGIN = 'https://zahynailo.dev'
 const te = new TextEncoder()
@@ -400,7 +400,7 @@ test('a deploy is kept when the live blog lists a post, also late or in a long a
   const script = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
   const check = /^ {4}local attempt listed=\n[\s\S]*?^ {4}fi\n/m.exec(script)?.[0]
   assert.ok(check, 'publish.sh looks for a published post')
-  assert.ok(script.indexOf(check) > script.indexOf('landing-check.mjs "$origin" "$folder"'), 'after the check that waits for the version just deployed')
+  assert.ok(script.indexOf(check) > script.indexOf('landing-check.ts "$origin" "$folder"'), 'after the check that waits for the version just deployed')
   const cwd = mkdtempSync(join(tmpdir(), 'publish-blog-'))
   const passes = (answers) => {
     const run = spawnSync('bash', ['-c', `set -euo pipefail

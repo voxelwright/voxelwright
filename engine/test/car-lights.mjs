@@ -8,10 +8,10 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { createLocalLights, localLightsEval } from '../page/lights.ts'
 import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from '../page/march-shade-wgsl.ts'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -379,7 +379,7 @@ const dist = resolve(here, arg('dist', 'dist-sf'))
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'car-lights-check'))
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
@@ -601,7 +601,7 @@ try {
   await page.waitForTimeout(500)
   await saveShot(page, '02b-car-to-car-high.png')
 
-  // ── 3. Preset comparison (Low / Medium / High) + GPU timing (skipped on mirrored readback pages per mirror.mjs) ──
+  // ── 3. Preset comparison (Low / Medium / High) + GPU timing (skipped on mirrored readback pages per mirror.ts) ──
   console.log('\n3. Graphics presets (Low / Medium / High) & light budgets:')
   const timings = {}
   for (const preset of ['low', 'medium', 'high']) {

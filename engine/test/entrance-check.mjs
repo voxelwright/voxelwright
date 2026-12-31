@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { compare, readStudy, record, targets } from '../bay/entrance_check.mjs'
+import { compare, readStudy, record, targets } from '../bay/entrance_check.ts'
 import { MAT } from '../page/ray-hit.ts'
 
 // One 20 m street wall with a stoop, space for a cafe and a garage. The

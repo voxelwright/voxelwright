@@ -1,5 +1,5 @@
 // Passive mode as this page's person has it (#2447): what they chose, kept for the next visit, and what the world last
-// answered (rules/passive.mjs is the judge). One switch for the quick menu, Settings and whatever draws it. There is none
+// answered (rules/passive.ts is the judge). One switch for the quick menu, Settings and whatever draws it. There is none
 // outside a shared world, nor in one whose server is too old to know of it: then no page shows a row for it.
 import type { PassiveAnswer } from './link.ts'
 

@@ -5,7 +5,7 @@ description: "How Voxelwright runs coding agents: briefs, context budgets, revie
 
 # Agentic development
 
-Discipline skill explaining *why* agent work fails and what keeps it reliable. Operational lead procedures (model routing, wave units, `heavy.mjs`, landing) live in `lead-orchestration`; check runners, errors, and doc gates live in `developer-experience`; fault reproduction lives in `debugging`.
+Discipline skill explaining *why* agent work fails and what keeps it reliable. Operational lead procedures (model routing, wave units, `heavy.ts`, landing) live in `lead-orchestration`; check runners, errors, and doc gates live in `developer-experience`; fault reproduction lives in `debugging`.
 
 Depth lives in `references/`:
 - [references/facts.md](references/facts.md): how agents run here, `#304` measurements, dispatch logging, and observed traps.
@@ -18,8 +18,8 @@ Our active models are **Gemini 4 Neon**, **Claude Opus 5.6**, and **GPT-6.3 Astr
 - **Skills do not self-load reliably (`#304`):** a fresh agent with every skill listed answered a vehicle-physics question without loading `vehicle-dynamics`. Name required skills explicitly in builder briefs (`<= 2` per slice).
 - **Up-front material narrows reviewers (`#304`):** plain reviewers found more defects (`13–14`) than reviewers handed skills, checklists, or facts (`8–10`), while only reviewers with area facts sized the worst bug accurately. Use two plain cross-provider reviewers + one fact-equipped judge for broad sweeps.
 - **Two different `npm run check` commands exist:** root (`npm run check -- --ci --webgl`) runs skills, docs, hygiene, and lints with no engine code; `npm --prefix engine run check` runs the engine suite. Always name the directory/command explicitly.
-- **Skill hygiene is enforced in CI:** `node scripts/skills.mjs check` validates quoted YAML frontmatter, `.claude/skills` symlinks, and strict budgets (`AGENTS.md <= 10 KB`, `SKILL.md <= 350` lines, description `<= 180` chars, total descriptions `<= 6,500` chars).
-- **Dispatch log:** `.claude/hooks/dispatch-log.mjs` logs Claude Code dispatches to `~/.village/dispatch-log.jsonl` (overridable via `VOXELWRIGHT_DISPATCH_LOG`). Codex and Antigravity harnesses do not run `.claude/hooks/`.
+- **Skill hygiene is enforced in CI:** `node scripts/skills.ts check` validates quoted YAML frontmatter, `.claude/skills` symlinks, and strict budgets (`AGENTS.md <= 10 KB`, `SKILL.md <= 350` lines, description `<= 180` chars, total descriptions `<= 6,500` chars).
+- **Dispatch log:** `.claude/hooks/dispatch-log.ts` logs Claude Code dispatches to `~/.village/dispatch-log.jsonl` (overridable via `VOXELWRIGHT_DISPATCH_LOG`). Codex and Antigravity harnesses do not run `.claude/hooks/`.
 
 ## Rules
 
@@ -30,13 +30,13 @@ A delegate sees nothing of the parent conversation. Every brief needs an objecti
 Models anchor to suggested hypotheses and soften criticism of work framed as the user's own. Never put a suspected cause, builder rationale, or "confirm these findings" list in a reviewer or verifier brief. Builders need area skills/facts; judges need facts to size severity; reviewers read code cold.
 
 ### 3. Context is a budget, and every `SKILL.md` spends it
-Recall degrades as context grows, and compaction drops skill tails first. Keep `SKILL.md` crisp and well under the `350`-line CI cap (`scripts/skills.mjs check`), put deep reference tables in `references/`, and pass file paths in briefs rather than pasting whole files. Only write down facts an agent cannot read directly from the repo (measurements, traps, owner decisions).
+Recall degrades as context grows, and compaction drops skill tails first. Keep `SKILL.md` crisp and well under the `350`-line CI cap (`scripts/skills.ts check`), put deep reference tables in `references/`, and pass file paths in briefs rather than pasting whole files. Only write down facts an agent cannot read directly from the repo (measurements, traps, owner decisions).
 
 ### 4. A skill loads only if its description names the moment
 Agents choose skills from `name` + `description` alone. Lead with what the skill covers and end with an explicit trigger (`Load before editing ...`), keep YAML descriptions double-quoted and `<= 180` chars. For rules that must never bend, enforce them with a check or hook rather than prose.
 
 ### 5. Completion is not verification
-Models stop when work *looks* done and struggle to self-correct without external feedback. Every code change needs a named command and exact pass/fail count covering the edited package; every visual change needs full-size before/after frames beside the reference; docs/skill changes require `node scripts/skills.mjs check` and `node scripts/docs.mjs`.
+Models stop when work *looks* done and struggle to self-correct without external feedback. Every code change needs a named command and exact pass/fail count covering the edited package; every visual change needs full-size before/after frames beside the reference; docs/skill changes require `node scripts/skills.ts check` and `node scripts/docs.ts`.
 
 ### 6. A summary is a claim
 Handoffs compress and sycophancy pushes reports toward "all done." Never relay counts without lists or "verified" without exact commands, SHAs, or `path:line` evidence. Spot-check claims against `git status`, `git diff`, and output frames.

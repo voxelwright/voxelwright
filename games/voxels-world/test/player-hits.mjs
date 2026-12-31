@@ -1,4 +1,4 @@
-// Players can hurt each other (#2447): whom a page says it hit, and what the world makes of it (engine/rules/hits.mjs).
+// Players can hurt each other (#2447): whom a page says it hit, and what the world makes of it (engine/rules/hits.ts).
 // The shape of a hit; a table of shots that land and that do not; a shot at a runner over lines late and uneven, played by
 // hand from seeds with the page's own drawing of others and its own queue; the way back from a knockout; and a real
 // server. No browser, no GPU.
@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { budgetOf, INFLIGHT_MOST, shotCost } from '../../../engine/door.mjs'
+import { budgetOf, INFLIGHT_MOST, shotCost } from '../../../engine/door.ts'
 import { actTold, DOWN, OUT } from '../../../engine/page/act.ts'
 import { actOf } from '../../../engine/page/figure-told.ts'
 import { HIT_FOLD, HIT_UNANSWERED, shotQueue } from '../../../engine/page/fired.ts'
@@ -14,18 +14,18 @@ import { doorClock } from '../../../engine/page/door-clock.ts'
 import { personTrack } from '../../../engine/page/person-track.ts'
 import { PlayerHealth } from '../../../kits/combat/player-health.ts'
 import { WEAPONS } from '../../../kits/combat/combat-tools.ts'
-import { hits as hitting } from '../../../engine/rules/hits.mjs'
-import { harm as harms } from '../../../engine/rules/harm.mjs'
-import { honestPlaces } from '../../../engine/rules/honest-place.mjs'
-import { FRESH, FRESH_AGAIN, passives } from '../../../engine/rules/passive.mjs'
-import { mark, markHeard } from '../../../engine/rules/sampled.mjs'
-import { BLADE_HIT, HIT_OLDEST, hitCost, HITS_MOST, hitsTold, HURTS, LASER, LASER_HIT, ROUND, speedFor } from '../../../engine/rules/shots.mjs'
+import { hits as hitting } from '../../../engine/rules/hits.ts'
+import { harm as harms } from '../../../engine/rules/harm.ts'
+import { honestPlaces } from '../../../engine/rules/honest-place.ts'
+import { FRESH, FRESH_AGAIN, passives } from '../../../engine/rules/passive.ts'
+import { mark, markHeard } from '../../../engine/rules/sampled.ts'
+import { BLADE_HIT, HIT_OLDEST, hitCost, HITS_MOST, hitsTold, HURTS, LASER, LASER_HIT, ROUND, speedFor } from '../../../engine/rules/shots.ts'
 import { friendsHit, shootable } from '../places/sf/main/friends-hit.ts'
 import { weaponPose } from '../../../engine/page/weapon-pose.ts'
 import { traceFirearmImpact, traceWorldRay } from '../../../engine/page/ray-hit.ts'
 import { serve } from '../../../engine/test/kit.mjs'
-import { car } from '../../../engine/test/lib/fleet-record.mjs'
-import { BLOW, HERE } from '../../../engine/serve/protocol.mjs'
+import { car } from '../../../engine/test/lib/fleet-record.ts'
+import { BLOW, HERE } from '../../../engine/serve/protocol.ts'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l) }
@@ -351,7 +351,7 @@ says.push(`600 ms ${(100 * slow.landed / slow.fired).toFixed(1)}%`)
 assert.equal(actOf({ out: true, down: true }, null).f, DOWN | OUT, 'a page from before this sees one who is down')
 assert.deepEqual(actTold({ f: DOWN | OUT }), { f: DOWN | OUT })
 {
-  // The world's own judge, places and hits, as world.mjs has them together: Ada at 0 and Bram at 200, who say where they are ten times a second.
+  // The world's own judge, places and hits, as world.ts has them together: Ada at 0 and Bram at 200, who say where they are ten times a second.
   let t = NOW
   const folk = new Map(), alive = new Map(), places = honestPlaces()
   const harm = harms({ core: () => ({}), folk, alive, driver: () => null, ghostOf: () => 0, tell: () => {}, home: (by) => places.excused(by, t) })
@@ -502,4 +502,4 @@ try {
   await wait(1000)
   await lands('and after five', 1, atCleo)
   console.log(`player-hits: shape, costs, ${Object.keys(HURTS).length} weapons' pace, a table of shots, the page's word, the way back and a server ok; a flood, a second: ${cheap.join(', ')}; at a runner, there and back in: ${says.join(', ')}`)
-} finally { for (const timer of people) clearInterval(timer); server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { for (const timer of people) clearInterval(timer); server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }

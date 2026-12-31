@@ -18,8 +18,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { start } from './kit.mjs'
-import { readSource } from './lib/page-source.mjs'
-import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { readSource } from './lib/page-source.ts'
+import { servePagedSectors } from './lib/paged-sectors.ts'
 
 const capIdx = process.argv.indexOf('--capture')
 const captureDir = capIdx >= 0 ? process.argv[capIdx + 1] : null

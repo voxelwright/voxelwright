@@ -241,7 +241,9 @@ impl Bodies {
                         self.ground.stops(c[0], c[1], c[2])
                     }
                 });
-                if t.b != NONE || body.is_sbv_tracked() || body.count < 60 || body.lump && body.broken > 0 || body.live.as_ref().is_some_and(|live| t.closing >= -15.0 || live.figure) { continue; }
+                // Resting weight alone (even of a heavy fallen roof slab whose static `mg*h` exceeds `HARD`) must not
+                // chew through intact walls every `crush_gap` without an actual impact blow (`t.closing < -15`, #2855).
+                if t.b != NONE || body.is_sbv_tracked() || body.count < 60 || body.lump && body.broken > 0 || t.closing >= -15.0 || body.live.as_ref().is_some_and(|live| live.figure) { continue; }
                 // A car breaks a wall by all that it pushes that face of it with, and where the middle of that is. By its
                 // hardest touch alone, one that met it square broke a quarter of what one corner did (#2017). What it
                 // pushes another post with, or the far side of a doorway, is not on this one.
@@ -280,6 +282,7 @@ impl Bodies {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
+                    let _cause = anomalies::scope_cause(anomalies::CAUSE_POST_SOLVE_CRUSH, id, u32::from(material(hit_k)));
                     self.crush(at, push, fragments);
                 }
             }

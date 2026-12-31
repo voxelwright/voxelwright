@@ -2,9 +2,9 @@
 
     ~/.village/engine/bay/venv/bin/python -I engine/sf/street_checks.py ~/.village/engine/sf/street-2/new [--marks dist-sf/bay/marks.bin] [--json out.json]
 
-Reads the <view>.png, <view>@2x.png and <view>.json sf/street-shots.mjs writes. The json's grid says what the march hit
+Reads the <view>.png, <view>@2x.png, <view>@sun.png and <view>.json sf/street-shots.ts writes. The json's grid says what the march hit
 under a grid of pixels (material, colour, distance and place in 10 cm cells); the road's marks are read from marks.bin
-(sf/marks.mjs), the same the page draws. Every measure reads the png's own pixels at those places, so a builder's score
+(sf/marks.ts), the same the page draws. Every measure reads the png's own pixels at those places, so a builder's score
 file decides nothing.
 
 asphalt    the road's brightness: the median luminance of sunlit asphalt pixels within 40 m against that of sunlit
@@ -57,7 +57,7 @@ ASPHALT, CONCRETE, STEEL = 6, 7, 12
 CLIMBS = {"Powell", "California", "Filbert", "Telegraph Hill", "Nob Hill", "Russian Hill"}
 CLIMBS |= {f"realm-{c}" for c in CLIMBS}
 MARKS = HERE.parent / "dist-sf/bay/marks.bin"
-# sf/marks.mjs STYLE, and how far each reaches from its line (cells).
+# sf/marks.ts STYLE, and how far each reaches from its line (cells).
 WHITE_LINE, WHITE_DASH, YELLOW_DOUBLE, CROSS_BARS, CROSS_LINES, RAILS_CABLE, RAILS = 1, 2, 3, 4, 5, 6, 7
 REACH = {1: 0.5, 2: 0.5, 3: 1.5, 4: 15, 5: 15, 6: 6.0, 7: 7.8,
          8: 16, 9: 8.5, 10: 8.5, 11: 2.5, 12: 11.5, 14: 20, 15: 3.5}
@@ -137,8 +137,9 @@ class Marks:
 
 def rays(view, px, py, w, h):
     f, r, u = (np.array(view[k], np.float64) for k in ("forward", "right", "up"))
-    a = (2 * (np.asarray(px) + 0.5)) / w - 1
-    b = (2 * (np.asarray(py) + 0.5)) / h - 1
+    jitter = view.get("jitter", [0, 0])
+    a = (2 * (np.asarray(px) + 0.5 + jitter[0])) / w - 1
+    b = (2 * (np.asarray(py) + 0.5 + jitter[1])) / h - 1
     d = f[None] + r[None] * (a * view["tanHalf"] * w / h)[:, None] - u[None] * (b * view["tanHalf"])[:, None]
     return d / np.linalg.norm(d, axis=1)[:, None]
 
@@ -262,20 +263,46 @@ def aliasing(l, l2, shot, marks):
     return round(float(np.mean(on)) / max(float(np.mean(off)), 0.5), 3), len(on)
 
 
+def street_light(road, pave, control):
+    """Compare the two materials in like light, even when only one side of a street is in the sun."""
+    if control is None:  # Archived panels lack the matched frame.
+        cut = 0.5 * float(np.percentile(road + pave, 95)) if road + pave else 0
+        return [x for x in road if x > cut], [x for x in pave if x > cut], {}
+    a, b = control
+    # Allow for soft penumbra and pixel jitter up to a 20% luminance loss.
+    # The complete control is independently judged, including dark samples.
+    def lit(values, reference):
+        return [v for v, direct in zip(values, reference, strict=True) if v >= 0.8 * direct]
+    return lit(road, a), lit(pave, b), {
+        "asphalt": float(np.median(a)) if len(a) >= 15 else None,
+        "pavement": float(np.percentile(b, 75)) if len(b) >= 15 else None,
+        "samples": [len(a), len(b)],
+    }
+
+
 def measure(png, shot, marks):
     rgb = np.asarray(Image.open(png).convert("RGB")).astype(np.float32)
     l = lum(rgb)
     grid = shot["grid"]
-    at = lambda px, py: float(l[py - 1 : py + 2, px - 1 : px + 2].mean())
+    at = lambda px, py, image=l: float(image[py - 1 : py + 2, px - 1 : px + 2].mean())
     placed = [row for row in grid if len(row) >= 7]
     mark = {(row[0], row[1]): marks.within(row[5], row[6]) for row in placed} if marks else {}
     paint = {(row[0], row[1]): marks.paint_at(row[5], row[6]) for row in placed if row[2] == ASPHALT and row[4] < 300} if marks else {}
-    road = [at(px, py) for px, py, m, c, t, *_ in grid if m == ASPHALT and not mark.get((px, py)) and t < 400]
+    street = [(px, py) for px, py, m, c, t, *_ in grid if m == ASPHALT and not mark.get((px, py)) and t < 400]
     # A pavement's own pixels: inside its strip (the labelled pixels above and below are pavement too), not its kerb's
     # face or the foot of a wall, which are half in shade.
     material = {(px, py): m for px, py, m, *_ in grid}
     inside = lambda px, py: material.get((px, py - 9)) == CONCRETE and material.get((px, py + 9)) == CONCRETE
-    pave = [at(px, py) for px, py, m, c, t, *_ in grid if m == CONCRETE and c in (0, 6) and t < 400 and inside(px, py)]
+    walk = [(px, py) for px, py, m, c, t, *_ in grid if m == CONCRETE and c in (0, 6) and t < 400 and inside(px, py)]
+    def samples(image):
+        return [at(x, y, image) for x, y in street], [at(x, y, image) for x, y in walk]
+    road, pave = samples(l)
+    control = None
+    if shot.get("sunControl"):
+        direct = lum(np.asarray(Image.open(png.with_name(png.stem + "@sun.png")).convert("RGB")))
+        if direct.shape != l.shape:
+            raise ValueError(f"Mismatched sun control for {png}")
+        control = samples(direct)
     near = [(px, py, m, c) for px, py, m, c, t, *_ in grid if t < 300]
 
     def terraces(which):
@@ -300,9 +327,7 @@ def measure(png, shot, marks):
     shown = sum(1 for px, py in owed if looks(px, py))
     bars = [(px, py) for (px, py), p in paint.items() if p == "crossing-yellow"]
     yellowed = sum(1 for px, py in bars if rgb[py - 1 : py + 2, px - 1 : px + 2, 0].mean() - rgb[py - 1 : py + 2, px - 1 : px + 2, 2].mean() > 30)
-    lit = 0.5 * float(np.percentile(road + pave, 95)) if road + pave else 0
-    sunny = lambda v: [x for x in v if x > lit]
-    road_lit, pave_lit = sunny(road), sunny(pave)
+    road_lit, pave_lit, sun = street_light(road, pave, control)
     two = png.with_name(png.stem + "@2x.png")
     l2 = lum(np.asarray(Image.open(two).convert("RGB"))) if two.is_file() else None
     rail, rail_runs, rails_owed = rails(l, shot, marks) if marks else (None, 0, 0)
@@ -311,6 +336,8 @@ def measure(png, shot, marks):
     alias, alias_n = aliasing(l, l2, shot, marks) if marks else (None, 0)
     return {
         "asphalt": q75(road),
+        "sunControl": sun,
+        "litSamples": [len(road_lit), len(pave_lit)],
         "asphaltLit": float(np.median(road_lit)) if len(road_lit) >= 15 else None,
         # The upper quartile: a ramped pavement's kerb follows the slope, and its face (pavement too, half in shade)
         # is where Nob Hill's grid now meets it; the median took it for the pavement (168, then 127).
@@ -353,12 +380,15 @@ def photo(place, refs, photos):
 
 def verdicts(name, r, most):
     bad = []
-    if r["asphaltLit"] is not None and r["pavement"] is not None:
-        ratio = r["asphaltLit"] / r["pavement"]
+    sun = r["sunControl"]
+    for light, road, walk in (("sunlit", r["asphaltLit"], r["pavement"]), ("control", sun.get("asphalt"), sun.get("pavement"))):
+        if road is None or walk is None:
+            continue
+        ratio = road / max(walk, 0.01)
         if ratio > 0.9:
-            bad.append(f"sunlit asphalt {r['asphaltLit']:.0f} not darker than sunlit pavement {r['pavement']:.0f}")
+            bad.append(f"{light} asphalt {road:.0f} not darker than {light} pavement {walk:.0f}")
         if ratio > most + 0.05:
-            bad.append(f"asphalt over pavement {ratio:.2f}, the photographs' most {most:.2f}")
+            bad.append(f"{light} asphalt over pavement {ratio:.2f}, the photographs' most {most:.2f}")
     if name in CLIMBS and r["terraces"] is not None and r["roadPixels"] >= 150 and r["terraces"] > 0.09:
         bad.append(f"terraces {r['terraces']:.3f}")
     if name in CLIMBS and r["pavementTerraces"] is not None and r["pavementPixels"] >= 150 and r["pavementTerraces"] > 0.09:
@@ -396,7 +426,7 @@ def main():
     ratios = {n: q["asphalt"] / q["pavement"] for n in refs if not n.startswith("_") for q in [photo(n, refs, a.photos)] if q and q.get("pavement")}
     most = max(ratios.values())
     print("photographs' road over pavement:", {n: round(v, 2) for n, v in ratios.items()})
-    print(f"{'view':24} {'asph':>4} {'pave':>4} {'terr':>5} {'p.terr':>6} {'treads':>9} {'paint':>9} {'yellow':>8} {'rails':>9} {'alias':>9}")
+    print(f"{'view':24} {'asph':>4} {'pave':>4} {'control':>9} {'terr':>5} {'p.terr':>6} {'treads':>9} {'paint':>9} {'yellow':>8} {'rails':>9} {'alias':>9}")
     for png in sorted(a.shots.glob("*.png")):
         labels = png.with_suffix(".json")
         if not labels.is_file() or png.stem.endswith("@2x"):
@@ -409,7 +439,9 @@ def main():
         results[name] = {"render": r, "photo": p, "fails": bad}
         f = lambda v, n=0: "-" if v is None else f"{v:.{n}f}"
         print(
-            f"{name:24} {f(r['asphaltLit']):>4} {f(r['pavement']):>4} {f(r['terraces'], 3):>5} {f(r['pavementTerraces'], 3):>6} {f(r['roadTreads'], 2):>4}/{f(r['pavementTreads'], 2):<4}"
+            f"{name:24} {f(r['asphaltLit']):>4} {f(r['pavement']):>4}"
+            f" {f(r['sunControl'].get('asphalt')):>4}/{f(r['sunControl'].get('pavement')):<4}"
+            f" {f(r['terraces'], 3):>5} {f(r['pavementTerraces'], 3):>6} {f(r['roadTreads'], 2):>4}/{f(r['pavementTreads'], 2):<4}"
             f" {f(r['markings'], 2):>4}/{r['paintOwed']:<4} {f(r['yellow'], 2):>4}/{r['yellowOwed']:<3} {f(r['rails'], 2):>4}/{r['railRuns']:<4} {f(r['aliasing'], 2):>4}/{r['aliasBoxes']:<4}"
             f"  {'FAIL ' + '; '.join(bad) if bad else 'ok'}"
         )

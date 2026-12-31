@@ -52,7 +52,7 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
       else if (stage.stage === 'drawing') { paused = false; drawing = 'drawing'; ticks = performance.now(); drawn(); clearInterval(ticker); ticker = setInterval(drawn, 1000) }
       else if (stage.stage === 'carving') { paused = false; drawing = 'carving'; clearInterval(ticker); ticker = undefined; cue.text = `Carving ${name = stage.name} from the drawing` }
       else if (stage.stage === 'place') { paused = false; at = [stage.at[0], stage.at[1] + 12, stage.at[2]]; if (drawing === 'no') cue.text = `Making ${name}` }
-      // Not drawn after all (make/drawn.mjs could not): it is made as any wish is, and the cue says so, with no alarm.
+      // Not drawn after all (make/drawn.ts could not): it is made as any wish is, and the cue says so, with no alarm.
       else if (stage.stage === 'asking') {
         paused = false
         if (drawing !== 'no') { drawing = 'no'; clearInterval(ticker); ticker = undefined; cue.text = `Making ${name}` }
@@ -263,7 +263,7 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
   const meaning = async (text: string) => {
     const what = kind(text, await ruled(), asksToDrive(text) && (await asker.drivable()))
     if (what !== 'plain') return what
-    // What the ghost and Enter both go by (make/library.mjs `meant`), wherever the eye is: a thing with no place where
+    // What the ghost and Enter both go by (make/library.ts `meant`), wherever the eye is: a thing with no place where
     // it looks is still the thing the words name.
     return (await asker.guess(text.replace(/^(thing|rule|play|say|said):\s*/i, ''))) ? 'thing' : 'said'
   }

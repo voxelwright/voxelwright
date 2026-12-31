@@ -20,11 +20,11 @@ import { CEILING, SET } from '../page/sound/dsp.ts'
 import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
 import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
-import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
-import { publishAudioImports } from '../sound/bank-write.mjs'
-import { findWorldHits, publishWorldBank, scanWorldHits, sustainWorldTone } from '../sound/packs/build-world.mjs'
-import { preflightRecordedOverlay } from '../sound/packs/overlay.mjs'
-import { copyGameAudioBank, verifyGameAudioBank } from '../sound/packs/game-bank.mjs'
+import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from '../sound/packs/world-cues.ts'
+import { publishAudioImports } from '../sound/bank-write.ts'
+import { findWorldHits, publishWorldBank, scanWorldHits, sustainWorldTone } from '../sound/packs/build-world.ts'
+import { preflightRecordedOverlay } from '../sound/packs/overlay.ts'
+import { copyGameAudioBank, verifyGameAudioBank } from '../sound/packs/game-bank.ts'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
 import { RADIO_PATCHES } from '../page/sound/radio.ts'
@@ -43,7 +43,7 @@ import {
   RADIO_ITEMS,
   SFX_SOURCES,
   estimateCostUsd,
-} from '../sound/ai-catalog.mjs'
+} from '../sound/ai-catalog.ts'
 import {
   MAX_ONSET_MS,
   MAX_PEAK_LINEAR,
@@ -51,7 +51,7 @@ import {
   extractPackCues,
   inspectDecodedAudio,
   trimAndNormalizePcm,
-} from '../sound/packs/extract.mjs'
+} from '../sound/packs/extract.ts'
 import {
   extractAudioFromInteraction,
   findOnsetWindows,
@@ -61,7 +61,7 @@ import {
   importLocalAudio,
   matchImportFile,
   probeDuration,
-} from '../sound/generate-ai-audio.mjs'
+} from '../sound/generate-ai-audio.ts'
 import * as ears from './ears.mjs'
 import { CHROME, has, launchChrome, serve } from './kit.mjs'
 
@@ -132,7 +132,7 @@ try {
         PACK_SFX_ITEMS.length === PACK_SFX_CUES.length &&
         PACK_SFX_ITEMS.every((i) => i.provider === 'pack' && i.pack && i.license && i.attribution) &&
         estimateCostUsd(PACK_SFX_ITEMS) === 0,
-      `all ${REQUIRED_PACK_CUES.length} Sonniss/Nox pack combat cues registered in ai-catalog.mjs with pack attribution ($0.00 API cost)`,
+      `all ${REQUIRED_PACK_CUES.length} Sonniss/Nox pack combat cues registered in ai-catalog.ts with pack attribution ($0.00 API cost)`,
     )
     check(
       powertrainOf({ name: 'sports coupe' }) === 'combustion' &&
@@ -562,7 +562,7 @@ try {
       'overlay preflight reports a partial overlay and names missing required cues explicitly (hit_concrete)',
     )
 
-    const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
+    const command = fileURLToPath(new URL('../sound/packs/build-world.ts', import.meta.url))
     const verified = execFileSync(process.execPath, [command, '--verify', ...(localPacks ? ['--local'] : [])], { encoding: 'utf8' }).trim()
     check(verified.startsWith('ok:'), verified)
   }

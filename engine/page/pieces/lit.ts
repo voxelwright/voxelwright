@@ -185,7 +185,7 @@ fn vehicleLamp(in: Out, albedo: vec3f, lf: LampFrame, cornerMask: f32) -> vec3f 
 // is not glass stands in the picture's glass; partly, darkening, on a seam in the paint; not at all on paint (the
 // engine's own, which a repaint changes) and wheels. Kept premultiplied and as it is seen (sRGB), so that its edges
 // blend without a dark fringe. Where its lamps and panes are is kept in the corner the views leave free, the whole
-// layout again at a texel to a cell (sf/detail.mjs; red a lamp, green a pane, blue how far in the view first meets the
+// layout again at a texel to a cell (sf/detail.ts; red a lamp, green a pane, blue how far in the view first meets the
 // look): a lamp shines where that says one is, as the picture draws it, a pane mirrors the street as the car's own
 // glass does, and a view lies only on what it sees.
 const DETAIL_LAYER = vec2f(1416.0, 1040.0);
@@ -229,7 +229,7 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   what /= all;
   if (got.a < 0.004) { return Detail(vec4f(0.0), 0.0, 0.0, 0.0); }
   // Out of premultiplied sRGB into the light the picture is worked in. A pane's black band is told from the rest of
-  // the pane by its green (sf/detail.mjs PANE and CLEAR: 10 and 50 of 255).
+  // the pane by its green (sf/detail.ts PANE and CLEAR: 10 and 50 of 255).
   let seen = got.rgb / got.a;
   return Detail(vec4f(pow(seen, vec3f(2.2)), got.a), what.x, what.y, clamp((0.196 - seen.g) / 0.157, 0.0, 1.0));
 }

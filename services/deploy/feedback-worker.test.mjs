@@ -7,10 +7,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { clearJwksCache } from './access.mjs'
-import { buildBoundedContextJson, FEEDBACK_CONTEXT_MAX_BYTES, signWebhookPayload } from './feedback-store.mjs'
-import { classifyFeedbackHeuristic, classifyFeedbackWithJev, normalizeJevClassification } from './jev-classifier.mjs'
-import { createWorldWorker, securityHeaders } from './worker.mjs'
+import { clearJwksCache } from './access.ts'
+import { buildBoundedContextJson, FEEDBACK_CONTEXT_MAX_BYTES, signWebhookPayload } from './feedback-store.ts'
+import { classifyFeedbackHeuristic, classifyFeedbackWithJev, normalizeJevClassification } from './jev-classifier.ts'
+import { createWorldWorker, securityHeaders } from './worker.ts'
 
 function bytesToB64url(bytes) {
   let bin = ''
@@ -33,7 +33,7 @@ function createFakeR2() {
   }
 }
 
-/** Minimal in-memory D1 stand-in implementing the exact statements used by feedback-store.mjs. */
+/** Minimal in-memory D1 stand-in implementing the exact statements used by feedback-store.ts. */
 function createFakeD1() {
   const reports = new Map()
   const hotspots = new Map() // `${city_id}::${grid_cell}` -> row

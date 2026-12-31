@@ -3,7 +3,7 @@ title: Voxels.World and 3-layer architecture
 description: How Voxelwright separates its reusable engine, opt-in kits, Voxels.World places, standalone games, and services — enforced in CI.
 ---
 
-Voxelwright is organized as a strict **3-layer monorepo** with one-way dependencies enforced by CI (`node scripts/arch-lint.mjs`):
+Voxelwright is organized as a strict **3-layer monorepo** with one-way dependencies enforced by CI (`node scripts/arch-lint.ts`):
 
 | Layer | Folders | Responsibility | Allowed imports |
 | --- | --- | --- | --- |

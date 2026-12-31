@@ -66,6 +66,10 @@ export class Level {
   roof = -1e9
   /** The same for each quarter of the box round the eye's own sector (which is in all four): -x -z, +x -z, -x +z, +x +z. */
   roofs = [-1e9, -1e9, -1e9, -1e9]
+  /** Clamped eye sector `(sx, sy, sz)` for which `roofs` and `whole` were last computed (#2580). */
+  roofEyeSx = NaN
+  roofEyeSy = NaN
+  roofEyeSz = NaN
   /** The part of the box that is whole: low and high corners in this level's sectors (high exclusive). Empty when low equals high. */
   whole: { low: [number, number, number]; high: [number, number, number] } = { low: [0, 0, 0], high: [0, 0, 0] }
   /**
@@ -116,6 +120,34 @@ export class Level {
   slot(sx: number, sy: number, sz: number): number {
     if (this.pow2) return (sx & this.maskX) | ((sz & this.maskZ) << this.shiftX) | ((sy & this.maskY) << this.shiftXZ)
     return mod(sx, this.gx) + this.gx * (mod(sz, this.gz) + this.gz * mod(sy, this.gy))
+  }
+  /** True when every sector in the half-open box `[x0..x1) × [y0..y1) × [z0..z1)` is `>= READY`, with zero allocations. */
+  allReady(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): boolean {
+    const state = this.state
+    if (this.pow2) {
+      const mx = this.maskX, my = this.maskY, mz = this.maskZ, sx = this.shiftX, sxz = this.shiftXZ
+      for (let y = y0; y < y1; y++) {
+        const yOff = (y & my) << sxz
+        for (let z = z0; z < z1; z++) {
+          const yzOff = yOff | ((z & mz) << sx)
+          for (let x = x0; x < x1; x++) {
+            if (state[yzOff | (x & mx)] < READY) return false
+          }
+        }
+      }
+      return true
+    }
+    const gx = this.gx, gy = this.gy, gz = this.gz
+    for (let y = y0; y < y1; y++) {
+      const wy = mod(y, gy) * gz
+      for (let z = z0; z < z1; z++) {
+        const base = (wy + mod(z, gz)) * gx
+        for (let x = x0; x < x1; x++) {
+          if (state[base + mod(x, gx)] < READY) return false
+        }
+      }
+    }
+    return true
   }
   holds(sx: number, sy: number, sz: number): boolean {
     const o = this.origin

@@ -1,9 +1,9 @@
 // Two people play in one shared San Francisco as anybody does, and the server never doubts where they are (#2460,
-// rules/honest-place.mjs): they walk, sprint, fall from high up, drive, jump out at speed and travel by the map.
+// rules/honest-place.ts): they walk, sprint, fall from high up, drive, jump out at speed and travel by the map.
 // Every telling the world did not take is counted by the page that made it (`engine.refused`). None may be.
 //
 //   node test/together-honest.mjs [--out <dir>] [--spot x,z] [--built]
-import { together } from './lib/together.mjs'
+import { together } from './lib/together.ts'
 
 const t = await together(['Ada', 'Bram'], { query: '&street=0&quality=med' })
 const { ada, bram } = t

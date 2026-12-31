@@ -129,10 +129,13 @@ export function createTrafficReactive(tc: TrafficShared) {
   } = tc.models
   const probe = () => {
     const simTime = tc.simTimeNow()
-    for (let n = tc.looks.length - 1; n >= 0; n--) {
+    // Time-slice due road blast probes (at most 1 look per frame) so 50-rocket barrages never stall rAF (#2855).
+    let ran = 0
+    for (let n = tc.looks.length - 1; n >= 0 && ran < 1; n--) {
       const s = tc.looks[n]
       if (simTime < s.when) continue
       tc.looks.splice(n, 1)
+      ran++
       const reach = Math.max(s.radius * 3 + 90, 180)
       const seen = new Set<Road>()
       for (let gx = Math.floor((s.at[0] - reach) / GRID); gx <= Math.floor((s.at[0] + reach) / GRID); gx++) {
@@ -140,10 +143,12 @@ export function createTrafficReactive(tc: TrafficShared) {
           for (const r of roadGrid.get(cellKeyOf(gx, gz)) ?? []) seen.add(r)
         }
       }
+      const alreadyHasCrater = tc.craters.some((h) => Math.hypot(h.x - s.at[0], h.z - s.at[2]) < 24)
       let bad = 0, sx = 0, sz = 0
       for (const r of seen) {
+        if (r.blocked && alreadyHasCrater) continue
         let broken = false
-        for (let lane = 0; lane < r.lanes; lane++) for (let d = 0; d <= r.len; d += 8) {
+        for (let lane = 0; lane < r.lanes && !(broken && alreadyHasCrater); lane++) for (let d = 0; d <= r.len; d += 8) {
           lanePoint(r, lane, d, tc.P)
           if (Math.hypot(tc.P.x - s.at[0], tc.P.z - s.at[2]) > reach) continue
           for (const side of [0, -9, 9]) {
@@ -158,8 +163,12 @@ export function createTrafficReactive(tc: TrafficShared) {
               || (tc.o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0 && tc.o.land.world_kind(x, Math.floor(baseY + 7), z) !== 0)
               || (tc.o.land.world_kind(x, Math.floor(baseY + 2), z) !== 0 && tc.o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0)
               || (by <= -1_000_000 && g > -25 && f - g > 8)
-            if (hole || heap) { broken = true; bad++; sx += px; sz += pz }
+            if (hole || heap) {
+              broken = true; bad++; sx += px; sz += pz
+              if (alreadyHasCrater) break
+            }
           }
+          if (broken && alreadyHasCrater) break
         }
         if (broken) {
           const wasBlocked = r.blocked
@@ -177,7 +186,16 @@ export function createTrafficReactive(tc: TrafficShared) {
         const cx = sx / bad, cz = sz / bad
         if (!tc.craters.some((h) => Math.hypot(h.x - cx, h.z - cz) < 24)) tc.craters.push({ x: cx, z: cz, r: s.radius + 10 })
       }
-      if ((s.retries ?? 0) > 0) tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: s.retries! - 1 })
+      if ((s.retries ?? 0) > 0) {
+        const nextWhen = simTime + 1.5
+        const merged = tc.looks.find((l) => Math.hypot(l.at[0] - s.at[0], l.at[2] - s.at[2]) < 48 && Math.abs(l.when - nextWhen) < 0.75)
+        if (merged) {
+          merged.radius = Math.max(merged.radius, s.radius)
+          merged.retries = Math.max(merged.retries ?? 0, s.retries! - 1)
+        } else {
+          tc.looks.push({ at: s.at, radius: s.radius, when: nextWhen, retries: s.retries! - 1 })
+        }
+      }
       for (const c of tc.parked.values()) if (!vehicleThingOf(c.lifecycle) && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach + c.model.long) { settle(c, true); tc.syncVehicle(c) }
     }
   }
@@ -194,7 +212,16 @@ export function createTrafficReactive(tc: TrafficShared) {
       if (tc.o.cuts.length < tc.cutsHeard) tc.cutsHeard = 0
       for (; tc.cutsHeard < tc.o.cuts.length; tc.cutsHeard++) {
         // Probe immediately on newly settled rubble/cuts so approaching cruisers reroute on the same tick (#1774).
-        tc.looks.push({ at: tc.o.cuts[tc.cutsHeard].at, radius: tc.o.cuts[tc.cutsHeard].radius, when: simTime, retries: 4 })
+        // Coalesce overlapping cuts within 4.8 m so rocket barrages do not queue redundant road scans (#2855).
+        const cut = tc.o.cuts[tc.cutsHeard]
+        const merged = tc.looks.find((l) => Math.hypot(l.at[0] - cut.at[0], l.at[2] - cut.at[2]) < 48 && Math.abs(l.when - simTime) < 0.75)
+        if (merged) {
+          merged.radius = Math.max(merged.radius, cut.radius)
+          merged.when = Math.min(merged.when, simTime)
+          merged.retries = Math.max(merged.retries ?? 0, 4)
+        } else {
+          tc.looks.push({ at: cut.at, radius: cut.radius, when: simTime, retries: 4 })
+        }
       }
     }
     if (tc.o.shocks.length < tc.heard) tc.heard = 0

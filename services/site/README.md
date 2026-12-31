@@ -2,7 +2,7 @@
 
 The owner's personal site: the front page at zahynailo.dev and the blog under `/blog/`. A small custom static generator in Node, with no framework. Every page is published twice, as HTML for people and as Markdown for agents, and every page is drawn with the Voxelmorphism kit from `../../engine/kit`.
 
-[The site guide](../../guide/site.md) explains what the build writes (the front page at `/` and `/lite/`), the live city that [deploy](../deploy/landing.mjs) lays behind the front page's still, the embeds, the `ai-session/1` format, feature flags, the kit and the older landing. [The deploy guide](../../guide/deploy.md) explains how `dist/` reaches zahynailo.dev.
+[The site guide](../../guide/site.md) explains what the build writes (the front page at `/` and `/lite/`), the live city that [deploy](../deploy/landing.ts) lays behind the front page's still, the embeds, the `ai-session/1` format, feature flags, the kit and the older landing. [The deploy guide](../../guide/deploy.md) explains how `dist/` reaches zahynailo.dev.
 
 ## Commands
 
@@ -86,9 +86,9 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 
 ## Settings
 
-`site.config.mjs` holds the title, description, origin (`https://zahynailo.dev`), `base: "/blog/"`, social links, `flags` and `negotiateMarkdown`.
+`site.config.ts` holds the title, description, origin (`https://zahynailo.dev`), `base: "/blog/"`, social links, `flags` and `negotiateMarkdown`.
 
-`negotiateMarkdown` turns on `src/worker.mjs`, which answers `Accept: text/markdown` on page routes with the page's `.md` twin. Both `npm run dev` (`site/cloudflare.config.ts`) and `deploy/cloudflare.config.ts` read it (off by default so zahynailo.dev stays an assets-only Worker). The `.md` addresses and alternate links work either way.
+`negotiateMarkdown` turns on `src/worker.ts`, which answers `Accept: text/markdown` on page routes with the page's `.md` twin. Both `npm run dev` (`site/cloudflare.config.ts`) and `deploy/cloudflare.config.ts` read it (off by default so zahynailo.dev stays an assets-only Worker). The `.md` addresses and alternate links work either way.
 
 ## Rules
 
@@ -101,22 +101,22 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 
 ```
 posts/<slug>/index.md   working copies of posts and their files, ignored by git
-site.config.mjs         settings
+site.config.ts         settings
 generator/              the build: posts, Markdown and embeds, pages, feeds, the kit, the front page, the landing
-generator/home.mjs      the front page at /: the still, the links on its signs, the fog, and all its CSS inlined
-generator/home-controls.mjs  the front page's settings unit and radio: markup, and the one inlined sheet
-generator/trim-css.mjs  the kit's hardware sheets cut to one page's markup, for CSS that is inlined
-generator/render.mjs    Markdown to HTML with no Node in it, so the editor's browser renders a post as the build does
-generator/compose.mjs   every blog page and feed from a list of posts, shared by the build and the deployed Worker
-generator/store.mjs     the whole blog from the build's `shell.json` and the posts in the store, for the deployed Worker
-generator/rack.mjs      the blog's shell as rack hardware: header, rail, finish strip, keys, the search and export links
-lib/paths.mjs           the base path and page-to-Markdown rules, shared by build, Worker, checks and dev server
+generator/home.ts      the front page at /: the still, the links on its signs, the fog, and all its CSS inlined
+generator/home-controls.ts  the front page's settings unit and radio: markup, and the one inlined sheet
+generator/trim-css.ts  the kit's hardware sheets cut to one page's markup, for CSS that is inlined
+generator/render.ts    Markdown to HTML with no Node in it, so the editor's browser renders a post as the build does
+generator/compose.ts   every blog page and feed from a list of posts, shared by the build and the deployed Worker
+generator/store.ts     the whole blog from the build's `shell.json` and the posts in the store, for the deployed Worker
+generator/rack.ts      the blog's shell as rack hardware: header, rail, finish strip, keys, the search and export links
+lib/paths.ts           the base path and page-to-Markdown rules, shared by build, Worker, checks and dev server
 lib/editor/             shared WYSIWYG blog editor: pure-JS Markdown parser/validator, Drafts/Editor UI, and local disk store
-lib/flags.mjs           feature flags (features/README.md)
+lib/flags.ts           feature flags (features/README.md)
 lib/session/            the ai-session/1 format, importers, redaction and rendering
-src/worker.mjs          the Markdown negotiation Worker (dev only)
-static/home/            the front page's scripts and sheets, and its stills (scripts/stills.mjs takes them)
-static/rack.js          works the rack: finishes, the Light knob, shortcuts, reading progress
+src/worker.ts          the Markdown negotiation Worker (dev only)
+static/home/            the front page's scripts and sheets, and its stills (scripts/stills.ts takes them)
+static/rack.ts          works the rack: finishes, the Light knob, shortcuts, reading progress
 static/rack/            the search and export windows, the list's contour map and its hero picture (hero.webp, when there is one)
 static/                 site.css and a sheet a page (post, about, fittings), site.js, fonts, the landing, the 404 page, share cards, the support button
 features/               features behind flags

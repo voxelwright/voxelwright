@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { PROFILES } from './play-gate.mjs'
 
 /** The compiles of a boot: how long they took, how many overlapped, and how long nothing was compiling before `until`. */
@@ -228,7 +228,7 @@ async function main() {
   if (!site.address) {
     const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
     const served = has('built')
-      ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1', 0)
+      ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1', 0)
       : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
     site = { ...served, address: `${served.url}/sf/index.html` }
   }

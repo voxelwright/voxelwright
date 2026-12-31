@@ -30,7 +30,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildCrashField, VehicleDeformation } from '../page/crash-field.ts'
 import { useFineCore } from '../page/fine-core.ts'
-import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.mjs'
+import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.ts'
 import { setHuskStreet } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import { car } from '../page/living.ts'
@@ -142,7 +142,7 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     assert.equal(detachedWheelsPartMask(1 << c), ((1 << w.tirePartId) | (1 << w.wheelPartId)) >>> 0)
     assert.ok(w.hubPartId >= 32)
   }
-  // Foot-index -> canonical sculpted corner mapping works for BOTH front-first and rear-first (`car()`/`fleet.mjs`) layouts.
+  // Foot-index -> canonical sculpted corner mapping works for BOTH front-first and rear-first (`car()`/`fleet.ts`) layouts.
   const frontFirstFeet = [
     { at: [35, 3, 1] }, { at: [35, 3, 17] },
     { at: [7, 3, 1] }, { at: [7, 3, 17] },

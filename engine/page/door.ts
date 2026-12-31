@@ -1,6 +1,6 @@
 // A page's way into a world it was not served by (#526): a dedicated server on someone's own machine, found through a
 // master server (`?master=<address>&lobby=<id or code>`) and reached straight over WebRTC data channels. The door on
-// the other end (engine/door.mjs, which says what goes over each channel) carries the world's HTTP over them; here it
+// the other end (engine/door.ts, which says what goes over each channel) carries the world's HTTP over them; here it
 // is a `fetch` that link.ts uses in place of the browser's.
 //
 // The host is a stranger. What comes through this door is data: replies and the world's stream, bounded in size,
@@ -12,7 +12,7 @@ import { FRAME_MOST } from './link.ts'
 import { isPhrase } from './join-link.ts'
 import { doorClock, sane } from './door-clock.ts'
 import type { SkyAsk } from './world-sky.ts'
-import { COLOURS } from '../rules/player-colour.mjs'
+import { COLOURS } from '../rules/player-colour.ts'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, plain, signed, unlike } from './wire.ts'
 
 export interface Door {
@@ -22,7 +22,7 @@ export interface Door {
   readonly name: string
   /** The release this page draws (the world must stand on it), or null for the generated town. */
   readonly pin: string | null
-  /** Its place among those here, as the door numbers them (door.mjs `spot`): where it stands is dealt by it (arrival.ts). 0 where the server said none. */
+  /** Its place among those here, as the door numbers them (door.ts `spot`): where it stands is dealt by it (arrival.ts). 0 where the server said none. */
   readonly spot: number
   /** What the server said of itself as it let this page in. Text someone typed: to be shown as text. */
   readonly server: { name: string; about: string; most: number; build: string; admins: boolean; /** Its phrase (guide/multiplayer.md), where it has one. */ phrase: string | null }
@@ -31,7 +31,7 @@ export interface Door {
   /** Whether this page may make a thing now, as the server says (only admins build there, or too many made this minute): why not, or null. Asked before any model is. */
   may(): Promise<string | null>
   /** Who is here now, as the server names them (the lobby's panel, lobbies.ts): `me` marks this page. Empty when the server did not answer. */
-  people(): Promise<{ name: string; me: boolean; /** Theirs on the map (rules/player-colour.mjs); a server that says none, or no such colour, gives none. */ colour?: string }[]>
+  people(): Promise<{ name: string; me: boolean; /** Theirs on the map (rules/player-colour.ts); a server that says none, or no such colour, gives none. */ colour?: string }[]>
   /** The server's time now, ms (door-clock.ts), or null while it has not said: a server of an older build never does. */
   time(): number | null
   /** The stream to the world broke and will not mend: the door is closed, and `ongone` told why. */
@@ -94,7 +94,7 @@ export class Refused extends Error {
   readonly wait: number
   constructor(message: string, why: Why, wait = 0) { super(message); this.why = why; this.wait = wait }
 }
-/** The word for what a server's door said (door.mjs `greet`, `answer`): its own words, read by what they begin with. */
+/** The word for what a server's door said (door.ts `greet`, `answer`): its own words, read by what they begin with. */
 const doorWhy = (said: string): { why: Why; wait: number } => {
   const wait = Number(/wait (\d+) s/.exec(said)?.[1] ?? 0)
   if (said === 'the server is full') return { why: 'full', wait }
@@ -121,7 +121,7 @@ const PINGS_OUT = 8
 /** The least time between two words of how much of the world's stream has come, ms. */
 const GOT_EVERY = 100
 
-/** Whether what the door said (door.mjs, server.mjs) as it let go of this page is something to come back from: it is stopping or starting again, or the line was too slow or silent. */
+/** Whether what the door said (door.ts, server.ts) as it let go of this page is something to come back from: it is stopping or starting again, or the line was too slow or silent. */
 export const comesBack = (said: string): boolean => /^(the server is stopping|it is starting again|nothing heard from this page|this page fell too far behind|this page does not read what it asked for)/.test(said)
 
 /** The key this browser keeps for servers (IndexedDB; its private half cannot be read out): who it is to them, across reloads and tabs. Where nothing can be kept, a new one each time. */

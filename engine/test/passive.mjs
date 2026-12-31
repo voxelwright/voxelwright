@@ -1,5 +1,5 @@
 // Passive mode in a shared city (#2447): players hurt each other everywhere and always, unless one of them is passive. The
-// judge by itself (rules/passive.mjs), by a table and by seeded sequences; whose doing a blow is (rules/harm.mjs); then
+// judge by itself (rules/passive.ts), by a table and by seeded sequences; whose doing a blow is (rules/harm.ts); then
 // a real server: a blast, a car, a car set off, a fight that nobody ducks out of, and a stranger's asks. No browser.
 //
 //   node test/passive.mjs
@@ -9,13 +9,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { passiveAnswer } from '../page/link.ts'
 import { PASSIVE_WORDS, passiveSwitch, passiveTag } from '../page/passive.ts'
-import { blows } from '../rules/blows.mjs'
-import { harm } from '../rules/harm.mjs'
-import { COASTS, ENDS, FIGHT, FRESH, FRESH_AGAIN, passives } from '../rules/passive.mjs'
-import { shooting } from '../rules/shooting.mjs'
-import { BLADE, DENT, FIRE, LASER, PANE, ROUND, TYRE, WAVE } from '../rules/shots.mjs'
-import { things } from '../rules/things.mjs'
-import { BLOW, HERE } from '../serve/protocol.mjs'
+import { blows } from '../rules/blows.ts'
+import { harm } from '../rules/harm.ts'
+import { COASTS, ENDS, FIGHT, FRESH, FRESH_AGAIN, passives } from '../rules/passive.ts'
+import { shooting } from '../rules/shooting.ts'
+import { BLADE, DENT, FIRE, LASER, PANE, ROUND, TYRE, WAVE } from '../rules/shots.ts'
+import { things } from '../rules/things.ts'
+import { BLOW, HERE } from '../serve/protocol.ts'
 import { serve } from './kit.mjs'
 
 // ── The rules, by a table ──
@@ -476,5 +476,5 @@ try {
     // A page from before this asks nothing and is told one word more; a server from before this knows no such ask.
     assert.equal(Object.keys(seen.get('ada')).includes('passive'), false, 'nobody who never asked is told of as anything new')
   } finally { clearInterval(saying); void reader.cancel().catch(() => {}) }
-} finally { server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 console.log('passive: ok')

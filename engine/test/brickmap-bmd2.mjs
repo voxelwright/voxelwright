@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { ball, fineRows, rows } from '../page/edits.ts'
 import { GpuCascadeMips } from '../page/paged-cascade-mips.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
-import { confirmPatch as confirm, pagedBudget } from '../page/paged-bricks.ts'
+import { confirmPatch as confirm, houseQuartersFor, pagedBudget, PHONE_DEFAULT_POOL_MIB, PHONE_MIN_POOL_MIB } from '../page/paged-bricks.ts'
 import {
   GpuBrickPredictor,
   PREDICT_RING_CAP,
@@ -21,7 +21,7 @@ import { MISSING, READY, STALE } from '../page/world-slots.ts'
 import { columnKey, UNREADY, World } from '../page/world.ts'
 import { stageWorldSettled } from '../player/stage.ts'
 import { materials } from '../page/march/materials.ts'
-import { pagedSectors } from './lib/paged-sectors.mjs'
+import { pagedSectors } from './lib/paged-sectors.ts'
 import { read as readTold } from '../page/told.ts'
 
 const MiB = 1 << 20, paletteWords = (65536 / 4) + 8192
@@ -90,6 +90,22 @@ test('tier budgets cap a single binding at either adapter limit and on constrain
   assert.equal(pagedBudget({ ...limits, maxBufferSize: 64 * MiB + 123 }, 'high', false), 64)
   assert.throws(() => pagedBudget({ ...limits, maxStorageBuffersPerShaderStage: 7 }, 'min', false))
   assert.throws(() => pagedBudget({ ...limits, maxBufferSize: 1 }, 'min', false))
+  // Quarter cells of house fronts are most of what a city street takes of the pool (#2844): none where it would not be
+  // whole with them, and those of the nearest box alone where it would.
+  assert.deepEqual([PHONE_MIN_POOL_MIB, PHONE_DEFAULT_POOL_MIB, pagedBudget(limits, 'med', true, 2048), pagedBudget(limits, 'min', false)].map(houseQuartersFor), [0, 0, 0, 0])
+  assert.deepEqual(['med', 'high', 'ultra'].map(tier => houseQuartersFor(pagedBudget(limits, tier, false))), [1, 1, 1])
+})
+
+test('a world that is not told how fine its houses are goes by its pool', () => {
+  // The front page's view did not say, had them in both boxes of a phone's pool, and made the same columns without end (#2844).
+  const told = (mib, extra) => {
+    const post = Worker.prototype.postMessage, asked = []
+    Worker.prototype.postMessage = function (data, transfer) { if (data.open) asked.push(data.open.houseQuarters); return post.call(this, data, transfer) }
+    const { world } = setup(mib * MiB / 4, extra)
+    try { return [world.options.houseQuarters, ...asked] } finally { world.destroy(); Worker.prototype.postMessage = post }
+  }
+  assert.deepEqual([PHONE_DEFAULT_POOL_MIB, 160].map(mib => told(mib)), [[0, 0], [1, 1]])
+  assert.deepEqual(told(PHONE_DEFAULT_POOL_MIB, { houseQuarters: 2 }), [2, 2])
 })
 
 test('Wasm BMD2 accepts exact revisions, rejects a gap or a corrupt tail atomically and retains the ACK', () => {
@@ -353,7 +369,8 @@ test('a refused first placement retains the far exclusions it inherited from the
     column(world, 0, 8, new Uint32Array(), 1)
     const fine = fineRows(Int32Array.of(124, 125, 2200, 124, 0x5503), [31, 550, 31, 32, 551, 32])
     world.edit(fine, { request: { farSize: 256, farSeed: [[-2000, 510, -2000, -1800, 565, -1800]] }, receive })
-    world.edit(paint(0x5503), { request: { farSize: 256 }, receive })
+    // (Wide enough to be seen from where the far model stands: edit-reactions.ts leaves a smaller one out.)
+    world.edit(ball(31, 550, 31, 8, 0x5503), { request: { farSize: 256 }, receive })
     await drain(world)
     assert.equal(replies[0].refused, true)
     assert.equal(replies[1].far[0].index, 1)
@@ -535,8 +552,10 @@ test('the worker samples material before the blast and obstacles, lamps, far exc
     assert.equal(near.lamps[0].x, 32)
     assert.equal(near.lamps.length, 1)
     assert.deepEqual(blast.lamps, [])
-    assert.equal(first.far[0].index, blast.far[0].index)
-    assert.ok(first.far[0].box[0] > blast.far[0].box[0])
+    // A lamp is too small to be seen from far off and takes nothing of the far model; the blast that takes the lamps does.
+    assert.deepEqual([first.far, near.far], [[{ index: -1 }], [{ index: -1 }]])
+    assert.equal(blast.far[0].index, 0)
+    assert.ok(blast.far[0].box[0] <= at[0] - 10 && blast.far[0].box[3] >= at[0] + 10)
     assert.equal(blast.impact.kind, 0x2e0f)
     assert.equal(blast.impact.smoke.length, 64)
     assert.equal(blast.impact.smoke[1 + 4 + 16], 0)

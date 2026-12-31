@@ -16,7 +16,7 @@ import { compile, patch, sounds } from '../page/sound/patch.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from '../page/sound/kinds.ts'
 import { worldHushControl } from '../page/sound/sound.ts'
 import { hearing } from '../page/sound/world.ts'
-import { preflightRecordedOverlay, requiredRecordedOverlayCues, resolveOverlayDir } from '../sound/packs/overlay.mjs'
+import { preflightRecordedOverlay, requiredRecordedOverlayCues, resolveOverlayDir } from '../sound/packs/overlay.ts'
 import * as ears from './ears.mjs'
 import { arg } from './kit.mjs'
 

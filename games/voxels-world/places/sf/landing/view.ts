@@ -1,5 +1,5 @@
 // zahynailo.dev's live view (#2288): the city seen from the park, drawn into a canvas of a page that is complete
-// without it (services/site/generator/home.mjs: the still of this very view, the signs' links, the fog and the
+// without it (services/site/generator/home.ts: the still of this very view, the signs' links, the fog and the
 // controls). The page loads this module once it has shown itself, and shows the canvas when the picture is in.
 //
 // It says what it needs, one import at a time, and holds nothing of the game: the core, the makers of cells, the march,
@@ -434,7 +434,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       reach: () => farModel.reach * M, handover: (x, z) => (farModel.reach > 0 ? farModel.handover(x, z) : Infinity),
       cell: (x, y, z) => { const p = [x, y, z]; for (const l of world.levels) { const s = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * s && v < (l.origin[a] + l.grid[a]) * s)) return 1 << l.index } return Infinity },
       done: () => world.editCount, edits: () => world.done(), editsSince: (from) => world.editsSince(from),
-      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.feet_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
+      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.roof_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
       pose, began: { ...pose }, view: () => seen, canvas,
       input: { locked: false, always: () => () => {} } as unknown as BoardNeeds['input'], hud: { notice() {} } as unknown as BoardNeeds['hud'],
       day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => Promise.resolve(null), aloft() {}, edit: false,

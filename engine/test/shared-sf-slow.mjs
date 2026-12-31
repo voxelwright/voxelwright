@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, here, serve } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { car } from '../page/living.ts'
 
 const failures = []
@@ -391,7 +391,7 @@ try {
   // ── A host that says nothing at the start ────────────────────────────────────
   await step('a host that stalls the pointer or the manifest fails the start, plainly, in bounded time', 45_000, async () => {
     const start = (release, n) => new Promise((done) => {
-      const t0 = clock(), child = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(scratch, `stall${n}.log`), '--release', release, '--release-cache', join(scratch, `kept-stall${n}`)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+      const t0 = clock(), child = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', join(scratch, `stall${n}.log`), '--release', release, '--release-cache', join(scratch, `kept-stall${n}`)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
       let err = ''
       child.stderr.on('data', (d) => { err += d })
       const kill = setTimeout(() => child.kill(), 30_000)

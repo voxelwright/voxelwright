@@ -110,7 +110,18 @@ impl Bodies {
             }
             self.far.push(next);
         }
+        if anomalies::enabled() {
+            anomalies::record(anomalies::EVENT_FAR_ENQUEUED, 0, 0, super::stats::count(WIDE.iter().product()));
+        }
         self.prune_ground_mutations();
+    }
+
+    /// Every tower box is queued here.
+    pub(super) fn queue_tall_far(&mut self, job: TallFar) {
+        if anomalies::enabled() {
+            anomalies::record(anomalies::EVENT_FAR_ENQUEUED, 0, 0, super::stats::count(TALL_WIDE.iter().product()));
+        }
+        self.tall_far.push(job);
     }
 
     fn defer_display(&mut self, job: Far) {
@@ -143,6 +154,41 @@ impl Bodies {
             job.from_y = pass.from_y;
             self.far.push(job);
         }
+    }
+
+    /// The ordinary gather anchors all four side faces. A floor reaching
+    /// opposite faces can therefore stand over a cut. Only escalate a weakened
+    /// section, using the 4³ blocks we already gathered and repaired. A single
+    /// floor slab above an open lobby must not count as an entire shaft.
+    fn tower_cut(&self, blocks: &support::Blocks) -> Option<([i32; 3], i32)> {
+        if !crate::bay::on() { return None; }
+        // Use the center of three layers outside the nominal crater. At
+        // four cells per layer the reference center is two metres higher.
+        const SHAFT_OFFSET: usize = TALL_CHARGE as usize / support::BLOCK;
+        let r = &blocks.region;
+        let [nx, ny, nz] = r.size;
+        let layer = nx * nz;
+        let plane = |y: usize| &blocks.count[y * layer..(y + 1) * layer];
+        let area = |y| plane(y).iter().map(|&n| n as u64).sum::<u64>();
+        let mut checked = 0u64;
+        for &(at, radius) in self.scars.iter().rev() {
+            if !(FAR_FROM..TALL_CHARGE).contains(&radius) || Self::far_low(at) != r.low { continue; }
+            let y = (at[1] - r.low[1]) as usize / blocks.by;
+            let reference = y + SHAFT_OFFSET;
+            debug_assert!(y > 0 && reference + 1 < ny && y < 64);
+            if checked & (1 << y) != 0 { continue; }
+            checked |= 1 << y;
+            let above = plane(reference);
+            let spans_x = above.chunks_exact(nx).any(|row| row[0] > 0)
+                && above.chunks_exact(nx).any(|row| row[nx - 1] > 0);
+            let spans_z = above[..nx].iter().any(|&v| v > 0) && above[layer - nx..].iter().any(|&v| v > 0);
+            if !spans_x && !spans_z { continue; }
+            let weakest = |i| area(i).min(area(i - 1)).min(area(i + 1));
+            let cut = weakest(y);
+            let shaft = weakest(reference);
+            if cut * 100 < shaft * support::TOWER_SHEAR_PERCENT { return Some((at, radius)); }
+        }
+        None
     }
 
     /// What a narrow box could not say: a thing wider than the box round a blast stands on that box's sides, which
@@ -342,6 +388,19 @@ impl Bodies {
             self.far[k].repair_sectors = Vec::new();
             self.far[k].repair_next = 0;
             self.far[k].repair_rounds = repair_rounds;
+            // Only the authoritative base pass can start a tower collapse.
+            // Recovery replays committed edits and must never release twice.
+            if !self.far[k].display_only && self.far[k].from_y == low[1]
+                && let Some((at, radius)) = self.tower_cut(&blocks)
+                && {
+                    let _cause = anomalies::scope_cause(anomalies::CAUSE_FAR_RELEASE, 0, 0);
+                    self.ask_tall_far(at, radius)
+                }
+            {
+                self.finish_far(k);
+                self.prune_ground_mutations();
+                return 0;
+            }
             super::stats::tally(|t| t.far_solves += 1);
             let job = &self.far[k];
             let loose = if job.display_only {
@@ -564,12 +623,13 @@ impl Bodies {
 
     /// What a wide box was found to let go leaves the world and is bodies, all in this call, as the world now stands.
     fn let_go_far(&mut self, k: usize) -> usize {
+        let _cause = anomalies::scope_cause(anomalies::CAUSE_FAR_RELEASE, 0, 0);
         let display_only = self.far[k].display_only;
         let solved = self.far[k].solved.take().unwrap();
         // Something filled or grew back next to what it found loose since, or the edits since are no longer all
         // known: what stands may have changed, which no recheck of the loose cells can tell. Ask the box again, and
         // that time decide and let go in one call, so it cannot be put off for ever.
-        if self.refilled_near(solved.edits_gen_at, solved.reach) {
+        if self.far[k].restarts < 2 && self.refilled_near(solved.edits_gen_at, solved.reach) {
             self.ask_far_again(k);
             return 0;
         }
@@ -619,6 +679,7 @@ impl Bodies {
     /// `after` is how many of the solver's own edits the blast's maker had heard of; `spark` is whether it sets things
     /// alight. Returns how many bodies were made.
     pub fn blast(&mut self, at: [i32; 3], radius: i32, after: Option<usize>, spark: bool) -> usize {
+        let _cause = anomalies::scope_cause(anomalies::CAUSE_BLAST, 0, 0);
         self.fell_round(at, radius, self.ground.edit_insert_at(after));
         let far = radius * 3 + 2;
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
@@ -640,8 +701,7 @@ impl Bodies {
 
         // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
         // and local `release_box` stays tight (`<= 96x144x96` on phone, `<= 112x144x112` on desktop/tablet).
-        const { assert!(FAR_FROM <= 20) };
-        let tall_owned = radius >= 20 && self.ask_tall_far(at, radius);
+        let tall_owned = radius >= TALL_CHARGE && self.ask_tall_far(at, radius);
         let rel_size = self.blast_support_size(radius, tall_owned);
         let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
         let rel_sbox = (
@@ -853,7 +913,7 @@ impl Bodies {
                         self.tall_far.remove(0);
                     }
                 }
-                self.tall_far.push(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: None });
+                self.queue_tall_far(TallFar { low, wait: 0.25, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave: None });
             }
         }
         true
@@ -868,6 +928,7 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("tall far");
         let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Tall);
+        let _cause = anomalies::scope_cause(anomalies::CAUSE_TALL_FAR, 0, 0);
         if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
             return 0;
         }
@@ -1006,7 +1067,7 @@ impl Bodies {
         if loose_count == 0 {
             let next = recheck_low.unwrap_or(low);
             if recheck && !self.tall_far.iter().any(|f| f.low == next) {
-                self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade, cleave });
+                self.queue_tall_far(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade, cleave });
             }
             return 0;
         }
@@ -1335,7 +1396,7 @@ impl Bodies {
             }
         }
         // Pre-mark sectors wholly above ground that this wave empties to 100% air as `Kept::Same(0)` + `Sector::Air`
-        // BEFORE `self.change_boxes(clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
+        // BEFORE `self.change_tower_boxes(low, clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
         // and falling chunks tumbling through the emptied 260 m of sky never trigger 11 ms `fill_of` rebuilds!
         let max_ground = col_ground.iter().copied().filter(|&g| g != i32::MIN).max().unwrap_or(i32::MIN);
         if max_ground != i32::MIN {
@@ -1383,7 +1444,7 @@ impl Bodies {
         // Tower waves clear whole structural slabs without classifying
         // individual cells. They belong to transient tower debris, outside
         // the local and regular wide display-cut protocol.
-        self.change_boxes(clear_boxes);
+        self.change_tower_boxes(low, clear_boxes);
 
         // Schedule the next upward progressive pancake wave if more building remains above this slice.
         if hits_top && top_cnt > 0 {
@@ -1414,11 +1475,11 @@ impl Bodies {
                         self.tall_far.remove(0);
                     }
                 }
-                self.tall_far.push(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true, cleave });
+                self.queue_tall_far(TallFar { low: next_low, wait: 0.05, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: true, cleave });
             }
         } else if recheck && !self.tall_far.iter().any(|f| f.low == low) {
             let next = recheck_low.unwrap_or(low);
-            self.tall_far.push(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave });
+            self.queue_tall_far(TallFar { low: next, wait: 0.15, blocks: None, next_col: 0, next_sy: 0, recheck: false, recheck_low: None, cascade: false, cleave });
         }
         made
     }

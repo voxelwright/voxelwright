@@ -1,10 +1,10 @@
-// Unit & negative tests for scripts/pipeline-registry-lint.mjs (#1610).
+// Unit & negative tests for scripts/pipeline-registry-lint.ts (#1610).
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { lintSource, lintWorkspace } from './pipeline-registry-lint.mjs'
+import { lintSource, lintWorkspace } from './pipeline-registry-lint.ts'
 
 test('workspace passes pipeline-registry-lint in < 1000 ms of its own CPU time with 0 violations', () => {
   // The bound is on this thread's CPU time, the least of three runs: a busy PC or a slow core holds up one run, a slow lint every run.

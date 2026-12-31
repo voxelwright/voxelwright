@@ -7,13 +7,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ballBox, meets, sectorsOf, shapeOf } from '../cell-boxes.mjs'
-import { Mends, NEAR, Touched, mending } from '../mends.mjs'
-import { puttingBack } from '../put-back.mjs'
-import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.mjs'
-import { folded } from '../serve/fold.mjs'
-import { mended, shorter } from '../serve/mended.mjs'
-import { ROUND, WAVE } from '../rules/shots.mjs'
+import { ballBox, meets, sectorsOf, shapeOf } from '../cell-boxes.ts'
+import { Mends, NEAR, Touched, mending } from '../mends.ts'
+import { puttingBack } from '../put-back.ts'
+import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.ts'
+import { folded } from '../serve/fold.ts'
+import { mended, shorter } from '../serve/mended.ts'
+import { ROUND, WAVE } from '../rules/shots.ts'
 import { serve } from './kit.mjs'
 
 const failures = []
@@ -232,7 +232,7 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
     const d = await fresh()
     for (const f of r.value) if (f) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) put(d, k.edit) }
     if (differ(cells(c, all), cells(d, all))) wrong++
-    // The same by a fold that takes out what waits (serve/fold.mjs), on its own thread.
+    // The same by a fold that takes out what waits (serve/fold.ts), on its own thread.
     if (round < 12) {
       writeFileSync(kept_, Buffer.concat(log))
       const made = await folded({ core: bytes, file: kept_, bytes: statSync(kept_).size, count: log.length, own: [], mended }).done, e = await fresh()
@@ -246,6 +246,11 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   check(wrong === 0 && cut > rounds / 2, `${rounds} made-up histories, some of it mended, come to the same cells when they are made shorter (${wrong} did not; ${cut} were cut, ${was} bytes to ${now})`)
   check(both > 8 && astray === 0, `and so do ${both} of them when they are folded with what was mended taken out in the same go (${astray} did not)`)
   rmSync(by, { recursive: true, force: true })
+  // What fell off a wall goes with its body. A sign that a new room took down never had one (#2844), and whoever joins hides it still.
+  const fell = (body, sign) => frame(LOG, 0, told([0, 0, 0, 0], Uint32Array.from([18, 8, body, sign, X, Y, Z, 0, 0, 257]))), off = shorter([fell(0, 5), fell(7, 6)], [])
+  let signs
+  do signs = off.next(); while (!signs.done)
+  check(signs.value.map((f) => !!f).join() === 'true,false', `a sign with no body stays off its wall in a shorter file, and one whose body is gone is told of no more (${signs.value.map((f) => !!f).join()})`)
   // Someone else takes frames out of the file as well (a car of the valet that went), before it is made shorter and right in the middle of it.
   const dir = mkdtempSync(join(tmpdir(), 'server-mends-')), file = join(dir, 'log'), log = [], c = await fresh()
   const say = (ask) => { log.push(frame(ECHO, log.length, Buffer.from(JSON.stringify(ask)))); const k = kept(ECHO, log.at(-1).subarray(12)); if (k?.edit) put(c, k.edit) }
@@ -421,6 +426,6 @@ try {
   server.stop(); await sleep(300)
   server = await serve('/dev/null', ['--world', file, '--mends', '0'])
   check((await ask('/world/mends')).minutes === 0, '--mends 0 turns it off')
-} catch (e) { check(false, e.stack ?? String(e)) } finally { clearInterval(keeping); server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} catch (e) { check(false, e.stack ?? String(e)) } finally { clearInterval(keeping); server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 console.log(failures.length ? `${failures.length} failed` : 'the shared city mends itself')
 process.exit(failures.length ? 1 : 0)

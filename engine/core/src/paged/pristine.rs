@@ -3,7 +3,11 @@
 //! detailed tower. A fire or a falling building writes to the same few
 //! sectors hundreds of times, so the answer is kept until the survey changes
 //! (#2443).
-use super::{FastMap, Key, codec::*, mutation::{Image, index}};
+use super::{
+    FastMap, Key,
+    codec::*,
+    mutation::{Image, attrs_from_tints, index, is_window},
+};
 use crate::{
     Scratch,
     kinds::FINE,
@@ -51,7 +55,32 @@ enum KeptData {
         whole: Vec<(u16, Kind)>,
         mixed: Vec<(u16, [Kind; 64])>,
         fine: Vec<(u16, Image)>,
+        /// Sparse per-brick coats of panes (`scratch::coat`). Empty (zero heap allocations) for untinted sectors.
+        tints: FastMap<u16, [u16; 64]>,
     },
+}
+
+#[inline]
+fn tints_bytes(tints: &FastMap<u16, [u16; 64]>) -> usize {
+    tints.capacity() * (size_of::<(u16, [u16; 64])>() + 1)
+}
+
+fn extract_brick_tints(s: &Scratch, id: usize, cells: &[Kind; 64]) -> Option<[u16; 64]> {
+    if !s.has_glass_tints() || (s.glass_tint_mid_mask(id >> 6) >> (id & 63)) & 1 == 0 {
+        return None;
+    }
+    let mut out = [0u16; 64];
+    let mut any = false;
+    for (bit, &k) in cells.iter().enumerate() {
+        if is_window(k) {
+            let coat = s.coat(index(id, bit));
+            if coat != 0 && coat & 255 < 242 {
+                out[bit] = coat;
+                any = true;
+            }
+        }
+    }
+    any.then_some(out)
 }
 
 pub(super) struct Kept {
@@ -249,6 +278,7 @@ impl Kept {
                 whole: Vec::new(),
                 mixed: Vec::new(),
                 fine: Vec::new(),
+                tints: FastMap::default(),
             },
             bytes: size_of::<Self>() + size_of::<[u16; 4096]>(),
             used: 0,
@@ -258,16 +288,20 @@ impl Kept {
 
     fn of(s: &Scratch, coarse_exact: bool) -> Self {
         let first = s.cells[0];
-        if s.fine_of.is_empty() && s.cells.iter().all(|&k| k == first) {
+        if !s.has_glass_tints() && s.fine_of.is_empty() && s.cells.iter().all(|&k| k == first) {
             return Self::uniform(first);
         }
         let mut slot = Box::new([0u16; 4096]);
         let mut whole = Vec::new();
         let mut mixed = Vec::new();
         let mut fine = Vec::new();
+        let mut tints = FastMap::default();
         let mut fine_bytes = 0usize;
         for id in 0..4096 {
             let cells: [Kind; 64] = std::array::from_fn(|bit| s.cells[index(id, bit)]);
+            if let Some(bt) = extract_brick_tints(s, id, &cells) {
+                tints.insert(id as u16, bt);
+            }
             if cells.iter().any(|k| k & FINE != 0) {
                 let image = Image::read(s, id);
                 fine_bytes += size_of::<(u16, Image)>() + image.fine.iter().map(|f| size_of_val(f) + 4 * f.2.len()).sum::<usize>();
@@ -284,13 +318,17 @@ impl Kept {
         whole.shrink_to_fit();
         mixed.shrink_to_fit();
         fine.shrink_to_fit();
+        if !tints.is_empty() {
+            tints.shrink_to_fit();
+        }
         let bytes = size_of::<Self>()
             + size_of::<[u16; 4096]>()
             + whole.len() * size_of::<(u16, Kind)>()
             + mixed.len() * size_of::<(u16, [Kind; 64])>()
-            + fine_bytes;
+            + fine_bytes
+            + tints_bytes(&tints);
         let coarse_ok = if coarse_exact { [!0; 4] } else { [0; 4] };
-        Self { data: KeptData::Bricks { done_xz: [!0; 4], coarse_ok, slot, whole, mixed, fine }, bytes, used: 0, unseen: false }
+        Self { data: KeptData::Bricks { done_xz: [!0; 4], coarse_ok, slot, whole, mixed, fine, tints }, bytes, used: 0, unseen: false }
     }
 
     fn missing(&self, need_xz: [u64; 4]) -> [u64; 4] {
@@ -301,9 +339,10 @@ impl Kept {
     }
 
     fn ingest_columns(&mut self, s: &Scratch, cols: [u64; 4], col_has_fine: [u64; 4]) -> usize {
-        let KeptData::Bricks { done_xz, coarse_ok, slot, whole, mixed, fine } = &mut self.data else {
+        let KeptData::Bricks { done_xz, coarse_ok, slot, whole, mixed, fine, tints } = &mut self.data else {
             return 0;
         };
+        let prev_tints_bytes = tints_bytes(tints);
         let mut added = 0usize;
         for (w, &word) in cols.iter().enumerate() {
             let todo = word & !done_xz[w];
@@ -317,6 +356,9 @@ impl Kept {
                 for by in 0..16 {
                     let id = brick_id([bx, by, bz]);
                     let cells: [Kind; 64] = std::array::from_fn(|b| s.cells[index(id, b)]);
+                    if let Some(bt) = extract_brick_tints(s, id, &cells) {
+                        tints.insert(id as u16, bt);
+                    }
                     if cells.iter().any(|k| k & FINE != 0) {
                         let image = Image::read(s, id);
                         added += size_of::<(u16, Image)>() + image.fine.iter().map(|f| size_of_val(f) + 4 * f.2.len()).sum::<usize>();
@@ -336,6 +378,7 @@ impl Kept {
             done_xz[w] |= todo;
             coarse_ok[w] |= todo & !col_has_fine[w];
         }
+        added += tints_bytes(tints).saturating_sub(prev_tints_bytes);
         self.bytes += added;
         added
     }
@@ -393,16 +436,27 @@ impl Kept {
     }
 
     #[inline]
-    pub(super) fn brick_cells(&self, id: usize) -> [Kind; 64] {
+    pub(super) fn brick_cells_and_attrs(&self, id: usize) -> ([Kind; 64], Option<[u32; 64]>) {
         match &self.data {
-            KeptData::Uniform(k) => [*k; 64],
-            KeptData::Bricks { slot, whole, mixed, fine, .. } => {
+            KeptData::Uniform(k) => ([*k; 64], None),
+            KeptData::Bricks { slot, whole, mixed, fine, tints, .. } => {
                 let tag = slot[id];
                 match tag >> 14 {
-                    0 => [0; 64],
-                    1 => [whole[(tag & IDX_MASK) as usize].1; 64],
-                    2 => mixed[(tag & IDX_MASK) as usize].1,
-                    _ => fine[(tag & IDX_MASK) as usize].1.cells,
+                    0 => ([0; 64], None),
+                    1 => {
+                        let cells = [whole[(tag & IDX_MASK) as usize].1; 64];
+                        let attrs = if tints.is_empty() { None } else { attrs_from_tints(&cells, tints.get(&(id as u16))) };
+                        (cells, attrs)
+                    }
+                    2 => {
+                        let cells = mixed[(tag & IDX_MASK) as usize].1;
+                        let attrs = if tints.is_empty() { None } else { attrs_from_tints(&cells, tints.get(&(id as u16))) };
+                        (cells, attrs)
+                    }
+                    _ => {
+                        let img = &fine[(tag & IDX_MASK) as usize].1;
+                        (img.cells, img.attrs)
+                    }
                 }
             }
         }
@@ -415,7 +469,7 @@ impl Kept {
                 fill_brick(s, id, *k);
                 Image::coarse([*k; 64])
             }
-            KeptData::Bricks { slot, whole, mixed, fine, .. } => {
+            KeptData::Bricks { slot, whole, mixed, fine, tints, .. } => {
                 let tag = slot[id];
                 match tag >> 14 {
                     0 => {
@@ -425,14 +479,17 @@ impl Kept {
                     1 => {
                         let k = whole[(tag & IDX_MASK) as usize].1;
                         fill_brick(s, id, k);
-                        Image::coarse([k; 64])
+                        let cells = [k; 64];
+                        let attrs = if tints.is_empty() { None } else { attrs_from_tints(&cells, tints.get(&(id as u16))) };
+                        Image::coarse_with_attrs(cells, attrs)
                     }
                     2 => {
                         let cells = mixed[(tag & IDX_MASK) as usize].1;
                         for (bit, &k) in cells.iter().enumerate() {
                             s.cells[index(id, bit)] = k;
                         }
-                        Image::coarse(cells)
+                        let attrs = if tints.is_empty() { None } else { attrs_from_tints(&cells, tints.get(&(id as u16))) };
+                        Image::coarse_with_attrs(cells, attrs)
                     }
                     _ => {
                         let img = &fine[(tag & IDX_MASK) as usize].1;
@@ -450,7 +507,7 @@ impl Kept {
                 s.start_raw(key.x, key.y, key.z, key.level);
                 s.cells.fill(*k);
             }
-            KeptData::Bricks { whole, mixed, fine, .. } => {
+            KeptData::Bricks { whole, mixed, fine, tints, .. } => {
                 s.start(key.x, key.y, key.z, key.level);
                 for &(id, k) in whole {
                     fill_brick(s, id as usize, k);
@@ -462,6 +519,13 @@ impl Kept {
                 }
                 for (id, image) in fine {
                     image.load(s, *id as usize);
+                }
+                for (&id, brick_tints) in tints {
+                    for (bit, &coat) in brick_tints.iter().enumerate() {
+                        if coat != 0 {
+                            s.set_coat(index(id as usize, bit), coat);
+                        }
+                    }
                 }
             }
         }
@@ -646,6 +710,22 @@ pub(super) fn kept() -> (usize, usize, usize) {
     PRISTINE.with_borrow(|p| (p.sectors.len(), p.bytes, MOST.get()))
 }
 
+/// Inserts a synthetic `Scratch` snapshot into the thread-local pristine cache for cold-path unit tests.
+#[cfg(test)]
+pub(super) fn seed_for_test(key: Key, s: &Scratch) {
+    let id = (key, s.finer && s.fine_detail);
+    let mut built = Kept::of(s, !id.1);
+    PRISTINE.with_borrow_mut(|p| {
+        p.renew();
+        p.clock += 1;
+        built.used = p.clock;
+        p.bytes += built.bytes;
+        if let Some(old) = p.sectors.insert(id, built) {
+            p.bytes -= old.bytes;
+        }
+    });
+}
+
 /// `crate::fill` without edits, from memory where the same sector was asked for before.
 pub(super) fn fill(s: &mut Scratch, key: Key) {
     with_columns(s, key, [!0; 4], false, |kept, s| kept.load(s, key));
@@ -680,4 +760,154 @@ pub(super) fn with_floor<R>(x0: i32, z0: i32, base_y: i32, f: impl FnOnce(&mut F
         }
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::surface;
+    use crate::kinds::{self, CONCRETE, GLASS, RUBBLE};
+
+    #[test]
+    fn glass_tint_pristine_kept_full_sparse_bytes_and_untinted_zero_alloc() {
+        let key = Key { x: 3, y: 1, z: 2, level: 0 };
+
+        // 1. Untinted sector: zero heap allocations in `tints`, `attrs == None`, `dst` stays untinted.
+        let mut plain = Scratch::new();
+        plain.start(key.x, key.y, key.z, 0);
+        for bit in 0..64 {
+            plain.cells[index(0, bit)] = kinds::kind(CONCRETE, 10);
+            plain.cells[index(1, bit)] = if bit < 32 { kinds::kind(GLASS, 248) } else { kinds::kind(CONCRETE, 5) };
+        }
+        let untinted = Kept::of(&plain, true);
+        let KeptData::Bricks { ref tints, .. } = untinted.data else { panic!("expected bricks") };
+        assert!(tints.is_empty());
+        assert_eq!(tints.capacity(), 0, "untinted hot path must not allocate tints map");
+        assert_eq!(untinted.brick_cells_and_attrs(0).1, None);
+        assert_eq!(untinted.brick_cells_and_attrs(1).1, None);
+        let mut dst = Scratch::new();
+        untinted.load(&mut dst, key);
+        assert!(!dst.has_glass_tints(), "loading untinted Kept must not allocate Scratch glass_tint");
+        dst.start_raw(key.x, key.y, key.z, 0);
+        assert_eq!(untinted.load_brick(&mut dst, 1).attrs, None);
+
+        // 2. All-same-kind sector with a single tinted cell must NOT collapse to KeptData::Uniform.
+        let mut all_glass = Scratch::new();
+        all_glass.start(key.x, key.y, key.z, 0);
+        all_glass.cells.fill(kinds::kind(GLASS, 248));
+        all_glass.set_glass_tint(index(0, 5), 210);
+        let kept_all = Kept::of(&all_glass, true);
+        assert!(matches!(kept_all.data, KeptData::Bricks { .. }), "tinted same-kind sector must not collapse to Uniform");
+        let img0 = kept_all.load_brick(&mut dst, 0);
+        let attrs0 = img0.attrs.expect("brick 0 must carry tint attr");
+        assert_eq!(attrs0[5], surface::surface(kinds::kind(GLASS, 210)));
+        assert_eq!(attrs0[0], surface::surface(kinds::kind(GLASS, 248)));
+        kept_all.load(&mut dst, key);
+        assert_eq!(dst.glass_tint(index(0, 5)), 210);
+        assert_eq!(dst.glass_tint(index(0, 0)), 0);
+
+        // 3. Mixed whole + mixed + fine bricks with valid tints, stale/invalid tints ignored, and exact byte accounting.
+        let mut src = Scratch::new();
+        src.start(key.x, key.y, key.z, 0);
+        // Brick 0 (whole): all 64 cells glass 249, tint 180.
+        for bit in 0..64 {
+            let i = index(0, bit);
+            src.cells[i] = kinds::kind(GLASS, 249);
+            src.set_glass_tint(i, 180);
+        }
+        // Brick 1 (mixed): bit 0 glass 250 tint 120; bit 1 rubble glass 251 tint 90;
+        // bit 2 legacy upper glass 245 with bogus tint 120 (must be ignored);
+        // bit 3 concrete with bogus tint 120 (must be ignored); bit 4 glass 252 tint 242 (out of range, ignored).
+        let mixed_id = brick_id([1, 0, 0]);
+        src.cells[index(mixed_id, 0)] = kinds::kind(GLASS, 250);
+        src.set_glass_tint(index(mixed_id, 0), 120);
+        src.cells[index(mixed_id, 1)] = kinds::kind(GLASS, 251) | RUBBLE;
+        src.set_glass_tint(index(mixed_id, 1), 90);
+        src.cells[index(mixed_id, 2)] = kinds::kind(GLASS, 245);
+        src.set_glass_tint(index(mixed_id, 2), 120);
+        src.cells[index(mixed_id, 3)] = kinds::kind(CONCRETE, 10);
+        src.set_glass_tint(index(mixed_id, 3), 120);
+        src.cells[index(mixed_id, 4)] = kinds::kind(GLASS, 252);
+        src.set_glass_tint(index(mixed_id, 4), 242);
+
+        // Brick 2 (fine + tinted neighbor): bit 0 FINE glass tint 77, bit 1 plain glass 253 tint 77.
+        let fine_id = brick_id([2, 0, 0]);
+        let mut fine_block = [0 as Kind; 512];
+        fine_block[0] = kinds::kind(CONCRETE, 10);
+        src.cells[index(fine_id, 0)] = kinds::kind(GLASS, 248) | FINE;
+        src.restore_fine(index(fine_id, 0) as u32, fine_block, 18);
+        src.set_glass_tint(index(fine_id, 0), 77);
+        src.cells[index(fine_id, 1)] = kinds::kind(GLASS, 253);
+        src.set_glass_tint(index(fine_id, 1), 77);
+
+        let kept = Kept::of(&src, false);
+        let KeptData::Bricks { ref whole, ref mixed, ref fine, ref tints, .. } = kept.data else { panic!("expected bricks") };
+        assert_eq!(tints.len(), 3);
+        let fine_bytes: usize = fine
+            .iter()
+            .map(|(_, img)| size_of::<(u16, Image)>() + img.fine.iter().map(|f| size_of_val(f) + 4 * f.2.len()).sum::<usize>())
+            .sum();
+        let expected_bytes = size_of::<Kept>()
+            + size_of::<[u16; 4096]>()
+            + whole.len() * size_of::<(u16, Kind)>()
+            + mixed.len() * size_of::<(u16, [Kind; 64])>()
+            + fine_bytes
+            + tints_bytes(tints);
+        assert_eq!(kept.bytes, expected_bytes, "Kept::of byte accounting must match sparse tints capacity");
+
+        // Verify load_brick and brick_cells_and_attrs match Image::read on src.
+        dst.start_raw(key.x, key.y, key.z, 0);
+        for id in [0, mixed_id, fine_id] {
+            let truth = Image::read(&src, id);
+            let loaded = kept.load_brick(&mut dst, id);
+            assert!(loaded == truth, "load_brick mismatch for brick {id}");
+            let (bc, ba) = kept.brick_cells_and_attrs(id);
+            assert_eq!(bc, truth.cells);
+            assert_eq!(ba, truth.attrs);
+        }
+        let mixed_attrs = kept.brick_cells_and_attrs(mixed_id).1.unwrap();
+        assert_eq!(mixed_attrs[0], surface::surface(kinds::kind(GLASS, 120)));
+        assert_eq!(mixed_attrs[1], surface::surface(kinds::kind(GLASS, 90) | RUBBLE));
+        assert_eq!(mixed_attrs[2], surface::surface(kinds::kind(GLASS, 245)));
+        assert_eq!(mixed_attrs[3], surface::surface(kinds::kind(CONCRETE, 10)));
+        assert_eq!(mixed_attrs[4], surface::surface(kinds::kind(GLASS, 252)));
+        let fine_attrs = kept.brick_cells_and_attrs(fine_id).1.unwrap();
+        assert_eq!(fine_attrs[0], surface::surface(kinds::kind(GLASS, 77) | FINE));
+        assert_eq!(fine_attrs[1], surface::surface(kinds::kind(GLASS, 77)));
+
+        // Verify full Kept::load restores s.glass_tint identically across whole, mixed, and fine bricks.
+        kept.load(&mut dst, key);
+        for id in [0, mixed_id, fine_id] {
+            assert!(Image::read(&dst, id) == Image::read(&src, id), "Kept::load roundtrip mismatch for brick {id}");
+        }
+
+        // 4. Incremental `empty_sparse` + `ingest_columns` byte accounting: untinted column first, tinted column second.
+        let mut sparse = Kept::empty_sparse();
+        let col_untinted = [1u64 << 3, 0, 0, 0]; // (bx=3, bz=0), empty air
+        let added_air = sparse.ingest_columns(&src, col_untinted, [0; 4]);
+        assert_eq!(added_air, 0);
+        let KeptData::Bricks { ref tints, .. } = sparse.data else { panic!("expected bricks") };
+        assert_eq!(tints.capacity(), 0, "untinted column ingest must not allocate tints map");
+
+        let col_tinted = [1u64 | (1u64 << 1) | (1u64 << 2), 0, 0, 0];
+        let added_tinted = sparse.ingest_columns(&src, col_tinted, [1u64 << 2, 0, 0, 0]);
+        assert!(added_tinted > 0);
+        let KeptData::Bricks { ref whole, ref mixed, ref fine, ref tints, .. } = sparse.data else { panic!("expected bricks") };
+        let sparse_fine_bytes: usize = fine
+            .iter()
+            .map(|(_, img)| size_of::<(u16, Image)>() + img.fine.iter().map(|f| size_of_val(f) + 4 * f.2.len()).sum::<usize>())
+            .sum();
+        assert_eq!(
+            sparse.bytes,
+            size_of::<Kept>()
+                + size_of::<[u16; 4096]>()
+                + whole.len() * size_of::<(u16, Kind)>()
+                + mixed.len() * size_of::<(u16, [Kind; 64])>()
+                + sparse_fine_bytes
+                + tints_bytes(tints),
+            "incremental ingest_columns byte accounting must match sparse tints capacity"
+        );
+        assert_eq!(sparse.brick_cells_and_attrs(mixed_id).1, Some(mixed_attrs));
+        assert_eq!(sparse.brick_cells_and_attrs(fine_id).1, Some(fine_attrs));
+    }
 }

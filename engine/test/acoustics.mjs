@@ -449,6 +449,89 @@ console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing'
   check(scan + audio < 0.5, `vehicle CPU p95 (1000 frames): Wasm scan ${scan.toFixed(3)} ms + 896 DSP samples ${audio.toFixed(3)} ms`)
 }
 
+// 5. #2855: sound.ts spatial one-shot cache reuses resolved diffraction across repeated nearby impacts
+//    without shifting acoustic travel time (`late`) and invalidates when the listener moves > 16 cells.
+{
+  const { sound } = await import('../page/sound/sound.ts')
+  let probePathCalls = 0
+  let searchPathCalls = 0
+  const spyProbe = {
+    probeRoom: () => ({ ...openRoom }),
+    probePath: (src, ear, maxDist) => { probePathCalls++; return probe.probePath(src, ear, maxDist) },
+    searchPath: (src, ear, maxDist) => { searchPathCalls++; return probe.searchPath(src, ear, maxDist) },
+  }
+  const fakeParam = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, setTargetAtTime() {}, cancelScheduledValues() {} })
+  const fakeNode = () => ({
+    connect() {}, disconnect() {}, gain: fakeParam(), pan: fakeParam(), frequency: fakeParam(), Q: fakeParam(),
+    port: { postMessage() {}, onmessage: null },
+  })
+  const fakeCtx = {
+    state: 'running', sampleRate: 48000, currentTime: 1, destination: fakeNode(),
+    addEventListener() {}, removeEventListener() {}, resume: async () => {},
+    createGain: fakeNode, createBiquadFilter: fakeNode, createStereoPanner: fakeNode, createWaveShaper: fakeNode,
+    createDynamicsCompressor: () => ({ ...fakeNode(), threshold: fakeParam(), knee: fakeParam(), ratio: fakeParam(), attack: fakeParam(), release: fakeParam() }),
+    createBuffer: () => ({ getChannelData: () => new Float32Array(128) }),
+    createBufferSource: () => ({ ...fakeNode(), playbackRate: fakeParam(), start() {}, stop() {} }),
+    audioWorklet: { addModule: async () => {} },
+  }
+  const prevAWN = globalThis.AudioWorkletNode
+  const prevCtx = globalThis.AudioContext
+  const prevAdd = globalThis.addEventListener
+  const prevRem = globalThis.removeEventListener
+  const prevDoc = globalThis.document
+  globalThis.AudioWorkletNode = class { constructor() { return fakeNode() } }
+  globalThis.AudioContext = class { constructor() { return fakeCtx } }
+  globalThis.addEventListener = () => {}
+  globalThis.removeEventListener = () => {}
+  globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} }
+  try {
+    const voice = await sound({ acoustics: spyProbe, ai: 'off' })
+    voice.listen(listener, [1, 0], [0, -1])
+    const h1 = voice.hear(outsideOffset, 12)
+    const h2 = voice.hear([outsideOffset[0] + 2, outsideOffset[1], outsideOffset[2] - 1], 12)
+    check(
+      probePathCalls === 1 && searchPathCalls === 0 && h1.transmission === h2.transmission && Math.abs(h1.late - h2.late) < 0.01,
+      `one-shot spatial cache reuses probePath within 2.4 m cell (probePath=${probePathCalls}, searchPath=${searchPathCalls})`,
+    )
+    // Moving the listener > 16 cells invalidates the cache and triggers a fresh probe.
+    voice.listen([listener[0] + 25, listener[1], listener[2]], [1, 0], [0, -1])
+    voice.hear(outsideOffset, 12)
+    check(
+      probePathCalls === 2,
+      `listener movement > 16 cells invalidates one-shot path cache (probePath=${probePathCalls})`,
+    )
+
+    // #2855: sustained driving speed (>= 3 fast frames) routes one-shots to searchPath and caps searchPath <= 3/frame.
+    const origNow = performance.now
+    let fakeMs = 10_000
+    performance.now = () => fakeMs
+    try {
+      voice.setAcoustics(spyProbe)
+      probePathCalls = 0
+      searchPathCalls = 0
+      for (let f = 0; f < 5; f++) {
+        fakeMs += 16
+        voice.listen([listener[0] + f * 12, listener[1], listener[2]], 0)
+      }
+      for (let b = 0; b < 8; b++) {
+        voice.hear([outsideOffset[0] + b * 40, outsideOffset[1], outsideOffset[2]], 20)
+      }
+      check(
+        probePathCalls === 0 && searchPathCalls > 0 && searchPathCalls <= 3,
+        `driving-speed burst uses bounded searchPath without full probePath (probePath=${probePathCalls}, searchPath=${searchPathCalls})`,
+      )
+    } finally {
+      performance.now = origNow
+    }
+  } finally {
+    if (prevAWN === undefined) delete globalThis.AudioWorkletNode; else globalThis.AudioWorkletNode = prevAWN
+    if (prevCtx === undefined) delete globalThis.AudioContext; else globalThis.AudioContext = prevCtx
+    if (prevAdd === undefined) delete globalThis.addEventListener; else globalThis.addEventListener = prevAdd
+    if (prevRem === undefined) delete globalThis.removeEventListener; else globalThis.removeEventListener = prevRem
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc
+  }
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)

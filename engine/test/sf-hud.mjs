@@ -27,15 +27,16 @@
 // Pictures of every state and `boxes/` overlay copies (red the body, green what is over the picture) are saved when
 // `--shots` is given (plus `stand` and any failing state in default runs).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer, IGPU } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
-import { plain } from '../player/serve.mjs'
+import { mirrorPage } from './lib/mirror.ts'
+import { plain } from '../player/serve.ts'
 import { watch } from './gpu-watch.mjs'
 
-const ALPHA_JS = readFileSync(join(here, '..', 'services', 'deploy', 'alpha.js'), 'utf8')
+const ALPHA_JS = stripTypeScriptTypes(readFileSync(join(here, '..', 'services', 'deploy', 'alpha.ts'), 'utf8'))
 const ALPHA_SIGN = readFileSync(join(here, '..', 'services', 'deploy', 'alpha-sign.webp'))
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
@@ -47,7 +48,7 @@ const NAMED = { wide: '1280x720', phone: '390x844', side: '844x390' }
 const failures = [], said = []
 const check = (ok, what, gate = true) => { console.log(`  ${ok ? 'ok  ' : gate ? 'FAIL' : 'was '} ${what}`); if (!ok && gate) failures.push(what); if (!ok && !gate) said.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(join(shots, 'boxes'), { recursive: true })
@@ -118,7 +119,7 @@ const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.quer
  *  how many rows the graphics take, and which words spill out of their seat. */
 const panelBanks = (page) => page.evaluate(async () => {
   const sheet = document.querySelector('link[href*="kit/voxelmorphism.css"]')?.href
-  const kit = sheet ? await import(sheet.replace('voxelmorphism.css', 'src/index.js')).catch(() => null) : null
+  const kit = sheet ? await import(sheet.replace('voxelmorphism.css', 'src/index.ts')).catch(() => null) : null
   const groups = [...document.querySelectorAll('#realm .sky .vx-toggle-group[role="radiogroup"]')].filter((g) => g.checkVisibility())
   if (!groups.length) return null
   const ears = [], offLine = [], spill = []
@@ -146,7 +147,7 @@ const panelBanks = (page) => page.evaluate(async () => {
 const firstView = async (page, phone, safe) => {
   await page.waitForFunction(() => document.querySelector('#realm .fold:is([data-vx-live], :has(.hud-lens))'), null, { timeout: 30_000 }).catch(() => {})
   await page.waitForTimeout(800)
-  // Early-alpha notice (#16): inject deploy/alpha.js on mobile and verify it shows cleanly on the first view,
+  // Early-alpha notice (#16): inject deploy/alpha.ts on mobile and verify it shows cleanly on the first view,
   // stays within safe-area insets, clears the Settings gear and mobile thumb-key zones, and hides in active play.
   if (phone) {
     await page.evaluate(() => { try { localStorage.removeItem('zahynailo-alpha-notice') } catch {} })
@@ -1114,7 +1115,7 @@ try {
           const k = await page.evaluate(() => { const r = document.querySelector('#realm .toolkey')?.getBoundingClientRect(); return r && [r.left + r.width / 2, r.top + r.height / 2] })
           check(!!k, 'the tool\'s key is there to press')
           // (The tool key's face, by its words: the kit keeps them on the face as the cap goes down and comes up, kit
-          // stage.js `label`. With the wheel the key is put away while it is open.)
+          // stage.ts `label`. With the wheel the key is put away while it is open.)
           const face = () => page.evaluate(() => { const l = document.querySelector('#realm .toolkey .vx-label'); if (!l) return null; const m = new DOMMatrix(getComputedStyle(l).transform); return [m.m41, m.m42] })
           const apart = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null)
           if (k) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: k[0], y: k[1] }] }); await page.waitForTimeout(350) }

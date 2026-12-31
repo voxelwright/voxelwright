@@ -8,7 +8,9 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ball, boxes, rows } from '../page/edits.ts'
+import { rubbleFloorOf } from '../page/paged-effects.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
+import { fold, promote } from '../page/paged-schedule.ts'
 import { columnKey } from '../page/world-types.ts'
 
 const MiB = 1 << 20
@@ -495,5 +497,100 @@ test('a blast pulls an overlapping debris edit ahead of thousands of unrelated d
     assert.deepEqual(turn.reactions.map(x => x.intent), [2001, 2002], 'overlapping debris and blast jump ahead of 2,000 unrelated writes in order')
     assert.equal(turn.remaining, 2000)
     assert.equal(c.paged_kind(...at), 0, 'blast crater clears the overlapping debris')
+  } finally { PagedRuntime.turnMs = savedTurn }
+})
+
+test('fold cannot enlarge a sparse tower wave past 256 occupied sectors', () => {
+  // The two full layers touch 240 sectors. The narrow top strip touches
+  // another 16. A write next to the strip fits the bounds but adds sector 257.
+  const request = { upper: false }
+  const wave = { type: 'edit', intent: 1, group: 0, request,
+    edit: boxes(Int32Array.of(0, 768, 0, 128, 0, 640, 0, 0, 8, 128, 1152, 0, 8, 0), [0, 0, 0, 768, 1152, 640]) }
+  const row = { ...paint(2, 100, 1), request }
+  const queue = [wave, row]
+  assert.equal(fold(queue, 0).length, 0)
+  assert.deepEqual(queue, [wave, row])
+})
+
+test('a tower of permanent air stays compact and survives a fresh sector seed', () => {
+  const c = open()
+  assert.equal(c.paged_open(4 * MiB), 1)
+  c.paged_levels(1)
+  const seed = x => {
+    const at = c.paged_room(1)
+    new Uint32Array(c.memory.buffer, at, 1)[0] = 0x2108
+    assert.equal(c.paged_install(x, 8, 0, 0, 0, 0), 1)
+  }
+  const clear = x => {
+    seed(x)
+    assert.equal(c.paged_kind(x * 64, 512, 0), 0x2108)
+    const words = [5, 1, x * 64, x * 64 + 64, 512, 576, 0, 64, 0]
+    const at = c.edits_room(words.length)
+    new Int32Array(c.memory.buffer, at, words.length).set(words)
+    assert.equal(c.paged_edit(x + 1, 0), 1)
+  }
+  clear(0)
+  clear(1)
+  const warm = c.memory.buffer.byteLength
+  for (let x = 2; x < 18; x++) clear(x)
+  const growth = (c.memory.buffer.byteLength - warm) / MiB
+  assert.equal(c.paged_stat(19), 18 * 4096)
+  seed(0)
+  assert.equal(c.paged_kind(0, 512, 0), 0)
+  assert.equal(c.paged_kind(63, 575, 63), 0)
+  // After warm-up, leave 256 bytes per cleared brick for staging and all
+  // worker overhead. A retained full-resolution image alone exceeds that.
+  assert.ok(growth <= 16, `16 cleared sectors grew Wasm by ${growth} MiB`)
+})
+
+test('deferFloor and deferSmoke skip sync floor/smoke on blast turn and deliver snapped floor next turn (#2855)', async () => {
+  const { r } = runtime()
+  const at = [31, 550, 31]
+  const region = { origin: [0, 520, 0], step: 4, side: 16 }
+  const blast = {
+    type: 'edit', intent: 1, group: 0, edit: ball(...at, 12, 0),
+    request: { upper: true, impact: { at, radius: 12, rubble: true, region, deferFloor: true, deferSmoke: true } },
+  }
+  const first = await r.run({ commands: [blast], budget: 0 })
+  assert.equal(first.reactions.length, 1)
+  assert.equal(first.reactions[0].impact?.floor, undefined, 'deferred floor must not run synchronously on blast turn')
+  assert.equal(first.reactions[0].impact?.smoke, undefined, 'deferred smoke must not run synchronously on blast turn')
+  assert.equal(first.floors.length, 0)
+  assert.equal(first.floorsDue, true)
+  const next = await r.run({ commands: [], budget: 0 })
+  const snapped = rubbleFloorOf(at, true)
+  assert.equal(next.floors.length, 1)
+  assert.deepEqual({ x: next.floors[0].x, z: next.floors[0].z, from: next.floors[0].from }, snapped)
+  assert.equal(next.floorsDue, false)
+})
+
+test('promote jumps smoke ops and pulls an impact behind a retire edit past unrelated debris (#2855)', () => {
+  const at = [31, 550, 31]
+  const smoke = { type: 'smoke', region: { origin: [0, 520, 0], step: 4, side: 16 } }
+  const retire = { type: 'edit', intent: 1, group: 0, edit: paint(1, 500, 0).edit, request: { retire: 1 } }
+  const debris = { type: 'edit', intent: 2, group: 0, edit: paint(2, 1200, 0x5518).edit, request: { upper: false } }
+  const blast = { type: 'edit', intent: 3, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12 } } }
+  const queue = [retire, smoke, debris, blast]
+  promote(queue)
+  assert.deepEqual(queue.map(c => c.type === 'edit' ? c.intent : c.type), [1, 3, 'smoke', 2])
+})
+
+test('impact after slow overlapping debris commits in same turn and yields trailing seeds without letting drop bypass heldSeeds (#2855)', async () => {
+  const { r, c } = runtime()
+  const savedTurn = PagedRuntime.turnMs
+  PagedRuntime.turnMs = 0.0001
+  try {
+    const at = [31, 550, 31]
+    const overlap = { type: 'edit', intent: 1, group: 0, edit: paint(1, 31, 0x5518).edit, request: { upper: false } }
+    const blast = { type: 'edit', intent: 2, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12 } } }
+    const trailingWrite = { type: 'edit', intent: 3, group: 0, edit: paint(3, 3 * 64 + 31, 0x5518).edit, request: { upper: false } }
+    const turn = await r.run({ commands: [overlap, blast, seed(3), trailingWrite, drop(3), seed(4)], budget: 0 })
+    assert.deepEqual(turn.reactions.map(rx => rx.intent), [1, 2], 'impact must still commit in the same turn after overlapping debris')
+    assert.equal(turn.remaining, 4, 'trailing seeds, write, and drop must stay held in order behind the blast')
+    PagedRuntime.turnMs = 100
+    const follow = await r.run({ commands: [], budget: 0 })
+    assert.deepEqual(follow.reactions.map(rx => rx.intent), [3])
+    assert.equal(follow.remaining, 0)
+    assert.equal(c.paged_kind(4 * 64 + 31, 550, 31), 0x2203, 'held trailing seed installs on follow-up turn')
   } finally { PagedRuntime.turnMs = savedTurn }
 })

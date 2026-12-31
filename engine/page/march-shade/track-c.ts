@@ -2,7 +2,7 @@
 /** Track C inputs read at full resolution (#1603): GTAO, the half-res GI/ReSTIR targets and split reflections, each upsampled with depth- and normal-aware bilateral weights. Every caller sits behind an `override` (USE_GTAO, USE_GI, USE_RESTIR, SPLIT_REFL). */
 export function shadeTrackCWgsl(): string {
   return /* wgsl */ `// S3 (#2646): the half-size weights are solved once, before the AO, and GTAO is read with them wherever GI or ReSTIR
-// wants them too. False is GTAO with weights of its own (scripts/frame-ledger.mjs --paired wgsl:SHARED_UPSAMPLE=false).
+// wants them too. False is GTAO with weights of its own (scripts/frame-ledger.ts --paired wgsl:SHARED_UPSAMPLE=false).
 const SHARED_UPSAMPLE: bool = true;
 
 fn pow6(x: f32) -> f32 {

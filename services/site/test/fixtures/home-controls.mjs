@@ -4,9 +4,10 @@
 // stands on a sky of its own, and it stops at a control that is too small to touch, off the screen, or deaf. The CSS is drawn by the CPU, so this needs no GPU.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { homeControls, homeControlsCss } from "../../generator/home-controls.mjs";
+import { homeControls, homeControlsCss } from "../../generator/home-controls.ts";
 
 const STATIC = path.resolve(import.meta.dirname, "../../static");
 const CREDITS = [{ name: "San Francisco open data", url: "https://datasf.org" }, { name: "USGS 3DEP lidar", url: "https://www.usgs.gov/3d-elevation-program" }, { name: "OpenStreetMap contributors", url: "https://www.openstreetmap.org/copyright" }, { name: "Radio stations and their artists" }];
@@ -14,7 +15,7 @@ const CREDITS = [{ name: "San Francisco open data", url: "https://datasf.org" },
 /** The whole page. `at` is the fake host's first state, over the defaults. */
 export function homeControlsPage({ still = "", dark = false, at = {} } = {}) {
   const css = homeControlsCss("/").replaceAll("url(/fonts/", `url(${pathToFileURL(STATIC)}/fonts/`);
-  const script = fs.readFileSync(path.join(STATIC, "home/controls.js"), "utf8").replace("export function", "function");
+  const script = stripTypeScriptTypes(fs.readFileSync(path.join(STATIC, "home/controls.ts"), "utf8")).replace("export function", "function");
   const sky = still ? `url("${pathToFileURL(still)}") center / cover` : "linear-gradient(#5f9df0, #cfe4f5 60%, #b9b29f)";
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Home controls</title>
 <style>${css}</style><style>body { margin: 0 } .still { position: fixed; inset: 0; background: ${sky}; ${dark ? "filter: brightness(.16) saturate(.7) hue-rotate(12deg);" : ""} }</style>

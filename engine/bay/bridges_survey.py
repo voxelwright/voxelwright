@@ -3,7 +3,7 @@
 
 Reads the city run's street graphs (`packs/graph/*.json`), the raw 0.25 m LiDAR + 1 m bare-earth DEM
 inputs (`sf-450-city/inputs/*.zip`), and `engine/sf/heroes.json`, and emits a deterministic, compact
-Brotli-compressed JSON survey (`engine/sf/bridges-survey.json.br`) that `engine/sf/bridges.mjs`
+Brotli-compressed JSON survey (`engine/sf/bridges-survey.json.br`) that `engine/sf/bridges.ts`
 compiles into `bay/bridges.bin` without needing the multi-gigabyte raw LiDAR archive at build or CI time.
 
 Usage:
@@ -1127,7 +1127,7 @@ def reheight(args):
         e, n_ = E0 + sp["v"][0][0] / 10.0, N0 - sp["v"][0][1] / 10.0
         return (int(math.floor((e - 700.0) / 1000.0)), int(math.floor((n_ - 500.0) / 1000.0)))
 
-    # Spans a hand fix in sf/bridges.mjs names keep their heights: those fixes name vertices by exact height and
+    # Spans a hand fix in sf/bridges.ts names keep their heights: those fixes name vertices by exact height and
     # refuse a survey that moved them. What the rule would have done there is printed for whoever redoes the fix.
     held = set()
     if args.hold_fixed and os.path.exists(args.hold_fixed):
@@ -1237,7 +1237,7 @@ def main():
     ap.add_argument("--wids", default="", help="--reheight: only these OSM way ids (comma-separated)")
     ap.add_argument("--max-open", type=int, default=4, help="lidar squares held in memory at once (~280 MB each)")
     ap.add_argument("--samples", default="", help="--reheight: cache of the lidar reads (JSON), reused when present")
-    ap.add_argument("--hold-fixed", default=os.path.join(os.path.dirname(__file__), "../sf/bridges.mjs"), help="--reheight: leave the spans this file's fixes name (by way id) at their heights")
+    ap.add_argument("--hold-fixed", default=os.path.join(os.path.dirname(__file__), "../sf/bridges.ts"), help="--reheight: leave the spans this file's fixes name (by way id) at their heights")
     ap.add_argument("--dry-run", action="store_true", help="--reheight: print the changes without writing the survey")
     args = ap.parse_args()
     if args.reheight:
@@ -1250,7 +1250,7 @@ def main():
     if not any(e["bridge"] != "no" for e in edges):
         raise SystemExit(
             f"bridges_survey: no bridge tags in {args.graphs} (the packs/graph and cloud-backup copies are untagged). "
-            "Run node engine/sf/build.mjs --fast --out <scratch> and pass --graphs <scratch>/sf/releases/<id>/graph, "
+            "Run node engine/sf/build.ts --fast --out <scratch> and pass --graphs <scratch>/sf/releases/<id>/graph, "
             "or re-read the committed survey's heights with --reheight."
         )
     print(f"Loaded {len(edges)} unique undirected road edges from {args.graphs}")

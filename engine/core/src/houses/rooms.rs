@@ -10,6 +10,8 @@ use super::record::*;
 use super::*;
 use crate::kinds::*;
 
+pub(super) mod family;
+
 /// A step of a stair, and how far one goes in.
 const RISE: i16 = 8;
 const RUN: i16 = 10;
@@ -33,7 +35,7 @@ enum Way {
 }
 
 #[derive(Clone, Copy)]
-enum Side {
+pub(super) enum Side {
     Front,
     Left,
     Right,
@@ -41,11 +43,11 @@ enum Side {
 }
 
 #[derive(Clone, Copy)]
-struct Room {
-    a: [i16; 2],
-    o: [i16; 2],
-    y: i16,
-    high: i16,
+pub(super) struct Room {
+    pub a: [i16; 2],
+    pub o: [i16; 2],
+    pub y: i16,
+    pub high: i16,
 }
 
 impl Room {
@@ -57,12 +59,12 @@ impl Room {
         self.o[1] - self.o[0]
     }
 
-    fn mid(&self) -> (i16, i16) {
+    pub fn mid(&self) -> (i16, i16) {
         ((self.a[0] + self.a[1]) / 2, (self.o[0] + self.o[1]) / 2)
     }
 
     /// Stands a part with its back to a wall, `t` along the house and `out` from the wall.
-    fn set(&self, b: &mut Builder, side: Side, t: i16, out: i16, part: u16) {
+    pub fn set(&self, b: &mut Builder, side: Side, t: i16, out: i16, part: u16) {
         let (a, o, turn) = match side {
             Side::Front => (t, self.o[0] + out, 0),
             Side::Back => (t, self.o[1] - out, 4),
@@ -92,10 +94,12 @@ impl Room {
     }
 }
 
+const OCCUPANCY: u32 = 2000;
+
 /// Who is where in a flat of an evening: whether the lamps of a room are on that has them on in `share` evenings of a hundred.
 /// Some evenings nobody is in.
 fn at_home(t: &dyn Fn(u32) -> u8, room: u32, share: u32) -> bool {
-    t(2000) >= 40 && u32::from(t(2001 + room)) * 100 < share * 256
+    t(OCCUPANCY) >= 40 && u32::from(t(OCCUPANCY + 1 + room)) * 100 < share * 256
 }
 
 /// The nearest place to `want` for a wall 5 thick that no window or bay of a front looks into.
@@ -234,14 +238,47 @@ fn opening_with_run(b: &mut Builder, plan: &Plan, ends: i16, up: i16, y: i16, ru
     from
 }
 
+/// Stair and flat entrances have to agree on where the vestibule lands.
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Edwardian,
+    Standard,
+    ShopStair,
+}
+
+/// Fold an overlong street stair twice in the existing hall. The first two
+/// flights have equal runs so the third starts directly above the first.
+/// Keep at least a metre at each turn and 13 or 14 treads on the last flight.
+fn folded_stair(b: &mut Builder, p: &Paint, plan: &Plan, steps: i16) -> (i16, i16, i16) {
+    let [s0, s1] = plan.stair;
+    let half = (s1 - s0) / 2;
+    let rear_y = plan.lobby + steps * RISE;
+    let front_y = rear_y + steps * RISE;
+    let rear = flight(b, p, s0, half, FOOT, [plan.lobby, rear_y]);
+    b.at(f32::from(s1), 0.0, f32::from(rear), 4, |b| {
+        flight(b, p, 0, half, 0, [rear_y, front_y]);
+    });
+    // Keep the rear turn clear of the wall trim without leaving a fall
+    // into an inaccessible pocket behind the balustrade.
+    let back = plan.d - WALL - 8;
+    for (y, span, edge) in [(rear_y, [rear, back], back), (front_y, [FOOT - half, FOOT], FOOT - half)] {
+        b.put(Solid::new(p.floor, [s0, s1], [y - 6, y], span).fine().seen(NEAR));
+        rail(b, p, Way::A, edge, [s0, s1], y);
+    }
+    let top = flight(b, p, s0, half, FOOT, [front_y, plan.first()]);
+    let from = opening_with_run(b, plan, top, plan.first() - front_y, plan.first(), RUN);
+    (rear, top, from)
+}
+
 /// The stair hall, from the street to the roof.
 fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
     let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
-    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), true)
+    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), Access::Edwardian, false, None)
 }
 
 /// The stair hall, from the street to the roof, with optional ground-floor foyer doors into flanking rooms.
-fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], edwardian_lobby: bool) -> i16 {
+fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], access: Access, garage_hall: bool, family: Option<&family::Floor>) -> i16 {
+    let edwardian_lobby = access == Access::Edwardian;
     if !edwardian_lobby && plan.floors.len() < 2 {
         return WALL;
     }
@@ -266,7 +303,21 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     if s1 < plan.w - WALL {
         partition(b, p, 0, Way::Back, s1, [WALL, d - WALL], [foot, first - SLAB], right_doors, None);
     }
-    // The street flight, with a landing half way over its whole width.
+    // The shortest straight street stair still needs a 60 q approach, 32 q
+    // landing and 8 q per tread. Only fold residential stairs that overrun.
+    // Seven steps each way leave 112 q between overlapping flights, including
+    // the 18 q stringer. Reserve the usual landing at the first floor.
+    let up = first - plan.lobby;
+    let count = (up + RISE - 1) / RISE;
+    let steps = (count - 13) / 2;
+    let avail_top = (d - WALL - 56).max(180);
+    let (min_foot, min_landing, min_run) = (60, 32, 8);
+    let folded = access == Access::Standard
+        && (!left_doors.is_empty() || !right_doors.is_empty())
+        && min_foot + min_landing + count * min_run > avail_top
+        && steps >= 7
+        && FOOT + steps * RUN + half <= d - WALL - 8
+        && FOOT + (count - 2 * steps) * RUN <= avail_top;
     let (mid, top, from) = if edwardian_lobby {
         let mid = flight(b, p, s0, half, FOOT, [plan.lobby, landing]);
         b.put(Solid::new(p.floor, [s0, s1], [landing - 6, landing], [mid, mid + half]).fine().seen(NEAR));
@@ -275,17 +326,26 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
         let top = flight(b, p, s0, half, mid + half, [landing, first]);
         let from = opening(b, plan, top, first - landing, first);
         (mid, top, from)
+    } else if folded {
+        folded_stair(b, p, plan, steps)
     } else {
         let n1 = ((landing - plan.lobby + RISE - 1) / RISE).max(1);
         let n2 = ((first - landing + RISE - 1) / RISE).max(1);
-        let avail_top = (d - WALL - 56).max(180);
-        let (s_foot, s_run, land_d) = if FOOT + (n1 + n2) * RUN + half <= avail_top {
+        let (s_foot, s_run, land_d) = if access == Access::ShopStair {
+            // The corner flat has a fixed vestibule at ENTRY. A door pushed
+            // behind the opening lands in kitchen units or the rear bedroom.
+            // Move the street flight back so both flats open onto solid floor
+            // between the next flight and this one's headroom cut.
+            let over = (SLAB + 78) / RISE + 1;
+            let run = ((avail_top - ENTRY - 28 - 10) / over).clamp(8, RUN)
+                .min((avail_top - 60 - 32) / (n1 + n2));
+            let top = (ENTRY + 28 + 10 + over * run).max(60 + (n1 + n2) * run + 32);
+            (top - (n1 + n2) * run - 32, run, 32)
+        } else if FOOT + (n1 + n2) * RUN + half <= avail_top {
             (FOOT, RUN, half)
         } else {
-            let f = 60i16;
-            let ld = 32i16;
-            let r = ((avail_top - f - ld) / (n1 + n2)).clamp(8, RUN);
-            (f, r, ld)
+            let r = ((avail_top - min_foot - min_landing) / (n1 + n2)).clamp(min_run, RUN);
+            (min_foot, r, min_landing)
         };
         let mid = flight_with_run(b, p, s0, half, s_foot, [plan.lobby, landing], s_run);
         b.put(Solid::new(p.floor, [s0, s1], [landing - 6, landing], [mid, mid + land_d]).fine().seen(NEAR));
@@ -297,14 +357,18 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     };
     let end = (top + 44).max(HALL_END).min(d - WALL - 12);
     rail(b, p, Way::O, s0 + half, [from, top - 2], first);
-    rail(b, p, Way::A, from, [s0, s0 + half], first);
+    // On the folded stair this edge lies under the next ascending flight.
+    // Its transverse rail guards the open end of the front turn instead.
+    if !folded {
+        rail(b, p, Way::A, from, [s0, s0 + half], first);
+    }
     let use_corner_flat = plan.corner && plan.d >= 640;
     let shallow_left_l = 220.min(Depths::of(plan).bath - 30).max(WALL + 40);
     let mut prev_open_from = from;
     for (n, pair) in floors.windows(2).enumerate() {
         let [y, over] = [pair[0], pair[1]];
         let ceiling = over - SLAB;
-        let (f_foot, f_run, up_end, up_from) = if edwardian_lobby {
+        let (f_foot, f_run, up_end, _) = if edwardian_lobby {
             (FOOT, RUN, FOOT + ((over - y + RISE - 1) / RISE) * RUN, 0)
         } else {
             let max_end = (HALL_END - 42).min(d - WALL - 52).max(160);
@@ -316,7 +380,7 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
             let base = if n == 0 { end } else { HALL_END };
             base.max(up_end + 42).min(d - WALL - 12)
         };
-        if left {
+        if left && family.is_none() {
             // (Where the way up from the street comes out before the door, that is past its head.)
             let door = if !edwardian_lobby && !use_corner_flat && behind < ENTRY + 20 {
                 // Shallow non-corner-flat: place the left-flat door on the solid front landing before both the
@@ -329,26 +393,32 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
             partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [y, ceiling], &[], None);
             entry(b, p, Way::O, s0 - PARTITION, (door, y));
         }
-        if right {
+        if right && family.is_none() {
             let door = if edwardian_lobby { ENTRY.min(behind - 24).max(WALL + 24) } else { ENTRY.min(behind - 24).min(close - 22).max(WALL + 24) };
             let right_wall_end = if behind >= close { behind } else { d - WALL };
             partition(b, p, 0, Way::Back, s1, [WALL, right_wall_end], [y, ceiling], &[], None);
             entry(b, p, Way::Back, s1, (door, y));
         }
-        partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);
-        let (up, open_from) = if edwardian_lobby {
-            let up = flight(b, p, s0, half, FOOT, [y, over]);
-            let open_from = opening(b, plan, up, over - y, over);
-            (up, open_from)
+        if let Some(home) = family {
+            home.partitions(b, p, top);
         } else {
-            let up = flight_with_run(b, p, s0, half, f_foot, [y, over], f_run);
-            let open_from = opening_with_run(b, plan, up, over - y, over, f_run);
-            let _ = (up_end, up_from);
-            (up, open_from)
-        };
-        prev_open_from = open_from;
-        if n + 2 < floors.len() {
-            rail(b, p, Way::O, s0 + half, [open_from, up - 2], over);
+            partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);
+        }
+        // A measured gable has an unoccupied roof void. Keep the landing,
+        // flat doors and lamps, and stop before cutting the ceiling slab.
+        let another_flat = n + 2 < floors.len();
+        if another_flat || plan.gable.is_none() {
+            let (up, open_from) = if edwardian_lobby {
+                let up = flight(b, p, s0, half, FOOT, [y, over]);
+                (up, opening(b, plan, up, over - y, over))
+            } else {
+                let up = flight_with_run(b, p, s0, half, f_foot, [y, over], f_run);
+                (up, opening_with_run(b, plan, up, over - y, over, f_run))
+            };
+            prev_open_from = open_from;
+            if another_flat {
+                rail(b, p, Way::O, s0 + half, [open_from, up - 2], over);
+            }
         }
         let hall = Room { a: [s0, s1], o: [WALL, close], y, high: ceiling - y };
         hall.light(b, (s1 - 20, 56), kind(PLASTER, WHITE));
@@ -360,16 +430,26 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     }
     // The lobby: tiles, letter boxes, a lamp.
     let lobby = Room { a: [s0, s1], o: [WALL, d - WALL], y: plan.lobby, high: first - SLAB - plan.lobby };
-    let boxes = b.thing("letter boxes".into(), |b| {
-        let brass = kind(STEEL, colour(3, 5));
-        b.put(Solid::new(brass, [-20, 20], [40, 66], [0, 4]).fine().seen(NEAR));
-        for y in [41, 54] {
-            b.put(Solid::new(0, [-19, -12], [y, y + 11], [3, 4]).fine().seen(NEAREST).row(5, 8, 0));
-            b.put(Solid::new(brass, [-18, -13], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(5, 8, 0));
-        }
-    });
-    let boxes_at = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
-    lobby.set(b, Side::Right, boxes_at, 0, boxes);
+    if family.is_none() {
+        let usual = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
+        // On a short flight there are only 35 q of wall between the recessed
+        // sidelight and the garage passage. Four columns fit at 20..52 q.
+        let (boxes_at, columns) = if garage_hall && right_doors.iter().any(|&(at, _)| (usual - at).abs() < 40) {
+            (36, 4)
+        } else {
+            (usual, 5)
+        };
+        let boxes = b.thing("letter boxes".into(), |b| {
+            let brass = kind(STEEL, colour(3, 5));
+            let half = columns * 4;
+            b.put(Solid::new(brass, [-half, half], [40, 66], [0, 4]).fine().seen(NEAR));
+            for y in [41, 54] {
+                b.put(Solid::new(0, [1 - half, 8 - half], [y, y + 11], [3, 4]).fine().seen(NEAREST).row(columns, 8, 0));
+                b.put(Solid::new(brass, [2 - half, 7 - half], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(columns, 8, 0));
+            }
+        });
+        lobby.set(b, Side::Right, boxes_at, 0, boxes);
+    }
     if edwardian_lobby {
         let hung = pendant(b, 60, 18, kind(PLASTER, WHITE));
         b.stand(hung, f32::from(plan.door()), f32::from(first - SLAB), 60.0, 0, false);
@@ -380,9 +460,16 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     end
 }
 
-/// Shared stair hall plus furnished upper-storey flats for multi-style whole buildings.
-pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)]) {
-    let end = stairs_with_doors(b, p, plan, left_doors, right_doors, false);
+/// A private home when explicitly requested, otherwise the shared stair and furnished flats.
+pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, ground: &GroundPlan) {
+    if site.extras.single_home && let Some(home) = family::Floor::fit(plan, site, ground) {
+        home.build(b, p);
+        return;
+    }
+    let (left, right) = ground_lobby_doors(plan, ground);
+    let access = if ground.shop_wall.is_some() { Access::ShopStair } else { Access::Standard };
+    let garage_hall = ground.zones.iter().any(|z| ground.garage_front(z.a).is_some());
+    let end = stairs_with_doors(b, p, plan, &left, &right, access, garage_hall, None);
     // `corner_flat` lays out a 4-room street-side wing plus rear kitchen/bath/store (`k2 = 574 q`),
     // requiring `plan.d >= 640 q` (16.0 m). Shallower corner lots/wings route cleanly to `through_flat`.
     let use_corner_flat = plan.corner && plan.d >= 640;
@@ -390,7 +477,7 @@ pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, le
         let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
         let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
         if plan.stair[0] - PARTITION - WALL > 330 && use_corner_flat {
-            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, false);
+            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, access);
         }
         if plan.w - WALL - plan.stair[1] - PARTITION >= 100 {
             through_flat(b, p, plan, n, [y, ceiling - y], Some(end), &taste);
@@ -401,9 +488,43 @@ pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, le
     }
 }
 
-/// Connects a sloped flanking ground zone to the central stair lobby at `door_o = 74` with full-headroom
+/// Depth occupied by the steps or stair pocket inside a ground-floor room.
+pub(super) fn zone_step_run(diff: i16, width: i16) -> i16 {
+    if diff.abs() <= 12 {
+        return 0;
+    }
+    ((diff.abs() + RISE - 1) / RISE).min(((width - 24) / RUN).max(1)) * RUN
+}
+
+/// The last tread of a full run is flush with the room slab.
+pub(super) fn step_intrusion(diff: i16, width: i16) -> i16 {
+    let run = zone_step_run(diff, width);
+    if run > 0 && run / RUN * RISE >= diff.abs() { run - RUN } else { run }
+}
+
+pub(super) fn short_hall(plan: &Plan) -> bool {
+    let count = (plan.first() - plan.lobby + RISE - 1) / RISE;
+    FOOT + count * RUN + 40 > (plan.d - WALL - 56).max(180)
+}
+
+/// In a short hall the first flight can start at 60 q along the left wall.
+/// Put the garage passage and its level change entirely ahead of it.
+pub(super) fn garage_passage(plan: &Plan, gp: &GroundPlan, z: &GroundZone) -> i16 {
+    if z.a[1] <= plan.stair[0] && gp.garage_front(z.a).is_some() && short_hall(plan) {
+        38
+    } else {
+        74
+    }
+}
+
+/// Connects a sloped flanking ground zone to the central stair lobby with full-headroom
 /// steps in both uphill (`zone.floor > lobby_y`) and downhill (`zone.floor < lobby_y`) directions.
 fn connect_zone_step(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i16) {
+    connect_zone_step_at(b, plan, zone, lobby_y, 74);
+}
+
+fn connect_zone_step_at(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i16, at: i16) {
+    let opening = [at - 18, at + 18];
     let diff = lobby_y - zone.floor;
     let ceiling = plan.first() - SLAB;
     let on_right = zone.a[0] >= plan.stair[1];
@@ -412,30 +533,30 @@ fn connect_zone_step(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i
     let stone = kind(CONCRETE, grey(5));
     // Keep the doorway threshold solid at `lobby_y` and cut open headroom strictly above `lobby_y`.
     if diff.abs() > 4 {
-        b.put(Solid::new(stone, [wall_a - 2, wall_a + PARTITION + 1], [lo_y - 4, lobby_y], [56, 92]).fine().seen(NEAR));
-        b.cut([wall_a - 2, wall_a + PARTITION + 2], [lobby_y, (hi_y + DOOR.1).min(ceiling)], [56, 92]);
+        b.put(Solid::new(stone, [wall_a - 2, wall_a + PARTITION + 1], [lo_y - 4, lobby_y], opening).fine().seen(NEAR));
+        b.cut([wall_a - 2, wall_a + PARTITION + 2], [lobby_y, (hi_y + DOOR.1).min(ceiling)], opening);
     }
-    if diff.abs() <= 12 {
+    let steps = zone_step_run(diff, zone.a[1] - zone.a[0]) / RUN;
+    if steps == 0 {
         return;
     }
-    let steps = ((diff.abs() + RISE - 1) / RISE).min(((zone.a[1] - zone.a[0] - 24) / RUN).max(1));
     if diff > 0 {
         // Lobby is higher than zone: step down from doorway threshold (`lobby_y`) into the zone.
         for i in 0..steps {
             let step_y = lobby_y - (i + 1) * RISE;
             let x = if on_right { zone.a[0] + i * RUN } else { zone.a[1] - (i + 1) * RUN };
             if step_y > zone.floor {
-                b.put(Solid::new(stone, [x, x + RUN], [zone.floor, step_y], [56, 92]).fine().seen(NEAR));
+                b.put(Solid::new(stone, [x, x + RUN], [zone.floor, step_y], opening).fine().seen(NEAR));
             }
         }
     } else {
         // Zone is higher than lobby: cut a recessed stair pocket into the uphill zone floor and climb up into the zone.
         let pocket = if on_right { [zone.a[0], zone.a[0] + steps * RUN] } else { [zone.a[1] - steps * RUN, zone.a[1]] };
-        b.cut(pocket, [lobby_y, zone.floor + 2], [56, 92]);
+        b.cut(pocket, [lobby_y, zone.floor + 2], opening);
         for i in 0..steps {
             let step_y = (lobby_y + (i + 1) * RISE).min(zone.floor);
             let x = if on_right { zone.a[0] + i * RUN } else { zone.a[1] - (i + 1) * RUN };
-            b.put(Solid::new(stone, [x, x + RUN], [lobby_y, step_y], [56, 92]).fine().seen(NEAR));
+            b.put(Solid::new(stone, [x, x + RUN], [lobby_y, step_y], opening).fine().seen(NEAR));
         }
     }
 }
@@ -443,281 +564,397 @@ fn connect_zone_step(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i
 /// Shared walkable & `LIGHT_BUILT` crashable ground-floor interior dispatcher for all five [`HouseTrade`] variants.
 pub fn ground_for_trade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     match gp.trade {
-        HouseTrade::Grocery => grocery_ground(b, p, plan, gp),
-        HouseTrade::Cafe => cafe_ground(b, p, plan, gp, site),
+        HouseTrade::Grocery | HouseTrade::Cafe => {
+            if let Some(wall) = gp.shop_wall {
+                // Close the seam all the way down through the unequal slab edges.
+                partition(b, p, 0, Way::O, wall, [WALL, plan.d - WALL], [SHELL_FOOT, plan.first() - SLAB], &[], None);
+            }
+            for (idx, zone) in gp.zones.iter().enumerate() {
+                match zone.usage {
+                    ZoneUse::Fitted(usage) => fitted_shop(b, p, plan, idx, zone, usage),
+                    ZoneUse::Trade(HouseTrade::Grocery) => grocery_ground(b, p, plan, idx, zone, gp.shop_wall.is_some(), gp.backs_side_shops(zone)),
+                    ZoneUse::Trade(HouseTrade::Cafe) => cafe_ground(b, p, plan, idx, zone, site, gp.backs_side_shops(zone)),
+                    _ => unreachable!("only shops can flank a commercial stair"),
+                }
+            }
+            side_shops(b, p, plan, gp, site);
+        }
         HouseTrade::Garages => garage_ground(b, p, plan, gp, site),
         HouseTrade::Lobby => lobby_ground(b, p, plan, gp, site),
         HouseTrade::Stoop => stoop_ground(b, p, plan, gp, site),
     }
 }
 
-/// Walkable & crashable retail/grocery ground floor (`HouseTrade::Grocery`): produce behind display glass,
-/// checkout counter, stocked wall shelves, central aisle gondolas, cold case, and rear stockroom (all `LIGHT_BUILT`).
-fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan) {
+/// Where what stands in the middle of a corner shop begins: whoever looks in at the corner looks past it.
+const INBOARD: i16 = 64;
+
+/// What is behind the shops on a side street (`common::SideShop`).
+fn side_shops(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     let ceiling = plan.first() - SLAB;
-    let frame = kind(STEEL, colour(3, 0));
-    let enamel = kind(PLASTER, WHITE);
-    for (idx, z) in gp.zones.iter().enumerate() {
-        let a = z.a;
-        let floor_y = z.floor;
-        let wide = a[1] - a[0];
-        if wide < 80 {
+    if gp.side_shops.len() > 1 && gp.single_storey && gp.side_shops.iter().any(|s| s.side == LEFT) && gp.side_shops.iter().any(|s| s.side == RIGHT) {
+        partition(b, p, 0, Way::O, gp.side_shops[0].a[1], [plan.shop_back(), plan.d - WALL], [SHELL_FOOT, ceiling], &[], None);
+    }
+    for s in &gp.side_shops {
+        if s.n > 0 {
+            partition(b, p, 0, Way::A, s.o[0] - PARTITION, s.a, [SHELL_FOOT, ceiling], &[], None);
+        }
+        let unit = common::side_shop_unit(s);
+        let dress = super::dress::Dress::of(site, unit, p.body, false);
+        let high = ceiling - s.floor;
+        if high < 84 {
             continue;
         }
-        let back = (plan.d - 200).clamp(220.min(plan.d - 80), 460.min(plan.d - 80));
-        let has_stock = plan.d - WALL - (back + PARTITION) >= 100 && back >= 170;
-        let shop_end = if has_stock { back } else { plan.d - WALL };
-        if has_stock {
-            // Extend partition below sloped ground floor slab so downhill angles never glimpse open sky underneath.
-            partition(b, p, 0, Way::A, back, a, [floor_y - 40, ceiling], &[((a[0] + a[1]) / 2, floor_y)], None);
-        } else {
-            // Solid interior rear backdrop wall inside shallow shops so rear street/alley windows never show raw sky.
-            b.put(Solid::new(p.room[0], a, [floor_y - 40, ceiling], [plan.d - WALL - 4, plan.d - WALL]).seen(NEAR));
-        }
-        let shop = Room { a, o: [WALL, shop_end], y: floor_y, high: ceiling - floor_y };
-        let shelves_h = (shop.high - 24).clamp(48, 80);
+        let (mid, half) = ((s.o[0] + s.o[1]) / 2, (s.o[1] - s.o[0]) / 2);
+        let (x, turn, deep) = if s.side == LEFT { (0.0, 6, s.a[1]) } else { (f32::from(plan.w), 2, plan.w - s.a[0]) };
+        b.at(x, 0.0, f32::from(mid), turn, |b| {
+            let o = [WALL, deep - PARTITION];
+            let door = if s.side == LEFT { mid - s.door } else { s.door - mid };
+            super::premises::shop(b, &dress, common::side_shop_use(site, s), [-half, half], o, [s.floor, high], Some(door), [false; 2], (site.seed as i32) ^ (unit as i32 * 31));
+            let room = Room { a: [-half, half], o, y: s.floor, high };
+            for t in if half >= 100 { vec![-half / 2, half / 2] } else { vec![0] } {
+                room.ground_light(b, (t, o[0] + (o[1] - o[0]) / 3), kind(PLASTER, colour(3, 0)), 0.85);
+            }
+        });
+    }
+}
 
-        // Front-window produce display stands clear of the open entrance door (crashable `LIGHT_BUILT` right behind glass!).
-        for prod_span in [[a[0] + 12, z.door_mid - 34], [z.door_mid + 34, a[1] - 12]] {
-            let prod_w = prod_span[1] - prod_span[0];
-            if prod_w >= 48 && shop.deep() >= 120 {
-                let pw = (prod_w - 8).clamp(40, 128);
-                let stand = produce(b, pw, 18, if shop.deep() >= 180 { 2 } else { 1 }, 5 + idx as i32 * 7 + (prod_span[0] & 3) as i32);
-                b.stand(stand, f32::from((prod_span[0] + prod_span[1]) / 2), f32::from(floor_y), 44.0, 4, false);
-            }
-        }
-        // Solid stocked corner display shelves strictly behind the solid corner pier (`[WALL + 4, corner_pier - 4]`)
-        // so diagonal views through front corner glass see stocked warm walls instead of sky or z-fighting side glass.
-        let corner_pier = (plan.d / 4).clamp(64, 96);
-        let corner_shelf_len = (corner_pier - WALL - 12).clamp(36, 76);
-        let left_is_street = plan.corner && a[0] <= WALL + 4;
-        let right_is_street = plan.right_street && a[1] >= plan.w - WALL - 4;
-        if shop.deep() >= corner_pier + 24 {
-            if left_is_street {
-                let corner_shelf = shelves(b, corner_shelf_len, shelves_h, frame, 29 + idx as i32 * 3);
-                shop.set(b, Side::Left, WALL + 4 + corner_shelf_len / 2, 0, corner_shelf);
-            }
-            if right_is_street {
-                let corner_shelf = shelves(b, corner_shelf_len, shelves_h, frame, 31 + idx as i32 * 3);
-                shop.set(b, Side::Right, WALL + 4 + corner_shelf_len / 2, 0, corner_shelf);
-            }
-        }
+/// One local slab, a central staff door and a rear wall aligned with the side piers.
+fn retail_rooms(b: &mut Builder, p: &Paint, plan: &Plan, z: &GroundZone, closed: bool) -> (Room, Option<Room>) {
+    let (a, floor_y, ceiling) = (z.a, z.floor, plan.first() - SLAB);
+    let back = plan.shop_back();
+    let has_stock = plan.d - WALL - (back + PARTITION) >= 100 && back >= 170;
+    let shop_end = if has_stock || closed { back } else { plan.d - WALL };
+    if closed {
+        // Someone else's shop is behind it, on a floor of its own.
+        partition(b, p, 0, Way::A, back, a, [SHELL_FOOT, ceiling], &[], None);
+        return (Room { a, o: [WALL, back], y: floor_y, high: ceiling - floor_y }, None);
+    }
+    if has_stock {
+        // Extend partition below sloped ground floor slab so downhill angles never glimpse open sky underneath.
+        partition(b, p, 0, Way::A, back, a, [floor_y - 40, ceiling], &[((a[0] + a[1]) / 2, floor_y)], None);
+    } else {
+        // Solid interior rear backdrop wall inside shallow shops so rear street/alley windows never show raw sky.
+        b.put(Solid::new(p.room[0], a, [floor_y - 40, ceiling], [plan.d - WALL - 4, plan.d - WALL]).seen(NEAR));
+    }
+    let shop = Room { a, o: [WALL, shop_end], y: floor_y, high: ceiling - floor_y };
+    let stock = has_stock.then_some(Room { o: [back + PARTITION, plan.d - WALL], ..shop });
+    (shop, stock)
+}
 
-        // Wall shelves & checkout counter along interior (non-street) walls — never flush against side-street glass!
-        let on_right_door = z.door_mid > shop.mid().0;
-        let wall_side = if left_is_street && !right_is_street {
-            Side::Right
-        } else if (right_is_street && !left_is_street) || on_right_door {
-            Side::Left
-        } else {
-            Side::Right
-        };
-        let opp_side = match wall_side {
-            Side::Left => Side::Right,
-            _ => Side::Left,
-        };
-        if shop.deep() >= 160 {
-            if !(matches!(wall_side, Side::Left) && left_is_street) && !(matches!(wall_side, Side::Right) && right_is_street) {
-                let wall_shelf = shelves(b, (shop.deep() - 100).clamp(56, 136), shelves_h, frame, 7 + idx as i32 * 3);
-                shop.set(b, wall_side, shop.mid().1 + 16, 0, wall_shelf);
-            }
-            if wide >= 140 {
-                let counter_inset = if (matches!(opp_side, Side::Left) && left_is_street) || (matches!(opp_side, Side::Right) && right_is_street) { 36 } else { 4 };
-                let shop_counter = counter(b, 84.min(wide - 64).max(48), p.shop, p.shop_light);
-                shop.set(b, opp_side, shop.mid().1 + 12, counter_inset, shop_counter);
-            }
+/// Centre a station on a real front pane, even when a pier splits the
+/// display in half. The facade is placed but the house is not tiled yet.
+fn front_station(b: &Builder, plan: &Plan, shop: Room, centre: i16) -> i16 {
+    let h = &b.house;
+    h.places.iter().filter_map(|place| {
+        if place.at[2] != 0 || place.lo[1] > shop.y + 60 || place.hi[1] < shop.y + 60 {
+            return None;
         }
-        // Central stocked aisle gondolas (and cross-display rack inside corner rooms so perpendicular street glass
-        // shows brightly stocked shop shelves instead of an empty blue-sky tunnel straight through the building).
-        let is_corner_shop = left_is_street || right_is_street;
-        if wide >= 170 && shop.deep() >= 180 {
-            let g_len = (shop.deep() - 120).clamp(64, 132);
-            let island = gondola(b, g_len, frame, 11 + idx as i32 * 5);
-            b.stand(island, f32::from(shop.mid().0), f32::from(floor_y), f32::from(shop.mid().1 + 12), 2, false);
-            if wide >= 300 {
-                let island2 = gondola(b, g_len, frame, 17 + idx as i32 * 5);
-                let off_a = if on_right_door { a[0] + wide / 4 } else { a[1] - wide / 4 };
-                b.stand(island2, f32::from(off_a), f32::from(floor_y), f32::from(shop.mid().1 + 12), 2, false);
-            }
-            if is_corner_shop {
-                // Full-height double-sided stocked display gondola + upper back panel inboard of the side-street glass
-                // so diagonal corner views from EITHER street see warm stocked shop shelves instead of empty sky!
-                let screen_len = (shop.deep() - corner_pier - 20).clamp(64, 152);
-                let screen_o = (corner_pier + screen_len / 2 - 4).min(shop.o[1] - screen_len / 2 - 16);
-                let screen_a = if left_is_street { a[0] + 50 } else { a[1] - 50 };
-                if screen_o > corner_pier && screen_a > a[0] + 32 && screen_a < a[1] - 32 {
-                    let screen = gondola(b, screen_len, frame, 37 + idx as i32 * 5);
-                    b.stand(screen, f32::from(screen_a), f32::from(floor_y), f32::from(screen_o), 2, false);
-                    let panel_top = (floor_y + 88).min(ceiling - 4);
-                    b.put(Solid::new(p.room[0], [screen_a - 2, screen_a + 2], [floor_y + 44, panel_top], [screen_o - screen_len / 2, screen_o + screen_len / 2]).fine().seen(NEAR));
-                }
-            }
-        } else if is_corner_shop && wide >= 100 && shop.deep() >= 120 {
-            // Compact corner shop: tall stocked display screen inboard of the side-street corner glass with walkable aisles.
-            let cab_len = (shop.deep() - 68).clamp(52, 112);
-            let cab_h = (shop.high - 12).clamp(68, 92);
-            let cab = shelves(b, cab_len, cab_h, frame, 41 + idx as i32 * 5);
-            let cab_a = if left_is_street { (a[0] + 48).min(shop.mid().0) } else { (a[1] - 48).max(shop.mid().0) };
-            b.stand(cab, f32::from(cab_a), f32::from(floor_y), f32::from(shop.mid().1), if left_is_street { 6 } else { 2 }, false);
+        let a = (place.at[0] / PLACED as i32) as i16;
+        let a = if b.is_mirrored() { plan.w - a } else { a };
+        // Keep both sides of the chair accessible, including at a split pane.
+        if a < shop.a[0] + 48 || a > shop.a[1] - 48 {
+            return None;
         }
-        // Open cold case + back shelves along the rear wall clear of the stockroom doorway.
-        if wide >= 140 && shop.deep() >= 160 {
-            let cold = cold_case(b, 2, 3 + idx as i32);
-            let cold_a = if on_right_door { a[0] + 42 } else { a[1] - 42 };
-            shop.set(b, Side::Back, cold_a, 0, cold);
-            let back_shelf = shelves(b, (wide / 3).clamp(48, 96), shelves_h, frame, 13 + idx as i32);
-            let back_a = if on_right_door { a[1] - 48 } else { a[0] + 48 };
-            if (back_a - shop.mid().0).abs() >= 36 {
-                shop.set(b, Side::Back, back_a, 0, back_shelf);
-            }
-        }
+        let part = &h.parts[usize::from(place.part)];
+        let solids = &h.solids[part.first as usize..(part.first + part.count) as usize];
+        solids.iter().any(|s| s.kind == SHOP_PANE).then_some(a)
+    }).min_by_key(|&a| (a - centre).abs()).unwrap_or(centre)
+}
 
-        let rows = if shop.deep() >= 300 { 2 } else { 1 };
-        for j in 0..rows {
-            let o = shop.o[0] + shop.deep() * (2 * j + 1) / (2 * rows);
-            shop.ground_light(b, (shop.mid().0, o), enamel, 0.55);
-        }
-        if has_stock {
-            let stock = Room { a, o: [back + PARTITION, plan.d - WALL], y: floor_y, high: ceiling - floor_y };
-            let boxes = cartons(b, idx as i16 % 3);
-            stock.set(b, Side::Back, stock.mid().0, 4, boxes);
-            if stock.wide() >= 130 && stock.deep() >= 76 {
-                let rack = shelves(b, (stock.deep() - 28).clamp(48, 84), shelves_h, frame, 15 + idx as i32);
-                stock.set(b, Side::Right, stock.mid().1, 0, rack);
+/// The wide plan guarantees at least 200 q clear width, 272 q sales depth
+/// and a stockroom. Keep the through aisle on the entrance side of each room.
+fn fitted_shop(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, usage: ShopUse) {
+    let (shop, stock) = retail_rooms(b, p, plan, z, false);
+    let stock = stock.expect("divided shops have a staff room");
+    let back = shop.o[1];
+    let door_right = z.door_mid > shop.mid().0;
+    let (side, entry) = if door_right { (Side::Left, Side::Right) } else { (Side::Right, Side::Left) };
+    let across = |offset| if door_right { z.a[0] + offset } else { z.a[1] - offset };
+    let glass = (door_right && plan.corner && z.a[0] == WALL) || (!door_right && plan.right_street && z.a[1] == plan.w - WALL);
+    // From the end pier to the door surround (22 q half-door and 14 q pier).
+    let span = (z.door_mid - across(12)).abs() - 36;
+    let centre = across(12 + span / 2);
+    let shade = kind(PLASTER, WHITE);
+    match usage {
+        ShopUse::Salon => {
+            let counter = styling_counter(b);
+            let leather = kind(PLASTER, colour(usage.hue(idx), 8));
+            let chair = styling_chair(b, leather);
+            let waiting = salon_waiting(b, leather);
+            shop.set(b, entry, 130, 0, waiting);
+            let front = front_station(b, plan, shop, centre);
+            shop.set(b, Side::Back, front, back - 100, counter);
+            shop.set(b, Side::Back, front, back - 50, chair);
+            shop.ground_light(b, (front, 64), shade, 0.7);
+
+            // At a return window the mirrors face out across a working aisle.
+            // A solid side wall can carry the cabinets directly.
+            let (wall, inset) = if glass { (entry, shop.wide() - 110) } else { (side, 0) };
+            let rows = if back >= 380 { 3 } else { 2 };
+            for i in 0..rows {
+                // Leave 35 q between the last worktop and the stock wall for the turn.
+                let o = 144 + (back - 204) * i / (rows - 1);
+                shop.set(b, wall, o, inset, counter);
+                shop.set(b, wall, o, inset + 50, chair);
             }
-            stock.ground_light(b, stock.mid(), enamel, 0.7);
         }
+        ShopUse::Boutique => {
+            // Size the first rail to the glazed span. Customers browse it
+            // from inside, with an uninterrupted path beside the door.
+            let front = clothes_rail(b, (span + 4) / 27);
+            shop.set(b, Side::Back, centre, back - 36, front);
+            shop.ground_light(b, (centre, 24), shade, 0.7);
+            let rail = clothes_rail(b, 3);
+            if glass {
+                shop.set(b, entry, 141, shop.wide() - 126, rail);
+            } else {
+                let gap = if back >= 380 { (back - 200) / 2 } else { back - 200 };
+                shop.set(b, Side::Back, across(78), back - 36 - gap, rail);
+            }
+            if back >= 380 {
+                shop.set(b, Side::Back, across(78), 144, rail);
+            }
+            let desk = wrap_desk(b);
+            shop.set(b, side, back - 76, 40, desk);
+        }
+    }
+    shop.ground_light(b, (shop.mid().0, back * 3 / 4), shade, 0.7);
+    let rack = linen_rack(b, usage == ShopUse::Salon);
+    stock.set(b, Side::Back, stock.mid().0, 0, rack);
+    stock.ground_light(b, stock.mid(), shade, 0.7);
+}
+
+/// Walkable & crashable retail/grocery ground floor (`HouseTrade::Grocery`): produce behind display glass,
+/// checkout counter, stocked wall shelves, central aisle gondolas, cold case, and rear stockroom (all `LIGHT_BUILT`).
+fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, divided: bool, closed: bool) {
+    let frame = kind(STEEL, colour(3, 0));
+    let enamel = kind(PLASTER, WHITE);
+    let a = z.a;
+    let floor_y = z.floor;
+    let wide = a[1] - a[0];
+    if wide < 80 {
+        return;
+    }
+    let (shop, stock) = retail_rooms(b, p, plan, z, closed);
+    let shelves_h = (shop.high - 24).clamp(48, 80);
+
+    // Front-window produce display stands clear of the open entrance door (crashable `LIGHT_BUILT` right behind glass!).
+    for prod_span in [[a[0] + 12, z.door_mid - 34], [z.door_mid + 34, a[1] - 12]] {
+        let prod_w = prod_span[1] - prod_span[0];
+        if prod_w >= 48 && shop.deep() >= 120 {
+            let pw = (prod_w - 8).clamp(40, 128);
+            let stand = produce(b, pw, 18, if shop.deep() >= 180 { 2 } else { 1 }, 5 + idx as i32 * 7 + (prod_span[0] & 3) as i32);
+            b.stand(stand, f32::from((prod_span[0] + prod_span[1]) / 2), f32::from(floor_y), 44.0, 4, false);
+        }
+    }
+    let left_is_street = plan.corner && a[0] <= WALL + 4;
+    let right_is_street = plan.right_street && a[1] >= plan.w - WALL - 4;
+
+    // Wall shelves & checkout counter along interior (non-street) walls — never flush against side-street glass!
+    let on_right_door = z.door_mid > shop.mid().0;
+    let wall_side = if left_is_street && !right_is_street {
+        Side::Right
+    } else if (right_is_street && !left_is_street) || on_right_door {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    let opp_side = match wall_side {
+        Side::Left => Side::Right,
+        _ => Side::Left,
+    };
+    if shop.deep() >= 160 {
+        if !(matches!(wall_side, Side::Left) && left_is_street) && !(matches!(wall_side, Side::Right) && right_is_street) {
+            let wall_shelf = shelves(b, (shop.deep() - 100).clamp(56, 136), shelves_h, frame, 7 + idx as i32 * 3);
+            shop.set(b, wall_side, shop.mid().1 + 16, 0, wall_shelf);
+        }
+        if wide >= 140 {
+            let by_glass = (matches!(opp_side, Side::Left) && left_is_street) || (matches!(opp_side, Side::Right) && right_is_street);
+            let counter_inset = if !by_glass { 4 } else if divided { 24 } else { 36 };
+            let shop_counter = counter(b, 84.min(wide - 64).max(48), p.shop, p.shop_light);
+            shop.set(b, opp_side, shop.mid().1 + 12, counter_inset, shop_counter);
+        }
+    }
+    // Central stocked aisle gondolas (and cross-display rack inside corner rooms so perpendicular street glass
+    // shows brightly stocked shop shelves instead of an empty blue-sky tunnel straight through the building).
+    let is_corner_shop = left_is_street || right_is_street;
+    if wide >= 170 && shop.deep() >= 180 {
+        let g_len = (shop.deep() - 120).clamp(64, 132);
+        let island = gondola(b, g_len, frame, 11 + idx as i32 * 5);
+        b.stand(island, f32::from(shop.mid().0), f32::from(floor_y), f32::from(shop.mid().1 + 12), 2, false);
+        if wide >= 300 {
+            let island2 = gondola(b, g_len, frame, 17 + idx as i32 * 5);
+            let off_a = if on_right_door { a[0] + wide / 4 } else { a[1] - wide / 4 };
+            b.stand(island2, f32::from(off_a), f32::from(floor_y), f32::from(shop.mid().1 + 12), 2, false);
+        }
+        // In a divided shop the inboard checkout and stocked island already
+        // back the glass. The extra screen would intersect the counter.
+        if is_corner_shop && !divided {
+            // Full-height double-sided stocked display gondola + upper back panel inboard of the side-street glass
+            // so diagonal corner views from EITHER street see warm stocked shop shelves instead of empty sky!
+            let screen_len = (shop.deep() - INBOARD - 20).clamp(64, 152);
+            let screen_o = (INBOARD + screen_len / 2 - 4).min(shop.o[1] - screen_len / 2 - 16);
+            let screen_a = if left_is_street { a[0] + 50 } else { a[1] - 50 };
+            if screen_o > INBOARD && screen_a > a[0] + 32 && screen_a < a[1] - 32 {
+                let screen = gondola(b, screen_len, frame, 37 + idx as i32 * 5);
+                b.stand(screen, f32::from(screen_a), f32::from(floor_y), f32::from(screen_o), 2, false);
+                let panel_top = (floor_y + 88).min(plan.first() - SLAB - 4);
+                b.put(Solid::new(p.room[0], [screen_a - 2, screen_a + 2], [floor_y + 44, panel_top], [screen_o - screen_len / 2, screen_o + screen_len / 2]).fine().seen(NEAR));
+            }
+        }
+    } else if is_corner_shop && wide >= 100 && shop.deep() >= 120 {
+        // Compact corner shop: tall stocked display screen inboard of the side-street corner glass with walkable aisles.
+        let cab_len = (shop.deep() - 68).clamp(52, 112);
+        let cab_h = (shop.high - 12).clamp(68, 92);
+        let cab = shelves(b, cab_len, cab_h, frame, 41 + idx as i32 * 5);
+        let cab_a = if left_is_street { (a[0] + 48).min(shop.mid().0) } else { (a[1] - 48).max(shop.mid().0) };
+        b.stand(cab, f32::from(cab_a), f32::from(floor_y), f32::from(shop.mid().1), if left_is_street { 6 } else { 2 }, false);
+    }
+    // Open cold case + back shelves along the rear wall clear of the stockroom doorway.
+    if wide >= 140 && shop.deep() >= 160 {
+        let cold = cold_case(b, 2, 3 + idx as i32);
+        let cold_a = if on_right_door { a[0] + 42 } else { a[1] - 42 };
+        shop.set(b, Side::Back, cold_a, 0, cold);
+        let back_shelf = shelves(b, (wide / 3).clamp(48, 96), shelves_h, frame, 13 + idx as i32);
+        let back_a = if on_right_door { a[1] - 48 } else { a[0] + 48 };
+        if (back_a - shop.mid().0).abs() >= 36 {
+            shop.set(b, Side::Back, back_a, 0, back_shelf);
+        }
+    }
+
+    let rows = if shop.deep() >= 300 { 2 } else { 1 };
+    for j in 0..rows {
+        let o = shop.o[0] + shop.deep() * (2 * j + 1) / (2 * rows);
+        shop.ground_light(b, (shop.mid().0, o), enamel, 0.55);
+    }
+    if let Some(stock) = stock {
+        let boxes = cartons(b, idx as i16 % 3);
+        stock.set(b, Side::Back, stock.mid().0, 4, boxes);
+        if stock.wide() >= 130 && stock.deep() >= 76 {
+            let rack = shelves(b, (stock.deep() - 28).clamp(48, 84), shelves_h, frame, 15 + idx as i32);
+            let side = if divided && right_is_street { Side::Left } else { Side::Right };
+            stock.set(b, side, stock.mid().1, 0, rack);
+        }
+        stock.ground_light(b, stock.mid(), enamel, 0.7);
     }
 }
 
 /// Walkable & crashable café/restaurant ground floor (`HouseTrade::Cafe`): espresso bar counter,
 /// front-window dining tables & stools (`LIGHT_BUILT` right behind breakable glass!), pendant lights, and prep area.
-fn cafe_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
+fn cafe_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, site: &Site, closed: bool) {
     let ceiling = plan.first() - SLAB;
     let frame = kind(STEEL, colour(3, 0));
     let shade = kind(PLASTER, colour(3, 0));
     let seat_cloth = cloths((site.seed & 255) as u8)[0];
-    for (idx, z) in gp.zones.iter().enumerate() {
-        let a = z.a;
-        let floor_y = z.floor;
-        let wide = a[1] - a[0];
-        if wide < 80 {
-            continue;
-        }
-        let back = (plan.d - 180).clamp(210.min(plan.d - 80), 420.min(plan.d - 80));
-        let has_prep = plan.d - WALL - (back + PARTITION) >= 100 && back >= 170;
-        let cafe_end = if has_prep { back } else { plan.d - WALL };
-        if has_prep {
-            // Offset back prep door to the street-door side so straight-in views through the front café window hit warm plaster + art.
-            let prep_door_a = if z.door_mid > (a[0] + a[1]) / 2 { (a[1] - 36).max(a[0] + 36) } else { (a[0] + 36).min(a[1] - 36) };
-            partition(b, p, 1, Way::A, back, a, [floor_y - 40, ceiling], &[(prep_door_a, floor_y)], None);
-        } else {
-            b.put(Solid::new(p.room[1], a, [floor_y - 40, ceiling], [plan.d - WALL - 4, plan.d - WALL]).seen(NEAR));
-        }
-        let cafe = Room { a, o: [WALL, cafe_end], y: floor_y, high: ceiling - floor_y };
-        let shelves_h = (cafe.high - 24).clamp(48, 76);
+    let a = z.a;
+    let floor_y = z.floor;
+    let wide = a[1] - a[0];
+    if wide < 80 {
+        return;
+    }
+    let back = if closed { plan.shop_back() } else { (plan.d - 180).clamp(210.min(plan.d - 80), 420.min(plan.d - 80)) };
+    let has_prep = !closed && plan.d - WALL - (back + PARTITION) >= 100 && back >= 170;
+    let cafe_end = if has_prep || closed { back } else { plan.d - WALL };
+    if closed {
+        partition(b, p, 1, Way::A, back, a, [SHELL_FOOT, ceiling], &[], None);
+    } else if has_prep {
+        // Offset back prep door to the street-door side so straight-in views through the front café window hit warm plaster + art.
+        let prep_door_a = if z.door_mid > (a[0] + a[1]) / 2 { (a[1] - 36).max(a[0] + 36) } else { (a[0] + 36).min(a[1] - 36) };
+        partition(b, p, 1, Way::A, back, a, [floor_y - 40, ceiling], &[(prep_door_a, floor_y)], None);
+    } else {
+        b.put(Solid::new(p.room[1], a, [floor_y - 40, ceiling], [plan.d - WALL - 4, plan.d - WALL]).seen(NEAR));
+    }
+    let cafe = Room { a, o: [WALL, cafe_end], y: floor_y, high: ceiling - floor_y };
 
-        // Corner-pier shelves & non-street espresso bar placement so corner cafés never leak empty blue sky
-        // diagonally through perpendicular street glazing!
-        let corner_pier = (plan.d / 4).clamp(64, 96);
-        let corner_shelf_len = (corner_pier - WALL - 12).clamp(36, 76);
-        let left_is_street = plan.corner && a[0] <= WALL + 4;
-        let right_is_street = plan.right_street && a[1] >= plan.w - WALL - 4;
-        let is_corner_cafe = left_is_street || right_is_street;
-        if cafe.deep() >= corner_pier + 24 {
-            if left_is_street {
-                let corner_shelf = shelves(b, corner_shelf_len, shelves_h, frame, 43 + idx as i32 * 3);
-                cafe.set(b, Side::Left, WALL + 4 + corner_shelf_len / 2, 0, corner_shelf);
-            }
-            if right_is_street {
-                let corner_shelf = shelves(b, corner_shelf_len, shelves_h, frame, 47 + idx as i32 * 3);
-                cafe.set(b, Side::Right, WALL + 4 + corner_shelf_len / 2, 0, corner_shelf);
-            }
-        }
+    let left_is_street = plan.corner && a[0] <= WALL + 4;
+    let right_is_street = plan.right_street && a[1] >= plan.w - WALL - 4;
+    let is_corner_cafe = left_is_street || right_is_street;
 
-        // Espresso bar counter strictly on an interior (non-street) wall, away from the street doorway.
-        let door_right = z.door_mid > cafe.mid().0;
-        let bar_side = if left_is_street && !right_is_street {
-            Side::Right
-        } else if (right_is_street && !left_is_street) || door_right {
-            Side::Left
-        } else {
-            Side::Right
-        };
-        if cafe.deep() >= 150 {
-            let bar_on_street = (matches!(bar_side, Side::Left) && left_is_street) || (matches!(bar_side, Side::Right) && right_is_street);
-            let bar_inset = if bar_on_street { 42 } else { 6 };
-            let bar_w = (cafe.deep() - 96).clamp(64, 128);
-            let bar = espresso_bar(b, bar_w, p.door, p.shop_light);
-            cafe.set(b, bar_side, cafe.mid().1 + 18, bar_inset, bar);
-        }
-        // Inside corner cafés, place a warm wood + plaster menu/pastry partition screen inboard of the side-street
-        // glazing (`1.25 m` clear perimeter aisle) so diagonal sightlines from EITHER street hit cozy café cabinetry
-        // instead of empty blue sky straight through the corner!
-        if is_corner_cafe && wide >= 110 && cafe.deep() >= 130 {
-            let scr_a = if left_is_street { a[0] + 50 } else { a[1] - 50 };
-            let scr_o0 = (corner_pier - 12).max(WALL + 44);
-            let scr_o1 = (cafe_end - 36).max(scr_o0 + 56).min(cafe_end - 16);
-            let scr_len = scr_o1 - scr_o0;
-            let scr_top = (floor_y + 92).min(ceiling - 6);
-            if scr_len >= 52 && scr_a > a[0] + 34 && scr_a < a[1] - 34 {
-                b.put(Solid::new(p.door, [scr_a - 3, scr_a + 3], [floor_y, floor_y + 42], [scr_o0, scr_o1]).fine().seen(NEAR));
-                b.put(Solid::new(p.room[1], [scr_a - 2, scr_a + 2], [floor_y + 42, scr_top], [scr_o0, scr_o1]).fine().seen(NEAR));
-                b.put(Solid::new(p.door, [scr_a - 4, scr_a + 4], [scr_top, scr_top + 3], [scr_o0 - 1, scr_o1 + 1]).fine().seen(NEAR));
-                let rack_w = (scr_len - 12).clamp(40, 112);
-                let rack_h = (scr_top - floor_y - 8).clamp(52, 76);
-                let rack = shelves(b, rack_w, rack_h, p.door, 53 + idx as i32 * 5);
-                let face_out = if left_is_street { 6 } else { 2 };
-                b.stand(rack, f32::from(scr_a + if left_is_street { -4 } else { 4 }), f32::from(floor_y), f32::from((scr_o0 + scr_o1) / 2), face_out, false);
-            }
-        }
-
-        // Front-window dining table sets (`LIGHT_BUILT`!) placed right behind the breakable glazing,
-        // clear of the entrance path (`z.door_mid`) and espresso bar!
-        let table_set = cafe_table_set(b, seat_cloth);
-        let seat_lo = if door_right { a[0] + 44 } else { z.door_mid + 44 };
-        let seat_hi = if door_right { z.door_mid - 44 } else { a[1] - 44 };
-        if seat_hi - seat_lo >= 36 && cafe.deep() >= 130 {
-            let tx = (seat_lo + seat_hi) / 2;
-            b.stand(table_set, f32::from(tx), f32::from(floor_y), 66.0, 0, false);
-            if cafe.deep() >= 250 {
-                b.stand(table_set, f32::from(tx), f32::from(floor_y), 166.0, 0, false);
-            }
-        } else if wide >= 132 && cafe.deep() >= 180 {
-            // Compact café zone: place a front-window bistro table opposite the espresso bar.
-            let tx = if door_right { a[1] - 38 } else { a[0] + 38 };
-            b.stand(table_set, f32::from(tx), f32::from(floor_y), 116.0, 0, false);
-        }
-        // Extra central café seating row on wide cafés (`wide >= 260`).
-        if wide >= 260 && cafe.deep() >= 220 {
-            let mid_x = cafe.mid().0 + if door_right { 24 } else { -24 };
-            b.stand(table_set, f32::from(mid_x), f32::from(floor_y), f32::from(cafe.mid().1 + 24), 0, false);
-        }
-        // Potted café plant & framed print.
-        let palm = plant(b, 9, 44, 19 + idx as i32);
-        let plant_a = if door_right { a[0] + 18 } else { a[1] - 18 };
-        b.stand(palm, f32::from(plant_a), f32::from(floor_y), 24.0, 0, false);
-        let art = picture(b, 32, 22, idx as u8 + 1);
-        cafe.set(b, if door_right { Side::Right } else { Side::Left }, cafe.mid().1 + 12, 0, art);
-
-        let rows = if cafe.deep() >= 280 { 2 } else { 1 };
-        for j in 0..rows {
-            let o = cafe.o[0] + cafe.deep() * (2 * j + 1) / (2 * rows);
-            cafe.ground_light(b, (cafe.mid().0, o), shade, 0.85);
-        }
-        if has_prep {
-            let prep = Room { a, o: [back + PARTITION, plan.d - WALL], y: floor_y, high: ceiling - floor_y };
-            let shelves_h = (prep.high - 24).clamp(48, 76);
-            if prep.deep() >= 76 {
-                let rack = shelves(b, (prep.deep() - 28).clamp(48, 84), shelves_h, frame, 23 + idx as i32);
-                prep.set(b, Side::Right, prep.mid().1, 0, rack);
-            }
-            let boxes = cartons(b, (idx as i16 + 1) % 3);
-            prep.set(b, Side::Back, prep.mid().0, 4, boxes);
-            prep.ground_light(b, prep.mid(), kind(PLASTER, WHITE), 0.7);
+    // Espresso bar counter strictly on an interior (non-street) wall, away from the street doorway.
+    let door_right = z.door_mid > cafe.mid().0;
+    let bar_side = if left_is_street && !right_is_street {
+        Side::Right
+    } else if (right_is_street && !left_is_street) || door_right {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    if cafe.deep() >= 150 {
+        let bar_on_street = (matches!(bar_side, Side::Left) && left_is_street) || (matches!(bar_side, Side::Right) && right_is_street);
+        let bar_inset = if bar_on_street { 42 } else { 6 };
+        let bar_w = (cafe.deep() - 96).clamp(64, 128);
+        let bar = espresso_bar(b, bar_w, p.door, p.shop_light);
+        cafe.set(b, bar_side, cafe.mid().1 + 18, bar_inset, bar);
+    }
+    // Inside corner cafés, place a warm wood + plaster menu/pastry partition screen inboard of the side-street
+    // glazing (`1.25 m` clear perimeter aisle) so diagonal sightlines from EITHER street hit cozy café cabinetry
+    // instead of empty blue sky straight through the corner!
+    if is_corner_cafe && wide >= 110 && cafe.deep() >= 130 {
+        let scr_a = if left_is_street { a[0] + 50 } else { a[1] - 50 };
+        let scr_o0 = INBOARD - 12;
+        let scr_o1 = (cafe_end - 36).max(scr_o0 + 56).min(cafe_end - 16);
+        let scr_len = scr_o1 - scr_o0;
+        let scr_top = (floor_y + 92).min(ceiling - 6);
+        if scr_len >= 52 && scr_a > a[0] + 34 && scr_a < a[1] - 34 {
+            b.put(Solid::new(p.door, [scr_a - 3, scr_a + 3], [floor_y, floor_y + 42], [scr_o0, scr_o1]).fine().seen(NEAR));
+            b.put(Solid::new(p.room[1], [scr_a - 2, scr_a + 2], [floor_y + 42, scr_top], [scr_o0, scr_o1]).fine().seen(NEAR));
+            b.put(Solid::new(p.door, [scr_a - 4, scr_a + 4], [scr_top, scr_top + 3], [scr_o0 - 1, scr_o1 + 1]).fine().seen(NEAR));
+            let rack_w = (scr_len - 12).clamp(40, 112);
+            let rack_h = (scr_top - floor_y - 8).clamp(52, 76);
+            let rack = shelves(b, rack_w, rack_h, p.door, 53 + idx as i32 * 5);
+            let face_out = if left_is_street { 6 } else { 2 };
+            b.stand(rack, f32::from(scr_a + if left_is_street { -4 } else { 4 }), f32::from(floor_y), f32::from((scr_o0 + scr_o1) / 2), face_out, false);
         }
     }
+
+    // Front-window dining table sets (`LIGHT_BUILT`!) placed right behind the breakable glazing,
+    // clear of the entrance path (`z.door_mid`) and espresso bar!
+    let table_set = cafe_table_set(b, seat_cloth);
+    let seat_lo = if door_right { a[0] + 44 } else { z.door_mid + 44 };
+    let seat_hi = if door_right { z.door_mid - 44 } else { a[1] - 44 };
+    if seat_hi - seat_lo >= 36 && cafe.deep() >= 130 {
+        let tx = (seat_lo + seat_hi) / 2;
+        b.stand(table_set, f32::from(tx), f32::from(floor_y), 66.0, 0, false);
+        if cafe.deep() >= 250 {
+            b.stand(table_set, f32::from(tx), f32::from(floor_y), 166.0, 0, false);
+        }
+    } else if wide >= 132 && cafe.deep() >= 180 {
+        // Compact café zone: place a front-window bistro table opposite the espresso bar.
+        let tx = if door_right { a[1] - 38 } else { a[0] + 38 };
+        b.stand(table_set, f32::from(tx), f32::from(floor_y), 116.0, 0, false);
+    }
+    // Extra central café seating row on wide cafés (`wide >= 260`).
+    if wide >= 260 && cafe.deep() >= 220 {
+        let mid_x = cafe.mid().0 + if door_right { 24 } else { -24 };
+        b.stand(table_set, f32::from(mid_x), f32::from(floor_y), f32::from(cafe.mid().1 + 24), 0, false);
+    }
+    // Potted café plant & framed print.
+    let palm = plant(b, 9, 44, 19 + idx as i32);
+    let plant_a = if door_right { a[0] + 18 } else { a[1] - 18 };
+    b.stand(palm, f32::from(plant_a), f32::from(floor_y), 24.0, 0, false);
+    let art = picture(b, 32, 22, idx as u8 + 1);
+    cafe.set(b, if door_right { Side::Right } else { Side::Left }, cafe.mid().1 + 12, 0, art);
+
+    let rows = if cafe.deep() >= 280 { 2 } else { 1 };
+    for j in 0..rows {
+        let o = cafe.o[0] + cafe.deep() * (2 * j + 1) / (2 * rows);
+        cafe.ground_light(b, (cafe.mid().0, o), shade, 0.85);
+    }
+    if has_prep {
+        let prep = Room { a, o: [back + PARTITION, plan.d - WALL], y: floor_y, high: ceiling - floor_y };
+        let shelves_h = (prep.high - 24).clamp(48, 76);
+        if prep.deep() >= 76 {
+            let rack = shelves(b, (prep.deep() - 28).clamp(48, 84), shelves_h, frame, 23 + idx as i32);
+            prep.set(b, Side::Right, prep.mid().1, 0, rack);
+        }
+        let boxes = cartons(b, (idx as i16 + 1) % 3);
+        prep.set(b, Side::Back, prep.mid().0, 4, boxes);
+        prep.ground_light(b, prep.mid(), kind(PLASTER, WHITE), 0.7);
+    }
 }
+
+pub(super) const COMPACT_WORKROOM: i16 = 320;
+pub(super) const RACK_WIDTH: i16 = 72;
 
 /// Walkable & `LIGHT_BUILT` garage bays + storage rooms with sloped-floor steps in both directions (`HouseTrade::Garages`).
 fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
@@ -730,12 +967,43 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
     for (n, z) in gp.zones.iter().enumerate() {
         let own = n as u32 + site.seed % 7;
         if !gp.single_storey {
-            connect_zone_step(b, plan, z, gp.lobby);
+            connect_zone_step_at(b, plan, z, gp.lobby, garage_passage(plan, gp, z));
         }
-        let back = 330.min(plan.d - 160);
         let on_right = z.a[0] >= plan.stair[1];
         let outer_side = if on_right { Side::Right } else { Side::Left };
-        if plan.d - WALL - (back + PARTITION) >= 100 && back >= 180 {
+        let street_side = gp.has_side_openings(z.a);
+        let from_outer = |offset| if on_right { z.a[1] - offset } else { z.a[0] + offset };
+        let rear = gp.garage_back(z.a, plan.d);
+        let narrow_return = street_side && (gp.single_storey || z.a[1] - z.a[0] < garage_front::DOUBLE_GARAGE);
+        let rear_only = narrow_return || gp.garage_front(z.a).is_some_and(|front| front.rear_only);
+        if gp.workroom(z.a) {
+            // Keep the rear store and its side access. Work against its
+            // partition, leaving the lit front clear back to the lobby.
+            let r = Room { a: z.a, o: [WALL, rear.unwrap_or(plan.d - WALL)], y: z.floor, high: ceiling - z.floor };
+            // In a narrow room share the back wall with the store door.
+            // Keep the shelves in the store, or down the long wall if open.
+            let compact = r.wide() < COMPACT_WORKROOM;
+            let share = compact && rear.is_some();
+            let width = if share { (r.wide() - 64).min(96) } else { 96 };
+            let bench = workbench(b, width);
+            let rack = shelves(b, RACK_WIDTH, 68, rack_frame, 61 + own as i32);
+            r.set(b, Side::Back, if share { from_outer(4 + width / 2) } else { r.mid().0 }, 0, bench);
+            if !compact {
+                r.set(b, Side::Back, from_outer(72), 0, rack);
+            } else if rear.is_none() {
+                r.set(b, outer_side, r.o[1] - RACK_WIDTH, 0, rack);
+            }
+            r.ground_light(b, r.mid(), kind(PLASTER, WHITE), 0.7);
+            if let Some(back) = rear {
+                let door = from_outer(r.wide() - if compact { 34 } else { 54 });
+                partition(b, p, 0, Way::A, back, z.a, [z.floor - 32, ceiling], &[(door, z.floor)], None);
+                let store = Room { o: [back + PARTITION, plan.d - WALL], ..r };
+                store.set(b, Side::Back, store.mid().0, 0, rack);
+                store.ground_light(b, store.mid(), kind(PLASTER, WHITE), 0.7);
+            }
+            continue;
+        }
+        if let Some(back) = rear {
             // Offset rear storage doorway to the inner/stair side (clear of outer wall & main vehicle bay wheel curb).
             let rear_door_a = if on_right { (z.a[0] + 54).min(z.a[1] - 54) } else { (z.a[1] - 54).max(z.a[0] + 54) };
             partition(b, p, 0, Way::A, back, z.a, [z.floor - 32, ceiling], &[(rear_door_a, z.floor)], None);
@@ -751,10 +1019,15 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
                 }
             }
             // Lived-in garage storage racks, utility workbench, breaker panel, and wheel curb clear of the rear doorway.
-            if r.wide() >= 110 && r.deep() >= 160 {
+            if !rear_only && r.wide() >= 110 && r.deep() >= 160 {
                 let rack_h = (r.high - 28).clamp(48, 76);
                 let rack = shelves(b, (r.deep() - 100).clamp(52, 96), rack_h, rack_frame, 61 + own as i32);
-                r.set(b, outer_side, r.mid().1 + 12, 0, rack);
+                if street_side {
+                    // Against the partition beyond the tyres and cartons, behind the wheel stop.
+                    r.set(b, Side::Back, from_outer(148), 0, rack);
+                } else {
+                    r.set(b, outer_side, r.mid().1 + 12, 0, rack);
+                }
                 let inner_side = if on_right { Side::Left } else { Side::Right };
                 r.set(b, inner_side, r.mid().1 - 20, 0, breaker);
                 if r.wide() >= 160 {
@@ -768,8 +1041,16 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
                     b.put(Solid::new(kind(CONCRETE, grey(5)), [curb_a0, curb_a1], [z.floor, z.floor + 5], [back - 36, back - 28]).fine().seen(NEAR));
                 }
             }
-            store.set(b, Side::Left, store.o[0] + (store.deep() / 2), 0, bench);
-            store.set(b, Side::Back, store.mid().0, 2, boxes);
+            if narrow_return {
+                store.set(b, Side::Back, store.mid().0, 0, bench);
+            } else {
+                if street_side {
+                    store.set(b, Side::Front, from_outer(100), 0, bench);
+                } else {
+                    store.set(b, Side::Left, store.o[0] + (store.deep() / 2), 0, bench);
+                }
+                store.set(b, Side::Back, store.mid().0, 2, boxes);
+            }
             for room in [r, store] {
                 room.ground_light(b, room.mid(), kind(PLASTER, WHITE), 0.7);
             }
@@ -778,17 +1059,62 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
             let boxes = cartons(b, own as i16 % 3);
             let tyres_p = tyres(b);
             r.set(b, Side::Back, r.mid().0, 2, boxes);
-            if r.wide() >= 110 && r.deep() >= 140 {
+            if !rear_only && r.wide() >= 110 && r.deep() >= 140 {
                 let rack_h = (r.high - 28).clamp(48, 76);
                 let rack = shelves(b, (r.deep() - 72).clamp(48, 84), rack_h, rack_frame, 67 + own as i32);
-                r.set(b, outer_side, r.mid().1, 0, rack);
+                if street_side {
+                    r.set(b, Side::Back, from_outer(100), 0, rack);
+                } else {
+                    r.set(b, outer_side, r.mid().1, 0, rack);
+                }
             }
-            if r.wide() >= 130 {
-                r.set(b, Side::Right, r.mid().1 - 24, 2, tyres_p);
+            if !rear_only && r.wide() >= 130 {
+                if street_side {
+                    r.set(b, Side::Back, from_outer(32), 2, tyres_p);
+                } else {
+                    r.set(b, Side::Right, r.mid().1 - 24, 2, tyres_p);
+                }
             }
             r.ground_light(b, r.mid(), kind(PLASTER, WHITE), 0.7);
         }
     }
+}
+
+/// A parlor or reception room can share its side wall with a rear room.
+pub(super) fn residential_partition(depth: i16) -> Option<i16> {
+    let back = (depth / 2).clamp(220.min(depth - 120), 340.min(depth - 120));
+    (depth - WALL - (back + PARTITION) >= 140).then_some(back)
+}
+
+/// The first lobby wing can carry an elevator against its outside wall.
+/// The side windows must also clear the portal projecting 6 q ahead of it.
+fn lobby_shaft(gp: &GroundPlan, z: &GroundZone, front_end: i16) -> Option<[i16; 2]> {
+    (!gp.single_storey && gp.zones[0].a == z.a && z.a[1] - z.a[0] >= 140 && front_end - WALL >= 200)
+        .then_some([front_end - 64, front_end - 4])
+}
+
+const OFFICE_BOOKCASE: i16 = 44;
+
+/// Clear lengths of the outside wall in the reception or waiting room
+/// and the office behind it. A single-storey lobby has no elevator.
+pub(super) fn lobby_window_spans(gp: &GroundPlan, z: &GroundZone, depth: i16) -> Vec<[i16; 2]> {
+    let end = depth - WALL;
+    let back = residential_partition(depth);
+    let front = back.unwrap_or(end);
+    let mut spans = if gp.zones[0].a == z.a {
+        vec![[40, lobby_shaft(gp, z, front).map_or(front, |shaft| shaft[0] - 6)]]
+    } else {
+        // Keep clear of the bookcase by the front corner and the print over the sofa.
+        let picture = (WALL + front) / 2 + 6;
+        vec![[WALL + 50, picture - 20], [picture + 20, front]]
+    };
+    if let Some(o) = back {
+        let start = o + PARTITION;
+        let mid = (start + end) / 2;
+        let half = OFFICE_BOOKCASE / 2 + 1;
+        spans.extend([[start, mid - half], [mid + half, end]]);
+    }
+    spans
 }
 
 /// Formal walkable apartment/office ground lobby (`HouseTrade::Lobby`): reception desk, brass mailboxes,
@@ -796,7 +1122,6 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
 fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     let ceiling = plan.first() - SLAB;
     let taste = |k: u32| (site.choice(800 + k) * 256.0) as u8;
-    let mut placed_elevator = false;
 
     for (idx, z) in gp.zones.iter().enumerate() {
         let a = z.a;
@@ -812,10 +1137,9 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
         let is_left = a[1] <= plan.stair[0];
         let outer_side = if is_left || gp.single_storey { Side::Left } else { Side::Right };
         let seed_off = idx as u32 * 20;
-        let mid_o = (plan.d / 2).clamp(220.min(plan.d - 120), 340.min(plan.d - 120));
-        let has_rear = plan.d - WALL - (mid_o + PARTITION) >= 140;
-        let front_end = if has_rear { mid_o } else { plan.d - WALL };
-        if has_rear {
+        let back = residential_partition(plan.d);
+        let front_end = back.unwrap_or(plan.d - WALL);
+        if let Some(mid_o) = back {
             let door_a = if is_left { a[1] - 34 } else { a[0] + 34 };
             partition(b, p, 0, Way::A, mid_o, a, [y, ceiling], &[(door_a, y)], None);
         }
@@ -828,16 +1152,11 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
             if front.deep() >= 160 {
                 front.set(b, rec_side, front.mid().1 + 16, 4, rec);
             }
-            // Enclosed elevator shaft core + brushed-bronze `elevator_doors` on multi-storey lobbies when space permits.
-            if !gp.single_storey && !placed_elevator && wide >= 140 && front.deep() >= 200 {
+            if let Some(shaft_o) = lobby_shaft(gp, z, front_end) {
                 let shaft_a = if is_left { [a[0] + 4, a[0] + 68] } else { [a[1] - 68, a[1] - 4] };
-                let shaft_o = [front_end - 64, front_end - 4];
-                if shaft_o[0] >= 120 {
-                    b.put(Solid::new(kind(CONCRETE, grey(7)), shaft_a, [y, ceiling], shaft_o).seen(NEAR));
-                    let elev = elevator_doors(b, p.trim, p.gold);
-                    b.stand(elev, f32::from((shaft_a[0] + shaft_a[1]) / 2), f32::from(y), f32::from(shaft_o[0]), 4, false);
-                    placed_elevator = true;
-                }
+                b.put(Solid::new(kind(CONCRETE, grey(7)), shaft_a, [y, ceiling], shaft_o).seen(NEAR));
+                let elev = elevator_doors(b, p.trim, p.gold);
+                b.stand(elev, f32::from((shaft_a[0] + shaft_a[1]) / 2), f32::from(y), f32::from(shaft_o[0]), 4, false);
             }
             let of = cloths(taste(seed_off));
             if wide >= 150 && front.deep() >= 210 {
@@ -870,10 +1189,10 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
             front.set(b, Side::Back, front.mid().0, 0, books);
             front.ground_light(b, front.mid(), of[1], 0.9);
         }
-        if has_rear {
+        if let Some(mid_o) = back {
             let rear = Room { a, o: [mid_o + PARTITION, plan.d - WALL], y, high };
             let desk_part = desk(b);
-            let books = bookcase(b, 44, 74, i16::from(taste(seed_off + 11) % 5));
+            let books = bookcase(b, OFFICE_BOOKCASE, 74, i16::from(taste(seed_off + 11) % 5));
             rear.set(b, Side::Back, rear.mid().0, 0, desk_part);
             if rear.deep() >= 120 {
                 rear.set(b, outer_side, rear.mid().1, 0, books);
@@ -887,6 +1206,13 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
 fn stoop_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     let ceiling = plan.first() - SLAB;
     let taste = |k: u32| (site.choice(800 + k) * 256.0) as u8;
+    // A private parlour belongs to the household upstairs. Keep its own
+    // furnishings and individual lamp choices when someone is home.
+    let single = site.extras.single_home;
+    let room = |offset: u32| move |key| {
+        if single && key == OCCUPANCY { family::taste(site, key) } else { taste(offset + key) }
+    };
+    let away = single && !at_home(&room(0), 0, 100);
     for (idx, z) in gp.zones.iter().enumerate() {
         let a = z.a;
         let y = z.floor;
@@ -901,33 +1227,36 @@ fn stoop_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
         let is_left = a[1] <= plan.stair[0];
         let outer_side = if is_left || gp.single_storey { Side::Left } else { Side::Right };
         let seed_off = idx as u32 * 20;
-        let mid_o = (plan.d / 2).clamp(220.min(plan.d - 120), 340.min(plan.d - 120));
-        let has_rear = plan.d - WALL - (mid_o + PARTITION) >= 140;
-        let front_end = if has_rear { mid_o } else { plan.d - WALL };
-        if has_rear {
+        let back = residential_partition(plan.d);
+        let front_end = back.unwrap_or(plan.d - WALL);
+        if let Some(mid_o) = back {
             let door_a = if is_left { a[1] - 34 } else { a[0] + 34 };
             partition(b, p, 1, Way::A, mid_o, a, [y, ceiling], &[(door_a, y)], None);
         }
         let front = Room { a, o: [WALL, front_end], y, high };
         if wide >= 136 && front.deep() >= 190 && high <= 160 {
-            living(b, front, &|k| taste(seed_off + k), outer_side);
+            living(b, front, &room(seed_off), outer_side);
         } else {
             let of = cloths(taste(seed_off));
             let seat = sofa(b, (wide - 56).clamp(36, 72), of);
             front.set(b, outer_side, front.mid().1 + 20, 1, seat);
             let books = bookcase(b, 40, 74, i16::from(taste(seed_off + 1) % 5));
             front.set(b, Side::Back, front.mid().0, 0, books);
+            b.out = away;
             front.ground_light(b, front.mid(), of[1], 1.0);
+            b.out = false;
         }
-        if has_rear {
+        if let Some(mid_o) = back {
             let rear = Room { a, o: [mid_o + PARTITION, plan.d - WALL], y, high };
             if rear.wide() >= 130 && rear.deep() >= 160 && high <= 160 {
-                dining(b, rear, &|k| taste(seed_off + 10 + k));
+                dining(b, rear, &room(seed_off + 10));
             } else {
                 let of = cloths(taste(seed_off + 10));
                 let desk_part = desk(b);
                 rear.set(b, Side::Back, rear.mid().0, 0, desk_part);
+                b.out = away;
                 rear.ground_light(b, rear.mid(), of[2], 1.0);
+                b.out = false;
             }
         }
     }
@@ -941,7 +1270,7 @@ pub fn inside(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
         let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
         if plan.stair[0] - PARTITION - WALL > 330 && use_corner_flat {
-            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, true);
+            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, Access::Edwardian);
         }
         if plan.w - WALL - plan.stair[1] - PARTITION >= 100 {
             through_flat(b, p, plan, n, [y, ceiling - y], Some(end), &taste);
@@ -1041,7 +1370,7 @@ fn dining(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8) {
     b.out = false;
 }
 
-fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32) {
+fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32, clear_entry: bool) {
     let of = cloths(t(key));
     let (a, o) = r.mid();
     let (bed, robe) = (bed(b, 62, of), wardrobe(b, 44, t(key + 1)));
@@ -1062,7 +1391,12 @@ fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32
             b.lamp(f32::from(la), f32::from(r.y + 40), f32::from(lo), 1.0);
         }
     }
+    // Corner bedrooms open near the front of the side wall or 96 q
+    // along the back of the study. Centre-based wardrobes can cover
+    // those doors as the room width or depth changes.
     let (other, at) = match head {
+        Side::Back if clear_entry => (Side::Right, r.o[1] - 30),
+        Side::Right if clear_entry => (Side::Back, r.a[0] + 30),
         Side::Back => (Side::Right, o - 10),
         _ => (Side::Back, a - 40),
     };
@@ -1076,7 +1410,8 @@ fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32
 
 /// The big flat at a corner: living and dining room and two bedrooms along the side street, another room to the front, and
 /// what needs no window behind a passage.
-fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], t: &dyn Fn(u32) -> u8, edwardian_door: bool) {
+fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], t: &dyn Fn(u32) -> u8, access: Access) {
+    let clear_entry = access == Access::ShopStair;
     let (s0, back) = (plan.stair[0] - PARTITION, plan.d - WALL);
     let tone = n + 1;
     let x0 = clear_of(&plan.front, 240, [200, s0 - 180]);
@@ -1089,7 +1424,7 @@ fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i1
     let (e0, e1) = (ENTRY - 22 - PARTITION, ENTRY + 22);
     // The wall down the rooms, the one across the passage from it, and those between rooms.
     partition(b, p, tone, Way::O, x0, [WALL, back], span, &[(ENTRY, y), (y2 + 36, y), (y3 + 36, y)], None);
-    if edwardian_door {
+    if access == Access::Edwardian {
         partition(b, p, tone, Way::A, e0, [x1, s0], span, &[(x1 + 24, y)], None);
     } else {
         partition(b, p, tone, Way::A, e0, [x1, s0], span, &[], None);
@@ -1109,12 +1444,12 @@ fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i1
     let room = |a: [i16; 2], o: [i16; 2]| Room { a, o, y, high };
     living(b, room([WALL, x0], [WALL, y1]), t, Side::Right);
     dining(b, room([WALL, x0], [y1 + PARTITION, y2]), t);
-    bedroom(b, room([WALL, x0], [y2 + PARTITION, y3]), t, Side::Back, 20);
-    bedroom(b, room([WALL, x0], [y3 + PARTITION, back]), t, Side::Back, 24);
+    bedroom(b, room([WALL, x0], [y2 + PARTITION, y3]), t, Side::Back, 20, clear_entry);
+    bedroom(b, room([WALL, x0], [y3 + PARTITION, back]), t, Side::Back, 24, clear_entry);
     // The room to the front: a study, with a bed on some floors.
     let study = room([x1, s0], [WALL, e0]);
     if n % 2 == 1 {
-        bedroom(b, study, t, Side::Right, 28);
+        bedroom(b, study, t, Side::Right, 28, clear_entry);
     } else {
         let (desk, seat, books, rug) = (desk(b), chair(b, cloths(t(28))[0]), bookcase(b, 60, 84, 2), rug(b, 80, 100, cloths(t(28))));
         study.set(b, Side::Right, study.mid().1 - 30, 0, desk);
@@ -1200,7 +1535,7 @@ fn through_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i
     b.out = !at_home(t, 3, 70);
     kitchen_room.light(b, kitchen_room.mid(), kind(PLASTER, colour(3, 0)));
     let main = room([s0, right], [rear + PARTITION, back]);
-    bedroom(b, main, t, Side::Back, 40);
+    bedroom(b, main, t, Side::Back, 40, false);
     let (desk, seat, books) = (desk(b), chair(b, cloths(t(41))[1]), bookcase(b, 60, 84, 1));
     main.set(b, Side::Left, main.mid().1, 0, desk);
     b.stand(seat, f32::from(main.a[0] + 40), f32::from(y), f32::from(main.mid().1), 2, false);
@@ -1291,13 +1626,27 @@ pub fn light_courts(b: &mut Builder, p: &Paint, plan: &Plan) {
 /// A light court from over the shop to the roof, with windows on three sides of it.
 fn light_court(b: &mut Builder, p: &Paint, plan: &Plan) {
     let Some(c) = Depths::of(plan).court else { return };
+    build_court(b, p, plan, c);
+}
+
+fn build_court(b: &mut Builder, p: &Paint, plan: &Plan, c: Court) {
     let (first, roof) = (plan.first(), plan.roof());
     let lap = kind(WOOD, WHITE + 1);
     let (a, o) = ([c.a[0] - WALL, c.a[1]], [c.o[0] - WALL, c.o[1] + WALL]);
-    b.put(Solid::new(lap, a, [first, roof + 8], o));
-    b.cut(c.a, [first, roof + 90], c.o);
+    b.put(Solid::new(lap, a, [first, roof], o));
+    if plan.gable.is_none() {
+        // (The roof is turned up round it and over: with a rim of white boards every court was a white frame on its roof.)
+        b.put(Solid::new(p.roof, a, [roof, roof + 8], o));
+    }
+    let open_top = if let Some(gable) = plan.gable {
+        gable.line_court(b, lap, a, o);
+        gable.ridge + 1
+    } else {
+        roof + 90
+    };
+    b.cut(c.a, [first, open_top], c.o);
     b.put(Solid::new(p.roof, c.a, [first, first + 2], c.o).seen(NEAR));
-    let y = [first, roof + 8];
+    let y = [first, roof];
     let mid = [(c.a[0] + c.a[1]) / 2, (c.o[0] + c.o[1]) / 2];
     b.at(0.0, 0.0, f32::from(c.o[1]), 0, |b| b.wall(lap, a, y, [0, WALL], NEAR, 3));
     b.at(0.0, 0.0, f32::from(c.o[0]), 4, |b| b.wall(lap, [-a[1], -a[0]], y, [0, WALL], NEAR, 3));

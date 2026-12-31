@@ -1,7 +1,7 @@
 // A hero vehicle's livery (#584): what `record.heroLivery` may say, how it is validated, and how it packs into the
 // hero instance's `parts` words that hero-mesh.ts's shader reads. No GPU code, so the page's vehicle parsing and Node
 // tests import it on their own.
-import { MAX_HERO_PART_ID } from './hero-limits.mjs'
+import { MAX_HERO_PART_ID } from './hero-limits.ts'
 
 type V4 = readonly [number, number, number, number]
 
@@ -86,7 +86,7 @@ export function parseHeroLivery(raw: unknown, url: string): HeroLivery | undefin
 
 /**
  * The lamp signature hero-mesh.ts draws in a car's lenses (#584, `record.heroLamps`, its registry entry's `lamps`,
- * sf/hero-vehicles.mjs `HERO_LAMP_STYLES`). Packed into `parts.y` bits 18-23 so that all zero is the look every hero
+ * sf/hero-vehicles.ts `HERO_LAMP_STYLES`). Packed into `parts.y` bits 18-23 so that all zero is the look every hero
  * drew before cars carried one (blade headlamps, amber brow, amber side lenses, pincer tail lamps): a record baked
  * before `heroLamps` keeps it.
  */

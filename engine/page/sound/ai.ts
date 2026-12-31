@@ -329,7 +329,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function resolveDefaultManifestUrl(): string {
-  // Rewritten by sf/build.mjs when bundled into assets/, and works directly under serve.mjs.
+  // Rewritten by sf/build.ts when bundled into assets/, and works directly under serve.ts.
   return new URL('./ai/manifest.json', import.meta.url).href
 }
 
@@ -702,11 +702,62 @@ export function createAiAudio(
     'npc_pain_female',
     'police_shots_fired',
   ]
+  const SFX_POOL_MAX = 24
+  interface SfxVoiceSlot {
+    filter: BiquadFilterNode
+    panner: StereoPannerNode
+    gain: GainNode
+    active: boolean
+    freeAt: number
+    src: AudioBufferSourceNode | null
+  }
+  const sfxPools = new Map<AudioNode, SfxVoiceSlot[]>()
+  const makeSfxSlot = (dest: AudioNode): SfxVoiceSlot => {
+    const filter = context.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.value = 20000
+    filter.Q.value = 0.707
+    const panner = context.createStereoPanner()
+    const gain = context.createGain()
+    filter.connect(panner)
+    panner.connect(gain)
+    gain.connect(dest)
+    return { filter, panner, gain, active: false, freeAt: 0, src: null }
+  }
+  const acquireSfxSlot = (dest: AudioNode, now: number): SfxVoiceSlot | null => {
+    let pool = sfxPools.get(dest)
+    if (!pool) { pool = []; sfxPools.set(dest, pool) }
+    for (let i = 0; i < pool.length; i++) {
+      const slot = pool[i]
+      if (!slot.active || now >= slot.freeAt) {
+        slot.active = true
+        return slot
+      }
+    }
+    if (pool.length < SFX_POOL_MAX) {
+      const slot = makeSfxSlot(dest)
+      slot.active = true
+      pool.push(slot)
+      return slot
+    }
+    return null
+  }
+  let sfxPoolWarmed = false
+  const warmSfxPool = () => {
+    if (sfxPoolWarmed || context.state !== 'running') return
+    sfxPoolWarmed = true
+    let pool = sfxPools.get(worldInput)
+    if (!pool) { pool = []; sfxPools.set(worldInput, pool) }
+    const target = Math.min(16, SFX_POOL_MAX)
+    while (pool.length < target) pool.push(makeSfxSlot(worldInput))
+  }
+
   let warmed = false
   const maybeWarmup = () => {
     if (warmed || !manifestLoaded || mode !== 'ai' || context.state !== 'running') return
     warmed = true
     warmup(CORE_WARMUP)
+    if (typeof setTimeout === 'function') setTimeout(warmSfxPool, 0)
   }
   context.addEventListener('statechange', maybeWarmup)
 
@@ -1429,27 +1480,8 @@ export function createAiAudio(
     let rate = 0.96 + 0.08 * Math.random()
     if (o.size > 0 && o.size !== 1) rate *= Math.pow(clamp(o.size, 0.25, 6), -0.38)
     if (o.pitch && o.pitch > 0 && o.basePitch && o.basePitch > 0) rate *= clamp(o.pitch / o.basePitch, 0.5, 2.0)
-    src.playbackRate.value = clamp(rate, 0.45, 2.2)
-
-    let tail: AudioNode = src
-    if (o.lp > 0 && o.lp < 19500) {
-      const filter = context.createBiquadFilter()
-      filter.type = 'lowpass'
-      filter.frequency.value = clamp(o.lp, 80, 20000)
-      filter.Q.value = 0.707
-      tail.connect(filter)
-      tail = filter
-    }
-
-    const panner = context.createStereoPanner()
-    panner.pan.value = clamp(o.pan, -1, 1)
-    tail.connect(panner)
-
-    const gain = context.createGain()
-    const forceScale = Math.pow(clamp(o.force, 0.02, 1), 1.15)
-    const level = clamp(o.gain * forceScale * 0.95, 0, 1.35)
-    gain.gain.value = level
-    panner.connect(gain)
+    const clampedRate = clamp(rate, 0.45, 2.2)
+    src.playbackRate.value = clampedRate
 
     const dest =
       o.bus === BUS.vehicle && opts.vehicleInput ? opts.vehicleInput
@@ -1457,12 +1489,54 @@ export function createAiAudio(
       : o.bus === BUS.play ? playBusGain
       : o.bus === BUS.music ? musicInput
       : worldInput
-    gain.connect(dest)
 
-    const startAt = Math.max(context.currentTime, o.when)
+    const forceScale = Math.pow(clamp(o.force, 0.02, 1), 1.15)
+    const level = clamp(o.gain * forceScale * 0.95, 0, 1.35)
+    const now = context.currentTime
+    const startAt = Math.max(now, o.when)
+    const naturalDur = (buf.duration || 0.5) / clampedRate
+    const trimmedDur = o.dur && o.dur > 0.03 && o.dur < naturalDur ? o.dur : 0
+    const trimmed = trimmedDur > 0
+    const stopAt = trimmed ? startAt + trimmedDur : startAt + naturalDur
+
+    // Reuse pre-wired (filter -> panner -> gain -> dest) chains so blast/rubble bursts avoid creating
+    // dozens of BiquadFilterNode + StereoPannerNode graphs synchronously inside mover.onmessage (#2855).
+    const slot = acquireSfxSlot(dest, now)
+    let gain: GainNode
+    if (slot) {
+      slot.filter.frequency.value = o.lp > 0 && o.lp < 19500 ? clamp(o.lp, 80, 20000) : 20000
+      slot.panner.pan.value = clamp(o.pan, -1, 1)
+      gain = slot.gain
+      gain.gain.cancelScheduledValues?.(now)
+      gain.gain.value = level
+      src.connect(slot.filter)
+      slot.freeAt = stopAt + 0.05
+      slot.src = src
+      src.onended = () => {
+        try { src.disconnect() } catch {}
+        if (slot.src === src) { slot.active = false; slot.src = null }
+      }
+    } else {
+      let tail: AudioNode = src
+      if (o.lp > 0 && o.lp < 19500) {
+        const filter = context.createBiquadFilter()
+        filter.type = 'lowpass'
+        filter.frequency.value = clamp(o.lp, 80, 20000)
+        filter.Q.value = 0.707
+        tail.connect(filter)
+        tail = filter
+      }
+      const panner = context.createStereoPanner()
+      panner.pan.value = clamp(o.pan, -1, 1)
+      tail.connect(panner)
+      gain = context.createGain()
+      gain.gain.value = level
+      panner.connect(gain)
+      gain.connect(dest)
+    }
+
     src.start(startAt)
-    if (o.dur && o.dur > 0.03 && o.dur < buf.duration / src.playbackRate.value) {
-      const stopAt = startAt + o.dur
+    if (trimmed) {
       gain.gain.setValueAtTime(level, Math.max(startAt, stopAt - 0.04))
       gain.gain.linearRampToValueAtTime(0.0001, stopAt)
       src.stop(stopAt + 0.02)

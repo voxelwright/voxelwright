@@ -15,7 +15,7 @@ import {
   type CrashGridShown,
   type DeformState,
 } from './crash-field.ts'
-import { FINE_LOOK_PER } from './hero-limits.mjs'
+import { FINE_LOOK_PER } from './hero-limits.ts'
 import type { HuskCarPose } from './husk-car.ts'
 import type { Vec3 } from './sculpted-car-manifest.ts'
 import {
@@ -473,7 +473,7 @@ export function createVehicleDamageBridge(
         const dims: readonly [number, number, number] = [built.dims[0], built.dims[1], built.dims[2]]
         const newTex = device.createTexture({
           label: `sculpted-crash-${dims[0]}x${dims[1]}x${dims[2]}`,
-          size: dims,
+          size: [...dims],
           dimension: '3d',
           format: 'rgba16float',
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,

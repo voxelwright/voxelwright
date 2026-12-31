@@ -722,8 +722,9 @@ export function createTrafficDrive(tc: TrafficShared) {
   const sweptInto = (c: Car, wasY: number, checkBuildings: boolean): Swept | null => {
     const pBox = BOX_WAS, nBox = BOX_IS
     nBox.x = c.x; nBox.z = c.z; nBox.heading = c.heading; nBox.halfL = pBox.halfL = c.model.long / 2; nBox.halfW = pBox.halfW = c.model.wide / 2
+    const boxMoved = nBox.x !== pBox.x || nBox.z !== pBox.z || nBox.heading !== pBox.heading || c.y !== wasY
     // (Where it was is asked only once it runs into something: nearly always it does not.)
-    if (obbHitsBarrier(nBox, c.y, checkBuildings) && !obbHitsBarrier(pBox, wasY, checkBuildings)) return { wait: 'blast', car: undefined }
+    if (boxMoved && obbHitsBarrier(nBox, c.y, checkBuildings) && !obbHitsBarrier(pBox, wasY, checkBuildings)) return { wait: 'blast', car: undefined }
     if (!bodiesNear(c)) return null
     const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
     for (let j = 0; j < nLv; j++) {

@@ -5,12 +5,12 @@ owner's living-city ideas stay design talk until he says otherwise.
 
 ## What our engine does
 
-- A rule asks `world.think` or `world.read` on an event. The world checks it (`engine/mind/think.mjs`) and
-  passes it to whichever helper voices the world (`door.mjs`); the helper runs the model on its owner's machine
-  (`voice.mjs`, `model.mjs`) and streams the first sentence back. The world never runs a model directly.
+- A rule asks `world.think` or `world.read` on an event. The world checks it (`engine/mind/think.ts`) and
+  passes it to whichever helper voices the world (`door.ts`); the helper runs the model on its owner's machine
+  (`voice.ts`, `model.ts`) and streams the first sentence back. The world never runs a model directly.
 - Limits: 20 s a thought; 8 at once and 40 a minute per rule; the helper answers 40 a minute, 3 at once, and
   kills a run after 30 s. Tokens are totalled; each reply's `total_cost_usd` is returned but never added up; neither is capped.
-- The fast path: `talk.rule.js` and `barks.mjs` answer greetings and small talk at once; greeting step 3,
+- The fast path: `talk.rule.js` and `barks.ts` answer greetings and small talk at once; greeting step 3,
   antagonize steps 2 and 3 and a drawn weapon escalate to a model. Replies are data: inputs are quoted as JSON
   under labels, only text after `SAY:` is read, notes are coerced to the asked kind or null, and `intent` is one
   of seven words. On failure the rule lets the resident go.

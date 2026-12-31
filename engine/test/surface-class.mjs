@@ -168,7 +168,7 @@ test('a surveyed wall takes albedo, roughness, tilt and cavity from its class', 
     assert.equal(code.split(WALL_DETAIL_WGSL).length, surveyed ? 2 : 1)
   }
   const cladding = guards(surface, 'let cladding = wallDetail(')
-  assert.ok(cladding.includes('if (onWall && !FAST_SHADE)'), cladding.join(' > '))
+  assert.ok(cladding.includes('if (onWall && roadMeta > 0.0 && !FAST_SHADE)'), cladding.join(' > '))
   assert.match(surface, /albedo = cladding\.albedo; classRough = cladding\.rough; wallTilt = cladding\.tilt; cavity = surfaceCavity\(cladding\.joint\);/)
   assert.match(surface, /result\.rough = select\(pagedSurf\.roughness, classRough, classRough >= 0\.0 && !bwSmooth\);/)
   // The tangent wallDetail measures along, and up.
@@ -181,7 +181,7 @@ test('triplanar noise stays off surveyed walls, and mortar off quarter cells', (
   assert.match(noise, /&& !onWall &&/)
   assert.match(surface, /archTriplanarDetail\([^;]*, archSharp, quarterCell\);/)
   assert.match(surface, /let quarterCell = \(hit\.kind & 64u\) != 0u;/)
-  assert.match(surface, /if \(!HAS_OPAQUE \|\| quarterCell \|\| wallIndoor\(roadMeta\)\) \{ albedo = plain; if \(!quarterCell\) \{ classRough = SURFACE_STUCCO\.baseRough; \} \} else \{/)
+  assert.match(surface, /let trim = quarterCell \|\| wallPlain\(roadMeta\); if \(!HAS_OPAQUE \|\| trim \|\| wallIndoor\(roadMeta\)\) \{ albedo = plain; if \(!trim\) \{ classRough = SURFACE_STUCCO\.baseRough; \} \} else \{/)
   for (const surveyed of [true, false]) assert.match(body(plain(shade(world(surveyed))), 'surfaceOf'), /paint\(paintKind, [^;]*hit\.level == 0u && faced && !quarterTrim\), qc,/)
 })
 
@@ -195,8 +195,8 @@ test('a joint keeps its whole cavity from the sky and part of it from every lamp
   for (const lamps of ['evalClusteredLocalLights', 'evalLocalLights']) assert.match(lit, new RegExp(`= ${lamps}\\([^;]*\\) \\* ptGain;`))
 })
 
-test('flat walls and quarter cells take no crevice or bent normal from the brickmap', () => {
-  assert.match(lit, /let flatWall = onWall \|\| \(hit\.kind & 64u\) != 0u;/)
+test('fitted curbs, flat walls and quarter cells take no crevice or bent normal from the brickmap', () => {
+  assert.match(lit, /let flatWall = fittedCurb \|\| onWall \|\| \(hit\.kind & 64u\) != 0u;/)
   // The gather's and the lean path's crevice, then the ambient's bent normal.
   let at = -1
   for (let i = 0; i < 2; i++) {
@@ -217,12 +217,12 @@ test('cloth hangs still and is matte', () => {
 
 test("a wall's packed word tells a room's side without moving its angle, shade or sunlight", () => {
   // WALL_PACK_WGSL in JavaScript, with its own shifts and masks. An f32 holds whole numbers up to 2^24.
-  const field = (name) => WALL_PACK_WGSL.match(new RegExp(`fn ${name}\\([^{]*\\{[^]*?\\n?\\}`))[0]
+  const field = (name) => WALL_PACK_WGSL.match(new RegExp(`fn ${name}\\([^{]*\\{[^]*?\\n\\}`))[0]
   const [turnMask] = field('wallNormal').match(/& (\d+)u/).slice(1).map(Number)
   const [[a, am], [b, bm]] = [...field('wallShade').matchAll(/>> (\d+)u\) & (\d+)u/g)].map(m => [Number(m[1]), Number(m[2])])
   const indoorBit = Number(field('wallIndoor').match(/0x[0-9a-f]+/)[0])
   assert.match(WALL_SURFACE, /let indoor = \(u32\(roadField\[won \+ 9u\]\) >> 10u\) & 1u;/)
-  const at = Number(WALL_SURFACE.match(/\(indoor << (\d+)u\)/)[1])
+  const at = Number(WALL_SURFACE.match(/\(\(told >> 10u\) & 1u\) << (\d+)u\)/)[1])
   assert.equal(2 ** at, indoorBit)
   for (const indoor of [0, 1]) for (const turn of [0, 1, 2048, 4095]) for (const dim of [0, 17, 31]) for (const sun of [0, 40, 63]) {
     const word = 1 + turn + dim * 2 ** a + sun * 2 ** b + indoor * 2 ** at

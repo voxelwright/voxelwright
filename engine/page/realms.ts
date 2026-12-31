@@ -1,4 +1,4 @@
-// Realms on the page (#264): the server keeps many worlds (serve.mjs "The realms"), and a page steps from the one
+// Realms on the page (#264): the server keeps many worlds (serve.ts "The realms"), and a page steps from the one
 // it is in to another without being loaded again. The line to the world (link.ts) is made ready for the other
 // while this one goes on, and then goes over at once: what this page holds of the old world is put away, the
 // sectors that either world's edits reach are made again (world.ts `swap`), one arrives where the realm says and
@@ -139,8 +139,25 @@ export interface WorldSnapshot {
   look: string
   physics: { gravityScale: number; restitution: number; timeScale: number }
   rules: readonly MiniGameRule[]
+  /** The release whose rebuilt buildings the edits were made in (bay.ts `buildingRelease`), or null in every other world. */
+  buildingRelease: string | null
 }
-function settings(value: unknown): Omit<WorldSnapshot, 'edits'> {
+/** The release a snapshot names, or null where it names none. Anything else in its place is refused. */
+function namedRelease(value: unknown): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) throw new Error('Invalid snapshot building release')
+  return value
+}
+/**
+ * Refuses a snapshot made in another city than `here`, the page's own `buildingRelease` (#2580). Call it before anything
+ * is changed: an edit holds plain cells, so in another city a sealed room covers a real one and a hole cuts solid wall.
+ */
+export function requireSameBuildings(snapshot: WorldSnapshot, here: string | null): void {
+  if (snapshot.buildingRelease === here) return
+  const city = (release: string | null) => (release ? `rebuilt buildings, release ${release.slice(0, 12)}` : 'the original buildings')
+  throw new Error(`This snapshot is from a different city: it has ${city(snapshot.buildingRelease)}, and this one has ${city(here)}. Nothing was changed. Keep the link and open it in its own city.`)
+}
+function settings(value: unknown): Omit<WorldSnapshot, 'edits' | 'buildingRelease'> {
   const s = record(value), physics = record(s.physics)
   if (typeof s.look !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(s.look) || !Array.isArray(s.rules) || s.rules.length > 64)
     throw new Error('Invalid snapshot settings')
@@ -170,21 +187,25 @@ export async function encodeWorldSnapshot(snapshot: WorldSnapshot): Promise<stri
   // Optional row indices keep v1 edit words and their validation unchanged.
   const shells: number[] = []
   snapshot.edits.forEach((edit, i) => { if (edit.walkInShell) shells.push(i) })
-  const json = new Blob([JSON.stringify({ ...settings(snapshot), edits: wire, walkInShells: shells.length ? shells : undefined })])
+  // Version 2 is version 1 with the release beside it. A page that cannot compare releases refuses the version.
+  const release = namedRelease(snapshot.buildingRelease ?? null)
+  const json = new Blob([JSON.stringify({ ...settings(snapshot), edits: wire, walkInShells: shells.length ? shells : undefined, buildingRelease: release ?? undefined })])
   if (json.size > SNAPSHOT_BYTES) throw new Error('Snapshot too large')
   const bytes = await collect(json.stream().pipeThrough(new CompressionStream('gzip')).getReader())
   // The gzip modification time and OS header fields have no effect on the data.
   bytes.fill(0, 4, 8); bytes[9] = 255
   let binary = ''
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
-  return 'v1.' + btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+  return (release ? 'v2.' : 'v1.') + btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 export async function decodeWorldSnapshot(payload: string): Promise<WorldSnapshot> {
-  if (payload.length > 3 + Math.ceil(SNAPSHOT_BYTES * 4 / 3) || !/^v1\.[A-Za-z0-9_-]+$/.test(payload)) throw new Error('Invalid snapshot payload or version')
+  if (payload.length > 3 + Math.ceil(SNAPSHOT_BYTES * 4 / 3) || !/^v[12]\.[A-Za-z0-9_-]+$/.test(payload)) throw new Error('Invalid snapshot payload or version')
   const binary = atob(payload.slice(3).replaceAll('-', '+').replaceAll('_', '/'))
   const bytes = Uint8Array.from(binary, c => c.charCodeAt(0))
   const json = await collect(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader())
   const data = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json)))
+  const bound = payload.startsWith('v2.'), buildingRelease = bound ? namedRelease(data.buildingRelease) : null
+  if (bound ? !buildingRelease : 'buildingRelease' in data) throw new Error('Invalid snapshot building release')
   if (!Array.isArray(data.edits)) throw new Error('Missing snapshot edits')
   const edits = readSnapshotEdits(data.edits)
   if (data.walkInShells !== undefined) {
@@ -196,7 +217,7 @@ export async function decodeWorldSnapshot(payload: string): Promise<WorldSnapsho
       previous = i
     }
   }
-  return { ...settings(data), edits }
+  return { ...settings(data), edits, buildingRelease }
 }
 export const snapshotHash = async (snapshot: WorldSnapshot) => '#world=' + await encodeWorldSnapshot(snapshot)
 export function snapshotFromHash(hash: string) {

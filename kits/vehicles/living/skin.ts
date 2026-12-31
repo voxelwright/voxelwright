@@ -1,5 +1,5 @@
 // Hero/Husk skin lifecycle, surface decoding, remeshing, deform masks, repair, and damage reconciliation.
-import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.mjs"
+import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.ts"
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroOwnership, type WornHero } from "../../../engine/page/hero-vehicle.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type VehicleDamageSnapshot } from "../../../engine/page/vehicle-damage.ts"
@@ -710,7 +710,7 @@ export function createLivingSkin(ls: LivingShared) {
 
   /**
    * Reconciles a living vehicle's visual + hero + structural state against an authoritative durable
-   * `VehicleDamageSnapshot` from `world.mjs` (#1151). Idempotent across live fast clients, slow clients that
+   * `VehicleDamageSnapshot` from `world.ts` (#1151). Idempotent across live fast clients, slow clients that
    * dropped transient `STATE`/`STRUCK` frames, late-joining clients, sleep/wake, and full server restarts.
    */
   const reconcileDamage = (thing: Thing, snap: VehicleDamageSnapshot) => {

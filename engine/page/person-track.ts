@@ -1,11 +1,11 @@
 // Where someone else in the world is drawn, from the places the world tells of them (#2387). About ten come a second,
-// each with when it was so on the server's clock and a number (rules/sampled.mjs); on a real line some come late, and
+// each with when it was so on the server's clock and a number (rules/sampled.ts); on a real line some come late, and
 // the ones held up behind them all at once. Going to each as it came, a person at a steady walk pulsed, stopped and ran.
 // So the last few are kept and the person is drawn a little in the past, between two of them, by the clock everyone
 // shares: how evenly the tellings came is then not seen, as long as the next one is here in time.
 //
 // How far in the past follows the line: enough that the next place has come when it is needed, by how late most of them
-// have lately come. Hits are judged at the newest place the server has (rules/blows.mjs), so every ms of it is a longer
+// have lately come. Hits are judged at the newest place the server has (rules/blows.ts), so every ms of it is a longer
 // lead for whoever aims: one held-up telling now and then is not waited for, only lateness that is frequent. Never over
 // MOST, but where the line itself is slower than that. It is changed a few parts in a hundred of the time that passes,
 // so it is not seen as a change of pace. Past the newest place they go on as they were going, a little way, and stand.
@@ -19,7 +19,7 @@ import type { BodyTrack } from './body-track.ts'
 import type { Someone } from './link.ts'
 import { eased, FAR_OUT, lateness } from './lateness.ts'
 
-/** Between two places of someone who moves, ms (presence.ts, and the world's own steps, world.mjs). */
+/** Between two places of someone who moves, ms (presence.ts, and the world's own steps, world.ts). */
 export const GAP = 100
 /** Drawn at least this far in the past, a gap and a half, and at most this far, ms. */
 export const LEAST = 1.5 * GAP, MOST = 300

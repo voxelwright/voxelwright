@@ -17,19 +17,19 @@
 //      cabin/glass/wheel exclusions, clearcoat stripping, primer darkening, bare-steel exposure, and half-pixel
 //      jitter stability at `fw = 0.50`.
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-damage-crumple.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-damage-crumple.mjs --gpu`):
 //   Compiles `SCULPTED_CAR_COLOR_WGSL` & `SCULPTED_CAR_SHADOW_WGSL` on Dawn, executes real WebGPU compute +
 //   fragment readbacks of unmodified `VEHICLE_DAMAGE_WGSL` (including non-frontal hood zero, groove normal tilt,
 //   and half-pixel jitter stability), AND executes a real composed `vs_sculpted` + `fs_sculpted_vel` render pass
 //   reading back the `rg16float` TAA velocity attachment on steady vs impact frames.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { SCULPTED_BONE, SCULPTED_PART_ID, SCULPTED_VERTEX_STRIDE } from '../page/sculpted-car-decode.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
-import { clamp, crumpled, fract, isRigid, scrape, smoothstep, withPanelFold } from './lib/crumple-mirror.mjs'
+import { clamp, crumpled, fract, isRigid, scrape, smoothstep, withPanelFold } from './lib/crumple-mirror.ts'
 
 const ok = (msg) => console.log(`  ok   ${msg}`)
 const RUN_GPU = process.argv.includes('--gpu')

@@ -142,13 +142,15 @@ test('wall-surface cladding depends strictly on material metadata and never on p
 test('wall-surface uses calmed Plaster & Chrome craft values and smooth 25 m distance attenuation', () => {
   assert.equal(SURFACE_CLASSES.stucco.baseRough, 0.78, 'stucco roughness calmed to 0.78')
   const wd = plain(fnBody(WALL_DETAIL_WGSL, 'wallDetail'))
-  assert.match(wd, /let worn = broad \* 0\.14 - smoothstep\(0\.52, 0\.86, runs\) \* 0\.12;/, 'broad weathering ±0.07')
+  assert.match(wd, /let worn = broad \* 0\.14 - smoothstep\(0\.52, 0\.86, runs\) \* 0\.05;/, 'broad weathering ±0.07')
   assert.match(wd, /v \+= tone \* 0\.15 \* seen;/, 'brick unit tone 0.15')
   assert.match(wd, /joint \* 0\.20 \* seen/, 'painted brick joint 0.20')
   assert.match(wd, /v \+= \(tone \* 0\.10 \+ \(fract\(row\) - 0\.5\) \* 0\.05\) \* seen;/, 'board unit tone 0.10')
   assert.match(wd, /v -= \(bed\.x \* 0\.20 \+ seam\.x \* 0\.12\) \* seen;/, 'board bed 0.20')
-  assert.match(wd, /v \+= tone \* 0\.06 \* seen;/, 'stucco unit tone 0.06')
-  assert.match(wd, /v -= max\(bed\.x, seam\.x\) \* 0\.10 \* seen;/, 'stucco joint 0.10')
+  // Render is one skin laid on by hand: no course and no joint, or a house of it is a wall of blocks.
+  const stucco = wd.slice(wd.lastIndexOf('else if (HAS_MASONRY)'))
+  assert.match(stucco, /let tone = soft\([^;]*\) - 0\.5; v \+= tone \* 0\.06 \* seen; let bed = vec3f\(0\.0\); let seam = vec3f\(0\.0\);/, 'stucco has no joints')
+  assert.doesNotMatch(stucco, /wallJoint|wallGrain/, 'stucco has no units')
 
   const fadeM = wd.match(/let distFade = 1\.0 - smoothstep\(([\d.]+), ([\d.]+), dist\);/)
   assert.ok(fadeM, 'wallDetail defines distFade')

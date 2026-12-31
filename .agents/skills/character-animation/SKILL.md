@@ -23,7 +23,7 @@ Real skeletal clips only, authored once onto the single donor rig (`engine/sf/ch
   - **On-demand name loans (`#1968`):** Clips without a slot in `BORROWED_CLIPS` are lent by exact full name or canonical key via `clipAsks` / `stepLoans` (1 bake/frame, player first, capped at `CLIP_ASKS_MOST` per rig, ~20 KB/s per rig instead of baking all rigs up front). Only add a slot to `BORROWED_CLIPS` when the animation graph must select it.
   - **Combat slots:** Put combat takes in `ACTION_CLIPS` (baked 1/frame prioritizing player then active combat NPCs); keep scene nodes above hips in the target rig's frame.
   - **Local vs shipped dev trap:** The dev server serves local imports ahead of shipped packs; `style-c` fetches missing donor clips from `/characters/style-c.chr?shipped=1` in the background. Verify stalled-response replacement with `node games/voxels-world/test/phone-streaming-lifecycle.mjs`.
-- **Player motion matching (`#2498`):** On-foot player locomotion plays `engine/sf/characters/player.mot` via `kits/characters/motion-match.ts` (built by `engine/sf/motion/build-motion.mjs` from `sources.json`). After edits run `node kits/test/motion-set.mjs`, `node kits/test/motion-lab.mjs`, and `node kits/test/character-moves.mjs`.
+- **Player motion matching (`#2498`):** On-foot player locomotion plays `engine/sf/characters/player.mot` via `kits/characters/motion-match.ts` (built by `engine/sf/motion/build-motion.ts` from `sources.json`). After edits run `node kits/test/motion-set.mjs`, `node kits/test/motion-lab.mjs`, and `node kits/test/character-moves.mjs`.
 - **Weapon holds (`#2590`):** `kits/characters/weapon-hold.ts` fits weapons and hands post-clip via `HOLDS` (grip, fore-end, butt, ends, `mag`). Packs with extra finger joints need `poseFollowers` before drawing/measuring. Verify with `node kits/test/weapon-clearance.mjs --only <weapon> --table --pictures <folder>`.
 - **World traversal (`kits/characters/traversal-clips.ts`, `engine/page/traverse.ts`):** Every world-contact take needs measured hand/shoe/obstacle timing rows; re-verify with `node kits/test/traversal-clips.mjs` (`--reclip` updates `player-one`).
 - **Ragdoll fall & rise (`#1405`):** `segmentsOf` and `applyRagdollPose` (`kits/characters/character-ragdoll.ts`) are inverses — update both together and run `node kits/test/character-fall.mjs`. Stand-up uses fitted clips via `placeRise` (`kits/characters/character-rise.ts`), never solver stand-up; verify with `node kits/test/character-rise.mjs`.
@@ -36,8 +36,8 @@ Real skeletal clips only, authored once onto the single donor rig (`engine/sf/ch
 ## Clip sourcing
 
 1. **Tier 1 — Mixamo optical mocap:** First choice for standard actions (locomotion, crouch, bump, door open, seated drive, aim/fire/reload, vault, get-up). On `knz-omarchy`, download `.fbx` (`30` fps, **In Place** for locomotion loops) into `~/.local/share/just-add-z/inbox/`.
-2. **Tier 2 — Kimodo on local GPU (shippable bespoke actions):** `nvidia/Kimodo-SOMA-RP` installed in `~/.village/engine/kimodo-local/` (scripts in its `run` folder). Write one sentence per clip (`"A person ..."`), generate >= 16 samples on the GPU queue (`node engine/heavy.mjs gpu ...`) and pre-filter programmatically before inspecting. Use `~/.village/engine/kimodo-local/run/embed_streamed.py` (~1 GB VRAM) when sharing the GPU. Ask for grounded poses the model knows (the game handles midair lift/orientation).
-3. **HY-Motion 1.0 license restriction (DO NOT SHIP):** Tencent HY-Motion's license (clause 5c) bars outputs from being used or shown in the EU, UK, or South Korea — **never ship HY-Motion output into any pack**. For local/Colab prototyping only (`tools/animation-colab/generate_motion.mjs`, using `colab` on `PATH` or `~/.local/bin/colab`), replace any winning prototype with Mixamo or Kimodo before shipping.
+2. **Tier 2 — Kimodo on local GPU (shippable bespoke actions):** `nvidia/Kimodo-SOMA-RP` installed in `~/.village/engine/kimodo-local/` (scripts in its `run` folder). Write one sentence per clip (`"A person ..."`), generate >= 16 samples on the GPU queue (`node engine/heavy.ts gpu ...`) and pre-filter programmatically before inspecting. Use `~/.village/engine/kimodo-local/run/embed_streamed.py` (~1 GB VRAM) when sharing the GPU. Ask for grounded poses the model knows (the game handles midair lift/orientation).
+3. **HY-Motion 1.0 license restriction (DO NOT SHIP):** Tencent HY-Motion's license (clause 5c) bars outputs from being used or shown in the EU, UK, or South Korea — **never ship HY-Motion output into any pack**. For local/Colab prototyping only (`tools/animation-colab/generate_motion.ts`, using `colab` on `PATH` or `~/.local/bin/colab`), replace any winning prototype with Mixamo or Kimodo before shipping.
 
 ## Fitting, `motion_check`, and grafting into `style-c.chr`
 
@@ -48,21 +48,21 @@ Drive Just Add Z via the `just-add-z` MCP `studio` tool (or `http://127.0.0.1:87
 3. **Validate with `motion_check`:** Run `motion_check { clips: ["<clipName>"] }` and **open/inspect `check.png`**. Require verdict `"clean"`, zero foot float/tilt/under-floor on stance frames, zero crossing feet, zero unintended torso penetration, and trailing wrist sweep `<= 45°` relative to cuff on loose walks. Remove failed takes (`remove_clip`) and retry.
 4. **Export `.glb`** (`export { format: "glb" }`), then **graft** new clips onto `style-c.chr` (leaves mesh, skin, textures, and existing clips byte-identical):
    ```sh
-   node engine/sf/character-graft.mjs export.glb --clip "Big Wave" [--ground]
+   node engine/sf/character-graft.ts export.glb --clip "Big Wave" [--ground]
    ```
    Use `--ground` when a standing clip starts 0.5–5 cm above the floor (never relax the 0.5 cm check). Only re-pack the full master when the master rig/mesh itself changes:
    ```sh
-   node engine/sf/character-pack.mjs --latest --name style-c --base-tex 2048 --ship
+   node engine/sf/character-pack.ts --latest --name style-c --base-tex 2048 --ship
    ```
    Always verify a full re-pack against the shipped pack with `parseCharacterPack` so no prior clip or channel (e.g. `car_open`) is lost.
 5. **Register provenance & test:** Record the clip in `engine/sf/characters/clip-sources.json` (`"generated"` or `"recorded"`, never local machine paths; add recorded source terms to `CREDITS.md`). If adding a new canonical slot, update `CanonicalClipKey`/`CLIP_PATTERNS` (`engine/page/character-format.ts`), `BORROWED_CLIPS` (`kits/characters/character-borrow.ts`), and `kits/characters/character-anim.ts`. Add behavioural thresholds to `kits/test/character-donor.mjs` and run `node kits/test/character-donor.mjs` (and `kits/test/character-skin.mjs` for new slots).
 
 ## Dressing a modelled body onto the donor rig (`#2498`)
 
-Use `engine/sf/character-dress.mjs` (never `character-pack.mjs`) for modelled bodies such as `engine/sf/characters/player-one.chr`:
+Use `engine/sf/character-dress.ts` (never `character-pack.ts`) for modelled bodies such as `engine/sf/characters/player-one.chr`:
 ```sh
-node engine/sf/character-dress.mjs body.glb --rig engine/sf/characters/style-c.chr --name player-one --ship
-node engine/sf/character-dress.mjs --reclip engine/sf/characters/player-one.chr
+node engine/sf/character-dress.ts body.glb --rig engine/sf/characters/style-c.chr --name player-one --ship
+node engine/sf/character-dress.ts --reclip engine/sf/characters/player-one.chr
 node kits/test/character-dress.mjs
 ```
 - The GLB must match the rig's rest pose and joint names within `1 mm`; extra follower joints use `extras: { follows, gain }` (`engine/page/character-followers.ts`, Y length, X bend).

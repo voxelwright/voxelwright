@@ -3,7 +3,7 @@
 //    into staged drafts, waveform analysis, variation-slot replacement, local file import, HTTP URL import,
 //    draft commit/discard, and FM radio station & playlist CRUD (add/update/delete station, add/reorder/remove tracks).
 // 2) HTTP Server + Streamable HTTP MCP (`POST /mcp`) + Range audio serving + cross-origin rejection.
-// 3) Standalone stdio MCP process (`engine/sound/workbench/mcp.mjs`) end-to-end JSON-RPC 2.0 test.
+// 3) Standalone stdio MCP process (`engine/sound/workbench/mcp.ts`) end-to-end JSON-RPC 2.0 test.
 // 4) Real Chrome UI verification of the Audio Workbench web app on the Voxelmorphism kit & #1351
 //    hardware craft runtime (mode keys, search, aperture fader scrollbar, 7 modular themes,
 //    kit & craft parts in the inspector, no part or canvas build-up across 20 cue switches,
@@ -14,15 +14,16 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { AudioLibraryService } from '../sound/workbench/library.mjs'
-import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
-import { createAudioWorkbenchServer } from '../sound/workbench/server.mjs'
-import { BED_ITEMS, FAL_SFX_ITEMS, MUSIC_ITEMS } from '../sound/ai-catalog.mjs'
+import { AudioLibraryService } from '../sound/workbench/library.ts'
+import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.ts'
+import { createAudioWorkbenchServer } from '../sound/workbench/server.ts'
+import { BED_ITEMS, FAL_SFX_ITEMS, MUSIC_ITEMS } from '../sound/ai-catalog.ts'
 import * as ears from './ears.mjs'
 import { chrome, has } from './kit.mjs'
 
@@ -261,7 +262,7 @@ try {
     const tsHeaders = { Host: 'macbook.tail000000.ts.net:10150', Origin: 'https://macbook.tail000000.ts.net:10150' }
     const kitAssets = [
       ['/kit/voxelmorphism.css', 'text/css'],
-      ['/kit/src/index.js', 'text/javascript'],
+      ['/kit/src/index.ts', 'text/javascript'],
       ['/blocks/renderer.ts', 'text/javascript'],
       ['/probe/gpu.ts', 'text/javascript'],
       ['/kit/fonts/vox-text/vox-text-700-normal.woff2', 'font/woff2'],
@@ -306,11 +307,11 @@ try {
     check(!trAdd.result?.isError && trAdd.result?.structuredContent?.station?.tracks?.length === 1, 'HTTP MCP audio_radio_track_add imports URL track into station')
   }
 
-  console.log('3. Standalone Stdio MCP Process (`engine/sound/workbench/mcp.mjs`)')
+  console.log('3. Standalone Stdio MCP Process (`engine/sound/workbench/mcp.ts`)')
   {
     const child = spawn(
       process.execPath,
-      [join(engineRoot, 'sound', 'workbench', 'mcp.mjs'), '--direct', '--out', outDir, '--catalog', catalogPath, '--staging', stagingDir],
+      [join(engineRoot, 'sound', 'workbench', 'mcp.ts'), '--direct', '--out', outDir, '--catalog', catalogPath, '--staging', stagingDir],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     )
     const rl = createInterface({ input: child.stdout })
@@ -363,7 +364,7 @@ try {
     const publicDir = join(engineRoot, 'sound', 'workbench', 'public')
     const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
     const css = readFileSync(join(publicDir, 'styles.css'), 'utf8')
-    const js = readFileSync(join(publicDir, 'app.js'), 'utf8')
+    const js = stripTypeScriptTypes(readFileSync(join(publicDir, 'app.ts'), 'utf8'))
     const guideSound = readFileSync(join(dirname(engineRoot), 'guide', 'sound.md'), 'utf8')
     const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const cleanCss = stripComments(css)
@@ -428,7 +429,7 @@ try {
         !/\btransition(?:-property)?\s*:[^;{}]*(?<![-\w])all(?![-\w])/i.test(cleanCss) &&
         !/#ff4fa0/i.test(css + js) &&
         !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
-      'styles.css and app.js inherit #1351 9-axis runtime, leave the dropdowns and the lamps to the kit, zero transition:all, and zero legacy pink/cyan',
+      'styles.css and app.ts inherit #1351 9-axis runtime, leave the dropdowns and the lamps to the kit, zero transition:all, and zero legacy pink/cyan',
     )
 
     // 3) Aperture + milled vertical fader scrollbar, discrete circular pinhole VU, 4 Monitor Trim encoders, VOL roller, slotted scrub fader, 3D <kbd>
@@ -500,7 +501,7 @@ try {
       'a library reload drops cached row waveforms before the list is drawn again',
     )
 
-    // 6) Pure helper unit tests (extracted directly from app.js)
+    // 6) Pure helper unit tests (extracted directly from app.ts)
     const startMarker = '// ── Audio-03 pure helpers'
     const endMarker = '// ── End Audio-03 pure helpers ──'
     const helperSrc = js.slice(js.indexOf(startMarker), js.indexOf(endMarker))
@@ -557,8 +558,8 @@ try {
     //    async renderer adoption finishes before switchTab() re-runs updateTopBar()).
     const probeScript = join(work, 'dom-canvas-lifecycle.mjs')
     const probeAppCopy = join(work, 'app-probe.mjs')
-    const kitIndexUrl = pathToFileURL(join(engineRoot, 'kit', 'src', 'index.js')).href
-    writeFileSync(probeAppCopy, js.replace("'/kit/src/index.js'", JSON.stringify(kitIndexUrl)))
+    const kitIndexUrl = pathToFileURL(join(engineRoot, 'kit', 'src', 'index.ts')).href
+    writeFileSync(probeAppCopy, js.replace("'/kit/src/index.ts'", JSON.stringify(kitIndexUrl)))
     writeFileSync(
       probeScript,
       `
@@ -922,7 +923,7 @@ console.log(JSON.stringify({ cueOpensByKey, stationOpensByKey, cv0, cv1, tipCanv
       const partsAfter = async () => {
         await page.waitForTimeout(150)
         return page.evaluate(async () => {
-          const { getStage } = await import('/kit/src/index.js')
+          const { getStage } = await import('/kit/src/index.ts')
           return { canvases: document.querySelectorAll('canvas').length, lives: getStage()?.lives.size ?? 0 }
         })
       }

@@ -775,11 +775,12 @@ test('2-level far-cull (section AABB Hi-Z + compaction + workgroup-basis kept) p
   assert.ok(chunkSavings >= 0.55, `expected >= 55% chunks rejected at section level on street canyon, got ${(chunkSavings * 100).toFixed(1)}% (${activeChunks}/${totalChunks})`)
 })
 
-test('createFarCull shares Hi-Z pipelines in first5m, dispatches indirectly, publishes shared Hi-Z, and cleans up cleanly', async () => {
+test('createFarCull shares Hi-Z pipelines in first5m, asks the browser for no indirect dispatch, publishes shared Hi-Z, and cleans up cleanly', async () => {
   const compiled = []
   const buffers = []
   const textures = []
-  const indirectDispatches = []
+  const dispatches = []
+  let indirectDispatches = 0
   const indirectDraws = []
   const device = {
     features: new Set(),
@@ -840,22 +841,25 @@ test('createFarCull shares Hi-Z pipelines in first5m, dispatches indirectly, pub
         label: desc?.label ?? '',
         setPipeline() {},
         setBindGroup() {},
-        dispatchWorkgroups() {},
-        dispatchWorkgroupsIndirect(buf, off) { indirectDispatches.push({ label: desc?.label, buf: buf.label, off }) },
+        dispatchWorkgroups(x) { if (desc?.label === 'far cull') dispatches.push(x) },
+        dispatchWorkgroupsIndirect() { indirectDispatches++ },
         end() {},
       }
     },
   }
   const lists = [
-    { name: 'opaque', list: { n: 1, bufs: [run.buffer], slot: Int32Array.from([0]), start: Int32Array.from([0]), count: Int32Array.from([512]) } },
-    { name: 'draw', list: { n: 0, bufs: [], slot: new Int32Array(0), start: new Int32Array(0), count: new Int32Array(0) } },
+    { name: 'opaque', list: { n: 1, bufs: [run.buffer], slot: Int32Array.from([0]), start: Int32Array.from([0]), count: Int32Array.from([5000]) } },
+    { name: 'draw', list: { n: 1, bufs: [run.buffer], slot: Int32Array.from([0]), start: Int32Array.from([0]), count: Int32Array.from([1]) } },
     { name: 'neon', list: { n: 0, bufs: [], slot: new Int32Array(0), start: new Int32Array(0), count: new Int32Array(0) } },
   ]
   const ok = cull.test(encoder, depthView, [3384, 1289], [3384, 1289], lists, sections, 256, 4050)
   assert.equal(ok, true, 'cull.test succeeds on mock device')
   assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0, 'zero late pipeline compiles after loader dismiss')
-  assert.equal(indirectDispatches.length, 4, 'count, blocks, whole, write all dispatch indirectly for 1 job')
-  assert.deepEqual(indirectDispatches.map((d) => d.off), [0, 16, 32, 48])
+  // The browser checks every indirect dispatch on the one thread that hands the page's commands to the GPU, at 88 us each:
+  // four a list were 4 ms of every frame of the city (#2580). The page knows how many chunks there can be, and says so.
+  assert.equal(indirectDispatches, 0, 'no dispatch the browser has to check, however many lists')
+  // Sections, lists; then for the list of 20 chunks and the list of one: their chunks, blocks of 256, the whole, eight a group.
+  assert.deepEqual(dispatches, [1, 2, 20, 1, 1, 1, 1, 1, 3, 1])
 
   const shared = lookupSharedHiZ(encoder, depthView, 3384, 1289, SHARED_HIZ_MIN_OCCLUDER_CELLS)
   assert.ok(shared && shared.width === 512 && shared.height === 256 && shared.maxMip === 9, 'far-cull publishes 512x256 10-mip shared Hi-Z snapshot')

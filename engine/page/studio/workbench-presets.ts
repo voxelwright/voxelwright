@@ -1,5 +1,5 @@
 // The Studio lighting deck's pure values (#704): preset list, debug-view list and colour-picker conversions.
-// Dependency-free on purpose: the Studio module server (studio/game-hub.mjs `studioModuleHandler`) answers only
+// Dependency-free on purpose: the Studio module server (studio/game-hub.ts `studioModuleHandler`) answers only
 // `page/studio/` and `kit/src/`, so `workbench-ext.ts` must reach these here and not through `../workbench.ts`
 // (which pulls in hero-mesh, wasm and half the page). Type imports are erased and may point anywhere.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).

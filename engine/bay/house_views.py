@@ -10,7 +10,7 @@ different places. Each kept view is
                 game can be laid over the context picture pixel for pixel
 
 `score_photo_vs_render` compares such a pair on the CPU with fixed arithmetic, and `rank_weaknesses` puts the worst
-fronts first. No model runs, nothing is fetched and no browser is started. `house_render_judge.mjs` takes the renders and
+fronts first. No model runs, nothing is fetched and no browser is started. `house_render_judge.ts` takes the renders and
 has them scored by the `score` command here.
 
     PY=~/.village/engine/bay/venv/bin/python
@@ -127,7 +127,7 @@ def project(pose, points):
 
 
 def engine_query(pose):
-    """The pose as the page's address takes it. `bay/shot.mjs` takes `views` and gets the lens by `--query "&fov=..."`."""
+    """The pose as the page's address takes it. `bay/shot.ts` takes `views` and gets the lens by `--query "&fov=..."`."""
     return "at={x_m},{y_m},{z_m}&look={yaw_deg},{pitch_deg}&fov={fov_deg}".format(**pose)
 
 

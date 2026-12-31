@@ -1,6 +1,6 @@
 /* ---------- Table ----------
    Words on the surface, in rows and columns. Tool: none. One groove between the head and the
-   body (src/components/table.js cuts it; with no script it is the head's own bottom border, in
+   body (src/components/table.ts cuts it; with no script it is the head's own bottom border, in
    the same place). Rows are parted by a hairline in --vx-slate. No box round it, no stripes.
      <div class="vx-table">
        <div class="vx-table-scroll" tabindex="0" role="region" aria-labelledby="deploys-caption">
