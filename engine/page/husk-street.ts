@@ -32,11 +32,24 @@ import type { Crumbs } from './crumbs.ts'
 import type { GlassShatterAudioTarget } from './vehicle-damage-glass.ts'
 import type { DetachedWheelPiece } from './vehicle-damage-wheels.ts'
 
+/** Accumulated across prepared model slots, after LOD and broken-pane selection. */
+export interface HuskGlassSplit {
+  carKey: number
+  hasCockpit: boolean
+  hasOther: boolean
+}
+
+export interface HuskGlassFilter {
+  carKey: number
+  mode: 'only' | 'except'
+}
+
 export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & {
   world: HuskWorld
   wheels?: Wheels['state']
   rain?: number
   driver?: SculptedDriverTelemetry
+  glassSplit?: HuskGlassSplit
   /** Monotonic simulation clock in seconds (used for deterministic sculpted lamp flicker & panel spring rattle). */
   simTimeSec?: number
   /** Frame step duration in seconds (used for frame-rate-independent sculpted panel springs). */
@@ -119,7 +132,7 @@ export interface HuskStreet extends HuskStreetPass {
   record(pass: GPURenderPassEncoder): void
   /** Adds the cars of people in passive mode, which `record` leaves out: ghost-look.ts `drawGhosts`. */
   ghosts(out: GhostDraw[]): void
-  recordGlass(pass: GPURenderPassEncoder, withReactive?: boolean): void
+  recordGlass(pass: GPURenderPassEncoder, withReactive?: boolean, filter?: HuskGlassFilter): void
   /** True when the 3-target sculpted glass velocity+reactive pipeline is ready for TAA reactive output. */
   glassReactiveReady?(): boolean
   recordAux(pass: GPURenderPassEncoder): void
@@ -504,6 +517,7 @@ export function createHuskStreet(
   function prepare(input: HuskStreetInput): boolean {
     active = null
     hasGlassNow = false
+    if (input.glassSplit) input.glassSplit.hasCockpit = input.glassSplit.hasOther = false
     directDrawsNow = 0
     sculpted?.sweepDamage()
     const nowMs = typeof performance !== 'undefined' ? performance.now() : (frameNo + 1) * (1000 / 60)
@@ -845,9 +859,9 @@ export function createHuskStreet(
       sculpted?.draw(pass, 'solid')
     },
     ghosts(out) { if (active) sculpted?.ghosts(out) },
-    recordGlass(pass, withReactive = false) {
+    recordGlass(pass, withReactive = false, filter) {
       if (!active) return
-      sculpted?.draw(pass, 'glass', withReactive)
+      sculpted?.draw(pass, 'glass', withReactive, filter)
     },
     glassReactiveReady() {
       return Boolean(active && sculpted?.glassReactiveReady())

@@ -1,11 +1,12 @@
 // Analytic overhead catenary wire renderer (#836).
 // Replaces jagged, stair-stepped 10 cm voxel overhead trolley/utility wires with smooth, depth-tested,
-// screen-space anti-aliased catenary ribbons drawn directly into the linear HDR scene buffer inside the
-// shared `overlay-tbdr` pass (before froxel fog, TAA, and bloom), with anchor-relative f64->f32 precision,
+// screen-space anti-aliased catenary ribbons drawn directly into the linear HDR scene buffer before
+// TAA and bloom (after the background composite when volumetric fog is active), with anchor-relative f64->f32 precision,
 // minimum pixel half-width floor (Phone Wire AA), sunlit golden-hour cylindrical rim, atmospheric haze
 // attenuation, and exact camera motion vectors for ghost-free TSR/TAA accumulation.
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { FROXEL_FOG_WGSL, type FroxelFogPass } from './froxel-fog.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
 
 /** Subdivisions along each pole-to-pole / hanger-to-hanger catenary span (`2 * (N + 1)` strip verts/span). */
@@ -168,8 +169,8 @@ export interface CatenaryWires {
     faced?: GPUTextureView | null,
     temporal?: OverlayTemporal,
   ): boolean
-  /** Records the single instanced triangle-strip draw call into an active `(to.color, to.depth[, velocity])` render pass. */
-  record(pass: GPURenderPassEncoder): void
+  /** Draw the prepared strips once. Supply the volume only after compositing fog on the background. */
+  record(pass: GPURenderPassEncoder, fog?: FroxelFogPass): void
   /** Standalone draw helper for unit tests and isolated GPU harnesses. */
   draw(
     encoder: GPUCommandEncoder,
@@ -658,8 +659,7 @@ struct WireVelOut {
   return evalWireFs(in);
 }
 
-@fragment fn fs_vel(in: Out) -> WireVelOut {
-  let col = evalWireFs(in);
+fn wireVelocity(in: Out, col: vec4f) -> WireVelOut {
   if (u.hasPrevCam < 0.5) { return WireVelOut(col, vec2f(0.0)); }
   if (in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) { return WireVelOut(col, vec2f(2.0, 2.0)); }
   let curNdc = in.curClip.xy / in.curClip.w;
@@ -667,6 +667,31 @@ struct WireVelOut {
   let curUV = vec2f(curNdc.x * 0.5 + 0.5, 0.5 - curNdc.y * 0.5);
   let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
   return WireVelOut(col, prevUV - curUV);
+}
+
+@fragment fn fs_vel(in: Out) -> WireVelOut {
+  return wireVelocity(in, evalWireFs(in));
+}
+
+@group(1) @binding(0) var froxelFogVolume: texture_3d<f32>;
+@group(1) @binding(1) var froxelFogSampler: sampler;
+@group(1) @binding(2) var<uniform> froxelFogParams: FroxelFogParams;
+${FROXEL_FOG_WGSL}
+
+fn foggedWire(in: Out) -> vec4f {
+  let wire = evalWireFs(in);
+  // The volume integrates ray length already. Slice by forward depth, including off-axis.
+  let fog = sampleFroxelFog(in.pos.xy / u.viewport, NEAR_Z / in.pos.z);
+  // Only the covered fraction gets wire scatter. The uncovered part already has background fog.
+  return vec4f(wire.rgb * fog.a + fog.rgb * wire.a, wire.a);
+}
+
+@fragment fn fs_fog(in: Out) -> @location(0) vec4f {
+  return foggedWire(in);
+}
+
+@fragment fn fs_fog_vel(in: Out) -> WireVelOut {
+  return wireVelocity(in, foggedWire(in));
 }
 `
 
@@ -691,6 +716,15 @@ export async function createCatenaryWires(
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ label: 'catenary-wires-layout', bindGroupLayouts: [bgl] })
+  const fogBgl = device.createBindGroupLayout({
+    label: 'catenary-wires-fog-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+    ],
+  })
+  const fogLayout = device.createPipelineLayout({ label: 'catenary-wires-fog-layout', bindGroupLayouts: [bgl, fogBgl] })
   const instanceBufferLayout: GPUVertexBufferLayout = {
     arrayStride: INSTANCE_FLOATS * 4,
     stepMode: 'instance',
@@ -763,23 +797,25 @@ export async function createCatenaryWires(
     },
   }
 
-  const [pipeline, pipelineVel, shadowPipeline, simPipeline] = await Promise.all([
+  const wirePipeline = (fog: boolean, vel: boolean) =>
     createRenderPipelineAsync(device, {
-      label: 'catenary-wires',
-      layout: pipelineLayout,
+      label: `catenary-wires${fog ? '-fog' : ''}${vel ? '-vel' : ''}`,
+      layout: fog ? fogLayout : pipelineLayout,
       vertex: vertexState,
-      fragment: { module, entryPoint: 'fs', targets: [colorTarget] },
+      fragment: {
+        module,
+        entryPoint: `fs${fog ? '_fog' : ''}${vel ? '_vel' : ''}`,
+        targets: vel ? [colorTarget, { format: VELOCITY_FORMAT }] : [colorTarget],
+      },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil,
-    }, { warmPhase: 'first5m' }),
-    createRenderPipelineAsync(device, {
-      label: 'catenary-wires-vel',
-      layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT }] },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m' }),
+    }, { warmPhase: 'first5m' })
+
+  const [pipeline, pipelineVel, fogPipeline, fogPipelineVel, shadowPipeline, simPipeline] = await Promise.all([
+    wirePipeline(false, false),
+    wirePipeline(false, true),
+    wirePipeline(true, false),
+    wirePipeline(true, true),
     createRenderPipelineAsync(device, {
       label: 'catenary-wire-shadows',
       layout: shadowPipelineLayout,
@@ -1213,9 +1249,28 @@ export async function createCatenaryWires(
     return true
   }
 
-  const record: CatenaryWires['record'] = (pass) => {
+  const fogGroup = (view: GPUTextureView, sampler: GPUSampler, buffer: GPUBuffer) => device.createBindGroup({
+    label: 'catenary-wires-fog',
+    layout: fogBgl,
+    entries: [
+      { binding: 0, resource: view },
+      { binding: 1, resource: sampler },
+      { binding: 2, resource: { buffer } },
+    ],
+  })
+  let cachedFog: { view: GPUTextureView; sampler: GPUSampler; buffer: GPUBuffer; group: GPUBindGroup } | null = null
+  const record: CatenaryWires['record'] = (pass, fog) => {
     if (!prepared || spanCount <= 0 || !preparedBg) return
-    pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
+    if (fog) {
+      const { integratedView: view, sampler, samplingUniforms: buffer } = fog
+      if (cachedFog?.view !== view || cachedFog.sampler !== sampler || cachedFog.buffer !== buffer) {
+        cachedFog = { view, sampler, buffer, group: fogGroup(view, sampler, buffer) }
+      }
+      pass.setPipeline(preparedWriteVel ? fogPipelineVel : fogPipeline)
+      pass.setBindGroup(1, cachedFog.group)
+    } else {
+      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
+    }
     pass.setBindGroup(0, preparedBg)
     pass.setVertexBuffer(0, instanceBuf, 0, spanCount * INSTANCE_FLOATS * 4)
     pass.draw(CATENARY_STRIP_VERTS, spanCount)
@@ -1539,6 +1594,8 @@ export async function createCatenaryWires(
       }
     },
     warmDraw(encoder, ctx) {
+      // The zeroed wind fallback has the same filterable volume and enough uniform bytes for disabled fog.
+      const warmFog = fogGroup(windFallbackView, windFallbackSamp, windFallbackU)
       const velPass = encoder.beginRenderPass({
         label: 'warmup-catenary-wires-vel',
         colorAttachments: [
@@ -1551,6 +1608,9 @@ export async function createCatenaryWires(
       velPass.setBindGroup(0, wireBindGroup)
       velPass.setVertexBuffer(0, instanceBuf)
       velPass.draw(4, 1)
+      velPass.setPipeline(fogPipelineVel)
+      velPass.setBindGroup(1, warmFog)
+      velPass.draw(4, 1)
       velPass.end()
       const colPass = encoder.beginRenderPass({
         label: 'warmup-catenary-wires',
@@ -1560,6 +1620,9 @@ export async function createCatenaryWires(
       colPass.setPipeline(pipeline)
       colPass.setBindGroup(0, wireBindGroup)
       colPass.setVertexBuffer(0, instanceBuf)
+      colPass.draw(4, 1)
+      colPass.setPipeline(fogPipeline)
+      colPass.setBindGroup(1, warmFog)
       colPass.draw(4, 1)
       colPass.end()
       return true

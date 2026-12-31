@@ -5,7 +5,7 @@
 //   2. WebGPU shader compilation & pipeline creation (color-only and color+velocity).
 //   3. Catenary sag geometry & thin screen-space AA continuity (zero dashed breaks even on sub-pixel
 //      distant diagonal wires, smooth anti-aliased edge falloff, non-bloated stroke width).
-//   4. Exact depth occlusion against the scene `depth24plus` buffer (`NEAR=1, FAR=100000`).
+//   4. Exact depth occlusion against the scene `depth32float` buffer (`NEAR=1, FAR=100000`).
 //   5. Analytic camera motion vectors (`rg16float`) for ghost-free TSR/TAA and golden-hour haze attenuation.
 //   6. Analytic 2-cascade light-space catenary wire shadows (`rg16float`): sunlit ground darkening with smooth
 //      anti-aliased penumbra profile, f64 anchor mismatch alignment, up-sun/above-wire guard, ray-distance
@@ -84,10 +84,12 @@ try {
   const gpuRes = await page.evaluate(async ({ bayBytes, wiresBytes }) => {
     const [
       { openGpu, FAR, NEAR },
+      { createFroxelFog },
       { CATENARY_DEFAULTS, createCatenaryWires, CATENARY_WIRES_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings, evalCatenaryPoint, catenarySagForLength },
       { stripWireFixtures, loadWireSpans, overheadWires, peelCollinearWireDuplicates },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
+      import('/page/froxel-fog.ts'),
       import('/page/catenary-wires.ts'),
       import('/page/bay.ts'),
     ])
@@ -159,7 +161,7 @@ try {
       })
       const target = { color: colorTex.createView(), depth: depthTex.createView(), size: [W, H], format: 'rgba16float' }
 
-      // Helper pipeline to write an occluding depth box into depth24plus at a known forward depth `d`.
+      // Helper pipeline to write an occluding depth box into depth32float at a known forward depth `d`.
       const occCode = /* wgsl */ `
         struct OccU { x0: f32, x1: f32, zVal: f32, pad: f32 }
         @group(0) @binding(0) var<uniform> o: OccU;
@@ -193,21 +195,26 @@ try {
         return (s ? -1 : 1) * (1 + f / 1024) * 2 ** (e - 15)
       }
       const readTex = async (tex, bytesPerPx) => {
+        const { width: W, height: H } = tex
         const bpr = Math.ceil((W * bytesPerPx) / 256) * 256
         const rb = device.createBuffer({ size: bpr * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
         const enc = device.createCommandEncoder()
         enc.copyTextureToBuffer({ texture: tex }, { buffer: rb, bytesPerRow: bpr }, [W, H])
         device.queue.submit([enc.finish()])
         await rb.mapAsync(GPUMapMode.READ)
-        const raw = new Uint16Array(rb.getMappedRange().slice(0))
+        const depth = tex.format === 'depth32float'
+        const raw = depth ? new Float32Array(rb.getMappedRange().slice(0)) : new Uint16Array(rb.getMappedRange().slice(0))
         rb.unmap()
         rb.destroy()
-        const stride = bpr / 2
-        const chans = bytesPerPx / 2
+        const stride = bpr / raw.BYTES_PER_ELEMENT
+        const chans = bytesPerPx / raw.BYTES_PER_ELEMENT
         const out = new Float32Array(W * H * chans)
         for (let y = 0; y < H; y++) {
           for (let x = 0; x < W; x++) {
-            for (let c = 0; c < chans; c++) out[(y * W + x) * chans + c] = f16ToF32(raw[y * stride + x * chans + c])
+            for (let c = 0; c < chans; c++) {
+              const value = raw[y * stride + x * chans + c]
+              out[(y * W + x) * chans + c] = depth ? value : f16ToF32(value)
+            }
           }
         }
         return out
@@ -492,6 +499,73 @@ try {
       outBuf.destroy()
       readBuf.destroy()
 
+      // Case E (#3053). The odd viewport puts the equator at a pixel centre. A 0.8 px core
+      // gives 100%, 50%, 0% coverage at offsets 0, 1, 2. Use a larger allocation to catch bad UVs.
+      const fogRows = []
+      const size = [321, 181], aspect = size[0] / size[1]
+      const attachment = (format, extra = 0) => device.createTexture({
+        format, size: [416, 224], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | extra,
+      })
+      const hdr = attachment('rgba16float'), motion = attachment('rg16float')
+      const depth = attachment('depth32float', GPUTextureUsage.TEXTURE_BINDING)
+      const to = { color: hdr.createView(), depth: depth.createView(), size, format: hdr.format }
+      const velocity = motion.createView()
+      const fog = await createFroxelFog(device, [80, 45, 64])
+      const white = Array(3).fill(4 * Math.PI)
+      const medium = {
+        view: cam, aspect, nearDist: 20, maxDist: 6000, ambientNearDist: 0, baseDensity: 0.01,
+        heightDensity: 0, ambientSky: white, ambientGround: white, albedo: [1, 1, 1], sunVisibility: 0,
+        noiseAmount: 0, localLights: [], temporalJitter: false, reset: true,
+      }
+      const dark = { ...lighting, sunColor: [0, 0, 0], ambientColor: [0, 0, 0], hazeDensity: 0, fadeStart: 2500, maxDist: 3000 }
+      for (const d of [100, 1420]) {
+        wires.clear()
+        const z = cam.eye[2] - d, radius = 0.8 * 2 * d * cam.tanHalf / size[1]
+        wires.setSpans([cam.eye[0] - d, 200, z, cam.eye[0] + d, 200, z, 0, radius], anchor)
+        for (const [name, backdrop, red, skyWeight = 1] of [
+          ['sky', 0, .32], ['wall', 3020, .25], ['blended', 2020, .8], ['occluded', 50, .25],
+          ['weighted sky', 0, .32, .65], ['lit', 0, .32], ['dry', 0, .32],
+        ]) {
+          const useFog = name !== 'dry', writeVelocity = name !== 'weighted sky'
+          const enc = device.createCommandEncoder()
+          const sceneZ = backdrop ? NEAR / backdrop : 0
+          enc.beginRenderPass({
+            colorAttachments: [
+              { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [red, .44, .6, 1] },
+              { view: velocity, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+            ],
+            depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthClearValue: sceneZ, depthStoreOp: 'store' },
+          }).end()
+          const light = name === 'lit' ? { ...dark, ambientColor: [10, 0, 0] } : dark
+          wires.prepare(to, cam, light, null, { ndcJitter: [0, 0], prevView: prevCam, prevAspect: aspect, writeVelocity })
+          if (useFog) {
+            // Refresh once, then carry the integrated volume over different backgrounds.
+            if (name === 'sky') fog.update(enc, medium)
+            fog.apply(enc, { target: to.color, format: hdr.format, depth: to.depth, viewportSize: size, skyWeight })
+          }
+          const colors = [{ view: to.color, loadOp: 'load', storeOp: 'store' }]
+          if (writeVelocity) colors.push({ view: velocity, loadOp: 'load', storeOp: 'store' })
+          const pass = enc.beginRenderPass({
+            colorAttachments: colors, depthStencilAttachment: { view: to.depth, depthReadOnly: true },
+          })
+          pass.setViewport(0, 0, ...size, 0, 1)
+          pass.setScissorRect(0, 0, ...size)
+          wires.record(pass, useFog ? fog : undefined)
+          pass.end()
+          device.queue.submit([enc.finish()])
+          const [rgb, vel, zs] = await Promise.all([readTex(hdr, 8), readTex(motion, 4), readTex(depth, 4)])
+          const rows = [88, 89, 90, 91, 92].map(y => {
+            const i = y * hdr.width + 160
+            return { r: rgb[i * 4], z: zs[i], vx: vel[i * 2], vy: vel[i * 2 + 1] }
+          })
+          fogRows.push({ name, d, backdrop, red, skyWeight, rows, offAxis: rgb[(90 * hdr.width + 257) * 4] })
+        }
+      }
+      fog.destroy()
+      hdr.destroy()
+      motion.destroy()
+      depth.destroy()
+
       const validationErr = await device.popErrorScope()
       wires.destroy()
       occBuf.destroy()
@@ -502,7 +576,7 @@ try {
       return {
         p0, pm, p1, pQuarter, sagShort, sagLong,
         keptCount, sfptTag, loadedA, loadedB, nearbyLen: nearby.length, peeledCount, fogMaxDefault, fadeStartDefault,
-        compileErrors, shadowCompileErrors, validationErr: validationErr?.message ?? null,
+        fogRows, compileErrors, shadowCompileErrors, validationErr: validationErr?.message ?? null,
         leftClose, midClose, rightClose,
         distColsHit, distColsTotal, distMaxWidth, distSoftTotal,
         mvx, mvy, marks, closeCenterLuma, distCenterLuma,
@@ -543,7 +617,7 @@ try {
   check(gpuRes.distCenterLuma > gpuRes.closeCenterLuma + 0.03 && gpuRes.distCenterLuma < 0.55,
     `distant 140 m wire softens gently into golden-hour haze without washing out to pale tan (close R=${gpuRes.closeCenterLuma.toFixed(3)}, distant R=${gpuRes.distCenterLuma.toFixed(3)})`)
   check(gpuRes.occLeft.bestDrop > 0.5 && gpuRes.occRight.bestDrop > 0.5 && gpuRes.occCenterMinR >= 0.245,
-    `depth occlusion against depth24plus clean (left drop=${gpuRes.occLeft.bestDrop.toFixed(2)}, right drop=${gpuRes.occRight.bestDrop.toFixed(2)}, center minR=${gpuRes.occCenterMinR.toFixed(3)})`)
+    `depth occlusion against depth32float clean (left drop=${gpuRes.occLeft.bestDrop.toFixed(2)}, right drop=${gpuRes.occRight.bestDrop.toFixed(2)}, center minR=${gpuRes.occCenterMinR.toFixed(3)})`)
   check(gpuRes.shadowCompileErrors.length === 0,
     `WIRE_SHADOW_WGSL compiled with 0 errors (${gpuRes.shadowCompileErrors.join('; ') || 'ok'})`)
   check(gpuRes.shadowMinVis >= 0.24 && gpuRes.shadowMinVis <= 0.72 && gpuRes.shadowOpenVis >= 0.995,
@@ -558,6 +632,28 @@ try {
     `night/overcast strength=0 produces exact 1.0 visibility with shadowActive=false (minVis=${gpuRes.shadowNightMin.toFixed(4)})`)
   check(gpuRes.rendersAfter1 === 2 && gpuRes.rendersAfter2 === 2,
     `wire shadow cascades cache static spans across unchanged camera/sun frames (renders ${gpuRes.rendersAfter1} -> ${gpuRes.rendersAfter2})`)
+  // Independent Beer-Lambert solution for a white equilibrium medium starting 2 m forward.
+  // No slice interpolation, shader helper or GPU background readback enters the expected values.
+  for (const { name, d, backdrop, red, skyWeight, rows, offAxis } of gpuRes.fogRows) {
+    const fog = (r, cells, rayLength = 1) => name === 'dry' ? r : 1 - (1 - r) * Math.exp(-.01 * (cells / 10 - 2) * rayLength)
+    const bg = red + skyWeight * (fog(red, backdrop || 6000) - red)
+    const covered = name !== 'occluded'
+    // Horizontal lit cylinder under 10 units of ambient. Top and bottom see different hemispheres.
+    const material = name === 'lit' ? [0, .26, .1015, .063, 0] : [0, 0, 0, 0, 0]
+    const vx = 5 / (2 * d * Math.tan(35 * Math.PI / 180) * (321 / 181))
+    const ok = rows.every(({ r, z, vx: x, vy: y }, i) => {
+      const a = covered ? [0, .5, 1, .5, 0][i] : 0
+      const expected = bg + a * (fog(material[i], d) - bg)
+      const motion = a && name !== 'weighted sky' ? vx : 0
+      return Math.abs(r - expected) < .01
+        && z === Math.fround(backdrop ? 1 / backdrop : 0) && Math.abs(x - motion) < .0001 && Math.abs(y) < .0001
+    })
+    check(ok, `${d / 10} m wire over ${name}: coverage, unchanged depth and velocity (R=${rows.map(p => p.r.toFixed(4))})`)
+    if (name === 'sky' && d === 1420) {
+      const length = Math.hypot(1, 2 * (257 - 160) * Math.tan(35 * Math.PI / 180) / 181)
+      check(Math.abs(offAxis - fog(0, d, length)) < .015, `oblique wire uses forward depth (R=${offAxis})`)
+    }
+  }
 } catch (error) {
   check(false, error.stack ?? String(error))
 }

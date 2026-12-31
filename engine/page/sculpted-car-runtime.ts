@@ -196,7 +196,7 @@ export function createSculptedCarRuntime(
     const resolvedMeta = planInstances(slot, effectiveShown, fadeList, deformOf)
     bindings.bindSlot(slot, input)
     stagePoses(slot, resolvedMeta, input, origin, deformOf, driver, paintOf)
-    return tallyDraws(slot)
+    return tallyDraws(slot, input.glassSplit)
   }
 
   function repairVehicle(carKey: number): void {
