@@ -55,6 +55,10 @@ top left. Positive deltas go right and down. Times are whole milliseconds from
 | `{"type":"wait","ms":500}` | Let time pass. |
 | `{"type":"quit"}` | End this session. |
 
+While the game locks the pointer, `turn` changes aim, `move` returns `invalid`,
+and a click fires at the current aim even if coordinates were supplied. The
+record omits unused coordinates. Screen coordinates work again after unlock.
+
 Keys are `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `ArrowLeft`, `ArrowRight`, `ArrowUp`,
 `ArrowDown`, `ShiftLeft`, `ShiftRight`, `Space`, `Tab`, `Enter`, `Escape`, `Backspace`,
 `Backquote` and `Slash`. No additional fields are accepted.
@@ -78,7 +82,10 @@ leave only the end record. No initial frame means the attempt failed to start.
 The harness runs a fresh headless browser at a loopback origin. Studio's key and
 look operations can change engine state directly, so this path uses browser
 keyboard and mouse events instead. It mirrors WebGPU into the browser screenshot
-to include the world and HUD. The world keeps running between commands. These
+to include the world and HUD. When the full map or open feedback form stops
+the renderer, capture uses the visible overlay and the last mirrored world.
+An unexplained missing world frame is still an error.
+The world keeps running between commands during play. These
 stills cannot establish play speed, smoothness or what happened between frames.
 
 Run the CPU checks with `node --test scripts/first-play.test.ts`.

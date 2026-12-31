@@ -84,7 +84,33 @@ export function controls({ keyboard, mouse }: Controls, signal: AbortSignal) {
   }
 }
 
-interface Screen { act: ReturnType<typeof controls>, frame: () => Promise<Buffer> }
+export async function screenFrame(page: Page, capture = shotBuffer): Promise<Buffer> {
+  // These two overlays stop the world renderer. Chrome still composites the UI and
+  // the mirror underneath. Never accept an old frame for an unexplained stall.
+  const covered = () => page.evaluate(() => {
+    const { engine } = globalThis as typeof globalThis & {
+      engine?: { map?: { opaque: boolean }, feedback?: { isOpen: boolean, isCapturing: boolean } }
+    }
+    const feedback = engine?.feedback
+    return Boolean(engine?.map?.opaque || (feedback?.isOpen && !feedback.isCapturing))
+  })
+  if (await covered()) return page.screenshot()
+  try {
+    return await capture(page, { requireCanvas: true, within: 15_000 })
+  } catch (error) {
+    // A map can finish opening while the mirror is waiting for the next submit.
+    if (error instanceof Error && error.message.includes('shotBuffer: the page drew no new frame') && await covered()) {
+      return page.screenshot()
+    }
+    throw error
+  }
+}
+
+interface Screen {
+  act: ReturnType<typeof controls>
+  frame: () => Promise<Buffer>
+  locked: () => Promise<boolean>
+}
 type Open = (dist: string, resources: AsyncDisposableStack, stop: AbortController) => Promise<Screen>
 
 const openScreen: Open = async (dist, resources, stop) => {
@@ -122,7 +148,8 @@ const openScreen: Open = async (dist, resources, stop) => {
   await page.locator('body > canvas[data-hw-overlay="mirror"]').first().waitFor({ timeout: 20_000 })
   return {
     act: controls(page, signal),
-    frame: () => shotBuffer(page, { requireCanvas: true, within: 15_000 }),
+    frame: () => screenFrame(page),
+    locked: () => page.evaluate<boolean>('Boolean(document.pointerLockElement)'),
   }
 }
 
@@ -196,7 +223,12 @@ export async function play({ dist, out, input, emit, open = openScreen, stop = n
       clearTimeout(idle)
       signal.throwIfAborted()
       if (result.done) { reason = 'eof'; break }
-      const action = result.value
+      let action = result.value
+      // An absolute move under pointer lock becomes a potentially enormous look delta.
+      // Click at the current aim and record the actual input, including after unlock.
+      if ((action?.type === 'move' || (action?.type === 'click' && action.x !== undefined)) && await screen.locked()) {
+        action = action.type === 'move' ? null : { type: 'click', button: action.button, ms: action.ms }
+      }
       if (!action) { record({ invalid: true }); emit({ status: 'invalid' }); continue }
       assertTurn()
       record({ action })

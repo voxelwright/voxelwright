@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test, type TestContext } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import type { Page } from 'playwright'
 import { controls, parseAction, play } from './first-play.ts'
 
 const wait = { type: 'wait', ms: 1 }
@@ -77,7 +79,7 @@ function fixture(t: TestContext) {
   const replies: unknown[] = [], actions: unknown[] = [], closed: string[] = []
   const open: Session['open'] = async (_, stack) => {
     for (const item of ['turn', 'site', 'browser']) stack.defer(() => { closed.push(item) })
-    return { act: async a => { actions.push(a) }, frame: async () => Buffer.from('frame') }
+    return { act: async a => { actions.push(a) }, frame: async () => Buffer.from('frame'), locked: async () => false }
   }
   const log = join(out, 'inputs.jsonl')
   const read = () => readFileSync(log, 'utf8').trim().split('\n').map(row => JSON.parse(row))
@@ -106,6 +108,51 @@ test('records the pinned build, ordered actions and full frame paths privately, 
   assert.deepEqual(closed, ['browser', 'site', 'turn'])
   await assert.rejects(play(session), /EEXIST/)
   assert.deepEqual(read(), rows)
+})
+
+test('a locked click preserves the aim after long turns and logs only effective input', async t => {
+  const { session, actions, input, read } = fixture(t)
+  const open = session.open!
+  const lock = [false, true, true, false]
+  session.open = async (...args) => ({ ...await open(...args), locked: async () => lock.shift()! })
+  const click = { type: 'click', x: 640, y: 360, ms: 16, button: 'right' }
+  const turn = { type: 'turn', dx: 600, dy: 0 }
+  const turns = Array(4).fill(turn)
+  const move = { type: 'move', x: 10, y: 20 }
+  input.end([click, ...turns, click, move, move, quit].map(line).join(''))
+  await play(session)
+  assert.deepEqual(actions, [click, ...turns, { type: 'click', ms: 16, button: 'right' }, move])
+  assert.deepEqual(read().filter(row => row.action).map(row => row.action), [...actions, quit])
+  assert.equal(read().filter(row => row.invalid).length, 1)
+})
+
+test('the full map and the open report can be captured while the world is paused', async () => {
+  const { screenFrame } = await import('./first-play.ts')
+  const engine = { map: { opaque: true }, feedback: { isOpen: false, isCapturing: false } }
+  const page = {
+    evaluate: (fn: () => boolean) => runInNewContext('(' + fn.toString() + ')()', { engine }),
+    screenshot: async () => Buffer.from('overlay'),
+  } as unknown as Page
+  let attempts = 0
+  const stalled = async () => { attempts++; throw Error('shotBuffer: the page drew no new frame in 15 s') }
+  assert.equal(String(await screenFrame(page, stalled)), 'overlay')
+  engine.map.opaque = false
+  engine.feedback.isOpen = true
+  assert.equal(String(await screenFrame(page, stalled)), 'overlay')
+  assert.equal(attempts, 0)
+  engine.feedback.isCapturing = true
+  await assert.rejects(screenFrame(page, stalled), /no new frame/)
+  engine.feedback.isOpen = false
+  await assert.rejects(screenFrame(page, stalled), /no new frame/)
+  assert.equal(String(await screenFrame(page, async () => {
+    engine.map.opaque = true
+    return stalled()
+  })), 'overlay')
+  engine.map.opaque = false
+  await assert.rejects(screenFrame(page, async () => {
+    engine.map.opaque = true
+    throw Error('GPU lost')
+  }), /GPU lost/)
 })
 
 for (const reason of ['eof', 'idle', 'deadline', 'limit', 'disconnect', 'oversize', 'capture', 'open']) {
