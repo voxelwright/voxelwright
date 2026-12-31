@@ -397,7 +397,6 @@ var<private> goCame: u32 = 0u;
 var<workgroup> shVis0: array<vec4u, 25>;
 var<workgroup> shVis1: array<vec4f, 25>;
 var<workgroup> wgEdgeMask: array<atomic<u32>, 2>;
-var<workgroup> wgBase: u32;
 
 override MIRRORS: bool = true;
 override FAR_MODEL: bool = false;
@@ -1036,8 +1035,9 @@ fn cs_vis_coarse(@builtin(global_invocation_id) gid: vec3u) {
   ${world.options.surveyedWalls ? 'deckAsMet = true;' : ''}
   tracePixel(px, vec2i(gid.xy));
   if ((PANES_LATER || WARP_LATER) && paneAsk.x != 0u) {
-    // (The flat stage leaves it and what is round it to the edge stage.)
-    textureStore(vis0Out, vec2i(gid.xy), vec4u(0u, 0u, 0u, VIS_UNKNOWN));
+    // The flat stage sees this exact pixel again after the coarse lists
+    // have been reset. Preserve its restart, keeping neighbours unknown.
+    textureStore(vis0Out, vec2i(gid.xy), vec4u(paneAsk, 0u, VIS_UNKNOWN));
     textureStore(vis1Out, vec2i(gid.xy), vec4f(-1.0, -1.0, 0.0, 0.0));
   }
   ${world.options.surveyedWalls ? 'if (NEAR_LATER && nearAsk != 0u) { nearPut(px); }\n  if (FAR_LATER && farAsk.y != 0u) { farPut(px, true); }' : ''}
@@ -1152,101 +1152,67 @@ fn flatNeedsGlassTrace(kind: u32, level: u32) -> bool {
   return MIRRORS && level <= 1u && windowGlass(kind) && !isSealedUpperWindow(kind);
 }
 
-// Combined exact kind(hitCell) + solid(frontCell) sharing sector/mid/leaf lookups when adjacent cells fall in the same node (#2646).
-fn flatProbePair(hitCell: vec3i, frontCell: vec3i, L: u32) -> vec2u {
-  var hitKind = 0u;
-  var frontSolid = 0u;
-  let entry = sectorOf(hitCell, L);
-  let sameSec = all((hitCell >> vec3u(6u)) == (frontCell >> vec3u(6u)));
-  if (entry != 0u) {
-    if ((entry & UNIFORM) != 0u) {
-      hitKind = entry & 0xffffu;
-      if (hitKind != 0u) {
-        frontSolid = u32(select(solidAt(frontCell, L), true, sameSec));
-      }
-    } else {
-      let rootLo = pool[entry];
-      let rootHi = pool[entry + 1u];
-      let rootChild = pool[entry + 2u];
-      let cm = vec3u(hitCell >> vec3u(4u)) & vec3u(3u);
-      let rbit = cm.x + 4u * cm.z + 16u * cm.y;
-      if (has(rootLo, rootHi, rbit)) {
-        let mid = entry + (rootChild & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
-        let mInfo = pool[mid + 3u];
-        if ((mInfo & UNIFORM) != 0u) {
-          hitKind = mInfo & 0xffffu;
-          if (hitKind != 0u) {
-            let sameMid = all((hitCell >> vec3u(4u)) == (frontCell >> vec3u(4u)));
-            if (sameMid) {
-              frontSolid = 1u;
-            } else if (sameSec) {
-              frontSolid = u32(solidIn(entry, rootLo, rootHi, rootChild, frontCell));
-            } else {
-              frontSolid = u32(solidAt(frontCell, L));
-            }
-          }
-        } else {
-          let midLo = pool[mid];
-          let midHi = pool[mid + 1u];
-          let cl = vec3u(hitCell >> vec3u(2u)) & vec3u(3u);
-          let mbit = cl.x + 4u * cl.z + 16u * cl.y;
-          if (has(midLo, midHi, mbit)) {
-            let midChild = entry + (pool[mid + 2u] & 0xfffffu);
-            let leaf = leafNode(midChild, before(midLo, midHi, mbit));
-            let lInfo = pool[leaf + 3u];
-            var gotLeaf = false;
-            var leafLo = 0u;
-            var leafHi = 0u;
-            if ((lInfo & UNIFORM) != 0u) {
-              hitKind = lInfo & 0xffffu;
-            } else {
-              leafLo = pool[leaf];
-              leafHi = pool[leaf + 1u];
-              let cc = vec3u(hitCell) & vec3u(3u);
-              let bit = cc.x + 4u * cc.z + 16u * cc.y;
-              if (has(leafLo, leafHi, bit)) {
-                hitKind = pagedKind(leaf, bit);
-                gotLeaf = true;
-              }
-            }
-            if (hitKind != 0u) {
-              let sameLeaf = all((hitCell >> vec3u(2u)) == (frontCell >> vec3u(2u)));
-              if (sameLeaf) {
-                if (gotLeaf) {
-                  let fcc = vec3u(frontCell) & vec3u(3u);
-                  frontSolid = u32(has(leafLo, leafHi, fcc.x + 4u * fcc.z + 16u * fcc.y));
-                } else {
-                  frontSolid = 1u;
-                }
-              } else if (all((hitCell >> vec3u(4u)) == (frontCell >> vec3u(4u)))) {
-                let fcl = vec3u(frontCell >> vec3u(2u)) & vec3u(3u);
-                let fmbit = fcl.x + 4u * fcl.z + 16u * fcl.y;
-                if (has(midLo, midHi, fmbit)) {
-                  let fleaf = leafNode(midChild, before(midLo, midHi, fmbit));
-                  let flInfo = pool[fleaf + 3u];
-                  if ((flInfo & UNIFORM) != 0u) {
-                    frontSolid = u32((flInfo & 0xffffu) != 0u);
-                  } else {
-                    let fcc = vec3u(frontCell) & vec3u(3u);
-                    frontSolid = u32(has(pool[fleaf], pool[fleaf + 1u], fcc.x + 4u * fcc.z + 16u * fcc.y));
-                  }
-                }
-              } else if (sameSec) {
-                frontSolid = u32(solidIn(entry, rootLo, rootHi, rootChild, frontCell));
-              } else {
-                frontSolid = u32(solidAt(frontCell, L));
-              }
-            }
-          }
+// Exact uniform kind or mixed brick address, zero for air. Keep the
+// uniform mid's real kind (midOf only returns an occupancy bit for it).
+fn flatBrickAt(c: vec3i, L: u32) -> vec2u {
+  var brick = vec2u(0u);
+  let entry = sectorOf(c, L);
+  if ((entry & UNIFORM) != 0u) {
+    brick.x = entry & 0xffffu;
+  } else if (entry != 0u) {
+    let rootLo = pool[entry];
+    let rootHi = pool[entry + 1u];
+    let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
+    let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+    if (has(rootLo, rootHi, rbit)) {
+      let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
+      let mInfo = pool[mid + 3u];
+      if ((mInfo & UNIFORM) != 0u) {
+        brick.x = mInfo & 0xffffu;
+      } else {
+        let midLo = pool[mid];
+        let midHi = pool[mid + 1u];
+        let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+        let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+        if (has(midLo, midHi, mbit)) {
+          let midChild = entry + (pool[mid + 2u] & 0xfffffu);
+          let leaf = leafNode(midChild, before(midLo, midHi, mbit));
+          let info = pool[leaf + 3u];
+          if ((info & UNIFORM) != 0u) { brick.x = info & 0xffffu; }
+          else { brick.y = leaf; }
         }
       }
+    }
+  }
+  return brick;
+}
+
+fn flatProbePair(hitCell: vec3i, frontCell: vec3i, L: u32) -> vec2u {
+  let brick = flatBrickAt(hitCell, L);
+  var hitKind = brick.x;
+  var frontSolid = 0u;
+  // Retain the hit mask for the common same-brick pair. Crossings share
+  // one solidAt instead of inlining it at each uniform exit.
+  var brickMask = vec2u(0xffffffffu);
+  if (brick.y != 0u) {
+    brickMask = vec2u(pool[brick.y], pool[brick.y + 1u]);
+    let cc = vec3u(hitCell) & vec3u(3u);
+    let bit = cc.x + 4u * cc.z + 16u * cc.y;
+    if (has(brickMask.x, brickMask.y, bit)) { hitKind = pagedKind(brick.y, bit); }
+  }
+  if (hitKind != 0u) {
+    if (all((hitCell >> vec3u(2u)) == (frontCell >> vec3u(2u)))) {
+      let cc = vec3u(frontCell) & vec3u(3u);
+      frontSolid = u32(has(brickMask.x, brickMask.y, cc.x + 4u * cc.z + 16u * cc.y));
+    } else {
+      frontSolid = u32(solidAt(frontCell, L));
     }
   }
   return vec2u(hitKind, frontSolid);
 }
 
 // Stage 2: Workgroup-cached coarse texel fetch (25 reads / 64 pixels), uniform analytic plane fill,
-// surveyed road/wall projective fill, open-sea plane fill, and Morton-ordered edge compaction (zero early returns before barriers).
+// surveyed road/wall projective fill, open-sea plane fill, and tiled edge masks (zero early returns before barriers).
 @compute @workgroup_size(8, 8)
 fn cs_vis_flat(
   @builtin(global_invocation_id) gid: vec3u,
@@ -1289,7 +1255,14 @@ fn cs_vis_flat(
           v1 = vec4f(deck.x, -1.0, deck.y, select(visWVal(deck.x, rd), v1.w, (g.flags & 12u) != 0u));
         }
       }` : ''}
-      if (v0.w == VIS_UNKNOWN) { needEdge = true; }
+      if (v0.w == VIS_UNKNOWN) {
+        // Only pane continuations carry a restart. A coarse far-wall
+        // overshoot still needs the full edge trace.
+        if (v0.x != 0u) {
+          ${goPutWgsl('laterRW', 'px', 'v0.x', 'v0.y', '')}
+          v0 = vec4u(0u, 0u, 0u, VIS_UNKNOWN);
+        } else { needEdge = true; }
+      }
       textureStore(vis0Out, vec2i(px), v0);
       textureStore(vis1Out, vec2i(px), v1);
     } else {
@@ -1518,14 +1491,12 @@ fn cs_vis_flat(
                     if (all(colXZ >= vec2i(0)) && all(colXZ < boxI.xz) && localMinY >= 0 && localMaxY + 1 < boxI.y) {
                       let airCell = vec3i(colXZ.x, localMaxY + 1, colXZ.y);
                       var hitY = localMaxY;
-                      var probe = flatProbePair(vec3i(colXZ.x, localMaxY, colXZ.y), airCell, 0u);
-                      if (probe.x == 0u) {
-                        hitY = localMaxY - 1;
+                      // A single probe site for all two or three candidate heights.
+                      var probe = vec2u(0u);
+                      loop {
                         probe = flatProbePair(vec3i(colXZ.x, hitY, colXZ.y), airCell, 0u);
-                      }
-                      if (probe.x == 0u && ySpan == 2) {
-                        hitY = localMaxY - 2;
-                        probe = flatProbePair(vec3i(colXZ.x, hitY, colXZ.y), airCell, 0u);
+                        if (probe.x != 0u || hitY == localMinY) { break; }
+                        hitY--;
                       }
                       let hitKind = probe.x;
                       let roadCell = vec3i(colXZ.x, hitY, colXZ.y) + lv.cells;
@@ -1631,67 +1602,58 @@ fn cs_vis_flat(
     }
   }
 
-  var localSlot = 0u;
-  // 2D Morton (Z-order) bitmask compaction keeps 2x2 and 4x4 sub-tile edge pixels contiguous inside each 32-thread warp (#2646).
-  let mx = (lid.x & 1u) | ((lid.x & 2u) << 1u) | ((lid.x & 4u) << 2u);
-  let my = (lid.y & 1u) | ((lid.y & 2u) << 1u) | ((lid.y & 4u) << 2u);
-  let mIdx = mx | (my << 1u);
+  // Two masks per 8x8 tile. Each 32-lane warp stays in one 4x8 region
+  // even at sparse silhouettes, where a global prefix sum used to join
+  // unrelated rays with very different traversal lengths (#2855).
+  let mIdx = lid.x * 8u + lid.y;
   if (needEdge) {
     atomicOr(&wgEdgeMask[mIdx >> 5u], 1u << (mIdx & 31u));
   }
   workgroupBarrier();
 
   if (lidx == 0u) {
-    let n = countOneBits(atomicLoad(&wgEdgeMask[0])) + countOneBits(atomicLoad(&wgEdgeMask[1]));
-    if (n > 0u) {
-      let base = atomicAdd(&edgeArgsRW.count, n);
-      wgBase = base;
-      // 2D indirect grid (wgX <= 32768, wgY = ceil(totalWg / 32768)): stays within WebGPU's 65535 per-dimension
-      // workgroup limit on ultrawide/4K canvases above 5.59 MP (e.g. 3840x2160 = 97,200 edge wgs), where 1D wgX > 65535 silently no-ops (#704).
-      let totalWg = (base + n + 63u) >> 6u;
-      if (totalWg <= EDGE_WG_X) {
-        atomicMax(&edgeArgsRW.wgX, totalWg);
-      } else {
-        atomicMax(&edgeArgsRW.wgX, EDGE_WG_X);
-        atomicMax(&edgeArgsRW.wgY, (totalWg + EDGE_WG_X - 1u) >> 15u);
-      }
-    } else {
-      wgBase = 0u;
-    }
-  }
-  workgroupBarrier();
-
-  if (needEdge) {
     let m0 = atomicLoad(&wgEdgeMask[0]);
     let m1 = atomicLoad(&wgEdgeMask[1]);
-    let loMask = (1u << (mIdx & 31u)) - 1u;
-    localSlot = select(countOneBits(m0 & loMask), countOneBits(m0) + countOneBits(m1 & loMask), mIdx >= 32u);
-    let px = tp.onlyRect.xy + lpx;
-    let outIdx = wgBase + localSlot;
-    if (outIdx < arrayLength(&edgeListRW)) {
-      edgeListRW[outIdx] = px.x | (px.y << 13u);
+    let n = countOneBits(m0) + countOneBits(m1);
+    // Write empty masks too. A partial last tile can have only its
+    // left half, including the 1x1 case with just one word allocated.
+    let slot = wid.y * ((tp.onlyRect.z + 3u) >> 2u) + 2u * wid.x;
+    edgeListRW[slot] = m0;
+    if (wid.x * 8u + 4u < tp.onlyRect.z) { edgeListRW[slot + 1u] = m1; }
+    if (n != 0u) {
+      atomicAdd(&edgeArgsRW.count, n);
+      atomicMax(&edgeArgsRW.wgX, wid.x + 1u);
+      atomicMax(&edgeArgsRW.wgY, wid.y + 1u);
     }
   }
 }
 
-// Stage 3: Indirect compacted edge pass — only full warps of silhouette/edge pixels run tracePixel().
+// Stage 3: One workgroup per tile. Pane and far-wall continuations
+// still arrive as a compact list. With mirrors wholePipe takes them up,
+// otherwise this same edge pipeline also reads the restarts.
 @compute @workgroup_size(64, 1, 1)
 fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
-  let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
-  if (idx >= (edgeArgsRO.count & ~TAKEN_UP)) { return; }
-  var at = idx;
-  if ((edgeArgsRO.count & TAKEN_UP) != 0u) {
+  var px = vec2u(0u);
+  if (!PANES_LATER && (edgeArgsRO.count & TAKEN_UP) != 0u) {
+    let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
+    if (idx >= (edgeArgsRO.count & ~TAKEN_UP)) { return; }
     let most = arrayLength(&edgeListRO);
     if (idx * 2u + 1u >= most) { return; }
-    at = most - 1u - idx * 2u;
+    let at = most - 1u - idx * 2u;
     goFrom = bitcast<f32>(edgeListRO[at - 1u]);
-  }
-  let packed = edgeListRO[at];
-  let px = vec2u(packed & 8191u, (packed >> 13u) & 8191u);
-  if (goFrom > 0.0) {
+    let packed = edgeListRO[at];
+    px = vec2u(packed & 8191u, (packed >> 13u) & 8191u);
     let on = (packed >> 26u) - 1u;
     goLevel = on / 8u;
     goCame = on & 7u;
+  } else {
+    let group = vec2u(gid.x >> 6u, gid.y);
+    let m = gid.x & 63u;
+    let col = group.x * 2u + (m >> 5u);
+    if (col * 4u >= tp.onlyRect.z) { return; }
+    let mask = edgeListRO[group.y * ((tp.onlyRect.z + 3u) >> 2u) + col];
+    if ((mask & (1u << (m & 31u))) == 0u) { return; }
+    px = tp.onlyRect.xy + group * 8u + vec2u(m >> 3u, m & 7u);
   }
   tracePixel(px, vec2i(px));
   if ((PANES_LATER || WARP_LATER) && paneAsk.x != 0u) {

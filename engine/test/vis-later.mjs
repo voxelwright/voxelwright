@@ -8,14 +8,17 @@
 // of a far wall. A pixel that falls between two of them keeps what the frame before drew there. This draws a street with a
 // see-through window and turned towers on levels 0 to 3, the wall planes of both ends of the towers told, once in one
 // pass and once in parts, right after a frame that looks elsewhere, and holds the two against each other pixel by pixel.
-// The real marcher over the real paged core.
+// The real marcher over the real paged core. Two more views exercise
+// a pier in open water and a surveyed wall with recessed trim and L0 fade.
+// A deliberately broken flat pipeline tests pane restarts. Suppressing edges tests the other views.
 // And once more with no far wall told, as in the released city, whose buildings have none: the picture and which way its
 // walls look stay the same, the passes for what lies past a far wall are not begun at all, and which way a wall of cells looks
 // is not worked out in the programs that walk (there it cost a street of that city a millisecond and a half of 11).
+import { stripTypeScriptTypes } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { CHROME, launchChrome, serve } from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.ts'
-import { FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS } from '../page/wall-surface.ts'
+import { WALL_SIDE, WALL_SLOTS, WALL_PLANE, FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS } from '../page/wall-surface.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -27,6 +30,10 @@ try {
   const page = await context.newPage()
   page.on('console', (m) => { if (m.type() === 'error') console.log(`  page: ${m.text()}`) })
   await servePagedSectors(page)
+  await page.route('**/vis-later-scenes.js', route => route.fulfill({
+    body: stripTypeScriptTypes(readFileSync(new URL('./lib/vis-later-scenes.ts', import.meta.url), 'utf8')),
+    contentType: 'text/javascript',
+  }))
   await page.route('**/vis-later-test', (route) => route.fulfill({
     status: 200,
     contentType: 'text/html; charset=utf-8',
@@ -34,13 +41,15 @@ try {
     body: '<!doctype html><meta charset="utf-8"><title>Passes</title>',
   }))
   await page.goto(`${app.url}/vis-later-test`)
-  const report = await page.evaluate(async ({ BIN, SIDE, PLANE, SLOTS_A_BIN }) => {
+  const report = await page.evaluate(async ({ BIN, SIDE, PLANE, SLOTS_A_BIN, WALL_SIDE, WALL_SLOTS, WALL_PLANE }) => {
     const gpuMod = await import('/probe/gpu.ts')
     const { marcher } = await import('/page/march.ts')
     const { pagedSectors } = await import('/paged-sectors.js')
     const module = await WebAssembly.compileStreaming(fetch('/page/core.wasm'))
     const gpu = await gpuMod.openGpu()
     const { device } = gpu
+    const { captureFlatControl, installCoast, wallSurvey, missedPaneRestarts, compareCoast } = await import('/vis-later-scenes.js')
+    const control = captureFlatControl(device)
     const errors = []
     device.addEventListener('uncapturederror', (e) => errors.push(String(e.error?.message ?? e).slice(0, 400)))
 
@@ -81,8 +90,9 @@ try {
 
     const pages = pagedSectors(module, POOL_WORDS)
     const poolBuffer = device.createBuffer({ size: POOL_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    const topBuffer = device.createBuffer({ size: STRIDE * LEVELS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    const top = new Uint32Array(STRIDE * LEVELS), signed = new Int32Array(top.buffer)
+    // Append the L0 column fade table read at FADE_BASE.
+    const topBuffer = device.createBuffer({ size: (STRIDE * LEVELS + 16) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    const top = new Uint32Array(STRIDE * LEVELS + 16), signed = new Int32Array(top.buffer)
     const levels = []
     for (let L = 0; L < LEVELS; L++) {
       const base = L * STRIDE
@@ -142,17 +152,22 @@ try {
       return { eye, forward, right, up, tanHalf }
     }
     // `without`: a pass that is left out, to see that this would tell.
-    const draw = async (view, sparse, without = '') => {
+    let jitter = [0.23, -0.31]
+    const draw = async (view, sparse, without = '', broken = null) => {
       m.sparseVis = sparse
       const encoder = device.createCommandEncoder(), labels = []
       const begin = encoder.beginComputePass.bind(encoder)
       encoder.beginComputePass = (d) => {
         labels.push(d?.label ?? '')
         const pass = begin(d)
+        if (broken && d?.label === 'march-vis-flat') {
+          const set = pass.setPipeline.bind(pass)
+          pass.setPipeline = () => set(broken)
+        }
         if (d?.label === without) pass.dispatchWorkgroupsIndirect = () => {}
         return pass
       }
-      m.draw(encoder, target, view, MIRRORS, 1, undefined, undefined, undefined, { jitter: [0.23, -0.31] })
+      m.draw(encoder, target, view, MIRRORS, 1, undefined, undefined, undefined, { jitter })
       encoder.copyTextureToBuffer({ texture: m.vis0Texture }, { buffer: read[0], bytesPerRow: row }, [W, H])
       encoder.copyTextureToBuffer({ texture: m.vis1Texture }, { buffer: read[1], bytesPerRow: row }, [W, H])
       device.queue.submit([encoder.finish()])
@@ -207,8 +222,44 @@ try {
       for (const pass of ['march-vis-near', 'march-vis-panes', 'march-vis-walls', 'march-vis-again']) without[pass] = (await against(pass)).off
       rows.push({ name: told ? name : `${name}, no far wall told`, told, ...all, without })
     }
-    return { rows, errors, labels, inOne }
-  }, { BIN: FAR_WALL_BIN, SIDE: FAR_WALL_SIDE, PLANE: FAR_WALL_PLANE, SLOTS_A_BIN: FAR_WALL_SLOTS })
+    const broken = await control()
+    const windowBroken = await draw(VIEWS.window, true, '', broken)
+    const windowOne = await draw(VIEWS.window, false)
+    const missedRestarts = missedPaneRestarts(windowOne, windowBroken, W, H, row >> 2)
+
+    const coast = pagedSectors(module, POOL_WORDS)
+    installCoast(coast, top, STRIDE, LEVELS)
+    coast.flush((at, words) => device.queue.writeBuffer(poolBuffer, at * 4, words))
+    device.queue.writeBuffer(topBuffer, 0, top)
+    for (const level of levels) {
+      level.roof = signed[(level.index + 1) * STRIDE - 1] * (1 << level.index)
+      level.roofs.fill(level.roof)
+    }
+    levels[0].topOrigin = [0, -1, 0]
+    levels[0].whole.high[1] = 3
+    m.farWallField(new Float32Array(4))
+    m.wallField(wallSurvey(WALL_SIDE, WALL_SLOTS, WALL_PLANE))
+    // The even/even coarse pixels survive the Bayer fade while some
+    // intervening rays must drop to the next cascade.
+    jitter = [0.23, -0.1]
+    const coastRows = []
+    for (const [name, view] of [
+      ['bay', lookAt([128, 36, 105], [128, 0, 157], 0.25)],
+      ['trim', lookAt([128, 31.99, 43], [128, 31.99, 63], 0.32)],
+    ]) {
+      coastRows.push(await compareCoast(name, draw, view, away, W, H, row >> 2))
+    }
+    return { rows, errors, labels, inOne, coastRows, missedRestarts }
+  }, { WALL_SIDE, WALL_SLOTS, WALL_PLANE, BIN: FAR_WALL_BIN, SIDE: FAR_WALL_SIDE, PLANE: FAR_WALL_PLANE, SLOTS_A_BIN: FAR_WALL_SLOTS })
+  check(report.missedRestarts > 1000, `corrupt coarse pane restarts change ${report.missedRestarts} pixels`)
+  for (const r of report.coastRows) {
+    check(r.off === 0, `${r.name}: ${r.off} differing pixels ${r.sample.join(' | ')}`)
+  }
+  const [bay, trim] = report.coastRows
+  check(bay.water > 1000 && bay.pier > 1000 && bay.blocked > 1000,
+    `bay: omitting edges changes ${bay.water} pixels, ${bay.pier} pier pixels, ${bay.blocked} water pixels need edges in the pier column`)
+  check(trim.wall > 100 && trim.fine > 1000 && trim.faded > 1000 && trim.skipped > 1000,
+    `trim: omitting edges changes ${trim.wall} surveyed and ${trim.fine} quarter faces, ${trim.faded} need edges and ${trim.skipped} skip L0 during fade`)
   const by = Object.fromEntries(report.rows.map((r) => [r.name, r]))
   const told = report.rows.filter((r) => r.told), bare = report.rows.filter((r) => !r.told)
   const total = (pass, rows = told) => rows.reduce((sum, r) => sum + r.without[pass], 0)
