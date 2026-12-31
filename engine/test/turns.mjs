@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { standAsideDurationMs } from './kit.mjs'
 
 const kit = new URL('./kit.mjs', import.meta.url).href
 const hubMod = new URL('../studio/game-hub.ts', import.meta.url).href
@@ -222,6 +223,40 @@ await new Promise((r) => child.on('exit', r)); lend()
 await new Promise((r) => earlier.on('exit', r))
 console.log(JSON.stringify({ child: (last(childSaid)?.at ?? 0) - t0, earlier: (last(earlierSaid)?.at ?? 0) - t0 }))`, { ENGINE_TURN_WATCH: '2', ENGINE_TURN_WAIT: '30' })
 check(lentLater.child > 0 && lentLater.child < 8000 && lentLater.earlier > lentLater.child, `a check on a lent turn has the GPU alone ${lentLater.child} ms after asking behind an earlier one that needs that turn, which has it after (${lentLater.earlier} ms)`)
+
+// The time aside outlasts three of the 200 ms looks that `quiet` takes, however short the watch; the two-minute watch's is 8 to 16 s.
+check(standAsideDurationMs(2000, 0) >= 600, `a short watch still stands aside for three looks (${standAsideDurationMs(2000, 0)} ms)`)
+check(standAsideDurationMs(120_000, 0) === 8000 && standAsideDurationMs(120_000, 0.5) === 12_000, 'the two-minute watch stands aside for 8 s and up')
+check(standAsideDurationMs(2000, 0.5) > standAsideDurationMs(2000, 0), 'the time aside differs by chance, so two waiters do not stay in step')
+
+// The same, where the earlier one takes 350 ms to stop its drawing: its time aside begins once its turn is free, not
+// before, so the child has the GPU the first time the earlier one stands aside.
+const slowIdle = run(`const lend = await turn({ mine: false }), t0 = Date.now()
+const earlier = begin(\`const t = await turn(); const q = await quiet({ idle: (on) => new Promise((r) => setTimeout(r, on ? 350 : 0)) }); console.log(JSON.stringify({ at: Date.now() })); q(); t()\`)
+const { existsSync } = await import('node:fs')
+while (!existsSync(process.env.HOME + '/.village/engine/turns-wanted/' + earlier.pid)) await new Promise((r) => setTimeout(r, 50))
+const child = begin(\`const q = await quiet(); console.log(JSON.stringify({ at: Date.now() })); q()\`, { ENGINE_TURN: '1' })
+let childSaid = '', earlierSaid = ''
+child.stdout.on('data', (d) => { childSaid += d }); earlier.stdout.on('data', (d) => { earlierSaid += d })
+await exited(child); lend()
+await exited(earlier)
+console.log(JSON.stringify({ child: (last(childSaid)?.at ?? 0) - t0, earlier: (last(earlierSaid)?.at ?? 0) - t0 }))`, { ENGINE_TURN_WATCH: '2', ENGINE_TURN_WAIT: '15' })
+check(slowIdle.child > 0 && slowIdle.child < 5000 && slowIdle.earlier > slowIdle.child, `an earlier one slow to stop drawing still lets the check on a lent turn through the first time it stands aside (${slowIdle.child} ms, then ${slowIdle.earlier} ms)`)
+
+// One that holds nothing has nothing to stand aside with: it takes a turn that comes free just after its watch would
+// have ended. (Standing aside in step with the one it waits on, it missed that one's time aside. The longest time
+// aside, by its Math.random, tells the two apart.)
+const emptyHanded = run(`const lend = await turn({ mine: false }), other = await turn({ mine: false })
+const { existsSync, readFileSync } = await import('node:fs')
+const child = begin(\`Math.random = () => 0.999; const q = await quiet(); console.log(JSON.stringify({ at: Date.now() })); q()\`, { ENGINE_TURN: '1' })
+let said = ''; child.stdout.on('data', (d) => { said += d })
+const wanted = process.env.HOME + '/.village/engine/turns-wanted/' + child.pid
+while (!existsSync(wanted)) await new Promise((r) => setTimeout(r, 20))
+await new Promise((r) => setTimeout(r, Number(readFileSync(wanted, 'utf8')) + 2250 - Date.now()))
+const freed = Date.now(); other()
+await exited(child); lend()
+console.log(JSON.stringify({ ms: (last(said)?.at ?? NaN) - freed }))`, { ENGINE_TURN_WATCH: '2', ENGINE_TURN_WAIT: '15' })
+check(emptyHanded.ms !== null && emptyHanded.ms < 600, `a waiter that holds nothing does not stand aside: it takes a turn ${emptyHanded.ms} ms after it comes free`)
 
 // One that asked first, holding a turn of its own, has a place that comes free before one that asked later with none.
 const order = run(`const { existsSync } = await import('node:fs')

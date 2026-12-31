@@ -351,6 +351,13 @@ const KILL_BROWSER = process.env.ENGINE_TURN_KILL_BROWSER !== '0'
 const YIELD = 10 * 60_000
 /** How long `quiet` holds what it has before it stands aside for a while (ENGINE_TURN_WATCH, seconds: shorter in test/turns.mjs). */
 const WATCH = Number(process.env.ENGINE_TURN_WATCH ?? 120) * 1000
+/** How often a waiting `quiet` looks for a free turn. */
+const QUIET_POLL_MS = 200
+/**
+ * How long `quiet` stands aside, in ms: a fifteenth of the watch, but never under three of its polls, so that another
+ * waiter looks while the turns are free; up to twice that by `random` (0 to 1), so that two waiters do not stay in step.
+ */
+export const standAsideDurationMs = (watchMs, random = Math.random()) => Math.max(QUIET_POLL_MS * 3, watchMs / 15) * (1 + random)
 const running = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 /** Waits `ms`, or less if `signal` fires first. */
 const sleep = (ms, signal) => new Promise((r) => {
@@ -786,16 +793,19 @@ export async function quiet({ within, idle = async () => {}, maxMs, leaseMs } = 
       // its own, which it keeps: those go on taking, and the other's standing aside lets them through.
       const first = (within === undefined || !own) && (!!own || !lent) && wishes().some(([since, pid]) => since < me.since || (since === me.since && pid < process.pid))
       if (first) release()
+      // One that holds nothing has nothing to give back: it goes on looking, and its watch begins with what it takes.
+      if (!count()) standAt = Date.now() + WATCH
       if (within === undefined && Date.now() > standAt) {
         release()
-        asideUntil = Date.now() + (WATCH / 15) * (1 + Math.random()); standAt = asideUntil + WATCH
         if (own?.back) { idled = true; await idle(true); own.back(); own.back = null; own.entry = null }
+        // Counted from when the turns are free: `idle` may take longer than the whole time aside.
+        asideUntil = Date.now() + standAsideDurationMs(WATCH); standAt = asideUntil + WATCH
       }
       if (first && within === undefined && own?.back) { idled = true; await idle(true); own.back(); own.back = null; own.entry = null }
       const more = first || Date.now() < asideUntil ? null : take({ mine: true, maxMs: maxMs ?? own?.maxMs, leaseMs: leaseMs ?? own?.leaseMs })
       if (more && own && !own.back) await refill(more)
       else if (more) mine.push(more)
-      else { if (!wait()) { release(); return null } await sleep(200) }
+      else { if (!wait()) { release(); return null } await sleep(QUIET_POLL_MS) }
     }
   } catch (e) {
     release()
