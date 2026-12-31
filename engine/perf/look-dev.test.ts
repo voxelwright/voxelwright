@@ -7,7 +7,17 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createContext, runInContext } from 'node:vm'
 import { crc32, deflateSync } from 'node:zlib'
-import { buildContactSheet, compareRgbaImages, decodePng, encodePng, findWorstDiffRegions, LOOK_DEV_SHOTS } from './look-dev.ts'
+import {
+  buildContactSheet,
+  buildReferenceContactSheet,
+  compareRgbaImages,
+  decodePng,
+  encodePng,
+  findWorstDiffRegions,
+  fitImageToPanel,
+  LOOK_DEV_SHOTS,
+  summarizeImageTone,
+} from './look-dev.ts'
 
 function solid(width: number, height: number, gray = 0) {
   return Buffer.alloc(width * height * 4, Buffer.from([gray, gray, gray, 255]))
@@ -383,4 +393,99 @@ test('an unstamped release stays unknown even when the build has a commit', t =>
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
   assert.equal(manifest.release, null)
   assert.equal(manifest.commit, 'abc123456789')
+})
+
+test('capture removes stale shot PNGs and manifest before starting a new run', t => {
+  const dir = temporary(t), out = join(dir, 'shots')
+  mkdirSync(out, { recursive: true })
+  const stalePng = encodePng(solid(2, 2, 200), 2, 2)
+  writeFileSync(join(out, 'clay-headlights.png'), stalePng)
+  writeFileSync(join(out, 'tower-rubble.png'), stalePng)
+  writeFileSync(join(out, 'manifest.json'), JSON.stringify({ stale: true }))
+  // Simulated run succeeds on clay-headlights (1x1) and fails on tower-rubble.
+  // Pre-existing stale tower-rubble.png must be gone rather than looking current!
+  const { result } = simulatedCapture(dir, false, true)
+  assert.equal(result.status, 2)
+  assert.equal(existsSync(join(out, 'tower-rubble.png')), false)
+  assert.equal(decodePng(readFileSync(join(out, 'clay-headlights.png'))).width, 1)
+  const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+  assert.equal('stale' in manifest, false)
+  assert.deepEqual(manifest.paths, [join(out, 'clay-headlights.png')])
+})
+
+test('fitImageToPanel preserves aspect ratio with letterbox bars across 4:3 and 16:9 panels', () => {
+  const photo43 = solid(16, 12, 220)
+  const fitted = fitImageToPanel(photo43, 16, 12, 32, 18)
+  // 4:3 scaled into 32x18 -> 24x18 centered at x=4..27; columns 0..3 and 28..31 are letterbox bg (18,20,24)
+  assert.equal(fitted[0], 18)
+  assert.equal(fitted[4 * 4], 220)
+  assert.equal(fitted[27 * 4], 220)
+  assert.equal(fitted[28 * 4], 18)
+  const tone = summarizeImageTone(photo43, 16, 12)
+  assert.ok(Math.abs(tone.meanLuma - 220 / 255) < 0.005)
+})
+
+test('reference subcommand and compare --reference build aspect-preserving contact sheets and reject missing/empty photo dirs', t => {
+  const dir = temporary(t)
+  const renders = join(dir, 'renders'), cand = join(dir, 'cand'), photos = join(dir, 'photos')
+  mkdirSync(renders); mkdirSync(cand); mkdirSync(photos)
+
+  // 16:9 render vs 4:3 real reference photo (different resolutions and aspect ratios)
+  const render169 = solid(32, 18, 120)
+  const cand169 = solid(32, 18, 122)
+  const photo43 = solid(40, 30, 160)
+  writeFileSync(join(renders, 'clay-noon.png'), encodePng(render169, 32, 18))
+  writeFileSync(join(cand, 'clay-noon.png'), encodePng(cand169, 32, 18))
+  writeFileSync(join(photos, 'clay-noon.png'), encodePng(photo43, 40, 30))
+
+  // Standalone `reference` subcommand -> [Render | Photo]
+  const refSheet = join(dir, 'ref-sheet.png')
+  const refRes = cli('reference', '--renders', renders, '--photos', photos, '--out', refSheet, '--json')
+  assert.equal(refRes.status, 0, refRes.stderr)
+  const refJson = JSON.parse(refRes.stdout)
+  assert.equal(refJson.pairs.length, 1)
+  assert.equal(refJson.pairs[0].name, 'clay-noon')
+  assert.ok(refJson.pairs[0].deltaMeanLuma < 0)
+  const decodedRef = decodePng(readFileSync(refSheet))
+  // pad=8, gap=8, 2 panels of 32x18 -> width = 16 + 64 + 8 = 88, height = 16 + 18 = 34
+  assert.equal(decodedRef.width, 88)
+  assert.equal(decodedRef.height, 34)
+  // Left panel pixel (8, 8) is render (120); right panel center pixel (8 + 32 + 8 + 16, 8 + 9) is photo (160)
+  assert.equal(decodedRef.rgba[(8 * 88 + 8) * 4], 120)
+  assert.equal(decodedRef.rgba[(17 * 88 + 64) * 4], 160)
+
+  // `compare --reference` -> [Base | Cand | Photo] 3-panel sheet + reference tone summary
+  const cmpSheet = join(dir, 'cmp-ref-sheet.png')
+  const cmpRes = cli('compare', '--base', renders, '--cand', cand, '--reference', photos, '--contact-sheet', cmpSheet, '--json')
+  assert.equal(cmpRes.status, 0, cmpRes.stderr)
+  const cmpJson = JSON.parse(cmpRes.stdout)
+  assert.equal(cmpJson.pass, true)
+  assert.ok(cmpJson.shots[0].reference)
+  assert.equal(cmpJson.shots[0].reference.photoTone.width, 40)
+  const decodedCmp = decodePng(readFileSync(cmpSheet))
+  // 3 panels of 32x18 -> width = 16 + 96 + 16 = 128, height = 34
+  assert.equal(decodedCmp.width, 128)
+  assert.equal(decodedCmp.height, 34)
+
+  // Direct buildReferenceContactSheet helper sanity
+  const helperPng = buildReferenceContactSheet([{
+    name: 'pair',
+    panels: [{ rgba: render169, width: 32, height: 18 }, { rgba: photo43, width: 40, height: 30 }],
+  }], { panelWidth: 24, panelHeight: 16, gap: 4, pad: 2 })
+  const helperDecoded = decodePng(helperPng)
+  assert.equal(helperDecoded.width, 56)
+  assert.equal(helperDecoded.height, 20)
+
+  // Missing or empty photo directory fails with exit 2
+  const emptyDir = join(dir, 'empty-photos')
+  mkdirSync(emptyDir)
+  assert.equal(cli('reference', '--renders', renders, '--photos', emptyDir, '--out', refSheet).status, 2)
+  assert.equal(cli('reference', '--renders', renders, '--photos', join(dir, 'missing-photos'), '--out', refSheet).status, 2)
+  // Non-PNG-only photo dir gives clear error and exits 2
+  const jpgDir = join(dir, 'jpg-photos')
+  mkdirSync(jpgDir)
+  writeFileSync(join(jpgDir, 'clay-noon.jpg'), Buffer.from([0xff, 0xd8, 0xff]))
+  const jpgRes = cli('reference', '--renders', renders, '--photos', jpgDir, '--out', refSheet)
+  assert.equal(jpgRes.status, 2)
+  assert.match(jpgRes.stderr, /non-PNG/i)
 })

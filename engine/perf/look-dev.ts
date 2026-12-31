@@ -1,7 +1,7 @@
 // PNG comparisons are entirely offline. Only capture loads the SF server and browser kit.
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
 import { sfPageParts } from '../sf/page-html.ts'
@@ -116,13 +116,19 @@ const linear = Float64Array.from({ length: 256 }, (_, i) => {
   const s = i / 255
   return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4
 })
+
+export function srgbToLinear(v: number): number {
+  const s = Math.max(0, Math.min(1, v))
+  return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4
+}
+
 function labCurve(t: number) {
   return t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116
 }
 
 // D65 reference white. Subtract the transformed XYZ components before
 // applying the linear part of Lab, avoiding allocations in the pixel loop.
-function deltaE(a: Uint8Array, b: Uint8Array, i: number) {
+export function deltaE76(a: Uint8Array, b: Uint8Array, i: number) {
   const r = linear[a[i]], g = linear[a[i + 1]], blue = linear[a[i + 2]]
   const u = linear[b[i]], v = linear[b[i + 1]], w = linear[b[i + 2]]
   const x = (r: number, g: number, b: number) => labCurve((.4124564 * r + .3575761 * g + .1804375 * b) / .95047)
@@ -132,7 +138,7 @@ function deltaE(a: Uint8Array, b: Uint8Array, i: number) {
   return Math.hypot(116 * dy, 500 * (dx - dy), 200 * (dy - dz))
 }
 
-function luma(rgba: Uint8Array, i: number) {
+export function rec709Luma(rgba: Uint8Array, i: number) {
   return .2126 * rgba[i] + .7152 * rgba[i + 1] + .0722 * rgba[i + 2]
 }
 
@@ -148,7 +154,7 @@ export function compareRgbaImages(base: Uint8Array, cand: Uint8Array, width: num
     let a = 0, b = 0, aa = 0, bb = 0, ab = 0, n = 0
     for (let y = by; y < Math.min(height, by + 8); y++) for (let x = bx; x < Math.min(width, bx + 8); x++) {
       const p = y * width + x, i = 4 * p
-      const l = luma(base, i), r = luma(cand, i)
+      const l = rec709Luma(base, i), r = rec709Luma(cand, i)
       a += l; b += r; aa += l * l; bb += r * r; ab += l * r; n++
       // RGBA equality includes alpha. Colour metrics use the screenshot RGB samples.
       let peak = Math.abs(base[i + 3] - cand[i + 3])
@@ -161,7 +167,7 @@ export function compareRgbaImages(base: Uint8Array, cand: Uint8Array, width: num
       if (!peak) continue
       differingPixels++
       maxAbsChannel = Math.max(maxAbsChannel, peak)
-      const err = deltaE(base, cand, i)
+      const err = deltaE76(base, cand, i)
       errMap[p] = err
       if (err > threshold) above++
       sum += err
@@ -252,6 +258,190 @@ export function buildContactSheet(pairs: Pair[], opts: CropOptions = {}) {
   return encodePng(sheet, 3 * column, height)
 }
 
+export interface ImageToneSummary {
+  readonly width: number
+  readonly height: number
+  readonly meanLuma: number
+  readonly medianLuma: number
+  readonly p05Luma: number
+  readonly p95Luma: number
+  readonly contrastStops: number
+  readonly crushedPct: number
+  readonly clippedPct: number
+}
+
+export function summarizeImageTone(rgba: Uint8Array, width: number, height: number): ImageToneSummary {
+  const total = pixels(width, height)
+  if (rgba.length !== 4 * total) throw Error('Wrong RGBA length')
+  const hist = new Uint32Array(256)
+  let sumLuma = 0, crushed = 0, clipped = 0
+  for (let p = 0; p < total; p++) {
+    const i = 4 * p
+    const y = rec709Luma(rgba, i) / 255
+    sumLuma += y
+    if (y < 0.01) crushed++
+    if (y >= 0.99) clipped++
+    hist[Math.max(0, Math.min(255, Math.round(y * 255)))]++
+  }
+  const quantile = (q: number): number => {
+    const target = Math.max(1, Math.ceil(total * q))
+    let acc = 0
+    for (let b = 0; b < 256; b++) {
+      acc += hist[b]
+      if (acc >= target) return b / 255
+    }
+    return 1
+  }
+  const p05Luma = quantile(0.05)
+  const medianLuma = quantile(0.50)
+  const p95Luma = quantile(0.95)
+  const p05Lin = srgbToLinear(p05Luma)
+  const p95Lin = srgbToLinear(p95Luma)
+  const contrastStops = Math.log2(Math.max(p95Lin, 1e-4) / Math.max(p05Lin, 1e-4))
+  return {
+    width,
+    height,
+    meanLuma: sumLuma / total,
+    medianLuma,
+    p05Luma,
+    p95Luma,
+    contrastStops,
+    crushedPct: 100 * crushed / total,
+    clippedPct: 100 * clipped / total,
+  }
+}
+
+export interface RgbaPanel {
+  readonly rgba: Uint8Array
+  readonly width: number
+  readonly height: number
+}
+
+export interface ReferenceRow {
+  readonly name: string
+  readonly panels: readonly RgbaPanel[]
+}
+
+export interface ReferenceSheetOptions {
+  readonly panelWidth?: number
+  readonly panelHeight?: number
+  readonly gap?: number
+  readonly pad?: number
+  readonly background?: readonly [number, number, number, number]
+}
+
+const DEFAULT_SHEET_BG: readonly [number, number, number, number] = [18, 20, 24, 255]
+
+/** Aspect-preserving area-averaged (downscale) / bilinear (upscale) fit with letterboxing. */
+export function fitImageToPanel(
+  rgba: Uint8Array,
+  srcW: number,
+  srcH: number,
+  panelW: number,
+  panelH: number,
+  bg: readonly [number, number, number, number] = DEFAULT_SHEET_BG,
+): Uint8Array {
+  if (rgba.length !== 4 * pixels(srcW, srcH)) throw Error('Wrong RGBA length')
+  const outPixels = pixels(panelW, panelH)
+  const out = Buffer.alloc(4 * outPixels)
+  for (let i = 0; i < out.length; i += 4) {
+    out[i] = bg[0]; out[i + 1] = bg[1]; out[i + 2] = bg[2]; out[i + 3] = bg[3]
+  }
+  const scale = Math.min(panelW / srcW, panelH / srcH)
+  const dstW = Math.max(1, Math.min(panelW, Math.round(srcW * scale)))
+  const dstH = Math.max(1, Math.min(panelH, Math.round(srcH * scale)))
+  const offX = Math.floor((panelW - dstW) / 2)
+  const offY = Math.floor((panelH - dstH) / 2)
+  const downscale = dstW < srcW || dstH < srcH
+  for (let dy = 0; dy < dstH; dy++) {
+    const sy0 = dy * srcH / dstH
+    const sy1 = (dy + 1) * srcH / dstH
+    const yCenter = (dy + 0.5) * srcH / dstH - 0.5
+    const yLo = Math.max(0, Math.min(srcH - 1, Math.floor(yCenter)))
+    const yHi = Math.max(0, Math.min(srcH - 1, yLo + 1))
+    const fy = Math.max(0, Math.min(1, yCenter - yLo))
+    for (let dx = 0; dx < dstW; dx++) {
+      const dstIdx = 4 * ((offY + dy) * panelW + (offX + dx))
+      if (downscale) {
+        const sx0 = dx * srcW / dstW
+        const sx1 = (dx + 1) * srcW / dstW
+        const ix0 = Math.max(0, Math.floor(sx0))
+        const ix1 = Math.min(srcW - 1, Math.ceil(sx1) - 1)
+        const iy0 = Math.max(0, Math.floor(sy0))
+        const iy1 = Math.min(srcH - 1, Math.ceil(sy1) - 1)
+        let r = 0, g = 0, b = 0, a = 0, wSum = 0
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const wy = Math.min(iy + 1, sy1) - Math.max(iy, sy0)
+          if (wy <= 0) continue
+          for (let ix = ix0; ix <= ix1; ix++) {
+            const wx = Math.min(ix + 1, sx1) - Math.max(ix, sx0)
+            if (wx <= 0) continue
+            const w = wx * wy
+            const si = 4 * (iy * srcW + ix)
+            r += rgba[si] * w
+            g += rgba[si + 1] * w
+            b += rgba[si + 2] * w
+            a += rgba[si + 3] * w
+            wSum += w
+          }
+        }
+        const inv = wSum > 0 ? 1 / wSum : 1
+        out[dstIdx] = Math.round(r * inv)
+        out[dstIdx + 1] = Math.round(g * inv)
+        out[dstIdx + 2] = Math.round(b * inv)
+        out[dstIdx + 3] = Math.round(a * inv)
+      } else {
+        const xCenter = (dx + 0.5) * srcW / dstW - 0.5
+        const xLo = Math.max(0, Math.min(srcW - 1, Math.floor(xCenter)))
+        const xHi = Math.max(0, Math.min(srcW - 1, xLo + 1))
+        const fx = Math.max(0, Math.min(1, xCenter - xLo))
+        const i00 = 4 * (yLo * srcW + xLo)
+        const i10 = 4 * (yLo * srcW + xHi)
+        const i01 = 4 * (yHi * srcW + xLo)
+        const i11 = 4 * (yHi * srcW + xHi)
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy
+        for (let c = 0; c < 4; c++) {
+          out[dstIdx + c] = Math.round(rgba[i00 + c] * w00 + rgba[i10 + c] * w10 + rgba[i01 + c] * w01 + rgba[i11 + c] * w11)
+        }
+      }
+    }
+  }
+  return out
+}
+
+export function buildReferenceContactSheet(rows: readonly ReferenceRow[], opts: ReferenceSheetOptions = {}): Buffer {
+  if (!rows.length) throw Error('No rows for reference contact sheet')
+  const cols = rows[0].panels.length
+  if (cols < 2 || rows.some(r => r.panels.length !== cols)) throw Error('Every reference row must have the same number of panels (>= 2)')
+  const panelWidth = opts.panelWidth ?? Math.min(640, Math.max(...rows.map(r => r.panels[0].width)))
+  const panelHeight = opts.panelHeight ?? Math.min(360, Math.max(...rows.map(r => r.panels[0].height)))
+  const gap = opts.gap ?? 8
+  const pad = opts.pad ?? 8
+  if (![panelWidth, panelHeight].every(n => Number.isSafeInteger(n) && n > 0)) throw Error('Invalid panel dimensions')
+  if (![gap, pad].every(n => Number.isSafeInteger(n) && n >= 0)) throw Error('Invalid sheet spacing')
+  const bg = opts.background ?? DEFAULT_SHEET_BG
+  const sheetW = 2 * pad + cols * panelWidth + (cols - 1) * gap
+  const sheetH = 2 * pad + rows.length * panelHeight + (rows.length - 1) * gap
+  const sheet = Buffer.alloc(4 * pixels(sheetW, sheetH))
+  for (let i = 0; i < sheet.length; i += 4) {
+    sheet[i] = bg[0]; sheet[i + 1] = bg[1]; sheet[i + 2] = bg[2]; sheet[i + 3] = bg[3]
+  }
+  for (let r = 0; r < rows.length; r++) {
+    const top = pad + r * (panelHeight + gap)
+    for (let c = 0; c < cols; c++) {
+      const panel = rows[r].panels[c]
+      const fitted = fitImageToPanel(panel.rgba, panel.width, panel.height, panelWidth, panelHeight, bg)
+      const left = pad + c * (panelWidth + gap)
+      for (let y = 0; y < panelHeight; y++) {
+        const srcOff = y * panelWidth * 4
+        const dstOff = ((top + y) * sheetW + left) * 4
+        sheet.set(fitted.subarray(srcOff, srcOff + panelWidth * 4), dstOff)
+      }
+    }
+  }
+  return encodePng(sheet, sheetW, sheetH)
+}
+
 declare global {
   var pinLookDevClock: (minute: number) => void
 }
@@ -322,6 +512,10 @@ function captureCommit(dist: string, overlay: boolean) {
 }
 
 async function capture(dist: string, shots: readonly Shot[], out: string, overlay: boolean, json: boolean) {
+  // Remove stale outputs for requested shots and manifest before starting a new run,
+  // so a failure on the first shot cannot leave older PNGs looking current.
+  rmSync(join(out, 'manifest.json'), { force: true })
+  for (const shot of shots) rmSync(join(out, shot.name + '.png'), { force: true })
   const paths: string[] = []
   const current: unknown = JSON.parse(readFileSync(join(dist, 'sf/current.json'), 'utf8'))
   const release = current && typeof current === 'object' && 'release' in current && typeof current.release === 'string' ? current.release : null
@@ -444,8 +638,121 @@ function matches(base: string, cand: string, selected?: readonly Shot[]) {
 
 interface Limits { maxDeltaEP95?: number; minSsim?: number; maxDeltaE?: number }
 
-function compare(files: ReturnType<typeof matches>, { maxDeltaEP95, minSsim, maxDeltaE }: Limits, sheet?: string) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parsePanelSize(spec: string | undefined): { panelWidth?: number; panelHeight?: number } {
+  if (spec === undefined) return {}
+  const match = /^(\d+)x(\d+)$/.exec(spec.trim())
+  if (!match) throw Error('Expected --panel <W>x<H>, e.g. 640x360')
+  const panelWidth = Number(match[1]), panelHeight = Number(match[2])
+  pixels(panelWidth, panelHeight)
+  return { panelWidth, panelHeight }
+}
+
+function readPhotoManifest(photoDir: string): Map<string, string> {
+  const manifestPath = join(photoDir, 'manifest.json')
+  const map = new Map<string, string>()
+  if (!existsSync(manifestPath)) return map
+  const parsed: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  if (!isRecord(parsed)) throw Error('Reference photo manifest.json must be a JSON object')
+  const entries = isRecord(parsed.shots) ? parsed.shots : parsed
+  for (const [shot, target] of Object.entries(entries)) {
+    if (typeof target !== 'string' || !target.trim()) continue
+    map.set(shot, target.trim())
+  }
+  return map
+}
+
+function indexPngDir(dir: string): { pngs: Map<string, string>; nonPng: string[] } {
+  const pngs = new Map<string, string>()
+  const nonPng: string[] = []
+  for (const entry of readdirSync(dir)) {
+    const ext = extname(entry).toLowerCase()
+    if (ext === '.png') pngs.set(basename(entry, extname(entry)), join(dir, entry))
+    else if (['.jpg', '.jpeg', '.webp', '.heic', '.avif', '.bmp'].includes(ext)) nonPng.push(entry)
+  }
+  return { pngs, nonPng }
+}
+
+function resolveReferenceMatches(
+  names: readonly string[],
+  referencePath: string,
+): Map<string, string> {
+  if (!existsSync(referencePath)) throw Error('Reference photo path not found: ' + referencePath)
+  const stat = statSync(referencePath)
+  const matched = new Map<string, string>()
+  if (!stat.isDirectory()) {
+    if (extname(referencePath).toLowerCase() !== '.png') {
+      throw Error('Reference photo must be a PNG file (convert JPEG/HEIC/WebP to .png first): ' + referencePath)
+    }
+    if (names.length !== 1) throw Error('Supply a reference photo directory when matching multiple shots')
+    matched.set(names[0], referencePath)
+    return matched
+  }
+  const { pngs, nonPng } = indexPngDir(referencePath)
+  const manifest = readPhotoManifest(referencePath)
+  if (!pngs.size && !manifest.size) {
+    if (nonPng.length) {
+      throw Error(`Reference directory has non-PNG photos (${nonPng.slice(0, 3).join(', ')}); convert them to .png first`)
+    }
+    throw Error('No PNG reference photos found in ' + referencePath)
+  }
+  for (const name of names) {
+    const mapped = manifest.get(name)
+    if (mapped) {
+      const target = resolve(referencePath, mapped)
+      if (!existsSync(target)) throw Error(`Reference manifest entry for ${name} not found: ${target}`)
+      if (extname(target).toLowerCase() !== '.png') throw Error(`Reference photo for ${name} must be a PNG: ${target}`)
+      matched.set(name, target)
+      continue
+    }
+    const direct = pngs.get(name)
+    if (!direct) {
+      const hint = nonPng.length ? ` (found non-PNG files: ${nonPng.slice(0, 3).join(', ')}; convert to .png)` : ''
+      throw Error(`Missing reference PNG for shot "${name}" in ${referencePath}${hint}`)
+    }
+    matched.set(name, direct)
+  }
+  return matched
+}
+
+function matchRenderToPhotos(renders: string, photos: string, selected?: readonly Shot[]) {
+  if (!existsSync(renders)) throw Error('Renders path not found: ' + renders)
+  if (!existsSync(photos)) throw Error('Reference photos path not found: ' + photos)
+  const renderIsDir = statSync(renders).isDirectory()
+  const photoIsDir = statSync(photos).isDirectory()
+  if (renderIsDir !== photoIsDir) throw Error('Supply either two PNGs or two directories for --renders and --photos')
+  if (!renderIsDir) {
+    if (selected && selected.length !== 1) throw Error('Choose one shot for a single PNG pair')
+    if (extname(renders).toLowerCase() !== '.png' || extname(photos).toLowerCase() !== '.png') {
+      throw Error('Reference mode requires PNG files (convert JPEG/HEIC/WebP photos to .png first)')
+    }
+    return [{ name: selected?.[0].name ?? basename(renders, extname(renders)), render: renders, photo: photos }]
+  }
+  const { pngs: renderPngs } = indexPngDir(renders)
+  const names = selected?.map(s => s.name) ?? [...renderPngs.keys()].sort()
+  if (!names.length) throw Error('No render PNGs found in ' + renders)
+  const photoMap = resolveReferenceMatches(names, photos)
+  return names.map(name => {
+    const render = renderPngs.get(name)
+    if (!render) throw Error(`Missing render PNG for shot "${name}" in ${renders}`)
+    const photo = photoMap.get(name)
+    if (!photo) throw Error(`Missing reference PNG for shot "${name}" in ${photos}`)
+    return { name, render, photo }
+  })
+}
+
+function compare(
+  files: ReturnType<typeof matches>,
+  { maxDeltaEP95, minSsim, maxDeltaE }: Limits,
+  sheet?: string,
+  refPhotos?: Map<string, string>,
+  panelOpts?: { panelWidth?: number; panelHeight?: number },
+) {
   const pairs: Pair[] = []
+  const refRows: ReferenceRow[] = []
   const shots = files.map(({ base, cand, name }, index) => {
     const { width, height, rgba } = decodePng(readFileSync(base))
     const candidate = decodePng(readFileSync(cand))
@@ -461,22 +768,65 @@ function compare(files: ReturnType<typeof matches>, { maxDeltaEP95, minSsim, max
       for (let i = 0; i < errMap.length; i++) errMap[i] = Math.abs(rgba[4 * i + 3] - candidate.rgba[4 * i + 3])
       crops.push(...findWorstDiffRegions(errMap, width, height))
     }
-    if (sheet && (crops.length || (index === files.length - 1 && !pairs.length))) {
+    const refPath = refPhotos?.get(name)
+    let reference: {
+      readonly photo: string
+      readonly baseTone: ImageToneSummary
+      readonly candTone: ImageToneSummary
+      readonly photoTone: ImageToneSummary
+      readonly deltaCandMeanLuma: number
+      readonly deltaCandMedianLuma: number
+      readonly deltaCandContrastStops: number
+    } | undefined
+    if (refPath) {
+      const photoImg = decodePng(readFileSync(refPath))
+      const baseTone = summarizeImageTone(rgba, width, height)
+      const candTone = summarizeImageTone(candidate.rgba, width, height)
+      const photoTone = summarizeImageTone(photoImg.rgba, photoImg.width, photoImg.height)
+      reference = {
+        photo: refPath,
+        baseTone,
+        candTone,
+        photoTone,
+        deltaCandMeanLuma: candTone.meanLuma - photoTone.meanLuma,
+        deltaCandMedianLuma: candTone.medianLuma - photoTone.medianLuma,
+        deltaCandContrastStops: candTone.contrastStops - photoTone.contrastStops,
+      }
+      if (sheet) {
+        refRows.push({
+          name,
+          panels: [
+            { rgba, width, height },
+            { rgba: candidate.rgba, width: candidate.width, height: candidate.height },
+            { rgba: photoImg.rgba, width: photoImg.width, height: photoImg.height },
+          ],
+        })
+      }
+    } else if (sheet && (crops.length || (index === files.length - 1 && !pairs.length))) {
       // A completely identical comparison still produces one reference triptych.
       if (!crops.length) crops.push({ x: 0, y: 0, w: Math.min(256, width), h: Math.min(256, height) })
       pairs.push({ base: rgba, cand: candidate.rgba, width, height, crops, errMap })
     }
-    return { name, width, height, pass, threshold, ...stats, maxDeltaE: stats.maxPerceptualErr, pctOverThreshold: stats.pctAboveThreshold, crops }
+    return {
+      name, width, height, pass, threshold, ...stats, maxDeltaE: stats.maxPerceptualErr,
+      pctOverThreshold: stats.pctAboveThreshold, crops, ...(reference ? { reference } : {}),
+    }
   })
-  return { report: { pass: shots.every(s => s.pass), shots }, png: sheet ? buildContactSheet(pairs) : undefined }
+  const png = sheet
+    ? (refRows.length ? buildReferenceContactSheet(refRows, panelOpts) : buildContactSheet(pairs))
+    : undefined
+  return { report: { pass: shots.every(s => s.pass), shots }, png }
 }
 
 const usage = `node engine/perf/look-dev.ts list [--shots <csv>] [--json]
-  compare --base <dir-or-png> --cand <dir-or-png> [--shots <csv>] [--contact-sheet <out.png>]
+  compare --base <dir-or-png> --cand <dir-or-png> [--shots <csv>] [--reference <photo-dir-or-png>]
+          [--contact-sheet <out.png>] [--panel <WxH>]
           [--max-err N] [--max-delta-e N] [--min-ssim N] [--json] [--out <report.json>]
+  reference --renders <dir-or-png> --photos <dir-or-png> --out <contact.png> [--shots <csv>] [--panel <WxH>] [--json]
   capture --dist <dir> --out <shots-dir> [--overlay] [--shots <csv>] [--json]
 Compare gates p95 Lab ΔE76 (--max-err, default 2.3) and mean 8x8 SSIM (default 0.99).
 --max-delta-e also caps the worst pixel. PSNR is null in JSON for exact RGB.
+--reference adds aspect-preserving side-by-side contact sheets and luminance/tone summaries against real PNG photos.
 Capture serves the built files. --overlay uses checkout code and Wasm over the built assets.
 Exit 0 pass, 1 regression, 2 argument or I/O error.`
 
@@ -492,15 +842,23 @@ async function main(args: string[]) {
   const string = { type: 'string' } as const
   const { positionals, values: opts } = parseArgs({ args, allowPositionals: true, options: {
     help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' }, shots: string, dist: string, out: string,
-    base: string, cand: string, overlay: { type: 'boolean' }, 'contact-sheet': string, 'max-err': string, 'max-delta-e': string, 'min-ssim': string,
+    base: string, cand: string, overlay: { type: 'boolean' }, 'contact-sheet': string,
+    'max-err': string, 'max-delta-e': string, 'min-ssim': string,
+    reference: string, renders: string, photos: string, panel: string,
   } })
   if (opts.help) return console.log(usage)
   const [mode] = positionals
-  if (positionals.length !== 1 || !['compare', 'list', 'capture'].includes(mode)) throw Error(usage)
+  if (positionals.length !== 1 || !['compare', 'list', 'capture', 'reference'].includes(mode)) throw Error(usage)
+  const allowedByMode: Record<string, readonly string[]> = {
+    list: ['shots', 'json'],
+    capture: ['shots', 'json', 'dist', 'out', 'overlay'],
+    compare: ['shots', 'json', 'base', 'cand', 'out', 'contact-sheet', 'max-err', 'max-delta-e', 'min-ssim', 'reference', 'panel'],
+    reference: ['shots', 'json', 'renders', 'photos', 'out', 'panel'],
+  }
+  const allowed = allowedByMode[mode]
   for (const [key, value] of Object.entries(opts)) {
     if (typeof value === 'string' && !value.trim()) throw Error('Empty --' + key)
-    if (['shots', 'json'].includes(key)) continue
-    if (mode === 'list' || (mode === 'compare' ? ['dist', 'overlay'].includes(key) : !['dist', 'out', 'overlay'].includes(key))) throw Error('Unexpected --' + key)
+    if (!allowed.includes(key)) throw Error('Unexpected --' + key)
   }
   const selected = opts.shots?.split(',').map(name => {
     const shot = LOOK_DEV_SHOTS.find(s => s.name === name.trim())
@@ -524,7 +882,54 @@ async function main(args: string[]) {
     console.log = console.error
     return capture(resolve(opts.dist), shots, opts.out, Boolean(opts.overlay), Boolean(opts.json))
   }
+  if (mode === 'reference') {
+    if (!opts.renders || !opts.photos || !opts.out) throw Error('reference requires --renders <dir-or-png>, --photos <dir-or-png>, and --out <contact.png>')
+    const panelOpts = parsePanelSize(opts.panel)
+    const matched = matchRenderToPhotos(opts.renders, opts.photos, selected)
+    const outAbs = resolve(opts.out)
+    if (matched.some(m => resolve(m.render) === outAbs || resolve(m.photo) === outAbs)) {
+      throw Error('Output would overwrite input ' + opts.out)
+    }
+    prepare(opts.out)
+    const rows: ReferenceRow[] = []
+    const pairs = matched.map(({ name, render, photo }) => {
+      const renderImg = decodePng(readFileSync(render))
+      const photoImg = decodePng(readFileSync(photo))
+      const renderTone = summarizeImageTone(renderImg.rgba, renderImg.width, renderImg.height)
+      const photoTone = summarizeImageTone(photoImg.rgba, photoImg.width, photoImg.height)
+      rows.push({
+        name,
+        panels: [
+          { rgba: renderImg.rgba, width: renderImg.width, height: renderImg.height },
+          { rgba: photoImg.rgba, width: photoImg.width, height: photoImg.height },
+        ],
+      })
+      return {
+        name,
+        render,
+        photo,
+        renderTone,
+        photoTone,
+        deltaMeanLuma: renderTone.meanLuma - photoTone.meanLuma,
+        deltaMedianLuma: renderTone.medianLuma - photoTone.medianLuma,
+        deltaContrastStops: renderTone.contrastStops - photoTone.contrastStops,
+      }
+    })
+    const sheetPng = buildReferenceContactSheet(rows, panelOpts)
+    const sheetMeta = decodePng(sheetPng)
+    const report = { out: opts.out, width: sheetMeta.width, height: sheetMeta.height, pairs }
+    emit(report, pairs.map(p => [
+      p.name,
+      `render=${p.renderTone.width}x${p.renderTone.height}(mean=${p.renderTone.meanLuma.toFixed(3)},p50=${p.renderTone.medianLuma.toFixed(3)},stops=${p.renderTone.contrastStops.toFixed(2)})`,
+      `photo=${p.photoTone.width}x${p.photoTone.height}(mean=${p.photoTone.meanLuma.toFixed(3)},p50=${p.photoTone.medianLuma.toFixed(3)},stops=${p.photoTone.contrastStops.toFixed(2)})`,
+      `Δmean=${(p.deltaMeanLuma >= 0 ? '+' : '') + p.deltaMeanLuma.toFixed(3)}`,
+      `Δstops=${(p.deltaContrastStops >= 0 ? '+' : '') + p.deltaContrastStops.toFixed(2)}`,
+    ].join(' ')).join('\n'))
+    writeFileSync(opts.out, sheetPng)
+    return
+  }
   if (!opts.base || !opts.cand) throw Error('compare requires --base and --cand')
+  const panelOpts = parsePanelSize(opts.panel)
   const maxDeltaEP95 = opts['max-err'] === undefined ? undefined : Number(opts['max-err'])
   const maxDeltaE = opts['max-delta-e'] === undefined ? undefined : Number(opts['max-delta-e'])
   if (maxDeltaE !== undefined && (!Number.isFinite(maxDeltaE) || maxDeltaE < 0)) throw Error('Expected --max-delta-e >= 0')
@@ -534,17 +939,21 @@ async function main(args: string[]) {
   const sheet = opts['contact-sheet']
   if (opts.out && sheet && resolve(opts.out) === resolve(sheet)) throw Error('Choose separate report and sheet paths')
   const files = matches(opts.base, opts.cand, selected)
+  const refPhotos = opts.reference ? resolveReferenceMatches(files.map(f => f.name), opts.reference) : undefined
   for (const path of [opts.out, sheet]) if (path) {
-    if (files.some(f => resolve(f.base) === resolve(path) || resolve(f.cand) === resolve(path))) throw Error('Output would overwrite input ' + path)
+    const abs = resolve(path)
+    if (files.some(f => resolve(f.base) === abs || resolve(f.cand) === abs)) throw Error('Output would overwrite input ' + path)
+    if (refPhotos && [...refPhotos.values()].some(r => resolve(r) === abs)) throw Error('Output would overwrite reference input ' + path)
     prepare(path)
   }
-  const { report, png } = compare(files, { maxDeltaEP95, minSsim, maxDeltaE }, sheet)
+  const { report, png } = compare(files, { maxDeltaEP95, minSsim, maxDeltaE }, sheet, refPhotos, panelOpts)
   const json = emit(report, report.shots.map(s => [
     s.pass ? 'PASS' : 'FAIL', s.name, `SSIM=${s.ssim.toFixed(6)}`, `minBlock=${s.minBlockSsim.toFixed(6)}`,
     `ΔE mean/p95=${s.meanPerceptualErr.toFixed(3)}/${s.p95PerceptualErr.toFixed(3)}`,
     `maxDeltaE=${s.maxDeltaE.toFixed(3)}`, `pctOverThreshold=${s.pctOverThreshold.toFixed(4)}%`,
     `pixels=${s.differingPixels}/${s.totalPixels}`, `maxChannel=${s.maxAbsChannel}`,
     `MAE=${s.maeRgb.toFixed(3)}`, `PSNR=${s.psnrDb.toFixed(2)} dB`,
+    ...(s.reference ? [`refΔmean=${(s.reference.deltaCandMeanLuma >= 0 ? '+' : '') + s.reference.deltaCandMeanLuma.toFixed(3)}`] : []),
   ].join(' ')).join('\n'))
   if (opts.out) writeFileSync(opts.out, json)
   if (sheet && png) writeFileSync(sheet, png)
