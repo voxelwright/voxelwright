@@ -42,13 +42,13 @@ async function prepare(page: Page, url: string, setup: Approach & { yaw: number;
 // and after the timed inputs. The page's own core sees the applied edits.
 function freeze({ target: [x, y], start: [, , z] }: Approach): Volume & { pageMs: number } {
   const core = engine.runtime.services.gpu.shell?.core
-  if (!core?.world_solid) throw Error('Missing world_solid')
+  if (!core?.world_stops) throw Error('Missing world_stops')
   const pageMs = performance.now(), rows: string[] = []
   const low: Volume['low'] = [x - 14, y - 17, z - 22], size: Volume['size'] = [29, 35, 45]
   for (let k = low[2]; k < low[2] + size[2]; k++) for (let j = low[1]; j < low[1] + size[1]; j++) {
     let row = ''
     for (let i = low[0]; i < low[0] + size[0]; i++)
-      row += ((core.world_kind(i, j, k) & 15) | (core.world_solid(i, j, k) << 4)).toString(32)
+      row += ((core.world_kind(i, j, k) & 15) | (core.world_stops(i, j, k) << 4)).toString(32)
     rows.push(row)
   }
   return { low, size, rows, pageMs }
@@ -62,14 +62,17 @@ async function sprint({ sign, fireAfter, walls }: { sign: number; fireAfter: num
   const start = me.feet.at, id = me.id, initial = combat.state().rocket, old = new Set(recorder.edits)
   const pageMs = performance.now(), elapsed = () => performance.now() - pageMs
   const steps: Step[] = [], heard = me.heard
+  const pieces = new Map<number, { cells: number; low: number[] }>()
   me.heard = function (answer, told) {
     heard.call(this, answer, told)
+    // The direct blast answer can arrive separately from a step.
+    for (const b of told.born) pieces.set(b.id, { cells: b.cells, low: [...b.low] })
     if (!answer.step || answer.steps === 0) return
     const live = told.live.find(l => l.id === id), moved = told.moves.some(m => m.id === id)
     const feet = me.feet, at = me.id === id && moved && live && feet ? feet.at : null
     const hits = told.struck.filter(h => h.a === id || h.b === id).map(h => {
-      const a = h.a === id
-      return { other: a ? h.b : h.a, at: [...h.at], material: (a ? h.kindB : h.kindA) & 15,
+      const a = h.a === id, other = a ? h.b : h.a
+      return { other, born: pieces.get(other) ?? null, at: [...h.at], material: (a ? h.kindB : h.kindA) & 15,
         took: h.took[a ? 0 : 1], against: h.way[0] * (a ? -sign : sign) }
     })
     const step = { ms: elapsed(), substeps: answer.steps, simSeconds: answer.steppedSeconds, at,
@@ -171,6 +174,10 @@ try {
   const result = report(setup, run, before, after, pageErrors)
   save('report', result)
   console.log(out, result.trip ? 'round trip' : result.reasons, result.limit)
+  for (const name of ['entry', 'exit'] as const) {
+    const passage = result[name]
+    if (passage) console.log(name, 'minimum', passage.minMps.toFixed(2), 'm/s')
+  }
   if (!result.trip) process.exitCode = 1
 } finally {
   await browser?.close().catch(() => {})

@@ -17,10 +17,12 @@ Each run creates `$OUT/breach-approach/<name>/` and refuses to overwrite it.
 
 - `setup.json` records the approach, SF release and verified core identity.
 - `run.json` records solver feet, lateral drift, forward and displayed speeds in cells/s, grounded feet and hits. A row is one advancing mover reply, which can batch physics substeps. Times in ms are relative to the start of input on the page clock. Recorder strike `t` uses its own clock. The first `reverse` replies precede the key change. A null split means the runner never reversed.
-- `before.json` and `after.json` hold identical world bounds around the intended line. Each base-32 digit stores material in the low four bits and the page core's solidity in bit four. Rows run along x, then y, then z. Use `lookup` in `breach-approach-report.ts` to read them.
+- `before.json` and `after.json` hold identical world bounds around the intended line. Each base-32 digit stores material in the low four bits and whether the cell stops the body in bit four. Rows run along x, then y, then z. Use `lookup` in `breach-approach-report.ts` to read them.
 - `report.json` gives the distance thresholds, both [breachBand](../../kits/test/motion/breach-path.md) results and any reasons the trip failed. A missing or off-target strike can leave no wall to score.
 
 The band spans the first solid run near the target on the offset line at the rounded strike height, plus two cells each side for facade steps. Inspect the band if another wall or furniture is close. Each leg must cross previously solid torso material that is air in the later volume. Existing doorways and incomplete returns fail. Foot probes are separate from the torso verdict.
+
+Check `entry` and `exit` even on a successful trip. Within a metre on each side of the wall, they show the lowest speed along the heading in the requested direction and the first samples below 4 and 1 m/s. Backing up reverses the sign of the motor speed. No samples gives a null passage. Hits include the other body's original low corner and cell count in `born` when seen. A contact at a slowdown is a lead to investigate.
 
 The later sample is taken **after travel** and may include settlement. It cannot identify the exact obstruction at arrival, establish full body clearance or measure rendering performance. This command records no film.
 

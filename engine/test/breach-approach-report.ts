@@ -39,6 +39,21 @@ export function storefront({ target: [x, y], start: [, , z], sign }: Approach, b
   return walls
 }
 
+// The motor reports speed along the runner's heading, including negative
+// speeds while backing up. Keep each original sample and its contacts.
+function passage(leg: Step[], sign: number, front: number, far: number, backwards: boolean) {
+  const speed = (step: Step) => step.speed! * (backwards ? -1 : 1)
+  const zone = leg.filter(s => s.at && s.speed !== null &&
+    sign * (s.at[0] - front) >= -10 && sign * (s.at[0] - far) <= 10)
+  if (!zone.length) return null
+  const slowest = zone.reduce((low, s) => speed(s) < speed(low) ? s : low)
+  return {
+    slowest, minMps: speed(slowest) / 10,
+    firstBelowRun: zone.find(s => speed(s) < 40) ?? null,
+    firstBelowWalk: zone.find(s => speed(s) < 10) ?? null,
+  }
+}
+
 export function report(setup: Approach, run: Run, before: Volume, after: Volume, pageErrors: number) {
   const { sign, target: [x], start: [, , z] } = setup
   const { steps, fireMs, blastMs, reverse, strikes } = run
@@ -70,5 +85,7 @@ export function report(setup: Approach, run: Run, before: Volume, after: Volume,
   else if (!outside) reasons.push('Did not return one metre outside')
   if (forward.outcome !== 'cleared') reasons.push('Inward ' + forward.outcome)
   if (back.outcome !== 'cleared') reasons.push('Outward ' + back.outcome)
-  return { trip: reasons.length === 0, reasons, limit, wall, insideMs: inside?.ms ?? null, outsideMs: outside?.ms ?? null, forward, back }
+  const entry = passage(inward, sign, front, far, false)
+  const exit = passage(outward, sign, front, far, true)
+  return { trip: reasons.length === 0, reasons, limit, wall, insideMs: inside?.ms ?? null, outsideMs: outside?.ms ?? null, forward, back, entry, exit }
 }

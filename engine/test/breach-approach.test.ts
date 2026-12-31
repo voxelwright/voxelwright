@@ -47,6 +47,24 @@ test('a doorway on either leg disqualifies a fast trip even with a solid sill', 
   }
 })
 
+test('a genuine round trip can still show a stop, even when the display hides it', () => {
+  for (const sign of [-1, 1]) {
+    const { setup, run, before, after } = trial(sign)
+    run.steps[0].speed = 0 // outside the measured strip
+    run.steps[1].speed = 32
+    run.steps[2].speed = -2
+    for (const s of run.steps.slice(4)) s.speed = -62
+    const result = report(setup, run, before, after, 0)
+    assert.ok(result.trip)
+    assert.equal(result.entry?.minMps, -0.2)
+    assert.equal(result.entry?.firstBelowRun?.ms, 100)
+    assert.equal(result.entry?.firstBelowWalk?.ms, 200)
+    assert.equal(result.entry?.slowest.displayed, 65)
+    assert.equal(result.exit?.minMps, 6.2)
+    assert.equal(result.exit?.firstBelowRun, null)
+  }
+})
+
 test('both clear bands still need two metres inside, a reversal and one metre back outside', () => {
   const { setup, run, before, after, leg } = trial()
   for (const steps of [leg(0, 0, 21.99), leg(0, 0, 22, -9.99), leg().slice(0, 4)])

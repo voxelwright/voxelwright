@@ -408,7 +408,7 @@ const ALL_CHECKS = [
   ['even-car', 'node', ['test/even-car.mjs'], false],
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
-  ['breach-path', 'node', ['--test', '../kits/test/motion/breach-path.test.ts'], false, here, { noCore: true }],
+  ['breach-path', 'node', ['--test', '../kits/test/motion/breach-path.test.ts', 'test/breach-approach.test.ts'], false, here, { noCore: true }],
   ['swim', 'node', ['../games/voxels-world/test/swim.mjs'], false],
   ['traverse-streets', 'node', ['../kits/test/traverse-streets.mjs'], false],
   ['jetpack', 'node', ['test/jetpack.mjs'], false],
