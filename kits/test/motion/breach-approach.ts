@@ -185,6 +185,9 @@ function replay(dir: string) {
       ![run.fireMs, run.blastMs].every(ms => ms === null || Number.isFinite(ms) && ms >= 0) ||
       run.reverse !== null && (!count(run.reverse) || !run.reverse || run.reverse > run.steps.length))
     throw Error('Invalid run.json')
+  // The recorder centres the start in z. Height depends on the actual street.
+  if (run.start[0] !== setup.start[0] || run.start[2] !== setup.start[2] + 0.5)
+    throw Error('Run start does not match setup.json')
   const validHit = (h: Contact) => count(h?.other) && count(h.material) && h.material < MATERIALS.length &&
     (h.born == null || count(h.born.cells))
   const steps: Reply[] = run.steps
@@ -221,7 +224,8 @@ function finish(dir: string, result: ReturnType<typeof report>, requireSprint = 
       .map(l => l.layer + ' ' + MATERIALS[l.torso!.material!])
     const pace = passage ? `minimum ${mps(passage.minMps)} m/s, grounded ${passage.groundedSamples}/${passage.samples}, ` +
       `peak lateral drift ${passage.peakLateralM.toFixed(3)} m${passage.coversZone ? '' : ', incomplete zone'}` : 'no zone samples'
-    console.log(name, pace, '|', band.outcome, '| removed', removed.join(', ') || 'none')
+    const note = result.firstGap && passage ? ', observed replies only (gap in evidence)' : ''
+    console.log(name, pace + note, '|', band.outcome, '| removed', removed.join(', ') || 'none')
     const first: Reply | null | undefined = passage?.firstBelowRun
     if (!first || first.speed === null) continue
     const speed = first.speed * (name === 'entry' ? 1 : -1) / 10
@@ -245,7 +249,13 @@ async function main() {
     const [dir] = values.replay
     if (!dir || values.replay.length !== 1 || tokens.some(t => t.kind === 'option' && t.name !== 'replay' && t.name !== 'require-sprint'))
       throw Error('Expected --replay DIR [--require-sprint] without live options')
-    return finish(dir, replay(dir), values['require-sprint'])
+    try {
+      return finish(dir, replay(dir), values['require-sprint'])
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error)
+      process.exitCode = 1
+      return
+    }
   }
   if (!values.dist || !values.out || !values.name || !/^[a-z0-9-]+$/.test(values.name) || !/^[a-f0-9]{64}$/.test(values.core ?? ''))
     throw Error('Expected --dist DIR --core SHA256 --out DIR --name RUN')
@@ -309,7 +319,4 @@ async function main() {
   }
 }
 
-if (import.meta.main) await main().catch(error => {
-  console.error(error.message)
-  process.exitCode = 1
-})
+if (import.meta.main) await main()

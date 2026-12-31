@@ -8,9 +8,9 @@ Point the CLI at one run directory. In both modes a confirmed round trip exits z
 node kits/test/motion/breach-approach.ts --replay "$OUT/breach-approach/centre-01" --require-sprint
 ```
 
-Replay reads only `setup.json`, `run.json` (including the required `pageErrors` count), `before.json` and `after.json`. It checks both complete 29 × 35 × 45 windows against the setup and recomputes the verdict without reading or writing `report.json`. It needs no browser, build or GPU turn. Live options are rejected.
+Replay reads only `setup.json`, `run.json` (including the required `pageErrors` count), `before.json` and `after.json`. It checks the runner’s starting x and z and both complete 29 × 35 × 45 windows against the setup. Keep the four files from one capture together. The coordinates cannot distinguish repeated runs from the same start. Replay recomputes the verdict without reading or writing `report.json`. It needs no browser, build or GPU turn. Live options are rejected.
 
-Both modes print the trip and sprint results, failure reasons, first movement gap if any, original torso layers removed, grounded replies and peak lateral drift. Each slow leg shows the first in-zone reply below 4 m/s and any contacts recorded on that reply. These contacts can be incomplete and do not establish cause.
+Both modes print the trip and sprint results, failure reasons, first movement gap if any, original torso layers removed, grounded replies and peak lateral drift. With a gap, pace and footing describe only the observed replies. A gap may hide a stop. Each slow leg shows the first observed in-zone reply below 4 m/s and any contacts recorded on that reply. These contacts can be incomplete and do not establish cause.
 
 ## Capture live
 

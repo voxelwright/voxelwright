@@ -360,6 +360,10 @@ function savedTrial(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'breach-approach-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const { setup, run, before, after } = trial()
+  // The saved approach starts on the centre line of the selected z cell.
+  setup.start[0] = run.start[0]
+  run.start[2] += 0.5
+  for (const step of run.steps) step.at![2] += 0.5
   // Pad the little stepped wall out to the recorder's entire frozen volume.
   function pad(volume: Volume): Volume {
     const rows = Array<string>(35 * 45).fill('0'.repeat(29))
@@ -390,7 +394,19 @@ test('read-only replay regrades a dropped reply despite a full passing report on
   save('report', report(setup, run, original, later, 0))
   run.steps.splice(4, 1)
   save('run', { ...run, reverse: run.reverse - 1, pageErrors: 0 })
-  assert.match(replay(1), /firstGap .*"index":4.*"tickBefore":360.*"tick mismatch".*"expectedTick":348/)
+  const output = replay(1)
+  assert.match(output, /firstGap .*"index":4.*"tickBefore":360.*"tick mismatch".*"expectedTick":348/)
+  assert.match(output, /entry minimum .*observed replies only/)
+})
+
+test('a run from the adjacent line cannot borrow this wall survey', t => {
+  const { run, save, replay } = savedTrial(t)
+  for (const axis of [0, 2]) {
+    const start = [...run.start]
+    start[axis] += 1
+    save('run', { ...run, start, pageErrors: 0 })
+    assert.match(replay(1, '--require-sprint'), /start does not match setup/)
+  }
 })
 
 test('slow trips only fail strict replay and show the first slow contacts on each leg', t => {
