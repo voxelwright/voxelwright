@@ -78,9 +78,9 @@ function contact(out: ShoeContact, ground: Ground, ref: number, count: number, s
   return gap <= NEAR_GROUND
 }
 
-// Suspension can leave the displayed root behind the grade in either
-// direction. Check the same 10 cm proximity at a displayed shoe instead,
-// but only if its road continues to and across the base of the strip.
+// If suspension leaves the displayed root above the grade, check the
+// same 10 cm proximity at a shoe instead, but only if the road continues
+// to and across the displayed root.
 function continuousRoad(ground: Ground, ref: number, x: number, y: number, z: number, shoe: ShoeContact): boolean {
   const gx = (surface(ground, x + 1, z, ref) - surface(ground, x - 1, z, ref)) / 2
   const gz = (surface(ground, x, z + 1, ref) - surface(ground, x, z - 1, ref)) / 2
@@ -121,18 +121,24 @@ export function sampleShoeContacts(out: ShoeContacts, samples: Float32Array, joi
   const nearLeft = contact(out.left, ground, ref, count, 3)
   const nearRight = contact(out.right, ground, ref, count, 4)
 
-  // Project the body from the displayed root, independently of which tread
-  // is closest. Only inspect the map on an echo with no usable shoe samples.
-  if (out.sun || !(out.left.radius || out.right.radius)) {
+  // Check support independently of the body projection. Only inspect the
+  // map on an echo with no usable shoe samples.
+  const hasRound = out.left.radius > 0 || out.right.radius > 0
+  if (out.sun || !hasRound) {
     out.x = anchor[0] + model[12]
     out.z = anchor[2] + model[14]
     const y = surface(ground, out.x, out.z, ref)
     const gap = Math.abs(y - ref)
     out.y = gap <= NEAR_GROUND ? y : NaN
-    if (gap > NEAR_GROUND && gap < FADE_END && out.grounded &&
-        (nearLeft && continuousRoad(ground, ref, out.x, y, out.z, out.left) ||
-         nearRight && continuousRoad(ground, ref, out.x, y, out.z, out.right))) out.y = y
-    if (!out.left.radius && !out.right.radius && Number.isNaN(y) && ground(out.x, out.z, ref) === ref) {
+    if (gap > NEAR_GROUND && gap < FADE_END && out.grounded && hasRound) {
+      // A rising kerb can put the displayed root inside the step. The
+      // motor and either valid shoe round still establish support. Above
+      // a drop, keep requiring a near shoe on the same continuous grade.
+      if (y > ref ||
+          nearLeft && continuousRoad(ground, ref, out.x, y, out.z, out.left) ||
+          nearRight && continuousRoad(ground, ref, out.x, y, out.z, out.right)) out.y = y
+    }
+    if (!hasRound && Number.isNaN(y) && ground(out.x, out.z, ref) === ref) {
       // footGroundAt cannot resolve a laid floor more than four cells
       // from the map. The raw map height can identify that case, but
       // cannot establish support at either shoe.

@@ -75,6 +75,24 @@ function draw(p: Person, t: number, skip = false, ahead: Person[] = []) {
   return { m, joints, patches, anchor }
 }
 
+// The ordinary figure still uses the original body projection. Submit it
+// at the same actor position and compare all eight floats before decoding.
+// Only the sign bit selecting the ambient round should differ.
+function sunlit(p: Person, t: number) {
+  assert.ok(player)
+  const twin: Person = { at: p.at, seed: 99, yaw: p.yaw, avatar: player.name, umbrella: p.umbrella }
+  const frame = draw(p, t, false, [twin])
+  const shade = uploads.get('people-shadows')
+  assert.ok(shade && shade.length >= 16)
+  const expected = shade.slice(0, 8)
+  assert.equal(expected[3], Math.fround(p.umbrella ? 5 : 2.6))
+  assert.ok(expected[6] > 0)
+  expected[3] = -expected[3]
+  assert.deepEqual(shade.slice(8, 16), expected, 'keep the original sun strip without its ambient round')
+  frame.patches.shift()
+  return frame
+}
+
 const sample: ShoeContacts = {
   known: false, sun: true, grounded: true, x: 0, y: NaN, z: 0, offMap: false,
   left: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 }, right: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 },
@@ -96,15 +114,19 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   if (mesh === player) assert.equal(shoes.flat().length, indexed?.length)
   const measure = ({ m, joints, patches, anchor }: ReturnType<typeof draw>, ground: NonNullable<Person['footGround']>) => {
     return shoes.map(vertices => {
-      let gap = Infinity, covered = false
+      let gap = Infinity, covered = false, inRound = false
       for (const v of vertices) {
         const [a, b, c] = skinnedMiddle(mesh, joints, [v])
         const [x, y, z] = anchor.map((o, k) => o + m[12+k] + m[k]*a + m[4+k]*b + m[8+k]*c)
         const h = y - ground(x, z)
         gap = Math.min(gap, h)
-        if (h <= 0.15 && patches.some(q => q.ambient === 1 && Math.hypot(x - q.x, z - q.z) <= 0.65 * q.radius)) covered = true
+        if (h <= 0.15) for (const q of patches) {
+          const d = Math.hypot(x - q.x, z - q.z)
+          if (q.ambient > 0 && d < q.radius) inRound = true
+          if (q.ambient === 1 && d <= 0.65 * q.radius) covered = true
+        }
       }
-      return { gap, covered }
+      return { gap, covered, inRound }
     })
   }
   const fps = 60
@@ -173,8 +195,11 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
 
   // Exercise daylight handover and the ghost exception on the same stop.
   march.direct = 1
-  const day = draw(last, 4).patches
+  const lit = sunlit(last, 4), day = lit.patches
   assert.equal(day.filter(q => q.reach > 0).length, 1)
+  assert.equal(day.filter(q => q.ambient > 0).length, stopped.length)
+  assert.ok(measure(lit, last.footGround).every(f => f.gap > 0.15 || f.covered), 'sunlit supporting shoes')
+  sunlit({ ...last, umbrella: true }, 4)
   // Fill all but one shadow slot without having to load a thousand rigs.
   const claim = chars.claim
   chars.claim = (p, off) => p.own ? claim(p, off) : 'skinned'
@@ -186,19 +211,63 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   assert.equal(draw(last, 4, true).patches.length, 0)
   folk.ownGhost = () => 0.8
   const ghost = draw(last, 4, true).patches
+  assert.ok(ghost[0].reach > 0 && !ghost[0].ambient && ghost[0].radius === day[0].radius)
   assert.ok(ghost.length && ghost.every(q => Math.abs(q.ghost - 0.8) < 0.001))
   assert.equal(draw({ ...last, aloft: true }, 4, true).patches.length, 0)
   folk.ownGhost = undefined
   assert.equal(draw({ ...last, aloft: true }, 4).patches.length, 0)
   assert.equal(draw({ ...last, footGround: () => NaN }, 4).patches.length, 0)
+  assert.equal(draw({ ...last, footGround: (x, z, ref = 0) => ref }, 4).patches.length, 0, 'absent deck in sun')
   march.direct = 0
   assert.equal(draw({ ...last, aloft: true }, 4).patches.length, 0)
   assert.equal(draw({ ...last, footGround: () => NaN }, 4).patches.length, 0)
   assert.equal(draw({ ...last, footGround: (x, z, ref = NaN) => ref }, 4).patches.length, 0)
   assert.equal(draw({ ...last, footGround: (x, z, ref = 0) => ref }, 4).patches.length, 0, 'absent deck')
 
+  // #3044 protects the last supporting shoe. Check that shoe under
+  // direct sun at all three rates and report coverage of both feet.
+  march.day = march.direct = 1
+  for (const rate of [30, 60, 120]) {
+    let supported = 0, covered = 0
+    const braking = { ...options, observe({ p, t }) {
+      const frame = sunlit({ ...p, seed: rate }, t)
+      if (t < 2) return
+      const feet = measure(frame, p.footGround)
+      const closest = feet[0].gap < feet[1].gap ? feet[0] : feet[1]
+      if (closest.gap <= 0.15) assert.ok(closest.covered, mesh.name + ' lit brake at ' + rate + ' Hz, t=' + t)
+      for (const f of feet) if (f.gap <= 0.15) {
+        // A fading patch on the other foot can overlap its vertices
+        // without qualifying as a full-strength contact.
+        assert.ok(f.inRound, 'a round overlaps each supporting shoe')
+        supported++
+        if (f.covered) covered++
+      }
+    } }
+    const brake = street(rate, braking)
+    for (let i = 0; i < 3 * rate; i++) brake(i < 2 * rate ? 1 : 0)
+    assert.ok(supported >= rate / 2)
+    console.log(mesh.name, 'sunlit brake', { rate, covered, supported })
+  }
+  march.day = 0.2
+  march.direct = 0
+
   if (mesh !== player) continue
   const failures: string[] = []
+  // A kerb rises under the displayed root before the actor follows it.
+  // Keep the real standing palette and leave one shoe on the lower road.
+  const lip = standing.anchor[0] + standing.m[12]
+  const crossing = (rise: number) => {
+    sampleShoeContacts(sample, cacheSupportSkin(mesh), standing.joints, 0, standing.m, standing.anchor,
+      (x, z) => last.footGround(x, z) + (x >= lip ? rise : 0))
+    return sample.y
+  }
+  assert.ok(Number.isFinite(crossing(1.1)), 'grounded body keeps its strip across a rising kerb')
+  assert.ok(sample.left.radius || sample.right.radius, 'the lower shoe still fits')
+  sample.grounded = false
+  assert.ok(Number.isNaN(crossing(1.1)), 'no kerb extension in the air')
+  sample.grounded = true
+  for (const rise of [NaN, -1.1, 2.1]) assert.ok(Number.isNaN(crossing(rise)), 'hole, drop or distant surface')
+
   // At slower presentation rates a running pose can clear the road by
   // 16 cm. Lift a copy of the displayed palette's root over the same grade.
   for (const lift of [1.6, 2.2]) {
@@ -216,7 +285,7 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   for (const daylight of [false, true]) {
     march.day = daylight ? 1 : 0.2
     march.direct = daylight ? 1 : 0
-    let frames = 0, clear = 0, blank = 0, strips = 0, misplaced = 0, attachedInAir = 0
+    let frames = 0, clear = 0, blank = 0, strips = 0, attachedInAir = 0
     let previous = NaN, maxChange = 0, faintest = 1
     // street() caps its stick at a jog. Feed the renderer a steady sprint
     // at the motor's top speed and let the worn motion set choose the poses.
@@ -227,7 +296,7 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
       const p: Person = { own: true, seed: daylight ? 12 : 11, yaw: 0, at: [700, ground(700, z), z],
         footGround: ground, aloft: false, pace, walking: 1, running: 1, weaponAnim: last.weaponAnim,
         footMotion: { requested: pace, measured: pace, goal: [0, -pace] } }
-      const frame = draw(p, t)
+      const frame = daylight ? sunlit(p, t) : draw(p, t)
       if (t < 2) continue
       assert.ok(Number.isFinite(chars.playerTreads()), 'sprint uses the worn motion set')
       frames++
@@ -236,13 +305,10 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
       const tails = frame.patches.filter(q => q.reach > 0)
       assert.ok(rounds.length <= 2 && tails.length <= 1)
       strips += tails.length
-      for (const q of frame.patches) {
-        assert.ok(Math.abs(q.y - ground(q.x, q.z)) < 0.1, 'shadow stays on the grade')
-        if (q.reach > 0) {
-          const { m, anchor } = frame
-          if (q.ambient || Math.hypot(q.x - anchor[0] - m[12], q.z - anchor[2] - m[14]) > 0.001) misplaced++
-        }
-      }
+      // Only rounds follow the displayed pose and its 0.08-cell bias.
+      // The body strip starts at the actor and gets the full 0.12 lift.
+      for (const q of rounds) assert.ok(q.reach === 0 && Math.abs(q.y - ground(q.x, q.z)) < 0.1)
+      for (const q of tails) assert.ok(!q.ambient && Math.abs(q.y - ground(q.x, q.z) - 0.12) < 0.001)
       const supported = feet.filter(f => f.gap <= 0.15).length
       if (!supported) clear++
       if (rounds.filter(q => q.ambient === 1).length > supported) attachedInAir++
@@ -253,10 +319,9 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
       previous = strongest
     }
     const light = daylight ? 'daylight' : 'dusk'
-    console.log(light, { frames, clear, blank, strips, misplaced, attachedInAir, maxChange, faintest })
+    console.log(light, { frames, clear, blank, strips, attachedInAir, maxChange, faintest })
     assert.ok(frames === 180 && clear > 10, 'exercise repeated flight phases within a grounded sprint')
     if (strips !== (daylight ? frames : 0)) failures.push(light + ' strip count')
-    if (misplaced) failures.push(light + ' strip adds ambient shade or leaves the displayed root')
     if (blank || maxChange > 0.55 || faintest < 0.2 || faintest > 0.6) failures.push(light + ' ambient fade')
     if (attachedInAir) failures.push(light + ' false contact')
   }
@@ -337,7 +402,15 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
     const onFloor = { ...p, footGround: undefined }
     const { patches } = draw(onFloor, t)
     if (t < 2) return
-    if (t === 2) assert.equal(draw({ ...onFloor, aloft: true }, t).patches.length, 0, 'jump above the laid floor')
+    if (t === 2) {
+      assert.equal(draw({ ...onFloor, aloft: true }, t).patches.length, 0, 'jump above the laid floor')
+      march.direct = 1
+      const floor = sunlit(onFloor, t).patches
+      assert.equal(floor.length, 2)
+      assert.equal(floor[1].ambient, 0.5)
+      assert.equal(draw({ ...onFloor, aloft: true }, t).patches.length, 0, 'sunlit jump above the laid floor')
+      march.direct = 0
+    }
     if (patches.length === 1 && patches[0].ambient > 0 && patches[0].ambient < 1 &&
       Math.abs(patches[0].y - 513) < 0.1 && patches[0].reach === 0) shaded++
   } }
@@ -366,7 +439,7 @@ const jogOptions = { asset: messenger, carry: true, slope: -0.12067, observe({ p
   assert.equal(p.aloft, false)
   heights.push(p.at[1])
   const at: Person['at'] = [p.at[0], heights[Math.max(0, heights.length - 1 - lag)], p.at[2]]
-  const { m, anchor, joints, patches } = draw({ ...p, seed: 16, at }, t)
+  const { m, anchor, joints, patches } = sunlit({ ...p, seed: 16, at }, t)
   assert.ok(Number.isFinite(chars.playerTreads()), 'messenger wears the motion set')
   const x = anchor[0] + m[12], z = anchor[2] + m[14], y = p.footGround(x, z)
   const delta = anchor[1] + m[13] - y
@@ -390,7 +463,9 @@ const jogOptions = { asset: messenger, carry: true, slope: -0.12067, observe({ p
   const tails = patches.filter(q => q.reach > 0)
   assert.ok(tails.length <= 1)
   for (const q of tails) {
-    assert.ok(!q.ambient && Math.hypot(q.x - x, q.z - z) < 0.001 && Math.abs(q.y - y - 0.08) < 0.001)
+    // On a suspended grade the actor and displayed root can disagree
+    // in all three axes. Snapping the strip to the road breaks parity.
+    assert.ok(!q.ambient && Math.hypot(q.x - at[0], q.y - at[1] - 0.12, q.z - at[2]) < 0.001)
     strips++
   }
 } }
