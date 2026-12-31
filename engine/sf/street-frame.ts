@@ -78,8 +78,9 @@ export function verifyStreetCamera(requested: RequestedStreetCamera, actual: Obs
 
 /** The built city's address for a run of shots, opened at the first camera. A `fov=` in `extraQuery` stands alone, as the page reads the first one. */
 export function streetShotUrl(baseUrl: string, start: Pick<RequestedStreetCamera, 'x' | 'y' | 'z' | 'fov'>, extraQuery = ''): string {
-  const fov = /(?:^|[?&])fov=/.test(extraQuery) ? '' : `&fov=${start.fov}`
-  return `${baseUrl}/sf/index.html?intro=0&arrival=0&first=0&fly=1&hour=12.5&street=0&people=0&sound=0&scale=1&at=${start.x},${start.y},${start.z}${fov}${extraQuery}`
+  const extra = extraQuery.replace(/^[?&]+/, '')
+  const fov = /(?:^|&)fov=/.test(extra) ? '' : `&fov=${start.fov}`
+  return `${baseUrl}/sf/index.html?intro=0&arrival=0&first=0&fly=1&hour=12.5&street=0&people=0&sound=0&scale=1&at=${start.x},${start.y},${start.z}${fov}${extra && '&' + extra}`
 }
 
 /** Whether writes to the page's `engine` reach the camera, the sky and the flags. Before they are accessors a write only makes a dead property (#3024). */

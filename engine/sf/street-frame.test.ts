@@ -75,6 +75,24 @@ test('the address opens at the first camera and its lens', () => {
   assert.deepEqual(read('&drivefov=9').getAll('fov'), ['70'], 'another parameter that ends in fov is not the lens')
 })
 
+test('an extra query joins the address whatever it starts with', () => {
+  const cases: [extra: string, end: string, fov: string, shadows: string | null][] = [
+    ['', '&fov=70', '70', null],
+    ['?', '&fov=70', '70', null],
+    ['?fov=55', '&fov=55', '55', null],
+    ['fov=55', '&fov=55', '55', null],
+    ['&fov=55', '&fov=55', '55', null],
+    ['shadows=0', '&fov=70&shadows=0', '70', '0'],
+    ['?shadows=0&fov=55', '&shadows=0&fov=55', '55', '0'],
+    ['&myfov=55', '&fov=70&myfov=55', '70', null],
+  ]
+  for (const [extra, end, fov, shadows] of cases) {
+    const url = streetShotUrl('http://127.0.0.1:8000', { x: 1, y: 2, z: 3, fov: 70 }, extra), read = new URL(url).searchParams
+    assert.ok(url.endsWith('&at=1,2,3' + end), `${extra}: ${url}`)
+    assert.deepEqual([read.get('at'), read.getAll('fov'), read.get('shadows')], ['1,2,3', [fov], shadows], extra)
+  }
+})
+
 test('the controls are ready only once all three have setters', () => {
   assert.equal(hasStreetCameraControls(null), false)
   assert.equal(hasStreetCameraControls(undefined), false)
