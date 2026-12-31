@@ -5,7 +5,7 @@
 // Each file goes by the first rule it matches. A file no rule matches runs everything, as does any rule that is not
 // sure: every module of the page comes in through the SF entry, so a change to one can break any check that opens it.
 import { spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const here = new URL('..', import.meta.url).pathname
@@ -32,6 +32,7 @@ const EXTRA_GATES = [
   [/^engine\/(?:page\/.*\.(?:ts|mjs|js)|shader\/.*|perf\/shader-isa\.mjs)$|\.(?:wgsl|vxshader)$/, ['perf-shader-lint', 'perf-shader-audit']],
   [/^engine\/perf\/(?:sim-gate|sim-lab|causes)\.ts$/, ['perf-sim-gate']],
   [/^kits\/(?:combat\/powered-strike\.ts|test\/motion\/(?:course\.mjs|powered-strike(?:\.test)?\.ts))$/, ['powered-strike']],
+  [/^games\/voxels-world\/places\/sf\/main\/(?:local-strike|physics-bridge)\.ts$/, ['powered-strike']],
 ]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
@@ -44,6 +45,7 @@ export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
   [/^games\/voxels-world\/test\/intro-sim\.mjs$/, "the opening's stand-in street", ['intro-chase', 'intro-pacing']],
+  [/^games\/voxels-world\/test\/powered-strike\.test\.ts$/, 'SF powered strike integration', ['powered-strike']],
   [/^games\/voxels-world\/test\/lib\/garage-city\.mjs$/, "the buildings the driving checks cut a garage and the showroom out of (#2580)", ['core', 'types', 'house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']],
   [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
   [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-materials', 'character-skin', 'character-motion', 'weapon-clearance', 'character-street', 'character-turns', 'motion-lab', 'character-graph', 'character-dress', 'character-rise', 'character-fall', 'car-bailout', 'folk-rise', 'folk-off-car', 'car-entry-clips', 'car-entry', 'car-entry-pace', 'car-ways-in', 'character-gpu', 'character-shadow', 'character-look', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
@@ -304,6 +306,7 @@ const PART = { boards: ['sf-placed-things', 'sf-boards', 'sf-logos', 'banner-fle
 /**
  * Engine, kit and game test scripts intentionally outside all three runners, with a kind and reason for each.
  * runners.test.mjs checks the top-level scripts, nested unit scripts and other .test.mjs files against this list.
+ * An entry is for a script of engine/test/ unless `dir` names its folder, and excuses no script of that name elsewhere.
  */
 export const OUTSIDE_RUNNERS = {
   // Runners
@@ -324,7 +327,7 @@ export const OUTSIDE_RUNNERS = {
   'playtest-slice2-lib.mjs': { kind: 'helper', reason: 'the Gameplay Slice 2 telemetry analyzer (#1924), imported by playtest-slice2.mjs and playtest-slice2-unit.mjs' },
   'playtest-slice2-page.mjs': { kind: 'helper', reason: 'what the Gameplay Slice 2 runner (#1924) does in the page, imported by playtest-slice2.mjs and playtest-slice2-unit.mjs' },
     'shader-isa-lib.mjs': { kind: 'helper', reason: 'Mesa shader-statistics parser and gate imported by shader-isa.mjs and shader-isa-parse.mjs (#1880)' },
-  'driveway.mjs': { kind: 'helper', reason: 'a headless stretch of street with a real core and one car, imported by ped-yield-car.mjs and folk-rise.mjs (#1405)' },
+  'driveway.mjs': { dir: 'kits/test', kind: 'helper', reason: 'a headless stretch of street with a real core and one car, imported by ped-yield-car.mjs and folk-rise.mjs (#1405)' },
   'demolition-sites.mjs': { kind: 'helper', reason: 'generated SF rocket targets and firing driver shared by play-gate and demolition-core' },
   'demolition-memory.mjs': { kind: 'sf-closer', reason: 'phone memory during and 30 seconds after a 50-rocket volley in generated SF (#1924)' },
   'demolition-core.mjs': { kind: 'sf-closer', reason: 'fixed-clock 50-impact structural replay against generated SF and the release core (#1924)' },
@@ -344,7 +347,7 @@ export const OUTSIDE_RUNNERS = {
   'smooth-shapes.mjs': { kind: 'helper', reason: 'synthetic voxel shapes imported by test/smooth-cars.mjs' },
   'soak-faults.mjs': { kind: 'helper', reason: 'shared soak anomaly fault gate imported by drive-soak, chaos-soak, and sleep-watch' },
   'intro-deck.mjs': { kind: 'helper', reason: "whether the intro's pack keeps to the ramp's deck, judged from samples, imported by test/sf-intro-chase.mjs (held without a GPU by test/intro-chase.mjs)" },
-  'intro-sim.mjs': { kind: 'helper', reason: 'the opening chase run with no GPU over a stand-in street, imported by games/voxels-world/test/intro-chase.mjs and intro-pacing.mjs' },
+  'intro-sim.mjs': { dir: 'games/voxels-world/test', kind: 'helper', reason: 'the opening chase run with no GPU over a stand-in street, imported by games/voxels-world/test/intro-chase.mjs and intro-pacing.mjs' },
   'intro-hud.mjs': { kind: 'helper', reason: "the intro chase's HUD faults read from the live page, imported by test/sf-intro-chase.mjs (its judge: test/intro-hud-rules.mjs)" },
   'realm-ui-source.mjs': { kind: 'helper', reason: 'shared realm-ui source reader imported by settings, fov, hud-style-reads, driving-hud, hw-ui-gpu, and runtime-hsm-clock checks' },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
@@ -357,12 +360,12 @@ export const OUTSIDE_RUNNERS = {
   'far-handover.mjs': { kind: 'sf-closer', reason: 'the far handover from 110 m up is a cross-fade TAA blends, not a checker or a line, and costs under a frame (#1657; built SF, GPU, a few minutes)' },
   'march-cuts.mjs': { kind: 'sf-closer', reason: "the march's per-pixel cuts change what a frame costs and not what it shows: the same picture and fewer steps with each switched off through march.reshade (#704; needs a built SF folder of this checkout, GPU, a minute)" },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
-  'sf-free-roam.mjs': { kind: 'sf-closer', reason: 'street dares, timber, driving records and retries in a built solo SF realm' },
-  'sf-north-beach.mjs': { kind: 'sf-closer', reason: 'North Beach run through the real square with breakable boards, delivery, personal best, upgrade and replay (built SF, WebGPU)' },
-  'sf-act-zero.mjs': { kind: 'sf-closer', reason: 'The whole intro in the loaded city, from the Bay Bridge to Mack, Valet and North Beach (built SF, WebGPU)' },
-  'sf-intro-play.mjs': { kind: 'sf-closer', reason: 'the opening played with the keyboard in normal traffic, with its prompts as the only guide: first run, a messy one and a replay (built SF, WebGPU, minutes)' },
-  'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },
-  'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
+  'sf-free-roam.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'street dares, timber, driving records and retries in a built solo SF realm' },
+  'sf-north-beach.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'North Beach run through the real square with breakable boards, delivery, personal best, upgrade and replay (built SF, WebGPU)' },
+  'sf-act-zero.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'The whole intro in the loaded city, from the Bay Bridge to Mack, Valet and North Beach (built SF, WebGPU)' },
+  'sf-intro-play.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'the opening played with the keyboard in normal traffic, with its prompts as the only guide: first run, a messy one and a replay (built SF, WebGPU, minutes)' },
+  'sf-intro-chase.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },
+  'sf-intro-route.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-knock.mjs': { kind: 'sf-closer', reason: 'a car against street lamps, a stop sign and wooden poles in a built SF realm (#1450): what falls, what stands, the arcs and their light (GPU, needs dist-sf, a few minutes)' },
   'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
   'sf-boards-gate.mjs': { kind: 'sf-closer', reason: 'the game draws no rooftop boards and no board code, ?boards=1 does (#1043; needs dist-sf, GPU)' },
@@ -376,9 +379,9 @@ export const OUTSIDE_RUNNERS = {
   'arrival-ready.mjs': { kind: 'sf-closer', reason: 'the arrival opened cold as a player opens it: the loader stays up until the game is playable, no stall over the drops or the first 5 s down, W answers within 1 s (needs dist-sf, GPU)' },
   'sf-arrival.mjs': { kind: 'sf-closer', reason: 'closer SF arrival check: the map over downtown, the drops, the seat and the last car (#711, needs dist-sf)' },
   'sf-garage.mjs': { kind: 'sf-closer', reason: 'closer SF garage check: the K3 delivered through the door, mended, resprayed, the paint saved and worn again after a reload, then a second garage driven into (#711, #733, needs dist-sf)' },
-  'sf-garage-doors.mjs': { kind: 'sf-closer', reason: 'every SF garage\'s bay fitted in the release tiles: each door drivable once cut, a planted block found, the list the page opens (#733, needs dist-sf)' },
-  'sf-showroom.mjs': { kind: 'sf-closer', reason: 'the Marconi showroom fitted in the release tiles and the gold car driven out through its glass by the core (#2359, needs dist-sf)' },
-  'sf-heist.mjs': { kind: 'sf-closer', reason: 'the Marconi heist played in the page with real keys, from the call to the pay (#2359, needs dist-sf, GPU)' },
+  'sf-garage-doors.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'every SF garage\'s bay fitted in the release tiles: each door drivable once cut, a planted block found, the list the page opens (#733, needs dist-sf)' },
+  'sf-showroom.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'the Marconi showroom fitted in the release tiles and the gold car driven out through its glass by the core (#2359, needs dist-sf)' },
+  'sf-heist.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'the Marconi heist played in the page with real keys, from the call to the pay (#2359, needs dist-sf, GPU)' },
   'sf-explore.mjs': { kind: 'sf-closer', reason: 'closer SF explore entry/return check (needs dist-sf)' },
   'sf-hud.mjs': { kind: 'sf-closer', reason: 'closer SF HUD layout and safe-area check across 3 viewports (needs dist-sf, exclusive GPU)' },
   'sf-race-hud.mjs': { kind: 'sf-closer', reason: 'closer SF race HUD check: the race plates against the free-roam HUD, and what Position and Lap say (needs dist-sf)' },
@@ -389,7 +392,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-logos.mjs': { kind: 'sf-closer', reason: 'closer SF skyline logo readability check (needs dist-sf)' },
   'sf-make.mjs': { kind: 'sf-closer', reason: 'closer SF in-page making check (needs dist-sf)' },
   'sf-map.mjs': { kind: 'sf-closer', reason: 'closer SF 3D minimap and GPS navigation check (needs dist-sf)' },
-  'sf-modes.mjs': { kind: 'sf-closer', reason: 'closer SF sky modes check (needs dist-sf)' },
+  'sf-modes.mjs': { dir: 'games/voxels-world/test', kind: 'sf-closer', reason: 'closer SF sky modes check (needs dist-sf)' },
   'sf-neighborhood.mjs': { kind: 'sf-closer', reason: 'closer SF neighborhood character check (needs dist-sf)' },
   'sf-phone.mjs': { kind: 'sf-closer', reason: 'macOS Safari/WebKit phone check (macOS-only, needs dist-sf)' },
   'sf-sky.mjs': { kind: 'sf-closer', reason: 'closer SF settings gear and sky panel check (needs dist-sf)' },
@@ -422,8 +425,8 @@ export const OUTSIDE_RUNNERS = {
   // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
-  'bullet-glass-photo-measure.mjs': { kind: 'tool', reason: 're-measures the bullet-hole photo bounds from private reference photos (#2266): node kits/test/bullet-glass-photo-measure.mjs <photo-dir> [--write]' },
-  'bullet-hole-measure.mjs': { kind: 'helper', reason: 'the one bullet-hole measurement (#2266), imported by vehicle-bullet-glass.mjs and bullet-glass-photo-measure.mjs' },
+  'bullet-glass-photo-measure.mjs': { dir: 'kits/test', kind: 'tool', reason: 're-measures the bullet-hole photo bounds from private reference photos (#2266): node kits/test/bullet-glass-photo-measure.mjs <photo-dir> [--write]' },
+  'bullet-hole-measure.mjs': { dir: 'kits/test', kind: 'helper', reason: 'the one bullet-hole measurement (#2266), imported by vehicle-bullet-glass.mjs and bullet-glass-photo-measure.mjs' },
   'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks, failing when a body glows in the dark where the GI runs' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
   'crash-perf.mjs': { kind: 'tool', reason: 'crash physics benchmark' },
@@ -434,7 +437,7 @@ export const OUTSIDE_RUNNERS = {
   'listen.mjs': { kind: 'tool', reason: 'audio and video clip recorder' },
   'look.mjs': { kind: 'tool', reason: 'ad-hoc camera screenshot tool' },
   'paired.mjs': { kind: 'tool', reason: 'paired A/B GPU march benchmark' },
-  'street-cost.mjs': { kind: 'tool', reason: 'what a step of the traffic and the walkers takes on Clay St, and whether two checkouts do the same to the last bit (#2590; needs dist-sf): node kits/test/street-cost.mjs --against <checkout>' },
+  'street-cost.mjs': { dir: 'kits/test', kind: 'tool', reason: 'what a step of the traffic and the walkers takes on Clay St, and whether two checkouts do the same to the last bit (#2590; needs dist-sf): node kits/test/street-cost.mjs --against <checkout>' },
   'terrace-cost.mjs': { kind: 'tool', reason: 'paired GPU cost of the terrace sun probe, one build with ?terraceSun=0 against as shipped' },
   'quickstart.mjs': { kind: 'tool', reason: 'external smoke check against an already-running quickstart server' },
   'quiet.mjs': { kind: 'tool', reason: 'GPU contention measurement tool' },
@@ -449,6 +452,9 @@ export const OUTSIDE_RUNNERS = {
   'wish.mjs': { kind: 'tool', reason: 'live model-backed ask-bar capture tool (calls external LLM)' },
   'words-base.mjs': { kind: 'tool', reason: 'baseline phrasing snapshot generator' },
 }
+
+/** A test/ file that is a check or has to say why not: fixtures, declarations and libraries below the folder are not. */
+export const isTestScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures/') && (!f.includes('/') || f.startsWith('unit/') || /\.test\.(mjs|ts)$/.test(f))
 
 const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']
 const stem = (f) => f.replace(/\.(mjs|ts)$/, '')
@@ -472,6 +478,58 @@ const readers = (path) => {
   return by.length ? [...new Set(by.flatMap((s) => script(s.name, sources)))] : EVERY
 }
 
+/** The folders of test scripts, from the repo's root. */
+export const TEST_DIRS = ['engine/test', 'kits/test', 'games/voxels-world/test']
+/** The OUTSIDE_RUNNERS entry for a script of `dir`: one for a script of the same name in another folder is not its. */
+export const outsideRunner = (dir, rel) => {
+  const entry = OUTSIDE_RUNNERS[rel]
+  return (entry?.dir ?? 'engine/test') === dir ? entry : undefined
+}
+
+/** Source without its comments. What looks like a comment inside a string (`https://`) stays. */
+export const withoutComments = (source) => source.replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (text) => (text.startsWith('/') ? ' ' : text))
+/** What a runner's source starts, as paths from engine/: test scripts (`test/falls.mjs`, `../kits/test/lane-grid.mjs`) and Perf Lab tests (`perf/ab.test.mjs`). */
+export const scanRunner = (source) => {
+  const code = withoutComments(source), paths = (pattern) => new Set([...code.matchAll(pattern)].map((m) => m[1]))
+  return {
+    tests: paths(/['"]((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.(?:mjs|ts))['"]/g),
+    perf: paths(/['"](perf\/[\w.-]+\.test\.(?:mjs|ts))['"]/g),
+  }
+}
+const readRunner = (runner) => readFileSync(join(tests, runner), 'utf8')
+/** The checks a suite lists, one to a line in its source: [name, its script's name with no folder or extension]. */
+const stepsIn = (source) =>
+  [...withoutComments(source).matchAll(/^\s*\[['"]([\w-]+)['"], ['"](?:[\w./-]*\/)?([\w-]+)(?:\.(?:mjs|ts))?['"]/gm)].map((m) => [m[1], m[2]])
+export const suiteSteps = (runner) => stepsIn(readRunner(runner))
+/** What sf-suite.mjs starts. It lists its steps apart from the commands that run them, and a command runs only for a step still listed. */
+export const scanSfSuite = (source) => {
+  const { tests: commands, perf } = scanRunner(source), listed = new Set(stepsIn(source).map(([, script]) => script))
+  return { tests: new Set([...commands].filter((path) => listed.has(stem(path.replace(/^.*\//, ''))))), perf }
+}
+/** What the three runners start between them. */
+export const registeredScripts = () => {
+  const found = [scanRunner(readRunner('all.mjs')), scanSfSuite(readRunner('sf-suite.mjs')), scanRunner(readRunner('lobby-suite.mjs'))]
+  return { tests: new Set(found.flatMap((f) => [...f.tests])), perf: new Set(found.flatMap((f) => [...f.perf])) }
+}
+
+/**
+ * What the runners have wrong about a changed test script (#3004), for runners.test.mjs to refuse here as it does in
+ * CI: `unknown` where no runner and no OUTSIDE_RUNNERS entry names it, `stale` where the entry names a file that is
+ * gone or still says `.mjs` for a script that is `.ts` now. `registered` reads the runners on demand.
+ */
+const misregistered = (file, registered, exists) => {
+  const onDisk = (path) => exists(join(here, '..', path))
+  const perf = /^engine\/(perf\/[^/]+\.test\.(?:mjs|ts))$/.exec(file)
+  if (perf) return !registered().perf.has(perf[1]) ? 'unknown' : onDisk(file) ? null : 'stale'
+  const dir = TEST_DIRS.find((d) => file.startsWith(d + '/')), rel = dir && file.slice(dir.length + 1)
+  if (!rel || !isTestScript(rel)) return null
+  const known = (f) => registered().tests.has((dir === 'engine/test' ? 'test/' : `../${dir}/`) + f) || Boolean(outsideRunner(dir, f))
+  if (known(rel)) return onDisk(file) ? null : 'stale'
+  if (!rel.endsWith('.ts') || !known(rel.replace(/ts$/, 'mjs'))) return 'unknown'
+  // A `.ts` name beside a `.mjs` that is still there goes by the `.mjs` entry, as the rules do.
+  return !onDisk(file) && onDisk(file.replace(/ts$/, 'mjs')) ? null : 'stale'
+}
+
 /** The files changed against `base`, committed or not, from the repo's root; null where git cannot say. */
 export function changedFiles(base = 'origin/main') {
   if (typeof process.env.ENGINE_CHANGED_FILES === 'string') {
@@ -486,8 +544,12 @@ export function changedFiles(base = 'origin/main') {
   return [...new Set(asked.flatMap((r) => r.stdout.split('\n').filter(Boolean)))].sort()
 }
 
-/** For each file, the rule it went by and the checks it names; and every check named (EVERY among them if any file is unsure). */
-export function covering(files) {
+/** For each file, the rule it went by and the checks it names; and every check named (EVERY among them if any file is unsure). `exists` says what is on disk, for tests. */
+export function covering(files, { exists = existsSync } = {}) {
+  // (A copy of this file without the runners beside it has no list to judge by.)
+  const judged = existsSync(join(tests, 'all.mjs'))
+  let read = null
+  const registered = () => (read ??= registeredScripts())
   const why = files.map((file) => {
     // A module renamed to TypeScript (#2877) still goes by the rule that names it `.mjs` or `.js`.
     const names = file.endsWith('.ts') ? [file, file.replace(/ts$/, 'mjs'), file.replace(/ts$/, 'js')] : [file]
@@ -497,7 +559,11 @@ export function covering(files) {
       const selected = typeof checks === 'function' ? [checks(m)].flat().filter(Boolean) : checks === EVERY ? [EVERY] : checks
       if (selected.includes(EVERY)) return { file, what, checks: selected }
       const extra = EXTRA_GATES.flatMap(([pattern, gates]) => pattern.test(file) ? gates : [])
-      return { file, what, checks: [...selected, ...extra] }
+      const wrong = judged && misregistered(file, registered, exists)
+      if (!wrong) return { file, what, checks: [...new Set([...selected, ...extra])] }
+      // (No check is this script's own yet: one of its name is of another folder.)
+      const own = wrong === 'unknown' ? stem(file.replace(/^.*?\/test\//, '')) : null
+      return { file, what, checks: [...new Set([...selected.filter((n) => n !== own), ...extra, 'runners'])] }
     }
     return { file, what: 'no rule says', checks: [EVERY] }
   })

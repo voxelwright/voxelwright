@@ -125,6 +125,53 @@ try {
   own.set('clear'); run()
   assert.deepEqual([march.rain, march.cloud], [0, 0])
 }
+// A local bank takes twelve seconds to cross the eye's neighbourhood. Only an authored front takes over its path.
+{
+  const incoming = () => {
+    const march = { rain: 0, cloud: 0, fog: 0, front: 1e9 }, sky = skies(march, () => null, () => {}, () => 0)
+    const run = (seconds) => { for (let i = 0; i < seconds * 10; i++) sky.step(0.1) }
+    sky.set('fog')
+    run(3)
+    assert.ok(Math.abs(march.front + 41_250) < 0.01 && march.fog === 1 && sky.moving)
+    return { march, sky, run }
+  }
+  for (const change of [{}, { rain: 0.5 }, { cloud: 0.7 }, { fog: 0.4 }]) {
+    const { march, sky, run } = incoming()
+    Object.assign(march, change)
+    run(3)
+    assert.ok(Math.abs(march.front) < 0.01 && sky.moving, `the bank crosses the eye at six seconds after ${JSON.stringify(change)}`)
+    run(6.1)
+    assert.deepEqual([march.front, sky.moving], [1e9, false], 'the bank finishes its twelve-second roll')
+    run(90.9)
+    assert.deepEqual(march, { rain: 0, cloud: 0, fog: 1, front: 1e9, ...change })
+    assert.equal(sky.moving, false)
+  }
+  for (const delay of [0, 1]) {
+    const { march, sky, run } = incoming()
+    march.fog = 0.005
+    run(delay)
+    sky.set('fog')
+    run(3 - delay)
+    assert.ok(Math.abs(march.front) < 0.01 && march.fog === 1, 'choosing fog again keeps the bank on course')
+    run(7)
+    assert.deepEqual([march.front, sky.moving], [1e9, false])
+  }
+  for (const change of [{ front: -1234 }, { front: 5678, fog: 0.4 }]) {
+    const { march, sky, run } = incoming()
+    Object.assign(march, change)
+    run(13)
+    assert.deepEqual([march.front, march.fog, sky.moving], [change.front, change.fog ?? 1, false])
+  }
+  for (const direct of [true, false]) {
+    const { march, sky, run } = incoming()
+    if (direct) march.fog = 0
+    else sky.set('clear')
+    run(direct ? 0.1 : 6.1)
+    assert.deepEqual([march.fog, march.front, sky.moving], [0, 1e9, false], 'clearing ends the roll as soon as the fog is gone')
+    sky.set('fog')
+    assert.equal(march.front, -60_000, 'the next bank starts anew')
+  }
+}
 {
   const page = (late) => {
     const march = { rain: 0, cloud: 0, fog: 0, front: 0 }, followed = []
@@ -147,6 +194,9 @@ try {
   assert.ok(a.march.rain === 0 && around(a.atmos.hour, 8) < 0.2, 'what else writes the sky is put right')
   a.far.realm.look = { hour: 11, sky: askedSky(fresh, { weather: 'fog' }, world) }
   a.step(); world += TURNS / 2; a.step()
+  const sharedFront = a.march.front
+  a.choice.set('clear'); a.choice.step(0.1)
+  assert.equal(a.march.front, sharedFront, 'local weather leaves a shared bank in place')
   assert.ok(a.march.front > -60_000 && a.march.front < 60_000 && a.march.fog > 0.9, `the fog is a bank coming in: ${a.march.front}`)
   assert.equal(a.choice.weather, skyAt(a.far.realm.look.sky, world).fog > 0.5 ? 'fog' : 'clear')
   world += TURNS; a.step()

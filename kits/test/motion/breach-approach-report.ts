@@ -4,9 +4,14 @@ import { breachBand } from './breach-path.ts'
 type Point = [number, number, number]
 export type Approach = { target: Point; start: Point; sign: number }
 export type Volume = { low: Point; size: Point; rows: string[] }
+type Rejection = {
+  solver?: Point | null; page?: Point | null; climbing?: string | null; moves?: number; states?: number
+  upright?: boolean | null; sameRunner?: boolean
+}
 export type Step = {
   ms: number; tickBefore: number; substeps: number; simSeconds: number
   at: Point | null; speed: number | null; displayed: number | null; groundedFeet: number | null
+  rejected?: Rejection
 }
 type Run = {
   start: Point; startTick: number; endTick: number; fireTick: number | null
@@ -14,19 +19,63 @@ type Run = {
   fired: number; blasts: number; launched: boolean; strikes: { at?: Point }[]; lostInput: boolean
 }
 
+type Gap = Rejection & {
+  index: number; reason: string; ms?: number; tickBefore?: number; expectedTick?: number; endTick?: number; distanceCm?: number
+}
+
+function rejectionReason({ climbing, moves, states, upright, sameRunner, page }: Rejection, distanceCm?: number) {
+  if (climbing) return 'traversal'
+  if (sameRunner === false) return 'runner changed'
+  if (states === 0) return 'missing LIVE'
+  if (states && states > 1) return 'duplicate LIVE'
+  if (moves === 0) return 'missing MOVES'
+  if (moves && moves > 1) return 'duplicate MOVES'
+  if (upright === false) return 'not upright'
+  if (page === null) return 'missing page feet'
+  return distanceCm ? 'page/solver mismatch' : 'unverified feet'
+}
+
 // SF desktop accepts up to 100 ms. Fractional time carries to the next
 // answer, so only completed 120 Hz substeps give the rigid body's travel time.
-function continuous(step: Step, previous: Point | null, tick: number) {
+function discontinuity(step: Step, previous: Point | null, tick: number, previousMs: number) {
   const { at, substeps, simSeconds, groundedFeet } = step
-  if (!previous || !at || !Number.isFinite(step.ms) || !Number.isFinite(step.speed)) return false
-  if (groundedFeet !== 0 && groundedFeet !== 1) return false
-  if (!Number.isSafeInteger(tick) || tick < 0 || step.tickBefore !== tick) return false
-  if (!Number.isInteger(substeps) || substeps < 1 || substeps > 12) return false
+  if (!Number.isSafeInteger(tick) || tick < 0 || !Number.isSafeInteger(step.tickBefore)) return { reason: 'invalid or missing tick' }
+  if (step.tickBefore !== tick) return { reason: 'tick mismatch', expectedTick: tick }
+  if (!at) {
+    if (!step.rejected) return { reason: 'missing solver feet' }
+    const { solver, page } = step.rejected
+    const distanceCm = solver?.length === 3 && page?.length === 3 && solver.every(Number.isFinite) && page.every(Number.isFinite)
+      ? 10 * Math.hypot(...solver.map((v, i) => v - page[i])) : undefined
+    return { ...step.rejected, reason: rejectionReason(step.rejected, distanceCm), ...(distanceCm !== undefined && { distanceCm }) }
+  }
+  if (!previous) return { reason: 'missing previous feet' }
+  if (!Number.isFinite(step.ms) || !(step.ms >= previousMs)) return { reason: 'invalid page time' }
+  if (!Number.isFinite(step.speed)) return { reason: 'invalid speed' }
+  if (groundedFeet !== 0 && groundedFeet !== 1) return { reason: 'invalid grounded feet' }
+  if (!Number.isInteger(substeps) || substeps < 1 || substeps > 12) return { reason: 'invalid substeps' }
   if (!Number.isFinite(simSeconds) || simSeconds <= 0 || simSeconds > 0.100001 ||
-      Math.abs(simSeconds * 120 - substeps) > 1.00001) return false
+      Math.abs(simSeconds * 120 - substeps) > 1.00001) return { reason: 'invalid simulation time' }
   // ON_FOOT tops out at 70 cells/s. Allow a shove up to the 15 cells/s
   // reel threshold and 1/8 cell for two world-space f32 endpoints in SF.
-  return Math.hypot(at[0] - previous[0], at[1] - previous[1], at[2] - previous[2]) <= 85 * substeps / 120 + 0.125
+  const distance = Math.hypot(at[0] - previous[0], at[1] - previous[1], at[2] - previous[2])
+  return distance <= 85 * substeps / 120 + 0.125 ? null : { reason: 'implausible displacement' }
+}
+
+// Keep the first failure, but mark every break for the two crossing bands.
+function solverPath({ steps, start, startTick, endTick }: Run) {
+  const path: (Point | null)[] = []
+  let firstGap: Gap | undefined, expectedTick = startTick
+  for (const [index, step] of steps.entries()) {
+    if (!step) return { path: null, firstGap: firstGap ?? { index, reason: 'missing reply', expectedTick } }
+    const prev = steps[index - 1]
+    const gap = discontinuity(step, prev ? prev.at : start, expectedTick, prev?.ms ?? 0)
+    if (gap) firstGap ??= { index, tickBefore: step.tickBefore, ms: step.ms, ...gap }
+    path.push(gap ? null : step.at)
+    expectedTick = step.tickBefore + step.substeps
+  }
+  if (!steps.length || expectedTick !== endTick)
+    firstGap ??= { index: steps.length, reason: steps.length ? 'end tick mismatch' : 'missing reply', expectedTick, endTick }
+  return { path, firstGap }
 }
 
 export function lookup({ low: [x, y, z], size: [width, height, depth], rows }: Volume) {
@@ -86,7 +135,8 @@ function passage(leg: Step[], sign: number, { front, far }: { front: number; far
   }
 }
 
-export function report(setup: Approach, run: Run, before: Volume, after: Volume, pageErrors: number) {
+function score(setup: Approach, run: Run, before: Volume, after: Volume, pageErrors: number,
+  { path, firstGap }: ReturnType<typeof solverPath>) {
   const { sign, target: [x], start: [, , z] } = setup
   const { steps, fireMs, blastMs, reverse, strikes } = run
   const strike = strikes.length === 1 && strikes[0].at
@@ -95,18 +145,10 @@ export function report(setup: Approach, run: Run, before: Volume, after: Volume,
   if (!strike || !wall || Math.abs(strike[0] - x) > 9 || Math.abs(strike[0] - wall.front) > 2 || Math.abs(strike[2] - z) > 4)
     return { trip: false, sprint: false, reasons: ['No single strike on the intended storefront'], limit }
 
-  if (Array.from(steps).some(step => !step))
-    return { trip: false, sprint: false, reasons: ['Missing solver reply'], limit }
+  if (!path) return { trip: false, sprint: false, reasons: ['Missing solver reply'], limit }
 
   const { front, far, band } = wall
   const original = lookup(before), later = lookup(after)
-  // Leave every sample available for diagnostics. Never interpolate a
-  // crossing across an unaccounted interval, even during a standstill.
-  const path = steps.map((step, i) => {
-    const prev = steps[i - 1]
-    const tick = prev ? prev.tickBefore + prev.substeps : run.startTick
-    return step.ms >= (prev?.ms ?? 0) && continuous(step, prev ? prev.at : run.start, tick) ? step.at : null
-  })
   // Share the last solver reply before the key change between both legs.
   const turn = reverse ?? steps.length, backFrom = reverse === null ? steps.length : reverse - 1
   const inward = steps.slice(0, turn), outward = steps.slice(backFrom)
@@ -119,8 +161,7 @@ export function report(setup: Approach, run: Run, before: Volume, after: Volume,
     fireMs <= blastMs && arrival && blastMs <= arrival.ms
   const reasons: string[] = []
   if (!shot) reasons.push('Unconfirmed or late rocket')
-  const last = steps.at(-1)
-  const intact = !!last && last.tickBefore + last.substeps === run.endTick && !path.includes(null)
+  const intact = !firstGap
   if (!intact) reasons.push('Missing or discontinuous solver evidence')
   const firing = fireMs === null ? undefined : inward.findLast(s => s.ms <= fireMs)
   if (fireMs === null || !firing?.at || firing.tickBefore + firing.substeps !== run.fireTick ||
@@ -137,4 +178,10 @@ export function report(setup: Approach, run: Run, before: Volume, after: Volume,
   const trip = reasons.length === 0
   const sprint = trip && [entry, exit].every(p => p?.coversZone && p.minMps >= 4)
   return { trip, sprint, reasons, limit, wall, insideMs: inside?.ms ?? null, outsideMs: outside?.ms ?? null, forward, back, entry, exit }
+}
+
+export function report(setup: Approach, run: Run, before: Volume, after: Volume, pageErrors: number) {
+  const track = solverPath(run)
+  const result = score(setup, run, before, after, pageErrors, track)
+  return { ...result, ...(track.firstGap && { firstGap: track.firstGap }) }
 }

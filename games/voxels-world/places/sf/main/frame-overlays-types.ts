@@ -191,6 +191,7 @@ export interface OverlayRendererDeps {
   readonly getPodiumRefl: () => PodiumReflection | null
   readonly getSkyLut: () => SkyLut | null
   readonly getFroxelFog: () => FroxelFogPass | null
+  readonly getMarineStrength?: () => number
   readonly getCatenaryWires: () => CatenaryWires | null
   readonly getWindField?: () => WindFieldPass | null
   readonly getClothBanners?: () => ClothBanners | null

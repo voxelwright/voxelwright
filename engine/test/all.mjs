@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inspectCore } from '../perf/dist-guard.mjs'
 import { arg, CHROME, chromeLaunchEnv, coreRerunPassed, coreTimingFailures, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, performanceCpuList, serve, turn } from './kit.mjs'
-import { pick } from './changed.mjs'
+import { OUTSIDE_RUNNERS, pick, suiteSteps } from './changed.mjs'
 
 const CORE_INPUTS = [
   'core/src',
@@ -137,7 +137,7 @@ const ALL_CHECKS = [
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
   ['lane-grid', 'node', ['../kits/test/lane-grid.mjs'], false, here, { noCore: true }],
   ['solo-hurts', 'node', ['../kits/test/solo-hurts.mjs'], false],
-  ['powered-strike', 'node', ['--test', '../kits/test/motion/powered-strike.test.ts'], false],
+  ['powered-strike', 'node', ['--test', '../kits/test/motion/powered-strike.test.ts', '../games/voxels-world/test/powered-strike.test.ts'], false],
   ['under-shade', 'node', ['test/under-shade.mjs'], false, here, { noCore: true }],
   ['character-materials', 'node', ['--test', '../kits/test/character-materials.mjs'], false, here, { noCore: true }],
   ['contact-shadow-sun', 'node', ['test/contact-shadow-sun.mjs'], false, here, { noCore: true }],
@@ -579,7 +579,7 @@ const ALL_CHECKS = [
   ['source-fair', 'node', ['test/lib/source-fair.ts'], false],
   ['sculpt-refs', 'node', ['--test', 'factory/sculpt/test_refs.mjs'], false, here, { noCore: true }],
   ['sculpt-prompts', 'node', ['--test', 'factory/sculpt/test_prompts.mjs'], false, here, { noCore: true }],
-  ['husk-car', 'node', ['test/husk-car.mjs'], false],
+  ['husk-car', 'node', ['test/husk-car.mjs'], false, here, { noCore: true }],
   ['sculpted-car-decode', 'node', ['test/sculpted-car-decode.mjs'], false, here, { noCore: true }],
   ['sliced-upload', 'node', ['test/sliced-upload.mjs'], false, here, { noCore: true }],
   ['car-read-ahead', 'node', ['test/car-read-ahead.mjs'], false, here, { noCore: true }],
@@ -968,9 +968,17 @@ if (has('changed')) {
   }
   const picked = pick(checks.map(scriptOf), arg('base', 'origin/main'))
   elsewhere = picked.elsewhere
-  if (elsewhere.some((n) => /^sf(-|$)/.test(n))) console.log(`--changed: the SF realm's checks cover it too (npm --prefix engine run sf -- --changed)`)
-  const standalone = elsewhere.filter((n) => !/^sf(-|$)/.test(n))
-  if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.${existsSync(join(here, 'test', `${n}.ts`)) ? 'ts' : 'mjs'}`).join(', ')}`)
+  // Each by the runner that has it. A name no runner has gets no command: `runners` refuses the script (#3004).
+  const stepsOf = (runner) => suiteSteps(runner).filter((step) => step.some((n) => elsewhere.includes(n))).map(([name]) => name)
+  if (stepsOf('sf-suite.mjs').length) console.log(`--changed: the SF realm's checks cover it too (npm --prefix engine run sf -- --changed)`)
+  const lobby = stepsOf('lobby-suite.mjs')
+  if (lobby.length) console.log(`--changed: the lobby's checks cover it too (npm --prefix engine run lobby -- --only ${lobby.join(',')})`)
+  const standalone = elsewhere.flatMap((n) => {
+    const entry = OUTSIDE_RUNNERS[`${n}.mjs`] ?? OUTSIDE_RUNNERS[`${n}.ts`], path = `${entry?.dir ?? 'engine/test'}/${n}`
+    const ext = entry && ['ts', 'mjs'].find((x) => existsSync(join(here, '..', `${path}.${x}`)))
+    return ext ? [`node ${path}.${ext}`] : []
+  })
+  if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.join(', ')}`)
   checks = checks.filter((c) => picked.run.includes(c[0]))
 }
 // (A played session: a full or `--changed` run does not take the GPU for it.)

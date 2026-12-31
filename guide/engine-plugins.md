@@ -150,6 +150,8 @@ Nobody is asked who they are. Whoever can reach the server can make a realm and 
 
 A static page also has a realm of its own, with no server: a `realm.json` that the build puts into the page (typed as `Local` and `Rules` in `engine/page/local.ts`). Its `rules` say whether a visitor may use models, make things or join lobbies. San Francisco's is [engine/sf/realm.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/realm.json).
 
+SF owns the choice to offer **Powered Strike**. In `games/voxels-world/places/sf/main/`, `tools-api.ts` adds the tool only for a local solo development session with `?poweredStrike=1`. Public builds and shared sessions ignore the flag. The adapter in `local-strike.ts` connects input and the [page's mover bridge](/engine-page#edits-and-worker-recovery) to the reusable contact logic in `kits/combat/powered-strike.ts`. The kit can run its motion tests without loading SF. Tests that need the SF tool or bridge live in `games/voxels-world/test/`. This leaves the realm rules and plugin API unchanged.
+
 ## A plugin
 
 `engine/plugins.ts` defines the form. `found` reads the folder and `plugger` loads it into a world process.

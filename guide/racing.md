@@ -3,7 +3,7 @@ title: Races in San Francisco
 description: How to start a race in San Francisco (F6), the courses on its real streets, the race's phases, launch window, checkpoints, standings and best times, the beacons over the hills, wrecks and resets onto the racing line, and the rivals, police and pursuit breakers along the way.
 ---
 
-> **Cut from Public Release 1 (post-v1):** Street Races (Quick Race and Race Tuner) are hidden from public `voxels.world` builds and deferred past Public Release 1 (`release/v1-vision.md`). They remain available in local development builds only.
+> **Street Races are opt-in and local only.** In a local development build, press F6 for Quick Race or F9 for Race Tuner. Public `voxels.world` builds disable both.
 
 A race is a course on the city's real streets and a set of racers driving it. The racing modules in [engine/page/racing](https://github.com/voxelwright/voxelwright/tree/main/engine/page/racing) hold the rules and draw the beacons. They move no car, read no key and draw no HUD. One feature, [features/racing.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/features/racing.ts), puts them together in the San Francisco realm: it owns the car, the keys and the HUD while a race runs.
 

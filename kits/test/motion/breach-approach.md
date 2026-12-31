@@ -24,6 +24,10 @@ Each run creates `$OUT/breach-approach/<name>/` and refuses to overwrite it.
 
 Each `at` comes from the runner’s world centre in `MOVES`, lowered by the spawning figure’s `comY` plus 3.1 cells of leg height. It must agree with the upright page feet after the reply. A traversal, mismatched position or missing or duplicate runner record leaves a gap. Speed and grounded feet come from the same runner’s `LIVE` record.
 
+On a gap, the CLI and `report.json` show `firstGap`. Its zero-based `index` locates the first break in `run.steps`. An observed reply gives `tickBefore`, input-relative `ms` and a reason. For a skipped tick, compare `expectedTick` with the next recorded `tickBefore`. A tick gap takes precedence over rejected feet on the same reply. Look in `run.steps[index].rejected` for those details. An absent row or a gap at the end has no reply time.
+
+Rejected feet can include the traversal name in `climbing`, `page` and `solver` coordinates in cells, and their 3D separation in `distanceCm`. The solver estimate assumes an upright runner. Tilt alone can change the separation. A mismatch alone cannot identify a move.
+
 The pace probe counts completed 120 Hz substeps. Each `tickBefore` must match the preceding row’s counter plus its `substeps`, from `startTick` through `endTick`. The counter at input is `fireTick`. A desktop SF reply can batch up to 12 steps. Its `simSeconds` may differ by a fractional step carried between replies. Travel is bounded by 85 cells/s over the completed substeps plus 0.125 cell for coordinate rounding. Page delivery delays add no travel allowance. A gap invalidates the crossing. Older captures without counters can still show slowdowns but cannot confirm a trip.
 
 The band spans the first solid run near the target on the offset line at the rounded strike height, plus two cells each side for facade steps. Inspect the band if another wall or furniture is close. Each leg must cross previously solid torso material that is air in the later volume. Existing doorways and incomplete returns fail. Foot probes are separate from the torso verdict.

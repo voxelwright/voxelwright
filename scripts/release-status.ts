@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// Live Launch Readiness Scorecard for Public Release 1.
-// Combines release/rubric.json, git staleness checks on sign-offs, and open GitHub issues
-// in the "Public Release 1" milestone so progress is never tracked on vibes alone.
+// Voxels.World roadmap scorecard. Combine release/rubric.json, sign-off freshness
+// and all issues in the roadmap milestone.
 //
 //   node scripts/release-status.ts                 terminal scorecard (queries gh if available)
-//   node scripts/release-status.ts --next          list unblocked, unclaimed v1 issues ready for agents to pick up
-//   node scripts/release-status.ts --next --label v1:perf   filter --next to one pillar label
+//   node scripts/release-status.ts --next          list unblocked, unclaimed roadmap issues ready for agents to pick up
+//   node scripts/release-status.ts --next --label area:perf   filter --next to one pillar label
 //   node scripts/release-status.ts --next --lane headless   filter --next to lane:headless or lane:gpu
 //   node scripts/release-status.ts --offline       skip gh CLI queries
 //   node scripts/release-status.ts --json          machine-readable JSON summary (works with --next too)
@@ -27,7 +26,7 @@ const LEVEL_NUM: Record<string, number | undefined> = { L0: 0, L1: 1, L2: 2, L3:
 // ── What release/*.json hold. A file is taken for this as it is read; `--check` looks for what is missing or wrong. ──
 /** Somebody's word that a pillar was good at a commit. */
 export interface Signoff { commit?: string }
-/** One part of the release, and how far it is. Its levels are L0 to L4. */
+/** One part of the roadmap, and how far it is. Its levels are L0 to L4. */
 export interface Pillar {
   id: string; name: string; label: string; summary: string
   currentLevel: string; targetLevel: string
@@ -36,7 +35,7 @@ export interface Pillar {
   subchecks?: { id: string; text: string; done: boolean }[]
   /** The latest last. */ signoffs?: Signoff[]
 }
-/** A device the release is tried on, with what came of each try ('unverified' until there is one). */
+/** A device the game is tried on, with what came of each try ('unverified' until there is one). */
 export interface Device { id: string; name: string; coldLoadStatus: string; warmLoadStatus: string; playGateStatus: string; controlsStatus: string }
 export interface Milestone { title: string; number: number }
 /** release/rubric.json */
@@ -49,12 +48,12 @@ export interface Lanes { milestone: string; lanes?: { gpu?: { label?: string }; 
 /** An issue as `gh issue list --json` gives it. */
 interface Issue { number: number; title: string; url: string; updatedAt: string; labels?: { name: string }[] }
 /** The same, asked for with its state. */
-interface MilestoneIssue extends Issue { state: string }
+interface MilestoneIssue extends Issue { state: string; createdAt: string }
 /** Whether a sign-off still holds. `commitsSince`: how many commits changed what it watches, null where that is not known. */
 export interface Staleness { state: 'unverified' | 'fresh' | 'stale' | 'unknown'; commitsSince: number | null }
 
 function run(cmd: string, args: readonly string[], cwd = ROOT) {
-  return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 }
 
 export function loadRubric(path = RUBRIC_PATH): Rubric {
@@ -103,7 +102,7 @@ export function validateRubric(rubric: Rubric | null, root = ROOT): string[] {
     seen.add(p.id)
     if (!(p.currentLevel in LEVEL_NUM)) errors.push(`${p.id}: invalid currentLevel ${p.currentLevel}`)
     if (!(p.targetLevel in LEVEL_NUM)) errors.push(`${p.id}: invalid targetLevel ${p.targetLevel}`)
-    if (!p.label || !p.label.startsWith('v1:')) errors.push(`${p.id}: label should start with v1:`)
+    if (!p.label || !p.label.startsWith('area:')) errors.push(`${p.id}: label should start with area:`)
     for (const wp of p.watchedPaths ?? []) {
       const full = resolve(root, wp)
       if (!existsSync(full)) errors.push(`${p.id}: watchedPath does not exist: ${wp}`)
@@ -133,45 +132,45 @@ export function checkSignoffStaleness(signoff: Signoff | null, watchedPaths: rea
   }
 }
 
-function fetchMilestoneIssues(milestoneTitle: string, root = ROOT): { ok: boolean; issues: MilestoneIssue[]; error?: string } {
-  try {
-    const raw = run('gh', [
-      'issue', 'list',
-      '--state', 'all',
-      '--milestone', milestoneTitle,
-      '--limit', '200',
-      '--json', 'number,title,state,labels,url,updatedAt',
-    ], root)
-    return { ok: true, issues: JSON.parse(raw) }
-  } catch (err) {
-    return { ok: false, issues: [], error: (err as Error | null)?.message?.split('\n')[0] || 'gh unavailable' }
+function fetchIssues(milestoneTitle: string, search: string, labels: readonly (string | null)[], root: string): MilestoneIssue[] {
+  // gh paginates up to GitHub's search cap. Include the boundary second again
+  // so issues created together survive the split, then deduplicate by number.
+  const limit = 1000
+  const issues = new Map<number, MilestoneIssue>()
+  let before = ''
+  for (;;) {
+    const args = [
+      'issue', 'list', '--milestone', milestoneTitle, '--state', search ? 'open' : 'all',
+      '--search', [search, 'sort:created-desc', before].filter(Boolean).join(' '),
+      '--limit', String(limit), '--json', 'number,title,state,labels,url,updatedAt,createdAt',
+    ]
+    for (const label of labels) if (label) args.push('--label', label)
+    const page: MilestoneIssue[] = JSON.parse(run('gh', args, root))
+    for (const issue of page) issues.set(issue.number, issue)
+    if (page.length < limit) return [...issues.values()]
+    const next = `created:<=${page[page.length - 1].createdAt}`
+    if (before === next) throw new Error('GitHub search did not advance through the roadmap')
+    before = next
   }
 }
 
-function fetchSearchIssues(milestoneTitle: string, searchQuery: string, labels: readonly (string | null)[] = [], root = ROOT): Issue[] {
-  const args = [
-    'issue', 'list',
-    '--milestone', milestoneTitle,
-    '--search', searchQuery,
-    '--limit', '100',
-    '--json', 'number,title,labels,url,updatedAt',
-  ]
-  for (const l of labels) {
-    if (l) args.push('--label', l)
+function fetchMilestoneIssues(milestoneTitle: string, root = ROOT): { ok: boolean; issues: MilestoneIssue[]; error?: string } {
+  try {
+    return { ok: true, issues: fetchIssues(milestoneTitle, '', [], root) }
+  } catch (err) {
+    return { ok: false, issues: [], error: (err as Error | null)?.message?.split('\n')[0] || 'gh unavailable' }
   }
-  const raw = run('gh', args, root)
-  return JSON.parse(raw)
 }
 
 export function buildNextQueue(rubric: Rubric, { label = null, lane = null, root = ROOT }: { label?: string | null; lane?: string | null; root?: string } = {}) {
   const m = rubric.milestone.title
   const laneLabel = normalizeLaneLabel(lane)
   const labels = [label, laneLabel].filter(Boolean)
-  const ready = fetchSearchIssues(m, 'is:open -is:blocked -linked:pr -label:in-progress -label:needs-owner', labels, root)
-  const blocked = fetchSearchIssues(m, 'is:open is:blocked', labels, root)
-  const needsOwner = fetchSearchIssues(m, 'is:open label:needs-owner', labels, root)
-  const inProgress = fetchSearchIssues(m, 'is:open label:in-progress', labels, root)
-  const linkedPr = fetchSearchIssues(m, 'is:open linked:pr', labels, root)
+  const ready = fetchIssues(m, 'is:open -is:blocked -linked:pr -label:in-progress -label:needs-owner', labels, root)
+  const blocked = fetchIssues(m, 'is:open is:blocked', labels, root)
+  const needsOwner = fetchIssues(m, 'is:open label:needs-owner', labels, root)
+  const inProgress = fetchIssues(m, 'is:open label:in-progress', labels, root)
+  const linkedPr = fetchIssues(m, 'is:open linked:pr', labels, root)
   const activeMap = new Map<number, Issue>()
   for (const i of [...inProgress, ...linkedPr]) activeMap.set(i.number, i)
   const slim = (list: readonly Issue[]) => list.map((i) => {
@@ -181,7 +180,7 @@ export function buildNextQueue(rubric: Rubric, { label = null, lane = null, root
       title: i.title,
       url: i.url,
       lane: names.includes('lane:gpu') ? 'gpu' : names.includes('lane:headless') ? 'headless' : null,
-      pillars: names.filter((n) => n.startsWith('v1:')),
+      pillars: names.filter((n) => n.startsWith('area:')),
       labels: names,
     }
   })
@@ -270,7 +269,7 @@ export function buildReport(rubric: Rubric, { offline = false, root = ROOT }: { 
     }
   })
 
-  const unlabeledOpen = openIssues.filter((i) => !(i.labels ?? []).some((l) => l.name.startsWith('v1:')))
+  const unlabeledOpen = openIssues.filter((i) => !(i.labels ?? []).some((l) => l.name.startsWith('area:')))
   const totalTargetPoints = pillars.reduce((a, p) => a + (LEVEL_NUM[p.targetLevel] ?? 0), 0)
   const totalCurrentPoints = pillars.reduce((a, p) => a + Math.min(LEVEL_NUM[p.currentLevel] ?? 0, LEVEL_NUM[p.targetLevel] ?? 0), 0)
   const readyPillars = pillars.filter((p) => p.effectiveReady).length
@@ -304,12 +303,12 @@ export type Report = ReturnType<typeof buildReport>
 
 function renderTerminal(report: Report) {
   const lines: string[] = []
-  lines.push(`\nVOXELWRIGHT — ${report.release} Readiness (${report.head})`)
-  lines.push(`Milestone #${report.milestone.number} (${report.milestone.title}) | Rubric: ${report.summary.rubricPoints}/${report.summary.rubricTargetPoints} (${report.summary.rubricPct}%) | Launch-Ready Pillars: ${report.summary.readyPillars}/${report.summary.totalPillars}`)
+  lines.push(`\nVOXELWRIGHT — ${report.release} (${report.head})`)
+  lines.push(`Milestone #${report.milestone.number} | Rubric ${report.summary.rubricPoints}/${report.summary.rubricTargetPoints} (${report.summary.rubricPct}%) | Pillars at Target ${report.summary.readyPillars}/${report.summary.totalPillars}`)
   if (report.github.ok) {
-    lines.push(`GitHub Milestone: ${report.github.openCount} open, ${report.github.closedCount} closed${report.github.unlabeledOpenCount ? ` (${report.github.unlabeledOpenCount} missing v1:* label)` : ''}`)
+    lines.push(`GitHub Milestone · ${report.github.openCount} open, ${report.github.closedCount} closed${report.github.unlabeledOpenCount ? ` (${report.github.unlabeledOpenCount} missing area:* label)` : ''}`)
   } else {
-    lines.push(`GitHub Milestone: unavailable (${report.github.error})`)
+    lines.push(`GitHub Milestone · unavailable (${report.github.error})`)
   }
   lines.push('')
   lines.push(
@@ -334,7 +333,7 @@ function renderTerminal(report: Report) {
     lines.push(pad(p.name, 34) + pad(lvl, 9) + pad(chk, 9) + pad(open, 7) + pad(sig, 16) + p.label)
   }
 
-  lines.push('\nTarget Hardware Matrix:')
+  lines.push('\nTarget Hardware Matrix')
   lines.push(pad('Device', 28) + pad('Cold Load', 13) + pad('Warm Load', 13) + pad('Play Gate', 13) + 'Controls')
   lines.push('-'.repeat(80))
   for (const d of report.devices) {
@@ -348,7 +347,7 @@ function renderTerminal(report: Report) {
   }
 
   if (report.github.ok && report.github.openCount > 0) {
-    lines.push('\nOpen Milestone Blockers by Pillar:')
+    lines.push('\nOpen Issues by Pillar')
     for (const p of report.pillars) {
       if (!p.openIssues.length) continue
       const list = p.openIssues.map((i) => `#${i.number}`).join(', ')
@@ -395,7 +394,7 @@ function renderHtml(report: Report) {
   </tr>`).join('\n')
 
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>${esc(report.release)} — Readiness Scorecard</title>
+<html lang="en"><head><meta charset="utf-8"><title>${esc(report.release)} — Scorecard</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; padding: 28px; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; }
@@ -420,22 +419,22 @@ function renderHtml(report: Report) {
   a { color: #58a6ff; text-decoration: none; }
   a:hover { text-decoration: underline; }
 </style></head><body>
-  <h1>Voxelwright — ${esc(report.release)} Readiness</h1>
+  <h1>Voxelwright — ${esc(report.release)}</h1>
   <div class="meta">Commit <span class="mono">${esc(report.head)}</span> · Generated ${esc(report.generatedAt)} · Milestone #${report.milestone.number}</div>
   <div class="kpis">
     <div class="kpi"><div class="v">${report.summary.rubricPct}%</div><div class="l">Rubric Maturity (${report.summary.rubricPoints}/${report.summary.rubricTargetPoints})</div></div>
-    <div class="kpi"><div class="v">${report.summary.readyPillars}/${report.summary.totalPillars}</div><div class="l">Launch-Ready Pillars</div></div>
-    <div class="kpi"><div class="v">${report.github.ok ? report.github.openCount : '—'}</div><div class="l">Open v1 Milestone Issues</div></div>
-    <div class="kpi"><div class="v">${report.github.ok ? report.github.closedCount : '—'}</div><div class="l">Closed v1 Milestone Issues</div></div>
+    <div class="kpi"><div class="v">${report.summary.readyPillars}/${report.summary.totalPillars}</div><div class="l">Pillars at Target</div></div>
+    <div class="kpi"><div class="v">${report.github.ok ? report.github.openCount : '—'}</div><div class="l">Open Roadmap Issues</div></div>
+    <div class="kpi"><div class="v">${report.github.ok ? report.github.closedCount : '—'}</div><div class="l">Closed Roadmap Issues</div></div>
   </div>
-  <h2>Pillar Readiness</h2>
+  <h2>Pillar Progress</h2>
   <table><thead><tr><th>Pillar</th><th>Level</th><th>Subchecks</th><th>Sign-off</th><th>Open Issues</th></tr></thead><tbody>${rows}</tbody></table>
   <h2>Target Hardware Matrix</h2>
   <table><thead><tr><th>Device</th><th>Cold Load</th><th>Warm Load</th><th>Play Gate</th><th>Controls</th></tr></thead><tbody>${devRows}</tbody></table>
 </body></html>`
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function main() {
   const args = process.argv.slice(2)
   const has = (f: string) => args.includes(f)
   const opt = (f: string) => {
@@ -455,14 +454,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     const machineCount = lanes?.machines?.length ?? 0
     console.log(`OK: release/rubric.json & release/lanes.json valid (${rubric.pillars.length} pillars, ${rubric.devices.length} devices, ${machineCount} dispatch machines)`)
-    process.exit(0)
+    return
   }
 
   if (has('--next')) {
     const queue = buildNextQueue(rubric, { label: opt('--label'), lane: opt('--lane') })
     if (has('--json')) console.log(JSON.stringify(queue, null, 2))
     else console.log(renderNextTerminal(queue))
-    process.exit(0)
+    return
   }
 
   const report = buildReport(rubric, { offline: has('--offline') })
@@ -496,3 +495,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(renderTerminal(report))
   }
 }
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()

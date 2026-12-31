@@ -14,7 +14,7 @@ const json = (file, value) => writeFileSync(file, JSON.stringify(value))
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'worktree-link-'))
   const store = join(root, 'store')
-  const env = { ...process.env, VW_NODE_MODULES_STORE: store, npm_config_offline: 'true', npm_config_cache: join(root, 'cache') }
+  const env = { ...process.env, VW_NODE_MODULES_STORE: store, npm_config_offline: 'true', npm_config_cache: join(root, 'cache'), npm_config_loglevel: 'error' }
   t.after(() => {
     execFileSync('chmod', ['-R', 'u+w', root])
     rmSync(root, { recursive: true })
@@ -141,6 +141,18 @@ test('home uses a separate store when present and --no-modules leaves both alone
   assert.equal(run(main).status, 0)
   assert.deepEqual(readdirSync(store).sort(), ['engine', 'home'])
   assert.equal(run(main, '--check').status, 0)
+})
+
+test('a silent npm caller still gets the npm ci diagnostic when the tarball is missing', t => {
+  const { store, worktree, env, run } = fixture(t)
+  rmSync(join(store, '..', 'tiny-1.0.0.tgz'))
+  env.npm_config_loglevel = 'silent'
+  const failed = run(worktree('silent'))
+  assert.equal(failed.status, 1)
+  const message = JSON.parse(failed.stdout).modules[0].message
+  assert.match(message, /npm ci/)
+  assert.match(message, /ENOENT/)
+  assert.match(message, /tiny-1\.0\.0\.tgz/)
 })
 
 test('a failed install leaves the previous link and no partial store', t => {
