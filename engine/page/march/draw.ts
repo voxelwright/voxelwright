@@ -8,7 +8,7 @@ import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
 import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted, classPipelinesReady } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
-import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, FAR_GOES, LATER_RESET_BYTES, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, FAR_GOES, LATER_RESET_BYTES, NEAR_RESET_BYTES, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 import { LATER_GO } from '../march-trace/vis.ts'
 import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKETS, SHADE_TILE_MAX_COLS, SHADE_TILE_SPAN_MAX_ROWS, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
@@ -553,13 +553,15 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       // (Frozen for a costing, a stage keeps what it last wrote: the edge list too, so the edge trace does the same work.)
       const noVis = frozen?.has('vis') ?? false, noFlat = noVis || (frozen?.has('visFlat') ?? false)
       if (!noFlat) encoder.copyBufferToBuffer(st.edgeArgsResetBuf!, 0, st.edgeArgsBuf!, 0, 16)
-      // What the stages leave is done after the coarse one and after the edges (visLater): far walls laid smooth, and rays taken up
-      // again with the whole walk, through a pane or past the end of a far wall. `goes`: how often a ray may still go on past one.
+      // What the stages leave is done after the coarse one and after the edges (visLater): near L0 surface refinement (`cs_vis_near`),
+      // far walls laid smooth (`cs_vis_walls`), and rays taken up again with the whole walk (panes, unveiled foliage, past far walls).
       const wallsPipe = st.farWallsEnabled ? st.visWallsPipeline : null
+      const nearPipe = st.nearLaterEnabled ? st.visNearPipeline : null
       // (Only past the end of a wall or a freeway that is told does a ray go on.)
       const mostGoes = st.farWallsTold || st.bridgesTold ? FAR_GOES : 0
       const later = wallsPipe !== null || wholePipe !== edgePipe
       const beginLater = (list: GPUBuffer, goes: number) => { if (later) encoder.copyBufferToBuffer(st.laterResetBuf!, goes * LATER_RESET_BYTES, list, 0, LATER_RESET_BYTES) }
+      const beginNear = (coarse: boolean) => { if (nearPipe) encoder.copyBufferToBuffer(st.nearResetBuf!, (coarse ? 1 : 0) * NEAR_RESET_BYTES, st.nearBuf!, 0, NEAR_RESET_BYTES) }
       const takeUp = (label: string, list: GPUBuffer, bind: GPUBindGroup) => {
         const pass = encoder.beginComputePass({ label })
         pass.setPipeline(wholePipe)
@@ -576,8 +578,17 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         pass.dispatchWorkgroupsIndirect(st.laterBuf!, 0)
         pass.end()
       }
+      const layNear = (label: string, bind: GPUBindGroup) => {
+        const pass = encoder.beginComputePass({ label })
+        pass.setPipeline(nearPipe!)
+        pass.setBindGroup(0, activeVisBind0)
+        pass.setBindGroup(1, bind)
+        pass.dispatchWorkgroupsIndirect(st.nearBuf!, 0)
+        pass.end()
+      }
       beginLater(st.laterBuf!, 1)
       beginLater(st.againBuf!, 0)
+      beginNear(true)
 
       const coarsePass = encoder.beginComputePass({
         label: 'march-vis-coarse',
@@ -590,6 +601,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         coarsePass.dispatchWorkgroups(Math.ceil(cw / 8), Math.ceil(ch / 8), 1)
       }
       coarsePass.end()
+      if (nearPipe && !noVis && !frozen?.has('visCoarse')) layNear('march-vis-near-coarse', st.visNearBind1![0])
       if (wallsPipe && !noVis && !frozen?.has('visCoarse')) layFarWalls('march-vis-walls-coarse', st.visWallsBind1![0])
 
       beginLater(st.laterBuf!, mostGoes)
@@ -603,20 +615,29 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       }
 
       if (!noVis && !frozen?.has('visEdges')) {
+        beginNear(false)
         const edgePass = encoder.beginComputePass({ label: 'march-vis-edges' })
         edgePass.setPipeline(edgePipe)
         edgePass.setBindGroup(0, activeVisBind0)
         edgePass.setBindGroup(1, st.visEdgeBind1!)
         edgePass.dispatchWorkgroupsIndirect(st.edgeArgsBuf!, 0)
         edgePass.end()
-        if (wholePipe !== edgePipe) takeUp('march-vis-panes', st.laterBuf!, st.visPanesBind1!)
+        if (nearPipe) layNear('march-vis-near', st.visNearBind1![1])
+        if (wholePipe !== edgePipe && (visMirrors || useFoliageWarp)) takeUp('march-vis-panes', st.laterBuf!, st.visPanesBind1!)
         if (wallsPipe) {
           layFarWalls('march-vis-walls', st.visWallsBind1![1])
-          for (let goes = mostGoes - 1; goes >= 0; goes--) {
-            beginLater(st.laterBuf!, goes)
-            takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
-            beginLater(st.againBuf!, 0)
-            layFarWalls('march-vis-walls', st.visWallsBind1![1])
+          if (mostGoes > 0) {
+            if (wholePipe !== edgePipe) {
+              // wholePipe runs with FAR_LATER=0 and resolves all remaining farOver continuations in one pass (#2855).
+              takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
+            } else {
+              for (let goes = mostGoes - 1; goes >= 0; goes--) {
+                beginLater(st.laterBuf!, goes)
+                takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
+                beginLater(st.againBuf!, 0)
+                layFarWalls('march-vis-walls', st.visWallsBind1![1])
+              }
+            }
           }
         }
       }

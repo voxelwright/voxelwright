@@ -76,13 +76,22 @@ export function visDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, 
 }
 
 export function visCoarseDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false): GPUComputePipelineDescriptor {
+  const deferWarp = foliageWarp && st.panesLaterEnabled
   return ({
   label: `march-vis-coarse${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
   layout: st.visCoarseLayout,
   compute: {
     module: mod,
     entryPoint: 'cs_vis_coarse',
-    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, mirrors) },
+    constants: {
+      MIRRORS: mirrors ? 1 : 0,
+      FAR_MODEL: far ? 1 : 0,
+      UNDERWATER: isUnder ? 1 : 0,
+      USE_FOLIAGE_WARP: foliageWarp && !deferWarp ? 1 : 0,
+      WARP_LATER: deferWarp ? 1 : 0,
+      ...st.visExtraConstants,
+      ...visLater(st, mirrors, true),
+    },
   },
 })
 }
@@ -94,26 +103,36 @@ export function visFlatDesc(st: MarchState, mod: GPUShaderModule, mirrors: boole
   compute: {
     module: mod,
     entryPoint: 'cs_vis_flat',
-    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, false) },
+    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, false, false) },
   },
 })
 }
 
 export function visEdgeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false, whole: boolean = false): GPUComputePipelineDescriptor {
+  const deferWarp = !whole && foliageWarp && st.panesLaterEnabled
   return ({
   label: `march-vis-${whole ? 'panes' : 'edges'}${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
   layout: st.visEdgeLayout,
   compute: {
     module: mod,
     entryPoint: 'cs_vis_edges',
-    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, mirrors && !whole) },
+    constants: {
+      MIRRORS: mirrors ? 1 : 0,
+      FAR_MODEL: far ? 1 : 0,
+      UNDERWATER: isUnder ? 1 : 0,
+      USE_FOLIAGE_WARP: foliageWarp && !deferWarp ? 1 : 0,
+      WARP_LATER: deferWarp ? 1 : 0,
+      ...st.visExtraConstants,
+      ...(whole ? {} : visLater(st, mirrors, true)),
+    },
   },
 })
 }
 
-/** The coarse, flat and edge stages leave far walls to a pass of their own (`cs_vis_walls`), and panes that are looked through to one with the whole walk in it. */
-const visLater = (st: MarchState, panes: boolean): Record<string, number> => ({
+/** The coarse, flat and edge stages leave far walls to `cs_vis_walls`, near L0 refinement to `cs_vis_near`, and panes/unveiled foliage to `wholePipe`. */
+const visLater = (st: MarchState, panes: boolean, near: boolean): Record<string, number> => ({
   ...(st.farWallsEnabled ? { FAR_LATER: 1 } : {}),
+  ...(near && st.nearLaterEnabled ? { NEAR_LATER: 1 } : {}),
   ...(panes && st.panesLaterEnabled ? { PANES_LATER: 1 } : {}),
 })
 
@@ -124,6 +143,32 @@ export function makeVisWallsPipeline(st: MarchState, mod: GPUShaderModule | null
         label: 'march-vis-walls',
         layout: st.visWallsLayout,
         compute: { module: mod, entryPoint: 'cs_vis_walls', constants: { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, ...st.visExtraConstants, FAR_PASS: 1 } },
+      }, { warmPhase: 'boot' })
+    : Promise.resolve(null)
+}
+
+/** Near L0 surface refinement (road/wall/house/upperWindow/deck/pane) split out of coarse and edge marching (#2855). */
+export function makeVisNearPipeline(st: MarchState, mod: GPUShaderModule | null) {
+  return mod && st.hasCompute && st.nearLaterEnabled
+    ? createComputePipelineAsync(st.device, {
+        label: 'march-vis-near',
+        layout: st.visNearLayout,
+        compute: {
+          module: mod,
+          entryPoint: 'cs_vis_near',
+          constants: {
+            MIRRORS: 0,
+            FAR_MODEL: 0,
+            UNDERWATER: 0,
+            USE_FOLIAGE_WARP: 0,
+            WARP_LATER: 0,
+            PANES_LATER: 0,
+            ...st.visExtraConstants,
+            ...(st.farWallsEnabled ? { FAR_LATER: 1 } : {}),
+            NEAR_LATER: 0,
+            FAR_PASS: 0,
+          },
+        },
       }, { warmPhase: 'boot' })
     : Promise.resolve(null)
 }
@@ -140,8 +185,8 @@ export function makeVisFlatPipeline(st: MarchState, mod: GPUShaderModule | null,
 
 export function makeVisEdgePipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null) }
 
-/** The edge stage with the whole walk in it, for what the other left: null where it leaves no pane, and is itself the whole walk. */
-export function makeVisPanesPipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute && mirrors && st.panesLaterEnabled ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp, true), { warmPhase: 'boot' }) : Promise.resolve(null) }
+/** The edge stage with the whole walk in it, for panes, unveiled foliage warp, and rays past far walls. */
+export function makeVisPanesPipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute && (mirrors || foliageWarp || st.farWallsEnabled) && st.panesLaterEnabled ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp, true), { warmPhase: 'boot' }) : Promise.resolve(null) }
 
 export function makeHalfGbufPipeline(st: MarchState, mod: GPUShaderModule | null) {
   return mod && st.hasCompute
@@ -750,20 +795,33 @@ async function visWalls(st: MarchState, mod: GPUShaderModule | null): Promise<GP
   return made
 }
 
+/** The near L0 refinement pipeline, made once for each module: every set of sparse stages waits for it (#2855). */
+async function visNear(st: MarchState, mod: GPUShaderModule | null): Promise<GPUComputePipeline | null> {
+  if (st.visNearOf !== mod) {
+    st.visNearOf = mod
+    st.visNearMade = makeVisNearPipeline(st, mod)
+  }
+  const made = await st.visNearMade
+  if (st.visNearOf === mod) st.visNearPipeline = made
+  return made
+}
+
 export function warmSparseVis(st: MarchState, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false) {
   if (st.marchDestroyed || !st.hasCompute || !st.visModNow || !st.sparseVisOn || isUnder) return
   const k = visKeyOf(st, mirrors, far, isUnder, foliageWarp)
   if (st.sparsePipelines.has(k)) return
   const mod = st.visModNow
   st.sparsePipelines.warm(k, 'march-vis sparse', async () => {
-    const [coarse, flat, edge, panes] = await Promise.all([
+    const [coarse, flat, edge, panes, walls, near] = await Promise.all([
       makeVisCoarsePipeline(st, mod, mirrors, far, isUnder, foliageWarp),
       makeVisFlatPipeline(st, mod, mirrors, far, isUnder, foliageWarp),
       makeVisEdgePipeline(st, mod, mirrors, far, isUnder, foliageWarp),
       makeVisPanesPipeline(st, mod, mirrors, far, isUnder, foliageWarp),
+      visWalls(st, mod),
+      visNear(st, mod),
     ])
-    const walls = await visWalls(st, mod)
-    return coarse && flat && edge && (walls || !st.farWallsEnabled) ? [coarse, flat, edge, panes ?? edge] as const : null
+    return coarse && flat && edge && (walls || !st.farWallsEnabled) && (near || !st.nearLaterEnabled)
+      ? [coarse, flat, edge, panes ?? edge] as const : null
   })
 }
 
@@ -972,8 +1030,9 @@ export function createLayouts(st: MarchState): void {
   })
   st.visLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visLayout1] })
 
-  // (The coarse and the edge stage also leave pixels to later passes, 11: `cs_vis_walls` reads the far walls among them, 12, and says of some that they go on, 13.)
+  // (The coarse and the edge stage also leave pixels to later passes, 11/15: `cs_vis_walls` reads 12 and writes 13; `cs_vis_near` reads 14 and writes 11.)
   const LATER: GPUBindGroupLayoutEntry = { binding: 11, visibility: C, buffer: { type: 'storage' } }
+  const NEAR_RW: GPUBindGroupLayoutEntry = { binding: 15, visibility: C, buffer: { type: 'storage' } }
   st.visCoarseLayout1 = st.device.createBindGroupLayout({
     label: 'march-vis-coarse-bgl1',
     entries: [
@@ -983,6 +1042,7 @@ export function createLayouts(st: MarchState): void {
       { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
       TREE_VEIL,
       LATER,
+      NEAR_RW,
     ],
   })
   st.visCoarseLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visCoarseLayout1] })
@@ -997,6 +1057,17 @@ export function createLayouts(st: MarchState): void {
     ],
   })
   st.visWallsLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visWallsLayout1] })
+  st.visNearLayout1 = st.device.createBindGroupLayout({
+    label: 'march-vis-near-bgl1',
+    entries: [
+      { binding: 0, visibility: C, buffer: {} },
+      { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+      { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+      LATER,
+      { binding: 14, visibility: C, buffer: { type: 'read-only-storage' } },
+    ],
+  })
+  st.visNearLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visNearLayout1] })
 
   st.visFlatLayout1 = st.device.createBindGroupLayout({
     label: 'march-vis-flat-bgl1',
@@ -1026,6 +1097,7 @@ export function createLayouts(st: MarchState): void {
       LATER,
       { binding: 8, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 9, visibility: C, buffer: { type: 'read-only-storage' } },
+      NEAR_RW,
     ],
   })
   st.visEdgeLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visEdgeLayout1] })
@@ -1261,22 +1333,24 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
     bootPodium ? withShader(st.device, 'march-vis-podium', visPodiumCode(st.traceDeps), (mod) => makeVisPodiumPipeline(st, mod)) : Promise.resolve<GPUComputePipeline | null>(null),
     st.hasCompute
       ? withShader(st.device, 'march-vis', visCode(st.world, st.traceDeps, st.behind), async (mod) => {
-          const [plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors, panesMirrors] = await Promise.all([
+          const [plain, mirrors, under, coarsePlain, flatPlain, edgePlain, panesPlain, coarseMirrors, flatMirrors, edgeMirrors, panesMirrors] = await Promise.all([
             st.oneForm ? null : makeVisPipeline(st, mod, false, false, false),
             st.bootMirrors ? makeVisPipeline(st, mod, true, st.oneForm, false) : Promise.resolve(null),
             dive ? makeVisPipeline(st, mod, false, false, true).catch(diveFailed) : null,
             bootSparseVis ? makeVisCoarsePipeline(st, mod, false, false, false) : Promise.resolve(null),
             bootSparseVis ? makeVisFlatPipeline(st, mod, false, false, false) : Promise.resolve(null),
             bootSparseVis ? makeVisEdgePipeline(st, mod, false, false, false) : Promise.resolve(null),
+            bootSparseVis ? makeVisPanesPipeline(st, mod, false, false, false) : Promise.resolve(null),
             bootSparseVis && st.bootMirrors ? makeVisCoarsePipeline(st, mod, true, false, false) : Promise.resolve(null),
             bootSparseVis && st.bootMirrors ? makeVisFlatPipeline(st, mod, true, false, false) : Promise.resolve(null),
             bootSparseVis && st.bootMirrors ? makeVisEdgePipeline(st, mod, true, false, false) : Promise.resolve(null),
             bootSparseVis && st.bootMirrors ? makeVisPanesPipeline(st, mod, true, false, false) : Promise.resolve(null),
             bootSparseVis ? visWalls(st, mod) : Promise.resolve(null),
+            bootSparseVis ? visNear(st, mod) : Promise.resolve(null),
           ])
-          return { mod, plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors, panesMirrors }
+          return { mod, plain, mirrors, under, coarsePlain, flatPlain, edgePlain, panesPlain, coarseMirrors, flatMirrors, edgeMirrors, panesMirrors }
         })
-      : Promise.resolve({ mod: null, plain: null, mirrors: null, under: null, coarsePlain: null, flatPlain: null, edgePlain: null, coarseMirrors: null, flatMirrors: null, edgeMirrors: null, panesMirrors: null }),
+      : Promise.resolve({ mod: null, plain: null, mirrors: null, under: null, coarsePlain: null, flatPlain: null, edgePlain: null, panesPlain: null, coarseMirrors: null, flatMirrors: null, edgeMirrors: null, panesMirrors: null }),
     bootHalfGbuf ? withShader(st.device, 'march-half-gbuf', halfGbufCode(st.traceDeps), (mod) => makeHalfGbufPipeline(st, mod)) : Promise.resolve<GPURenderPipeline | null>(null),
     bootSplitRefl || bootSurface
       ? withShader(st.device, 'march-refl', reflCode(st.world, st.reflDeps, st.canF16), async (mod) => {
@@ -1320,7 +1394,7 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   if (visInit.plain) st.visPipelines.set(plainKey, visInit.plain)
   if (visInit.mirrors) st.visPipelines.set(mirrorsKey, visInit.mirrors)
   if (visInit.coarsePlain && visInit.flatPlain && visInit.edgePlain) {
-    st.sparsePipelines.set(plainKey, [visInit.coarsePlain, visInit.flatPlain, visInit.edgePlain, visInit.edgePlain])
+    st.sparsePipelines.set(plainKey, [visInit.coarsePlain, visInit.flatPlain, visInit.edgePlain, visInit.panesPlain ?? visInit.edgePlain])
   }
   if (visInit.coarseMirrors && visInit.flatMirrors && visInit.edgeMirrors) {
     st.sparsePipelines.set(mirrorsKey, [visInit.coarseMirrors, visInit.flatMirrors, visInit.edgeMirrors, visInit.panesMirrors ?? visInit.edgeMirrors])

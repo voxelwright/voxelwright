@@ -79,7 +79,7 @@ node engine/perf/shader-isa.mjs --diff before.wgsl after.wgsl
 
 It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. `--pass` takes `marchVis`, `marchShade`, `taa`, `puffs` or `all`:
 
-- `marchVis` reports the five pipelines the desktop city runs (`cs_vis_coarse`, `cs_vis_edges`, `cs_vis_edges:panes`, `cs_vis_flat`, `cs_vis_walls`), with the constants `engine/page/march/pipelines.ts` sets for them, and the fallback `cs_vis`. `--entry` picks one entry point.
+- `marchVis` reports the six pipelines the desktop city runs (`cs_vis_coarse`, `cs_vis_edges`, `cs_vis_edges:panes`, `cs_vis_flat`, `cs_vis_walls`, `cs_vis_near`), with the constants `engine/page/march/pipelines.ts` sets for them, and the fallback `cs_vis`. `--entry` picks one entry point.
 - `marchShade` reports the `day`, `night` and `live-sun` variants. `--pipeline` picks one.
 
 Read the numbers as A/B deltas:

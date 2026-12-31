@@ -238,7 +238,7 @@ await test('materializeOverrides converts defaults, rejects undeclared keys, and
 
 await test('every engine pass default override key is declared in its real WGSL and marchVis matches pipelines.ts exactly', async () => {
   const { visCoarseDesc, visDesc, visEdgeDesc, visFlatDesc } = await import('../page/march/pipelines.ts')
-  const stubSt = { farWallsEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
+  const stubSt = { farWallsEnabled: true, nearLaterEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
   const stubMod = {}
 
   const visSpecs = await extractEnginePassShaders('marchVis')
@@ -260,6 +260,7 @@ await test('every engine pass default override key is declared in its real WGSL 
   assert.equal(visByLabel['marchVis:cs_vis_edges:panes'].overrides.PANES_LATER, undefined)
   assert.equal(visByLabel['marchVis:cs_vis_edges:panes'].overrides.FAR_MODEL, 1)
   assert.deepEqual(visByLabel['marchVis:cs_vis_flat'].overrides, visFlatDesc(stubSt, stubMod, true, true, false, true).compute.constants)
+  assert.deepEqual(visByLabel['marchVis:cs_vis_near'].overrides, { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, WARP_LATER: 0, PANES_LATER: 0, FAR_LATER: 1, NEAR_LATER: 0, FAR_PASS: 0 })
   assert.deepEqual(visByLabel['marchVis:cs_vis_walls'].overrides, { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 })
   assert.deepEqual(visByLabel['marchVis:cs_vis'].overrides, visDesc(stubSt, stubMod, true, true, false, true).compute.constants)
 
@@ -630,10 +631,10 @@ await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepar
   assert.equal(taaPrep.stage, 'compute')
   assert.ok(taaPrep.primary.registers >= 16)
 
-  // Default marchVis inspects all 5 live desktop pipelines (including march-vis-panes) + fallback cs_vis.
+  // Default marchVis inspects all 6 live desktop pipelines (including march-vis-near and march-vis-panes) + fallback cs_vis.
   const vis = await inspectEnginePass('marchVis', { binaryPath: nativeBin })
   assert.equal(vis.pass, 'marchVis')
-  assert.equal(vis.pipelines.length, 6)
+  assert.equal(vis.pipelines.length, MARCH_VIS_SPECS.length)
   assert.deepEqual(vis.pipelines.map((p) => p.label), MARCH_VIS_SPECS.map((s) => s.label))
   const byLabel = Object.fromEntries(vis.pipelines.map((p) => [p.label, p]))
   for (const spec of MARCH_VIS_LIVE_SPECS) {

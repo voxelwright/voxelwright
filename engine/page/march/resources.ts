@@ -7,7 +7,7 @@ import type { TargetAux } from './types.ts'
 import { GLOBALS, SUNLIT } from './wgsl-lib.ts'
 import { treeCommonWgsl, SKY_COLUMN } from '../march-trace.ts'
 import { TRACE_PARAMS_BYTES } from '../march-trace/common.ts'
-import { LATER_GO, LATER_HEAD } from '../march-trace/vis.ts'
+import { LATER_GO, LATER_HEAD, NEAR_HEAD } from '../march-trace/vis.ts'
 import { ROAD_BASIS } from '../road-surface.ts'
 import { createRoadRunoff } from '../road-runoff.ts'
 import { noteLazyFailure } from '../build-skew.ts'
@@ -452,6 +452,7 @@ export function ensureVisTextures(st: MarchState, w: number, h: number) {
   st.visPanesBind1 = null
   st.visAgainBind1 = null
   st.visWallsBind1 = null
+  st.visNearBind1 = null
   st.reflClassifyBind1 = null
   st.reflTraceBind1 = null
   st.reflDenoiseBind1 = null
@@ -466,6 +467,8 @@ export function ensureVisTextures(st: MarchState, w: number, h: number) {
 export const FAR_GOES = 3
 /** What a list of what is left for later begins as: its two indirect calls and counts, one row for each number of goes. */
 export const LATER_RESET_BYTES = (LATER_GO + 4) * 4
+/** Reset row size for `nearBuf`: `[wgX=0, wgY=1, wgZ=1, count=0, coarse=0|1, 0, 0, 0]` (`NEAR_HEAD * 4` bytes, #2855). */
+export const NEAR_RESET_BYTES = NEAR_HEAD * 4
 
 export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
   const needW = Math.max(1, (w + 1) >> 1)
@@ -505,7 +508,27 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
     st.visPanesBind1 = null
     st.visAgainBind1 = null
     st.visWallsBind1 = null
+    st.visNearBind1 = null
   }
+  const nearPixels = st.nearLaterEnabled ? needPixels : 1
+  if (nearPixels > st.nearCapPixels || !st.nearBuf) {
+    st.nearCapPixels = Math.max(st.nearCapPixels, nearPixels)
+    st.nearBuf?.destroy()
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+    st.nearBuf = st.device.createBuffer({ label: 'march-vis-near', size: (NEAR_HEAD + st.nearCapPixels * 4) * 4, usage })
+    st.visCoarseBind1 = null
+    st.visEdgeBind1 = null
+    st.visNearBind1 = null
+  }
+  if (!st.nearResetBuf) {
+    st.nearResetBuf = st.device.createBuffer({ label: 'march-vis-near-reset', size: 2 * NEAR_RESET_BYTES, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true })
+    const words = new Uint32Array(st.nearResetBuf.getMappedRange())
+    // Row 0: full-res edge pass (coarse = 0); Row 1: coarse 2x2 pass (coarse = 1).
+    words.set([0, 1, 1, 0, 0, 0, 0, 0], 0)
+    words.set([0, 1, 1, 0, 1, 0, 0, 0], NEAR_HEAD)
+    st.nearResetBuf.unmap()
+  }
+  const nearNone = (st.nearNoneBuf ??= st.device.createBuffer({ label: 'march-vis-near-none', size: (NEAR_HEAD + 4) * 4, usage: GPUBufferUsage.STORAGE }))
   if (!st.laterResetBuf) {
     st.laterResetBuf = st.device.createBuffer({ label: 'march-vis-later-reset', size: (FAR_GOES + 1) * LATER_RESET_BYTES, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true })
     const words = new Uint32Array(st.laterResetBuf.getMappedRange())
@@ -530,6 +553,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
     st.visCoarseBind1 = null
     st.visFlatBind1 = null
     st.visWallsBind1 = null
+    st.visNearBind1 = null
   }
   if (!st.visCoarseBind1) {
     st.visCoarseBind1 = st.device.createBindGroup({
@@ -541,6 +565,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 3, resource: st.vis1CoarseView! },
         { binding: 10, resource: st.treeVeilView },
         { binding: 11, resource: { buffer: st.laterBuf } },
+        { binding: 15, resource: { buffer: st.nearBuf } },
       ],
     })
   }
@@ -561,7 +586,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
       ],
     })
   }
-  const edges = (args: GPUBufferBinding, list: GPUBufferBinding, later: GPUBuffer) => st.device.createBindGroup({
+  const edges = (args: GPUBufferBinding, list: GPUBufferBinding, later: GPUBuffer, near: GPUBuffer) => st.device.createBindGroup({
     layout: st.visEdgeLayout1,
     entries: [
       { binding: 0, resource: { buffer: st.traceParams } },
@@ -572,10 +597,11 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
       { binding: 8, resource: args },
       { binding: 9, resource: list },
       { binding: 11, resource: { buffer: later } },
+      { binding: 15, resource: { buffer: near } },
     ],
   })
-  const takenUp = (list: GPUBuffer, later: GPUBuffer) => edges({ buffer: list, offset: LATER_GO * 4, size: 16 }, { buffer: list, offset: LATER_HEAD * 4 }, later)
-  st.visEdgeBind1 ??= edges({ buffer: st.edgeArgsBuf }, { buffer: st.edgeListBuf }, st.laterBuf)
+  const takenUp = (list: GPUBuffer, later: GPUBuffer) => edges({ buffer: list, offset: LATER_GO * 4, size: 16 }, { buffer: list, offset: LATER_HEAD * 4 }, later, nearNone)
+  st.visEdgeBind1 ??= edges({ buffer: st.edgeArgsBuf }, { buffer: st.edgeListBuf }, st.laterBuf, st.nearBuf)
   // (A ray through a pane ends in this pass whatever it meets: it leaves nothing, and its own list cannot be written while it is read.)
   st.visPanesBind1 ??= takenUp(st.laterBuf, st.laterNoneBuf)
   st.visAgainBind1 ??= takenUp(st.againBuf, st.laterBuf)
@@ -591,6 +617,19 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
       ],
     })
     st.visWallsBind1 = [walls(st.vis0CoarseView!, st.vis1CoarseView!), walls(st.vis0View, st.vis1View)]
+  }
+  if (!st.visNearBind1) {
+    const near = (vis0: GPUTextureView, vis1: GPUTextureView) => st.device.createBindGroup({
+      layout: st.visNearLayout1,
+      entries: [
+        { binding: 0, resource: { buffer: st.traceParams } },
+        { binding: 2, resource: vis0 },
+        { binding: 3, resource: vis1 },
+        { binding: 11, resource: { buffer: st.laterBuf! } },
+        { binding: 14, resource: { buffer: st.nearBuf! } },
+      ],
+    })
+    st.visNearBind1 = [near(st.vis0CoarseView!, st.vis1CoarseView!), near(st.vis0View, st.vis1View)]
   }
 }
 
@@ -1044,6 +1083,7 @@ export function createFrameBuffers(st: MarchState): void {
   st.visPanesBind1 = null
   st.visAgainBind1 = null
   st.visWallsBind1 = null
+  st.visNearBind1 = null
   st.edgeArgsResetBuf = null
   st.edgeArgsBuf = null
   st.edgeArgsReadBuf = null
@@ -1054,6 +1094,10 @@ export function createFrameBuffers(st: MarchState): void {
   st.laterCapPixels = 0
   st.laterResetBuf = null
   st.laterNoneBuf = null
+  st.nearBuf = null
+  st.nearCapPixels = 0
+  st.nearResetBuf = null
+  st.nearNoneBuf = null
   st.halfGbufBind1 = null
   st.shadeBind1 = null
   st.shadeBind1Refl = null
@@ -1237,7 +1281,9 @@ export function releaseScreenTargets(st: MarchState): void {
   if (st.laterBuf) { safe(() => st.laterBuf!.destroy()); st.laterBuf = null }
   if (st.againBuf) { safe(() => st.againBuf!.destroy()); st.againBuf = null }
   st.laterCapPixels = 0
-  st.visCoarseBind1 = null; st.visFlatBind1 = null; st.visEdgeBind1 = null; st.visPanesBind1 = null; st.visAgainBind1 = null; st.visWallsBind1 = null
+  if (st.nearBuf) { safe(() => st.nearBuf!.destroy()); st.nearBuf = null }
+  st.nearCapPixels = 0
+  st.visCoarseBind1 = null; st.visFlatBind1 = null; st.visEdgeBind1 = null; st.visPanesBind1 = null; st.visAgainBind1 = null; st.visWallsBind1 = null; st.visNearBind1 = null
   for (const tex of halfGbufTextures(st)) safe(() => tex.destroy())
   forgetHalfGbuf(st)
   if (st.reflHistTex) { safe(() => st.reflHistTex![0].destroy()); safe(() => st.reflHistTex![1].destroy()); st.reflHistTex = null; st.reflHistView = null }

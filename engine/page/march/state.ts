@@ -118,6 +118,8 @@ export class MarchState {
   visCoarseLayout!: GPUPipelineLayout
   visWallsLayout1!: GPUBindGroupLayout
   visWallsLayout!: GPUPipelineLayout
+  visNearLayout1!: GPUBindGroupLayout
+  visNearLayout!: GPUPipelineLayout
   visEdgeLayout!: GPUPipelineLayout
   halfGbufLayout0!: GPUBindGroupLayout
   halfGbufLayout1!: GPUBindGroupLayout
@@ -288,6 +290,8 @@ export class MarchState {
   visAgainBind1!: GPUBindGroup | null
   /** The far walls' own pass, onto the coarse stage's textures and the full ones. */
   visWallsBind1!: readonly [GPUBindGroup, GPUBindGroup] | null
+  /** Near L0 surface refinement pass (`cs_vis_near`), onto the coarse stage's textures and the full ones (#2855). */
+  visNearBind1!: readonly [GPUBindGroup, GPUBindGroup] | null
   /** What the walking stages leave for later passes (`march-trace/vis.ts` LaterRW), and the rays that go on past a far wall. */
   laterBuf!: GPUBuffer | null
   againBuf!: GPUBuffer | null
@@ -295,11 +299,21 @@ export class MarchState {
   /** What such a list begins a pass as, by how often its rays may still go on, and one for a pass that leaves nothing. */
   laterResetBuf!: GPUBuffer | null
   laterNoneBuf!: GPUBuffer | null
+  /** Compacted near L0 refinement list (`march-trace/vis.ts` NearRW), reset rows (full/coarse), and 1-entry stand-in (#2855). */
+  nearBuf!: GPUBuffer | null
+  nearCapPixels!: number
+  nearResetBuf!: GPUBuffer | null
+  nearNoneBuf!: GPUBuffer | null
   /** The coarse and edge stages leave a pane that is looked through to a pass that has the whole walk in it. */
   panesLaterEnabled!: boolean
+  /** Desktop coarse/edge stages defer near L0 surface refinement to `cs_vis_near` (#2855). */
+  nearLaterEnabled!: boolean
   visWallsPipeline: GPUComputePipeline | null = null
   visWallsOf: GPUShaderModule | null = null
   visWallsMade: Promise<GPUComputePipeline | null> = Promise.resolve(null)
+  visNearPipeline: GPUComputePipeline | null = null
+  visNearOf: GPUShaderModule | null = null
+  visNearMade: Promise<GPUComputePipeline | null> = Promise.resolve(null)
   edgeArgsResetBuf!: GPUBuffer | null
   edgeArgsBuf!: GPUBuffer | null
   edgeArgsReadBuf!: GPUBuffer | null
