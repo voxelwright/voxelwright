@@ -280,6 +280,11 @@ export function dedupRecordedEdits(edits: RecorderReport['edits'] = [], events: 
 const trackedKeys: ReadonlySet<string> = new Set(TRACKED_KEYS)
 const eventKinds = new Set(['impact', 'tool', 'anomaly', 'marker', 'blast_latency', 'invisible_hit', 'mount', 'dismount', 'teleport'])
 
+function rotation(value: unknown): [number, number, number, number] | null {
+  return Array.isArray(value) && value.length === 4 && value.every(isFiniteNum)
+    ? [value[0], value[1], value[2], value[3]] : null
+}
+
 function sample(k: Frame, keyframeIndex: number, tMs: number, anchor: number | null) {
   const held = Array.isArray(k.input?.held) ? k.input.held.filter(v => trackedKeys.has(v)) : []
   const stick = asVec2(k.input?.stick)
@@ -292,7 +297,10 @@ function sample(k: Frame, keyframeIndex: number, tMs: number, anchor: number | n
     inputTop: safeToken(k.inputTop, 32),
     input: { held: [...new Set(held)].sort(), stick, missing: held.length !== k.input?.held?.length || !Array.isArray(k.input?.held) },
     foot: foot && feet ? { at: feet, speed: numeric(foot.speed), yaw: numeric(foot.yaw), aloft: foot.aloft === true, canopy: foot.canopy === true } : null,
-    ride: ride && car ? { at: car, kmh: numeric(ride.kmh), id: numeric(ride.id) } : null,
+    ride: ride && car ? {
+      at: car, kmh: numeric(ride.kmh), id: numeric(ride.id), rot: rotation(ride.rot), front: asVec3(ride.front),
+      drifting: typeof ride.drifting === 'boolean' ? ride.drifting : null, dents: numeric(ride.dents),
+    } : null,
     streetRng: numeric(k.streetRng),
   }
 }
@@ -302,10 +310,10 @@ function position(k: Sample) {
   return at ? asVec3(at.map(n => n / 10)) : asVec3(k.pose)
 }
 
-function bracket(frames: Sample[], anchor: number | null, course: boolean) {
+function bracket(frames: Sample[], anchor: number | null, course: boolean, beforeStrike: boolean) {
   // Only the course defines order inside one timestamp. For the recorder,
   // retain the equal-time sample in the window and use strict neighbours.
-  const before = anchor === null ? null : frames.findLast(f => f.tMs < anchor || (course && f.tMs === anchor)) ?? null
+  const before = anchor === null ? null : frames.findLast(f => f.tMs < anchor || (beforeStrike && f.tMs === anchor)) ?? null
   const after = anchor === null ? null : frames.find(f => f.tMs > anchor) ?? null
   const a = before && position(before), b = after && position(after)
   const displacementM = a && b ? round3(vec3Dist(a, b)) : null
@@ -380,8 +388,11 @@ function analyse(report: RecorderReport, options: InspectOptions) {
   const anchor = explicit ? null : strikes[index] ?? null
   const anchorTMs = options.tMs ?? anchor?.tMs ?? (options.strike === undefined ? numeric(raw.at(-1)?.t) : null)
   const frames = raw.flatMap((k, i) => isFiniteNum(k?.t) ? [sample(k, i, k.t, anchorTMs)] : [])
-  const surrounding = bracket(frames, anchorTMs, course && !!anchor)
-  const approach = course ? inspectCourse(report, frames, anchor) : null
+  // The evidence window can move anywhere. Measure the attempt from
+  // its own blast even when the chosen window does not contain it.
+  const courseStrike = course ? strikes[0] ?? null : null
+  const surrounding = bracket(frames, anchorTMs, course, courseStrike?.tMs === anchorTMs)
+  const approach = course ? inspectCourse(report, frames, courseStrike) : null
   const missingFields: string[] = []
   const missing = (field: string) => missingFields.push(field)
   if (!source.build) missing('meta.build')
@@ -403,6 +414,8 @@ function analyse(report: RecorderReport, options: InspectOptions) {
   if (frames.some(k => k.input.missing)) missing('keyframes.input')
   if (frames.some(k => !k.input.stick)) missing('keyframes.input.stick')
   if (!report.edits) missing('edits')
+  if (deduped.some(e => e.sources.editIndex === null)) missing('edits.event_only')
+  if (course && !courseStrike) missing('course.strike')
   if (!report.events) missing('events')
   if (!anchor && !explicit) missing('strike')
   if (strikes.some(k => k.at === null || k.radius === null)) missing('strike.geometry')
@@ -458,14 +471,44 @@ function analyse(report: RecorderReport, options: InspectOptions) {
     },
   }
   const incomplete = missingFields.some(f => f.startsWith('truncated.') || f.startsWith('bracket.') ||
-    ['keyframes', 'keyframes.t', 'keyframes.pose', 'keyframes.input', 'keyframes.input.stick', 'keyframes.mode', 'strike', 'strike.geometry'].includes(f) ||
+    ['edits', 'edits.event_only', 'course.strike', 'keyframes', 'keyframes.t', 'keyframes.pose', 'keyframes.input', 'keyframes.input.stick', 'keyframes.mode', 'strike', 'strike.geometry'].includes(f) ||
     (course && ['course', 'seed', 'keyframes.foot', 'per_tick_inputs'].includes(f)))
-  return { summary, frames, strikes, clock, incomplete, window: { keyframes, edits, events, anomalies, omittedEvents: nearby.length - events.length } }
+  return { summary, frames, strikes, deduped, clock, incomplete, window: { keyframes, edits, events, anomalies, omittedEvents: nearby.length - events.length } }
 }
 
 export function inspectTrace(report: RecorderReport, options: InspectOptions = {}) {
   const { summary: { evidenceLinks, ...summary }, clock, window } = analyse(report, options)
   return { mode: 'inspect', ...summary, clock, warnings: clock.issues, window: { ...window, evidenceLinks }, rerun: rerun(options) }
+}
+
+// Event mirrors record geometry but omit the operation-specific fields.
+// Their absence is reported as incomplete evidence, never a change of value.
+function editChange(a: Edit | undefined, b: Edit | undefined) {
+  if (!a) return 'candidate_only'
+  if (!b) return 'baseline_only'
+  if (a.tMs !== b.tMs) return 'shifted'
+  if (a.op !== b.op) return 'op_changed'
+  const partial = a.sources.editIndex === null || b.sources.editIndex === null
+  for (const key of ['at', 'radius', 'spark', 'kind', 'from', 'speed'] as const) {
+    if ((partial || key === 'spark') && (a[key] === null || b[key] === null)) continue
+    if (!equal(a[key], b[key])) return key === 'at' || key === 'radius' ? 'spatial_changed' : key + '_changed'
+  }
+  return null
+}
+
+function firstEditChange(base: Edit[], candidate: Edit[]) {
+  for (let i = 0; i < Math.max(base.length, candidate.length); i++) {
+    const a = base[i], b = candidate[i]
+    const status = editChange(a, b)
+    if (!status) continue
+    return {
+      kind: 'edit', editIndex: i, status,
+      baselineTMs: a?.tMs ?? null, candidateTMs: b?.tMs ?? null,
+      baselineSources: a?.sources ?? null, candidateSources: b?.sources ?? null,
+      detail: `edit[${i}] ${a?.op ?? 'missing'} vs ${b?.op ?? 'missing'} (${status})`,
+    }
+  }
+  return null
 }
 
 function compareStrikes(base: Edit[], candidate: Edit[]) {
@@ -476,8 +519,7 @@ function compareStrikes(base: Edit[], candidate: Edit[]) {
   for (let i = 0; i < Math.max(base.length, candidate.length); i++) {
     const a = base[i], b = candidate[i]
     const offsetMs = a && b ? round3(b.tMs - a.tMs) : null
-    const status = !a ? 'candidate_only' : !b ? 'baseline_only' : offsetMs ? 'shifted'
-      : !equal(a.at, b.at) || a.radius !== b.radius ? 'spatial_changed' : a.spark !== b.spark ? 'spark_changed' : null
+    const status = editChange(a, b)
     if (status) changes.push({
       strikeIndex: i, status, offsetMs, baselineTMs: a?.tMs ?? null, candidateTMs: b?.tMs ?? null,
       spatialDeltaCells: a?.at && b?.at ? round3(vec3Dist(a.at, b.at)) : null,
@@ -544,10 +586,11 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
   }
   if (missingTimes || !compatibleClocks) return {
     ...result, verdict: missingTimes ? 'incomplete_data' : 'incompatible_clocks',
-    strikeComparison: null, inputComparison: null, firstDivergence: null,
+    firstChangedEdit: null, strikeComparison: null, inputComparison: null, firstDivergence: null,
   }
 
   const shiftedStrikes = compareStrikes(a.strikes, b.strikes)
+  const firstChangedEdit = firstEditChange(a.deduped, b.deduped)
   const inputs = compareFrames(a.frames, b.frames)
   const t0 = baseline.timeOrigin.anchorTMs, t1 = candidate.timeOrigin.anchorTMs
   const differences: (Difference & { kind: string; detail: string })[] = []
@@ -559,6 +602,7 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
   if (setup.length) differences.push({ kind: 'setup', baselineTMs: 0, candidateTMs: 0, detail: `Different starting conditions (${setup.join(', ')})` })
   const strike = shiftedStrikes[0]
   if (strike) differences.push({ ...strike, kind: 'strike', detail: `strike[${strike.strikeIndex}] ${strike.status}` })
+  if (firstChangedEdit) differences.push(firstChangedEdit)
   const { firstChangedInput: input, firstPoseDivergence: pose, firstTimestampShift: timing } = inputs
   if (timing) differences.push({ ...timing, kind: 'timestamp_shift', detail: `keyframe[${timing.keyframeIndex}] timing changed by ${timing.timeOffsetMs} ms` })
   if (input) differences.push({ ...input, kind: 'input', detail: `keyframe[${input.keyframeIndex}] input changed (${input.changes.join(', ')})` })
@@ -572,8 +616,8 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
   }
   const firstTime = (d: Difference) => Math.min(d.baselineTMs ?? Infinity, d.candidateTMs ?? Infinity)
   // The course commits each controller step before the strike with that timestamp.
-  const rank = (d: typeof differences[number]) => d.kind === 'strike' && baseline.approach ? 1 : 0
-  const firstDivergence = differences.sort((x, y) => firstTime(x) - firstTime(y) || rank(x) - rank(y))[0] ?? null
+  const rank = (d: typeof differences[number]) => (d.kind === 'strike' || d.kind === 'edit') && baseline.approach ? 1 : 0
+  const firstDivergence = differences.sort((x, y) => firstTime(x) - firstTime(y) || rank(x) - rank(y)).at(0) ?? null
   return {
     ...result, verdict: a.incomplete || b.incomplete ? 'incomplete_data' : firstDivergence ? 'diverged' : 'identical',
     strikeComparison: {
@@ -581,7 +625,7 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
       anchorOffsetMs: t0 !== null && t1 !== null ? round3(t1 - t0) : null,
       anchorBracketShifted: (['before', 'after'] as const).some(k => baseline.bracket[k]?.keyframeIndex !== candidate.bracket[k]?.keyframeIndex),
     },
-    inputComparison: inputs, firstDivergence,
+    firstChangedEdit, inputComparison: inputs, firstDivergence,
   }
 }
 
@@ -603,7 +647,13 @@ function formatTextInspect(res: ReturnType<typeof inspectTrace>) {
 function formatTextCompare(res: ReturnType<typeof compareTraces>) {
   const lines = [`gameplay-lab compare (${res.observationMode}) · verdict=${res.verdict} · compatibleClocks=${res.compatibleClocks}`]
   lines.push(...res.clockComparison.mismatchReasons)
-  for (const side of [res.baseline, res.candidate]) {
+  const { baseline, candidate } = res.clockComparison
+  if (res.compatibleClocks) {
+    for (const warning of new Set([...baseline.issues, ...candidate.issues])) lines.push('  ' + warning)
+  }
+  for (const [name, side] of [['baseline', res.baseline], ['candidate', res.candidate]] as const) {
+    const p = side.provenance
+    lines.push(`  ${name} build=${p.build ?? '?'} core=${p.coreBuildHash ?? '?'} dirty=${p.dirty ?? '?'}`)
     if (side.approach) lines.push('  ' + describeApproach(side.approach))
     if (res.verdict === 'incomplete_data') lines.push('  missing ' + side.missingFields.join(', '))
   }

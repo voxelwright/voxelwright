@@ -622,3 +622,88 @@ it('keeps unknown event labels and tool names out of the output', () => {
   report.events = [{ t: 1050, kind: 'PRIVATE_KIND' }, { t: 1050, kind: 'tool', data: { name: 'PRIVATE_NAME' } }]
   assert.doesNotMatch(JSON.stringify(inspectTrace(report)), /PRIVATE_/)
 })
+
+it('reports the earliest changed world edit even when the strike stream matches', () => {
+  const original = loadReportFile(FIXTURE_BLASTS)
+  for (const op of ['cut', 'ignite', 'place', 'set', 'shoot', 'reset'] as const) {
+    const changed = clone(original)
+    const at: [number, number, number] = [521300, 300, 663390]
+    changed.edits = [...changed.edits!, { t: 30000, op, at, radius: 20 }]
+    changed.events = [...changed.events!, { t: 30000, kind: 'edit:' + op, data: { at, radius: 20 } }]
+    const diff = compareTraces(original, changed)
+    assert.equal(diff.verdict, 'diverged', op)
+    assert.equal(diff.firstDivergence?.kind, 'edit')
+    assert.equal(diff.firstDivergence?.candidateTMs, 30000)
+    assert.match(diff.firstDivergence!.detail, new RegExp(op))
+    assert.equal(diff.strikeComparison?.shiftedStrikes.length, 0)
+  }
+  const base = courseTrace()
+  base.edits = [...base.edits!, { t: 500, op: 'shoot', from: [1, 2, 3], speed: [0, 0, -10], kind: 1 }]
+  for (const key of ['kind', 'from', 'speed'] as const) {
+    const changed = clone(base)
+    const shot = changed.edits![1]!
+    if (key === 'kind') shot.kind = 2
+    else shot[key]![1] += 1
+    assert.equal(compareTraces(base, changed).firstDivergence?.candidateTMs, 500, key)
+  }
+})
+
+it('keeps the sampled crossing and course clock when focusing on a time', () => {
+  const base = courseTrace()
+  const tMs = 2083
+  const whole = inspectTrace(base)
+  const focused = inspectTrace(base, { tMs, beforeMs: 50, afterMs: 50 })
+  assert.equal(focused.timeOrigin.anchorKind, 'explicit_t_ms')
+  assert.equal(focused.anchor, null)
+  assert.equal(focused.approach?.firstPastFarFaceMs, tMs)
+  assert.deepEqual(focused.approach, whole.approach)
+  assert.equal(focused.bracket.caseRole, 'moving_course')
+  assert.equal(focused.bracket.contactTimeStatus, 'contact_not_sampled')
+  assert.equal(inspectTrace(base, { tMs: 1000 }).bracket.before?.step, 60)
+  const diff = compareTraces(base, clone(base), { tMs })
+  assert.equal(diff.candidate.approach?.firstPastFarFaceMs, tMs)
+  assert.equal(diff.verdict, 'identical')
+})
+
+it('treats event-only edits as incomplete, without manufacturing a spark change', () => {
+  const recorded = loadReportFile(FIXTURE_BLASTS)
+  for (const edits of [undefined, []]) {
+    const partial = { ...recorded, edits }
+    const diff = compareTraces(recorded, partial)
+    assert.equal(diff.verdict, 'incomplete_data')
+    assert.equal(diff.firstDivergence, null)
+    assert.equal(diff.strikeComparison?.shiftedStrikes.length, 0)
+    assert.equal(diff.candidate.counts.dedupedStrikes, 15)
+  }
+  const changed = clone(recorded)
+  changed.edits![0]!.spark = !recorded.edits![0]!.spark
+  assert.equal(compareTraces(recorded, changed).strikeComparison?.shiftedStrikes[0]?.status, 'spark_changed')
+})
+
+it('includes vehicle orientation even when the camera is unchanged', () => {
+  const original = loadReportFile('engine/test/fixtures/sessions/sf-drive-coupe-crashes.json')
+  const changed = clone(original)
+  const k = changed.keyframes!.findIndex(f => f.ride)
+  changed.keyframes![k]!.ride!.rot = [0, 1, 0, 0]
+  const tMs = original.keyframes![5]!.t
+  assert.equal(compareTraces(original, changed, { tMs }).firstDivergence?.keyframeIndex, k)
+})
+
+it('shows build, core, dirty state and clock drift in a text comparison', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gameplay-provenance-'))
+  try {
+    const other = makeMovingApproachReport()
+    const baseline = join(dir, 'baseline.json'), candidate = join(dir, 'candidate.json')
+    writeFileSync(baseline, JSON.stringify(other))
+    other.meta!.build = 'next-build'
+    other.meta!.dirty = true
+    other.meta!.coreBuild = courseTrace().meta!.coreBuild
+    other.keyframes![1]!.clock! += 3600
+    writeFileSync(candidate, JSON.stringify(other))
+    const run = runCli([baseline, candidate, '--text'])
+    assert.equal(run.exitCode, 0)
+    for (const word of ['next-build', '131379b9a5f1', 'dirty', 'clock drift']) assert.ok(run.stdout.includes(word), word)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
