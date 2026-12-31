@@ -3,11 +3,11 @@ import { spawnSync } from 'node:child_process'
 import { lstatSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { here, launchChrome, quiet, turn } from '../test/kit.mjs'
-import { overlay } from '../test/sf-overlay.mjs'
-import { abba, clockDriftWarning, encodePNG, initScript, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
+import { abba, clockDriftWarning, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
+
+const ENGINE_DIR = fileURLToPath(new URL('..', import.meta.url))
 
 export const VIEWS = Object.freeze({
   'clay-calm': Object.freeze({ at: [51992.5, null, 66891], look: [80.6, -3], above: 3, size: '1920x1080' }),
@@ -56,7 +56,7 @@ function checkGitStaleness({ engineDir, paths, targetMtimeMs, spawn }) {
 export function detectStaleLinkedDist({
   distArg,
   envDist = process.env.ENGINE_SF_DIST,
-  engineDir = here,
+  engineDir = ENGINE_DIR,
   spawn = spawnSync,
 } = {}) {
   if (distArg || envDist) return null
@@ -87,7 +87,7 @@ export function detectStaleLinkedDist({
  * Fast and never throws on non-git directories.
  */
 export function detectStaleCoreWasm({
-  engineDir = here,
+  engineDir = ENGINE_DIR,
   spawn = spawnSync,
 } = {}) {
   const wasmPath = resolve(engineDir, 'page', 'core.wasm')
@@ -123,6 +123,11 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
   if (staleDistWarning) console.error('warn: ' + staleDistWarning)
   const staleCoreWarning = detectStaleCoreWasm()
   if (staleCoreWarning) console.error('warn: ' + staleCoreWarning)
+  const [{ here, launchChrome, quiet, turn }, { overlay }, { encodePNG, initScript }] = await Promise.all([
+    import('../test/kit.mjs'),
+    import('../test/sf-overlay.mjs'),
+    import('./frame-lab-lib.mjs'),
+  ])
   const resolvedDist = dist ?? process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf')
   const query = new URLSearchParams({ at: [x, y ?? 120, z], look: [yaw, pitch], walk: 0, first: 0, arrival: 0,
     intro: 0, cars: 0, people: 0, hour: 13, rain: 0, scale, sound: 0 })
@@ -186,16 +191,19 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
   }
 }
 
-const usage = `node engine/perf/frame-lab.mjs list | bench | ablate [options]
+const usage = `node engine/perf/frame-lab.mjs list | bench | ablate | inspect <report.json> [options]
   --view clay-calm|clay-wide|tower   --at x,y,z (metres) --look yaw,pitch (degrees)
   --size WxH (defaults: clay-wide 3384x1289, clay-calm/tower 1920x1080) --scale 1 --dist engine/dist-sf --json
-  --pass march-vis|march-shade|LABEL|PREFIX* --iters 32 (even ABBA pair count)
+  --pass march-vis|march-shade|LABEL|PREFIX* --iters 32 (even ABBA pair count) --passes
 bench
   --wgsl source.wgsl | --replace 'old=new' (repeatable) | --patch edits.json
-  --const KEY=NUMBER (repeatable) --diff-png triptych.png
+  --const KEY=NUMBER (repeatable) --diff-png triptych.png [--passes]
 ablate
-  --preset vis-lobes|shade-flags | --matrix variants.json
+  --preset vis-lobes|shade-flags | --matrix variants.json [--passes]
   USE_GTAO=0 selects the legacy openness() raymarch for ambient occlusion.
+inspect <report.json>
+  Offline inspection of a saved frame-lab JSON report (ablate, bench, or raw-frame-*.json; no browser/GPU).
+  --passes appends per-variant per-subpass timing tables; --json emits normalized JSON with markdown.
 A patch is {"replace":[["old","new"]],"constants":{"KEY":0}}. A matrix is an
 array of named patches, e.g. [{"name":"base"},{"name":"off","constants":{"MIRRORS":0}}].
 Both also accept .mjs default exports. WGSL replacements are literal and global.
@@ -212,26 +220,139 @@ function assignment(arg) {
 async function load(file) {
   return /\.(mjs|ts)$/.test(file) ? (await import(pathToFileURL(resolve(file)))).default : JSON.parse(await readFile(file, 'utf8'))
 }
-export function markdown(rows) {
+function escapeCell(value) {
+  return String(value ?? '').replace(/\r\n?|\n/g, ' ').replaceAll('|', '\\|')
+}
+function sanitizeHeading(value) {
+  return String(value ?? '').replace(/\r\n?|\n/g, ' ')
+}
+function fmtFixed(n, digits) {
+  return typeof n === 'number' && Number.isFinite(n) ? n.toFixed(digits) : 'n/a'
+}
+export function formatPassTimings(rows) {
+  const sections = []
+  for (const r of rows) {
+    if (!Array.isArray(r?.passTimings) || !r.passTimings.length) continue
+    sections.push([
+      '### Subpass timings: ' + sanitizeHeading(r.name ?? '(unnamed)'),
+      '',
+      '| Subpass | Base ms | Candidate ms | Median saved ms | Min saved | Max saved |',
+      '| --- | ---: | ---: | ---: | ---: | ---: |',
+      ...r.passTimings.map(p => '| ' + [
+        escapeCell(p?.label || '(unlabelled)'),
+        ...[p?.baseMs, p?.candMs, p?.medianSavedMs, p?.minSavedMs, p?.maxSavedMs].map(n => fmtFixed(n, 4)),
+      ].join(' | ') + ' |'),
+    ].join('\n'))
+  }
+  return sections.join('\n\n')
+}
+export function markdown(rows, { passes = false } = {}) {
   const warning = clockDriftWarning(rows)
-  return [...(warning ? ['**Warning** ' + warning, ''] : []),
+  const summary = [...(warning ? ['**Warning** ' + warning, ''] : []),
     '| Variant | Base ms | Candidate ms | Median saved ms | Min saved | Max saved | Saved % | Differing / total |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...rows.map(r => '| ' + [r.name.replaceAll('|', '\\|'), ...[r.baseMs, r.candMs, r.medianSavedMs, r.minSavedMs, r.maxSavedMs].map(n => n.toFixed(4)),
       r.savedPct?.toFixed(2) ?? 'n/a', r.differingPixels + ' / ' + r.totalPixels].join(' | ') + ' |')].join('\n')
+  if (!passes) return summary
+  const subpasses = formatPassTimings(rows)
+  return subpasses ? summary + '\n\n' + subpasses : summary
 }
+const REQUIRED_TIMING_FIELDS = ['baseMs', 'candMs', 'medianSavedMs', 'minSavedMs', 'maxSavedMs']
+const REQUIRED_PIXEL_FIELDS = ['differingPixels', 'totalPixels']
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+function isReportRow(value) {
+  return Boolean(
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof value.name === 'string' &&
+    value.name.trim().length > 0 &&
+    REQUIRED_TIMING_FIELDS.every(k => isFiniteNumber(value[k])) &&
+    REQUIRED_PIXEL_FIELDS.every(k => isFiniteNumber(value[k]) && value[k] >= 0),
+  )
+}
+export async function inspectReport(filePath, { passes = false, json = false } = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw Error('inspect expects a report JSON file path')
+  }
+  const abs = resolve(filePath)
+  let st
+  try {
+    st = statSync(abs)
+  } catch {
+    throw Error(`Report file not found: ${abs}`)
+  }
+  if (st.isDirectory()) {
+    throw Error(`Expected a frame-lab report JSON file, got a directory: ${abs}. Pass a saved raw-frame-*.json or bench/ablate --json file inside it.`)
+  }
+  let text
+  try {
+    text = await readFile(abs, 'utf8')
+  } catch (err) {
+    throw Error(`Cannot read report file ${abs}: ${err.message}`, { cause: err })
+  }
+  let data
+  try {
+    data = JSON.parse(text)
+  } catch (err) {
+    throw Error(`Report file ${abs} is not valid JSON: ${err.message}`, { cause: err })
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw Error(`Report file ${abs} is not a frame-lab report (expected a JSON object with "rows" or a bench row).`)
+  }
+  let rows, kind
+  if (Array.isArray(data.rows)) {
+    if (!data.rows.length) throw Error(`Report file ${abs} has an empty "rows" array.`)
+    if (!data.rows.every(isReportRow)) {
+      throw Error(`Report file ${abs} contains invalid row entries (expected objects with "name", finite timing fields, and non-negative "differingPixels"/"totalPixels").`)
+    }
+    rows = data.rows
+    kind = 'ablate'
+  } else if (isReportRow(data)) {
+    rows = [data]
+    kind = 'bench'
+  } else {
+    throw Error(`Report file ${abs} is not a frame-lab report (expected a JSON object with a non-empty "rows" array or a bench row with "name", finite timing fields, and non-negative "differingPixels"/"totalPixels").`)
+  }
+  const table = markdown(rows, { passes })
+  if (json) {
+    return JSON.stringify({
+      file: abs,
+      kind,
+      frame: data.frame ?? null,
+      clockDriftWarning: data.clockDriftWarning ?? clockDriftWarning(rows),
+      staleDistWarning: data.staleDistWarning ?? null,
+      staleCoreWarning: data.staleCoreWarning ?? null,
+      rows,
+      markdown: table,
+    }, null, 2)
+  }
+  return table
+}
+const INSPECT_DISALLOWED_OPTS = ['view', 'at', 'look', 'size', 'scale', 'dist', 'pass', 'iters', 'preset', 'matrix', 'patch', 'wgsl', 'diff-png']
 export async function main(args) {
   const string = { type: 'string' }, repeated = { ...string, multiple: true, default: [] }
   const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
     view: string, at: string, look: string, size: string, scale: string, dist: string, pass: string, iters: string,
     matrix: string, preset: string, patch: string, wgsl: string, replace: repeated, const: repeated, 'diff-png': string,
-    help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
+    passes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' },
   } })
   if (opts.help) return usage
   const [command] = positionals
+  if (command === 'inspect') {
+    if (positionals.length !== 2) {
+      throw Error('inspect expects a single report JSON file path: node engine/perf/frame-lab.mjs inspect <report.json> [--passes] [--json]')
+    }
+    if (INSPECT_DISALLOWED_OPTS.some(k => opts[k] !== undefined) || opts.replace.length || opts.const.length) {
+      throw Error('inspect is offline and only accepts <report.json> with --passes and/or --json')
+    }
+    return inspectReport(positionals[1], { passes: Boolean(opts.passes), json: Boolean(opts.json) })
+  }
   if (positionals.length !== 1 || !['list', 'bench', 'ablate'].includes(command)) throw Error(usage)
   if (command !== 'list' && !opts.pass) throw Error('Provide --pass (try list)')
-  if (command === 'list' && (opts.pass || opts.iters)) throw Error('list takes view options only')
+  if (command === 'list' && (opts.pass || opts.iters || opts.passes)) throw Error('list takes view options only')
   if (command !== 'bench' && (opts.patch || opts.wgsl || opts.replace.length || opts.const.length || opts['diff-png'])) throw Error('Shader edits and --diff-png require bench')
   if (command !== 'ablate' && (opts.preset || opts.matrix)) throw Error('Presets and matrices require ablate')
   const iters = Number(opts.iters ?? 32)
@@ -259,7 +380,7 @@ export async function main(args) {
       [p.label || '(unlabelled)', p.pipelines.flatMap(v => v.shaders).join(', '), p.dispatches + ' dispatches', p.draws + ' draws', p.outputs.map(t => t.format).join(', ')].join(' | ')).join('\n')
     const rows = await runMatrix(variants ?? matrixFor(opts.preset, frame.passes),
       variant => measure(variant, iters, opts['diff-png']))
-    const table = markdown(rows)
+    const table = markdown(rows, { passes: Boolean(opts.passes) })
     if (opts.json) return present({ frame, clockDriftWarning: clockDriftWarning(rows), staleDistWarning: frame.staleDistWarning ?? null, staleCoreWarning: frame.staleCoreWarning ?? null,
       ...(command === 'bench' ? rows[0] : { rows, markdown: table }) })
     return command === 'bench' ? table + '\n' + present(rows[0].outputs) : table

@@ -14,8 +14,8 @@
 //                                      [--targets jsonOrFile] [--out dir] [--json]
 
 import { spawn as nodeSpawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { DEFAULT_TARGETS, formatCeilings, fuseCeilings, mergeTargets, mergeThresholds } from './ceilings-lib.mjs'
@@ -40,7 +40,53 @@ const USAGE = `Usage:
 Examples:
   node engine/perf/ceilings.mjs scan --isa --json
   node engine/perf/ceilings.mjs scan --isa --frame-vis --frame-shade --view clay-wide --out /tmp/ceilings
-  node engine/perf/ceilings.mjs fuse --isa isa.json --frame vis.json --frame shade.json --autopsy autopsy.json --mem mem.json --tape tape.json`
+  node engine/perf/ceilings.mjs fuse --isa isa.json --frame vis.json --frame shade.json --autopsy autopsy.json --mem mem.json --tape tape.json
+
+Note: --out expects a directory (writes ceilings.json, ceilings.md, and raw-*.json inside it), not a file path.`
+
+const OUT_FILE_EXT_RE = /\.(json|md|txt)$/i
+const TRAILING_OUT_FILE_EXTS_RE = /(?:\.(?:json|md|txt))+$/i
+
+/**
+ * Validates that `--out` is a directory path before any GPU work runs or directories are created.
+ * Rejects empty/whitespace paths, existing non-directories, and non-existent paths with file
+ * extensions (`.json`, `.md`, `.txt`). Existing directories (even legacy ones ending in `.json`)
+ * are allowed. Throws an Error with `exitCode = 2` on invalid values.
+ */
+export function validateOutDir(out) {
+  if (typeof out !== 'string' || !out.trim()) {
+    const err = new Error('--out requires a non-empty directory path (ceilings writes ceilings.json, ceilings.md, and raw-*.json inside it)')
+    err.exitCode = 2
+    throw err
+  }
+  const abs = resolve(out)
+  if (existsSync(abs)) {
+    if (!statSync(abs).isDirectory()) {
+      const err = new Error(`--out expects a directory (ceilings writes ceilings.json, ceilings.md, and raw-*.json inside it), not an existing file: ${abs}`)
+      err.exitCode = 2
+      throw err
+    }
+    return abs
+  }
+  const base = basename(abs)
+  if (OUT_FILE_EXT_RE.test(base)) {
+    const strippedBase = base.replace(TRAILING_OUT_FILE_EXTS_RE, '').trim()
+    const normInput = normalize(out).replace(/[\\/]+$/, '')
+    const parent = normInput && normInput !== '.' && normInput !== '..' ? dirname(normInput) : dirname(abs)
+    const leaf = strippedBase && strippedBase !== '.' && strippedBase !== '..' ? strippedBase : 'ceilings'
+    let suggested = parent === '.' ? leaf : join(parent, leaf)
+    const absSuggested = resolve(suggested)
+    if (existsSync(absSuggested) && !statSync(absSuggested).isDirectory()) {
+      suggested = parent === '.' ? `${leaf}-dir` : join(parent, `${leaf}-dir`)
+    }
+    const err = new Error(
+      `--out expects a directory (ceilings writes ceilings.json, ceilings.md, and raw-*.json inside it), not a file path "${out}". Pass e.g. --out "${suggested}"`,
+    )
+    err.exitCode = 2
+    throw err
+  }
+  return abs
+}
 
 function readJsonFile(filePath, label) {
   const abs = resolve(filePath)
@@ -153,6 +199,7 @@ function runFrameLabAblate({ pass, preset, view = 'clay-wide', iters = 32, size,
 }
 
 function validateScanInputsUpfront(options) {
+  const absOut = options.out !== undefined && options.out !== null ? validateOutDir(options.out) : null
   const hasAny = Boolean(
     options.isa ||
     options.frameVis ||
@@ -220,7 +267,7 @@ function validateScanInputsUpfront(options) {
     }
   }
 
-  return { targets, thresholds, view, isaPass, iters }
+  return { absOut, targets, thresholds, view, isaPass, iters }
 }
 
 function buildResumeFuseCommand(savedFiles, outDir) {
@@ -241,9 +288,8 @@ function buildResumeFuseCommand(savedFiles, outDir) {
  * `ceilings.json` + `ceilings.md` if `--out` is provided.
  */
 export async function scanCeilings(options = {}) {
-  const { targets, thresholds, view, isaPass, iters } = validateScanInputsUpfront(options)
+  const { absOut, targets, thresholds, view, isaPass, iters } = validateScanInputsUpfront(options)
   const t0 = performance.now()
-  const absOut = options.out ? resolve(options.out) : null
   if (absOut) mkdirSync(absOut, { recursive: true })
 
   const collected = {}
@@ -354,6 +400,7 @@ export async function scanCeilings(options = {}) {
  * `game_perf_ceilings` MCP tool. Writes `ceilings.json` + `ceilings.md` if `out` is provided.
  */
 export function fuseFiles({ isa, frame = [], autopsy, mem, tape, targets, out } = {}) {
+  const absOut = out !== undefined && out !== null ? validateOutDir(out) : null
   const input = { targets: parseTargetsArg(targets) }
   if (isa) input.isa = readJsonFile(isa, '--isa')
   if (frame.length) input.frameAblations = frame.map((f, i) => readJsonFile(f, `--frame[${i}]`))
@@ -361,7 +408,7 @@ export function fuseFiles({ isa, frame = [], autopsy, mem, tape, targets, out } 
   if (mem) input.memLedger = readJsonFile(mem, '--mem')
   if (tape) input.tape = readJsonFile(tape, '--tape')
   const report = fuseCeilings(input)
-  if (out) writeOutDir(out, report)
+  if (absOut) writeOutDir(absOut, report)
   return report
 }
 
@@ -401,6 +448,7 @@ export function parseCliArgs(argv) {
       throw err
     }
     if (parsed.values.help) return { command: 'help' }
+    if (parsed.values.out !== undefined) validateOutDir(parsed.values.out)
     return { command: 'fuse', opts: parsed.values }
   }
 
@@ -435,6 +483,7 @@ export function parseCliArgs(argv) {
     throw err
   }
   if (parsed.values.help) return { command: 'help' }
+  if (parsed.values.out !== undefined) validateOutDir(parsed.values.out)
   return { command: 'scan', opts: parsed.values }
 }
 
