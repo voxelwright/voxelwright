@@ -401,10 +401,9 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
   if (bend > 0.01) { c.r = scene(at - (sd / max(sl, 1.0e-4)) / asp0 * bend * 0.012).r; }
 
   // The glow of bright things, as the plain pass adds it.
-  let srcLo = vec2f(0.0005);
-  let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
   let glowAt = vec2f(at.x, 1.0 - at.y);
-  let bloom = max(textureSampleLevel(spread, smooth_, clamp(glowAt * u.spreadMax, srcLo, sprHi), 0.0).rgb, vec3f(0.0));
+  let bloom = max(textureSampleLevel(spread, smooth_, bloomUv(glowAt), 0.0).rgb, vec3f(0.0));
+  let streak = rainStreak(in.uv, c, bloom * u.strength);
   c += bloom * u.strength;
 
   // The cut's seam, where the sheet of it meets whatever is there: white hot, then gold, cooling. Found from the
@@ -589,7 +588,7 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
       o = mix(o, select(mix(GOLD, LIGHT, 0.4), INDIGO, circle > 2.5), min(I, 1.0));
     }
   }
-  return vec4f(clamp(o * u.tint.rgb + vec3f(dither8Bit(in.pos.xy)) + rainStreak(in.uv), vec3f(0.0), vec3f(1.0)), 1.0);
+  return vec4f(clamp(o * u.tint.rgb + vec3f(dither8Bit(in.pos.xy)) + streak, vec3f(0.0), vec3f(1.0)), 1.0);
 }
 
 // Lightweight premultiplied display-space FX overlay for transient flashes/tints/shocks over active Look Themes (#1491).

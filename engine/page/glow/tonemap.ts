@@ -284,42 +284,80 @@ fn sampleScene(picUv: vec2f, srcLo: vec2f, srcHi: vec2f) -> vec3f {
   let sharpened = ((n + s + w + e) * lobe + c) / (1.0 + 4.0 * lobe);
   return rcasPercInv(clamp(sharpened, min5, max5));
 }
+// Sample within the active bloom rectangle even when the backing texture is larger after a resize.
+fn bloomUv(uv: vec2f) -> vec2f {
+  let inset = vec2f(0.5) / vec2f(textureDimensions(spread));
+  return clamp(uv * u.spreadMax, inset, max(inset, u.spreadMax - inset));
+}
 fn rainChance(c: vec2i) -> f32 {
   var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 83492791u);
   h = (h ^ (h >> 13u)) * 0x5bd1e995u;
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
-// Screen-space rain streaks folded into final composite behind override RAIN (#1182).
-fn rainStreak(inUv: vec2f) -> vec3f {
+// One depth of falling rain, 0 to 1 (#3038). Lengths are in heights of the view, so a wide window shows more rain, not
+// wider rain. Every drop draws its own place, length and brightness when it is born: no column of the view is a rail.
+//   grid: columns and rows a height; fall: heights a second; size: half a streak's width, and its length;
+//   lean: how far it slants; share: how many cells hold a drop.
+fn rainLayer(p: vec2f, seed: i32, grid: vec2f, fall: f32, size: vec2f, lean: f32, share: f32) -> f32 {
+  let x = (p.x + p.y * lean) * grid.x + f32(seed) * 0.37;
+  let column = i32(floor(x));
+  let own = rainChance(vec2i(column, seed));
+  // Whole rows fallen are counted apart, so hours of rain do not coarsen the streaks.
+  let fallen = u.rain.y * fall * (0.88 + 0.24 * own) * grid.y;
+  let y = p.y * grid.y + own * 31.0 - fract(fallen);
+  let drop = rainChance(vec2i(column * 8 + seed, i32(floor(y)) - i32(floor(fallen))));
+  let a = min(drop / max(share, 0.01), 1.0);
+  let b = fract(a * 61.0);
+  let c = fract(a * 977.0);
+  // A streak finer than a pixel is drawn a pixel wide and fainter, so it does not sparkle.
+  let wide = size.x * (0.7 + 0.6 * b);
+  // xy sizes the depth buffer under cover or through a scope. The resolved picture can be larger.
+  let height = max(1.0, u.uvMax.y / u.srcStep.w);
+  let reach = max(wide, 1.0 / height) * grid.x;
+  let edge = min(reach, 0.5);
+  let across = (fract(x) - mix(edge, 1.0 - edge, c)) / max(reach, 0.0001);
+  let tall = min(size.y * grid.y * (0.55 + 0.9 * a), 1.0);
+  let along = (fract(y) - (1.0 - tall) * b) / tall;
+  let feather = max(1.0 - across * across, 0.0);
+  // Faint where it came from, brightest just behind the drop.
+  let body = smoothstep(0.0, 0.75, along) * (1.0 - smoothstep(0.82, 1.0, along));
+  return select(0.0, feather * feather * body * (0.35 + 0.65 * c) * min(1.0, wide * height), drop < share);
+}
+// Falling rain folded into the final composite behind override RAIN (#1182): four depths, from a few long soft streaks
+// near the eye to a fine haze of short ones far off. It is added after the tone map, so it brings its own light.
+// Use the same exposed scene and bloom as the lens sees, without reading either texture again.
+fn rainStreak(inUv: vec2f, seen: vec3f, glow: vec3f) -> vec3f {
   if (!RAIN) { return vec3f(0.0); }
   var strength = u.rain.z;
   if (u.rain.w > 0.0) {
     // Under a roof, hide the near streaks but leave lighter rain in the distance.
     // Reversed depth is 1 / distance in cells. Fade in over 14–25 metres.
-    let at = min(vec2i(inUv * u.srcStep.xy), vec2i(u.srcStep.xy) - 1);
+    let at = min(vec2i(lensUv(inUv) * u.srcStep.xy), vec2i(u.srcStep.xy) - 1);
     let z = textureLoad(scopeDepth, at, 0);
     // On the underside of a deck the surface recedes down the image.
     let below = textureLoad(scopeDepth, min(at + vec2i(0, 2), vec2i(u.srcStep.xy) - 1), 0);
     strength *= select(0.0, 0.45 * (1.0 - smoothstep(1.0 / 250.0, 1.0 / 140.0, z)), below >= z - 0.000002);
   }
-  let uv = inUv * vec2f(u.rain.x, 1.0);
-  var fall = 0.0;
-  for (var layer = 0; layer < 2; layer++) {
-    let across = (uv.x + uv.y * 0.07) * (110.0 + 90.0 * f32(layer));
-    let h = rainChance(vec2i(i32(floor(across)), layer + 3));
-    let along = fract(uv.y * (1.1 + 0.6 * h) - u.rain.y * (2.4 + 1.6 * h) + h * 9.0);
-    fall += step(0.55, fract(h * 13.0)) * smoothstep(0.1, 0.0, along) * smoothstep(0.5, 0.2, abs(fract(across) - 0.5));
-  }
-  return vec3f(0.55, 0.62, 0.72) * fall * strength;
+  let p = inUv * vec2f(u.rain.x, 1.0);
+  // Gusts: the finer rain thickens and thins in broad sheets that drift across.
+  let gust = 0.72 + 0.28 * sin(p.x * 3.1 + p.y * 1.7 - u.rain.y * 0.9 + 1.6 * sin(p.x * 1.3 + u.rain.y * 0.37));
+  let fall = 0.62 * rainLayer(p, 1, vec2f(11.0, 1.3), 3.3, vec2f(0.0034, 0.32), 0.085, 0.5)
+           + 1.1 * rainLayer(p, 2, vec2f(40.0, 2.6), 2.7, vec2f(0.0015, 0.17), 0.075, 0.62)
+           + (1.25 * rainLayer(p, 3, vec2f(100.0, 5.0), 2.0, vec2f(0.00105, 0.10), 0.065, 0.68)
+           + 1.1 * rainLayer(p, 4, vec2f(200.0, 9.0), 1.4, vec2f(0.0008, 0.06), 0.06, 0.75)) * gust;
+  // A drop gathers light from all round: the grey sky, and the glow of any lamp it falls through (the bloom).
+  // Before something as bright as itself it hardly shows.
+  let sky = vec3f(0.80, 0.88, 1.0) / (1.0 + 2.2 * luma(max(seen, vec3f(0.0))));
+  let lamp = min(max(glow, vec3f(0.0)) * 3.0, vec3f(1.6));
+  return (sky + lamp) * fall * strength;
 }
 `
 
 export const LAST_RGB = /* wgsl */ `
-fn lastRgb(in: Out) -> vec3f {
+fn lastRgb(in: Out, coverage: f32) -> vec3f {
   let d = in.uv - 0.5;
   let srcLo = max(vec2f(0.0005), u.srcStep.zw * 0.5);
   let srcHi = max(srcLo, u.uvClamp);
-  let sprHi = max(vec2f(0.0005), u.spreadMax - vec2f(0.001));
   let uv = lensUv(in.uv);
   let baseUv = clamp(uv * u.uvMax, srcLo, srcHi);
   let c = lensColor(uv, sampleScene(baseUv, srcLo, srcHi));
@@ -328,7 +366,8 @@ fn lastRgb(in: Out) -> vec3f {
   // Per-object & camera motion blur belongs exclusively to the depth-aware velocity-tile pass in looks.ts.
   let energy = u.pad;
   var exposed = c * u.extra.y;
-  let bloom = max(textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, vec2f(0.0005), sprHi), 0.0).rgb, vec3f(0.0));
+  let bloom = max(textureSampleLevel(spread, smooth_, bloomUv(uv), 0.0).rgb, vec3f(0.0));
+  let streak = rainStreak(in.uv, exposed, bloom * u.strength);
   exposed += bloom * u.strength;
   // Gentle lens vignette in linear space (tightens subtly at high speed without crushing night corners).
   exposed *= max(0.0, 1.0 - dot(d, d) * (0.26 + energy * 0.10));
@@ -339,7 +378,8 @@ fn lastRgb(in: Out) -> vec3f {
   // Hour-dependent subtle colour/contrast grade, realm tint, and 8-bit triangular dither.
   outCol = mix(vec3f(dot(outCol, vec3f(0.3, 0.59, 0.11))), outCol, u.step.x);
   outCol = mix(outCol, outCol * outCol * (3.0 - 2.0 * outCol), u.step.y);
-  return clamp(outCol * u.tint.rgb + vec3f(dither8Bit(in.pos.xy)), vec3f(0.0), vec3f(1.0));
+  let rgb = clamp(outCol * u.tint.rgb + vec3f(dither8Bit(in.pos.xy)), vec3f(0.0), vec3f(1.0));
+  return min(vec3f(1.0), rgb * coverage + streak);
 }
 `
 
@@ -347,11 +387,10 @@ export const PORTAL_CODE = /* wgsl */ `${HEAD}${DISPLAY}${LAST_RGB}
 @group(1) @binding(0) var maskTex: texture_2d<f32>;
 @group(1) @binding(1) var<uniform> maskU: vec4f;
 @fragment fn lastPortal(in: Out) -> @location(0) vec4f {
-  let rgb = lastRgb(in);
   let mLo = vec2f(0.0005);
   let mUv = clamp(lensUv(in.uv) * maskU.xy, mLo, max(mLo, maskU.zw));
   let a = clamp(textureSampleLevel(maskTex, smooth_, mUv, 0.0).r, 0.0, 1.0);
-  return vec4f(min(vec3f(1.0), rgb * a + rainStreak(in.uv)), a);
+  return vec4f(lastRgb(in, a), a);
 }
 // Multiplicative portal cutout pass (loadOp: 'load') so active Look Themes or FX passes never drop skyscraper portals (#1491).
 @fragment fn applyPortalMask(in: Out) -> @location(0) vec4f {
@@ -443,6 +482,6 @@ fn softBloom(c: vec3f, threshold: f32, knee: f32) -> vec3f {
 }
 
 ${DISPLAY}${LAST_RGB}@fragment fn last(in: Out) -> @location(0) vec4f {
-  return vec4f(min(vec3f(1.0), lastRgb(in) + rainStreak(in.uv)), 1.0);
+  return vec4f(lastRgb(in, 1.0), 1.0);
 }
 `
