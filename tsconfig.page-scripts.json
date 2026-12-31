@@ -18,5 +18,5 @@
     "services/deploy/studio-render.ts", "services/deploy/studio.ts", "services/deploy/world-launch.ts", "services/site/designs/support-button/site-check.ts",
     "services/site/writing/bench.ts", "services/site/writing/e2e-passkey.ts"
   ],
-  "exclude": ["**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "engine/plugins/*/check.ts", "engine/perf/causes.ts", "engine/perf/sim-gate.ts", "engine/perf/sim-lab.ts"]
+  "exclude": ["**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "engine/plugins/*/check.ts", "engine/perf/causes.ts", "engine/perf/sass-analyze.ts", "engine/perf/sim-gate.ts", "engine/perf/sim-lab.ts"]
 }

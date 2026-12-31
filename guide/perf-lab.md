@@ -25,7 +25,7 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 
 | Subcommand | Script | Answers | Needs |
 | --- | --- | --- | --- |
-| `isa` | `shader-isa.mjs` | How many registers and how much local memory a shader takes | `naga`, a C++ compiler and Vulkan; no browser |
+| `isa` | `shader-isa.mjs` | How many registers and how much local memory a shader takes, and where it spills | `naga`, a C++ compiler and Vulkan; no browser |
 | `frame` | `frame-lab.mjs` | What a GPU pass costs on one frozen frame, and what a variant saves | built SF release and the GPU for `list`/`bench`/`ablate`; a saved report for `inspect` |
 | `autopsy` | `autopsy.mjs` | What ran before the late frames that does not run before smooth ones | a `play-gate.mjs --trace` run |
 | `symbols` | `wasm-symbols.mjs` | Which Rust function a `wasm-function[N]` is | an unstripped build of the same core |
@@ -51,7 +51,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 
 | Subcommand | Output flag | Writes | Code it measures |
 | --- | --- | --- | --- |
-| `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name |
+| `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name. `--from-frame`: the capture's own source, or this checkout's when it has none |
 | `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay for `list`/`bench`/`ablate`; offline for `inspect` |
 | `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets, `--inclusive` and `--drill` the whole run's cost, `--onsets` each late-frame onset) |
 | `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
@@ -82,24 +82,40 @@ node engine/perf/shader-isa.mjs --pass all --out isa.json   # saves the JSON and
 node engine/perf/shader-isa.mjs --pass marchShade --pipeline day --const CLASS=1 --const CLASS_EXACT=true
 node engine/perf/shader-isa.mjs --pass marchShade --pipeline day --replace 'old=new' --matrix variants.json
 node engine/perf/shader-isa.mjs --diff before.wgsl after.wgsl
+node engine/perf/shader-isa.mjs --from-frame frame.json --pipeline march-shade --analyze-ir
 ```
 
-It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. `--pass` takes `marchVis`, `marchShade`, `taa`, `puffs` or `all`:
+It compiles WGSL, a `.vxshader` file or an engine pass with `naga` and reads the driver's `VK_KHR_pipeline_executable_properties`. The default device is the discrete NVIDIA card. `--pass` takes one of these names, also in kebab case (`froxel-fog`), or `all`, which is `marchVis`, `marchShade`, `taa` and `puffs`:
 
 - `marchVis` reports the six pipelines the desktop city runs (`cs_vis_coarse`, `cs_vis_edges`, `cs_vis_edges:panes`, `cs_vis_flat`, `cs_vis_walls`, `cs_vis_near`), with the constants `engine/page/march/pipelines.ts` sets for them, and the fallback `cs_vis`. `--entry` picks one entry point.
 - `marchShade` reports the `day`, `night` and `live-sun` variants. `--pipeline` picks one.
+- `taa` and `puffs` report the pipelines the page makes. `--pipeline` picks one by its label.
+- `marchRefl`, `far`, `gi`, `gtao`, `froxelFog`, `glow` and `pagedCascadeMips` do too, and also take `--entry`. `marchRefl` includes the shade tile lists and the environment probe, `far` the culling and the depth pyramid, `gtao` the contact shadows. A name that matches nothing exits with 2 and lists what there is.
 
 Variant and matrix flags match `frame-lab.mjs`:
 
 - `--const <NAME=VALUE>` (repeatable alias for `--override`) layers numeric or boolean WGSL override values on top of any extracted pass defaults without mutating cached specs; works on `--wgsl`, `--vxshader`, `--pass` (including `--pass all`) and non-`.spv` `--diff` targets, and fails fast with exit 2 on `--spv`, `.spv` `--diff` operands, `--list-devices` or out-of-range scalar values.
 - `--replace '<old>=<new>'` (repeatable) applies literal global WGSL string replacements split on the first `=` on `--wgsl`, `--vxshader`, `--pass` (including `--pass all`) and non-`.spv` `--diff` targets, failing fast with exit 2 if `<old>` is empty, unchanged, missing from the shader or combined with `.spv`/`--list-devices`.
-- `--matrix <variants.json>` works on `--wgsl`, `--vxshader` and single `--pass` targets (not `--pass all`, `--diff`, `--spv` or `--list-devices`). It reads a JSON array of `{ name, constants?, overrides?, replace? }` objects (the same shape `frame-lab.mjs ablate --matrix` uses), validates the file and preflights every variant's replacements and overrides upfront (exit 2 on errors before touching `naga` or Vulkan), and layers each variant on top of base pass defaults plus any CLI `--const`/`--override`/`--replace` flags. When `--pass` matches multiple base pipelines, each row is labeled `<base>:<variant>` and diffed against its own pipeline's first variant; pass `--pipeline` or `--entry` to select one base pipeline. The summary table shows `Regs`, `LocalMem`, `Instr`, `BinSize` (KB), `Occ<=` and deltas vs the first variant, and `--json` / `--out <file>` emit the full structured matrix report.
+- `--matrix <variants.json>` works on `--wgsl`, `--vxshader`, single `--pass` targets and one pipeline of `--from-frame` (not `--pass all`, `--diff`, `--spv` or `--list-devices`). It reads a JSON array of `{ name, constants?, overrides?, replace? }` objects (the same shape `frame-lab.mjs ablate --matrix` uses), validates the file and preflights every variant's replacements and overrides upfront (exit 2 on errors before touching `naga` or Vulkan), and layers each variant on top of base pass defaults plus any CLI `--const`/`--override`/`--replace` flags. When `--pass` matches multiple base pipelines, each row is labeled `<base>:<variant>` and diffed against its own pipeline's first variant; pass `--pipeline` or `--entry` to select one base pipeline. The summary table shows `Regs`, `LocalMem`, `Instr`, `BinSize` (KB), `Occ<=` and deltas vs the first variant, and `--json` / `--out <file>` emit the full structured matrix report.
+
+`--from-frame <file>` inspects the pipelines that a saved capture drew with, each with the constants of that draw. It reads the JSON of `frame-lab.mjs list`, `bench` or `ablate` with `--json`, and the `raw-frame-*.json` files of `ceilings scan`:
+
+- `--pipeline` keeps the pipelines of the frame pass with exactly that label, such as `march-shade`. If there is no such pass, it keeps the pipelines with that text in their label. `--entry` and `--stage` pick another stage than the default, which is compute or fragment.
+- If the capture holds the source (`pipelines[].stages[].code`), that source is compiled.
+- If it holds only labels, entry points and constants, the source comes from this checkout's engine pass with that label and entry point. The report says so. It also names the captured constants that this source does not declare, which it ignores: they mean the capture came from another version of the shader, so check out that version for its exact numbers. Constants of all stages are saved in one map, so for a vertex stage a constant that both stages set has the fragment's value.
+- A selected pipeline that has no source in either place exits with 2 and lists the frame passes that do have it. A whole-city frame has several, such as the cars and trees, so name a pass with `--pipeline`.
+
+`--analyze-ir` reads the driver's internal representation of every shader the command compiles. For NVIDIA assembly it counts loads and stores of local memory, separates fixed stack slots (spills) from arrays indexed at run time, sorts the instructions by kind, and names the blocks where the spills gather. From the WGSL it estimates which functions grow most by inlining and which variables are likely to spill. The counts are of instructions in the binary, not of instructions executed. If the driver returns no text, or only GLASM (`!!NVfp5.0`, written before registers are allocated), the analysis says it is not available and why; that does not mean there are no spills. The same analysis runs offline on saved text, or on the JSON of `--dump-ir --json`:
+
+```sh
+node engine/perf/sass-analyze.ts dump-ir.json --wgsl shader.wgsl --entry fs
+```
 
 Read the numbers as A/B deltas:
 
 - Chrome compiles with Tint, so its binary differs from this one.
 - On the RTX 4090 the instruction count is estimated from binary size and printed with `~`.
-- NVIDIA reports local memory per thread, which includes indexed private arrays. It does not say how much of that is spill. Intel Mesa reports a spill count.
+- NVIDIA reports local memory per thread, which includes indexed private arrays. It does not say how much of that is spill; `--analyze-ir` counts it. Intel Mesa reports a spill count.
 - Occupancy is an upper bound from registers alone.
 
 ## One frozen frame: `frame`
