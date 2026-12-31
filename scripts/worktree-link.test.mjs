@@ -1,3 +1,4 @@
+import { coreCacheKeyFor } from '../engine/core/build.ts'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -158,4 +159,106 @@ test('a failed install leaves the previous link and no partial store', t => {
   assert.match(JSON.parse(failed.stdout).modules[0].message, /npm ci/)
   assert.equal(readlinkSync(target), first)
   assert.equal(readdirSync(join(store, 'engine')).length, 1)
+})
+
+function coreFixture(t) {
+  const { main, env, run } = fixture(t)
+  rmSync(join(main, 'engine/dist-sf'), { recursive: true })
+  const engineDir = join(main, 'engine'), page = join(engineDir, 'page'), core = join(engineDir, 'core')
+  const cache = env.VW_CORE_CACHE = join(main, 'cache')
+  const bin = join(main, 'bin')
+  for (const dir of [page, core, cache, bin, join(engineDir, 'perf')]) mkdirSync(dir)
+  // Independent of whether the host has Rust or Binaryen installed.
+  for (const [name, version] of [['rustc', 'rustc 1.85.0 (abc)'], ['wasm-opt', 'wasm-opt version 123']]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 })
+  }
+  env.PATH = bin + ':' + env.PATH
+  writeFileSync(join(core, 'lib.rs'), '')
+  writeFileSync(join(page, 'core-meta.ts'), 'stamp')
+  writeFileSync(join(engineDir, 'perf/wasm-symbols.mjs'), 'extractor')
+  const git = (...args) => execFileSync('git', args, { cwd: main, encoding: 'utf8' }).trim()
+  git('add', 'engine/core', 'engine/page', 'engine/perf')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'core')
+  const tree = git('rev-parse', 'HEAD:engine/core')
+  const key = (profile, options = {}) => coreCacheKeyFor({
+    engineDir, env, profile, browser: false, symbols: false, optVersion: 'wasm-opt version 123', ...options,
+  })
+  const files = ['core.wasm', 'brotli.wasm', 'engine-sound.wasm']
+  const seed = (profile, options, omit) => {
+    const base = join(cache, key(profile, options))
+    for (const file of files) if (file !== omit) writeFileSync(base + (file === 'core.wasm' ? '.wasm' : '.' + file), profile + file)
+    return base
+  }
+  const link = (...args) => {
+    const result = run(main, '--no-modules', ...args)
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    const output = JSON.parse(result.stdout)
+    assert.ok(output.ok && output.distOk && output.modules.length === 0)
+    if (output.core !== null) assert.equal(output.core.ok, true)
+    return output.core
+  }
+  return { env, page, core, tree, files, key, seed, link }
+}
+
+test('core cache keys retain the build CLI format', t => {
+  const { key, tree } = coreFixture(t)
+  const hash = text => createHash('sha256').update(text).digest('hex').slice(0, 12)
+  const base = tree + '-rustc_1.85.0_abc_-remap1-'
+  const flags = hash('-O3 --one-caller-inline-max-function-size=2000')
+  assert.equal(key('release'), base + 'release-full-wasm-opt_version_123-' + flags + '-' + hash('stamp'))
+  assert.equal(key('release', { optVersion: null }), base + 'release-full-noopt-' + hash('stamp'))
+  assert.equal(key('fast-wasm', { browser: true, symbols: true }), base + 'fast-wasm-browser-' + hash('stamp') + '-symbols-' + hash('extractor'))
+})
+
+test('core hydration prefers release and makes independent copies of the matching set', t => {
+  const { page, files, seed, link, tree } = coreFixture(t)
+  seed('fast-wasm')
+  const base = seed('release')
+  writeFileSync(join(page, 'core.symbols.json'), 'stale')
+  writeFileSync(join(page, 'brotli.wasm'), 'stale')
+  const result = link()
+  assert.equal(result.state, 'copied')
+  assert.equal(result.profile, 'release')
+  assert.equal(result.key, tree.slice(0, 12))
+  assert.ok(!existsSync(join(page, 'core.symbols.json')))
+  for (const file of files) {
+    const path = join(page, file)
+    assert.ok(lstatSync(path).isFile())
+    assert.equal(readFileSync(path, 'utf8'), 'release' + file)
+    writeFileSync(path, 'local')
+    assert.equal(readFileSync(base + (file === 'core.wasm' ? '.wasm' : '.' + file), 'utf8'), 'release' + file)
+  }
+  for (const args of [[], ['--unlink'], ['--check']]) assert.equal(link(...args).state, 'own')
+  for (const file of files) assert.equal(readFileSync(join(page, file), 'utf8'), 'local')
+})
+
+test('core misses are optional and only complete full builds qualify', t => {
+  const { page, seed, link } = coreFixture(t)
+  assert.equal(link().state, 'miss')
+  seed('release', { browser: true })
+  seed('fast-wasm', { symbols: true })
+  seed('release', {}, 'brotli.wasm')
+  seed('fast-wasm', {}, 'engine-sound.wasm')
+  assert.equal(link().state, 'miss')
+  seed('fast-wasm')
+  assert.equal(link('--check').state, 'cached')
+  assert.equal(link('--no-core'), null)
+  assert.equal(link('--unlink').state, 'skip')
+  assert.deepEqual(readdirSync(page), ['core-meta.ts'])
+  assert.equal(link().profile, 'fast-wasm')
+  assert.equal(readFileSync(join(page, 'core.wasm'), 'utf8'), 'fast-wasmcore.wasm')
+})
+
+test('compiler overrides, dirty sources and dangling core links prevent writes', t => {
+  const { env, core, page, seed, link } = coreFixture(t)
+  seed('release')
+  env.RUSTFLAGS = '-C opt-level=1'
+  assert.equal(link().state, 'miss')
+  delete env.RUSTFLAGS
+  writeFileSync(join(core, 'lib.rs'), 'changed')
+  assert.equal(link().state, 'dirty')
+  assert.deepEqual(readdirSync(page), ['core-meta.ts'])
+  symlinkSync('missing', join(page, 'core.wasm'))
+  assert.equal(link().state, 'own')
+  assert.equal(readlinkSync(join(page, 'core.wasm')), 'missing')
 })

@@ -47,11 +47,14 @@ const targetDir = browser ? join(core, 'target', 'browser') : join(core, 'target
 // Named every time: with CARGO_TARGET_DIR set, cargo built somewhere else and the old core from here was copied as the new one.
 const cargoTargetDirArgs = ['--target-dir', targetDir]
 const built = join(targetDir, 'wasm32-unknown-unknown', profile, 'village_core.wasm')
-const cache = join(homedir(), '.village', 'engine', 'core-cache')
+export function coreCacheDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.VW_CORE_CACHE || join(homedir(), '.village', 'engine', 'core-cache')
+}
+const cache = coreCacheDir()
 const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { cwd: core, encoding: 'utf8' }).trim()
 
-const wasmOptVersion = () => {
-  try { return execFileSync('wasm-opt', ['--version'], { cwd: core, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }
+export function wasmOptVersionIn(coreDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  try { return execFileSync('wasm-opt', ['--version'], { cwd: coreDir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }
   catch { return null }
 }
 // -O3 alone inlines every function with one caller, which made `bodies_advance` one 360 KB function: V8 compiles it
@@ -66,7 +69,7 @@ const short = (data: NonSharedBuffer | string) => createHash('sha256').update(da
 const told = (path: string) => { const bytes = readFileSync(path); return `${(bytes.length / 1024).toFixed(1)} KB, sha256 ${short(bytes)}` }
 
 /** A clone where the disk can (APFS), a copy elsewhere, written beside and renamed so a reader never sees half. */
-const place = (from: string, to: string) => {
+export function placeCoreFile(from: string, to: string): void {
   mkdirSync(dirname(to), { recursive: true })
   const part = `${to}.${process.pid}.part`
   copyFileSync(from, part, constants.COPYFILE_FICLONE)
@@ -83,21 +86,49 @@ const remap = () => {
   return ['--config', `target.wasm32-unknown-unknown.rustflags=${JSON.stringify(flags)}`]
 }
 
-// Settings that make cargo build something else from the same sources: with one set, nothing is kept or reused.
-const overridden = Object.keys(process.env).some((name) => /^(RUSTFLAGS|RUSTC|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_(RUSTFLAGS|RUSTC)|CARGO_PROFILE_\w+|CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS)$/.test(name))
+type CacheProfile = 'release' | 'fast-wasm'
+interface CoreKeyOptions {
+  engineDir: string
+  profile: CacheProfile | 'dev-wasm'
+  browser: boolean
+  symbols: boolean
+  optVersion: string | null
+  env?: NodeJS.ProcessEnv
+}
 
-/** The key of what is committed under core/ and the compiler, or null when core/ has changes or git cannot say. */
-const key = (optVersion: string | null) => {
-  if (args.includes('--no-cache') || overridden) return null
+/** Only committed sources with the default compiler settings can share builds. */
+export function coreCacheKeyFor({ engineDir, profile, browser, symbols, optVersion, env = process.env }: CoreKeyOptions): string | null {
+  const overridden = Object.keys(env).some((name) => /^(RUSTFLAGS|RUSTC|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_(RUSTFLAGS|RUSTC)|CARGO_PROFILE_\w+|CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS)$/.test(name))
+  if (overridden) return null
+  const cwd = join(engineDir, 'core')
+  const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
   try {
+    const featureTag = browser ? 'browser' : 'full'
     if (run('git', ['status', '--porcelain', '--', '.']) !== '') return null
     const tree = run('git', ['rev-parse', 'HEAD:./'])
     const rustc = run('rustc', ['-V']).replace(/[^\w.-]+/g, '_')
     const optTag = profile === 'release' ? (optVersion ? `-${optVersion.replace(/[^\w.-]+/g, '_')}-${short(OPT_FLAGS.join(' '))}` : '-noopt') : ''
     // The stamp is written by a file outside core/.
-    const stamp = short(readFileSync(join(engine, 'page', 'core-meta.ts')))
-    return `${tree}-${rustc}-${REMAPPED}-${profile}-${featureTag}${optTag}-${stamp}`
+    const stamp = short(readFileSync(join(engineDir, 'page', 'core-meta.ts')))
+    const symbolTag = symbols ? '-symbols-' + short(readFileSync(join(engineDir, 'perf', 'wasm-symbols.mjs'))) : ''
+    return `${tree}-${rustc}-${REMAPPED}-${profile}-${featureTag}${optTag}-${stamp}${symbolTag}`
   } catch { return null }
+}
+
+interface CachedCore { profile: CacheProfile; key: string; core: string; brotli: string; sound: string }
+
+/** Prefer a full release, and only publish a matching set of all three modules. */
+export function findCachedCore(engineDir: string, { cacheDir, env = process.env }: { cacheDir?: string; env?: NodeJS.ProcessEnv } = {}): CachedCore | null {
+  const profiles: CacheProfile[] = ['release', 'fast-wasm']
+  for (const profile of profiles) {
+    const optVersion = profile === 'release' ? wasmOptVersionIn(join(engineDir, 'core'), env) : null
+    const key = coreCacheKeyFor({ engineDir, profile, browser: false, symbols: false, optVersion, env })
+    if (!key) return null
+    const base = join(cacheDir ?? coreCacheDir(env), key)
+    const core = base + '.wasm', brotli = base + '.brotli.wasm', sound = base + '.engine-sound.wasm'
+    if ([core, brotli, sound].every(file => statSync(file, { throwIfNoEntry: false })?.isFile())) return { profile, key, core, brotli, sound }
+  }
+  return null
 }
 
 /** The names of a build's functions, as its sidecar keeps them (perf/wasm-symbols.mjs): what is read of them here. */
@@ -146,16 +177,16 @@ function publish(source: string, target: string, table: VerifiedTable | null) {
     writeFileSync(part, JSON.stringify(table))
     renameSync(part, json)
   } else rmSync(json, { force: true })
-  place(source, target)
+  placeCoreFile(source, target)
 }
 
 if (import.meta.main) {
-  const optVersion = profile === 'release' ? wasmOptVersion() : null
+  const optVersion = profile === 'release' ? wasmOptVersionIn(core) : null
   if (profile === 'release' && !optVersion && process.env.VW_REQUIRE_WASM_OPT) { console.error('core: VW_REQUIRE_WASM_OPT is set and wasm-opt is not on PATH'); process.exit(1) }
-  const k = key(optVersion)
-  // Named and ordinary builds can have different function indices. Share only the helper crates.
-  const symbolTag = symbols ? '-symbols-' + short(readFileSync(join(engine, 'perf', 'wasm-symbols.mjs'))) : ''
-  const kept = k && join(cache, `${k}${symbolTag}.wasm`)
+  const k = args.includes('--no-cache') ? null : coreCacheKeyFor({ engineDir: engine, profile, browser, symbols, optVersion })
+  // Named and ordinary builds share only the helper crates.
+  const helperKey = k?.replace(/-symbols-[a-f0-9]{12}$/, '')
+  const kept = k && join(cache, `${k}.wasm`)
   if (kept && existsSync(kept) && (!symbols || existsSync(sidecar(kept)))) {
     let table: VerifiedTable | null = null
     if (existsSync(sidecar(kept))) {
@@ -204,15 +235,15 @@ if (import.meta.main) {
   for (const [folder, lib, name] of [['brotli', 'village_brotli', 'brotli'], ['engine-sound', 'village_engine_sound', 'engine-sound']]) {
     const crate = join(core, folder), wasm = join(engine, 'page', `${name}.wasm`)
     if (profile === 'dev-wasm' && existsSync(wasm)) continue
-    const keptSmall = k && join(cache, `${k}.${name}.wasm`)
+    const keptSmall = helperKey && join(cache, `${helperKey}.${name}.wasm`)
     if (keptSmall && existsSync(keptSmall)) {
-      place(keptSmall, wasm)
-      console.log(`core: kept ${name} build ${k.slice(0, 12)}`)
+      placeCoreFile(keptSmall, wasm)
+      console.log(`core: kept ${name} build ${helperKey.slice(0, 12)}`)
     } else {
       execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--target-dir', join(crate, 'target'), ...remap()], { cwd: crate, stdio: 'inherit' })
       const source = join(crate, 'target', 'wasm32-unknown-unknown', 'release', `${lib}.wasm`)
-      place(source, wasm)
-      if (keptSmall) { mkdirSync(cache, { recursive: true }); place(source, keptSmall) }
+      placeCoreFile(source, wasm)
+      if (keptSmall) { mkdirSync(cache, { recursive: true }); placeCoreFile(source, keptSmall) }
       console.log(`core: ${name}.wasm ${(statSync(wasm).size / 1024).toFixed(1)} KB`)
     }
   }

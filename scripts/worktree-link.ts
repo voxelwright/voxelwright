@@ -13,10 +13,12 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { findCachedCore, placeCoreFile } from '../engine/core/build.ts'
 
 const USAGE = `Usage: node scripts/worktree-link.ts [options]
 
 Symlinks the main checkout's engine/dist-sf (the built SF release) and read-only engine/home packages by lockfile hash.
+Copies a matching cached core.wasm and helpers from VW_CORE_CACHE (default ~/.village/engine/core-cache).
 VW_NODE_MODULES_STORE defaults to ~/.cache/vw-node-modules. Old main-checkout package links migrate automatically.
 Never run npm ci in a linked worktree. Change the manifest and lockfile, then rerun this script.
 
@@ -27,7 +29,8 @@ Options:
   --check           Report what is there and exit 1 unless the link is in place and good; change nothing
   --unlink          Remove the link (a real directory is never removed)
   --force           Replace a symlink that points somewhere else
-  --no-modules      Link only dist-sf, skip all packages (a real folder is never replaced)
+  --no-modules      Skip all packages (a real folder is never replaced)
+  --no-core         Skip cached Wasm copies
   --json            Print one line of JSON instead of text`
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -238,6 +241,48 @@ export function linkNodeModules({ dir = process.cwd(), check = false, unlink = f
   })
 }
 
+export interface LinkedCore {
+  ok: true
+  state: 'own' | 'skip' | 'dirty' | 'miss' | 'cached' | 'copied'
+  message: string
+  profile?: 'release' | 'fast-wasm'
+  key?: string
+}
+
+/** A missing build is normal. Only the explicit core build may invoke Cargo. */
+export function linkCoreWasm({ dir = process.cwd(), check = false, unlink = false, cacheDir }: {
+  dir?: string; check?: boolean; unlink?: boolean; cacheDir?: string
+} = {}): LinkedCore {
+  const skip = (message: string): LinkedCore => ({ ok: true, state: 'skip', message })
+  try {
+    const { worktree } = locate(dir)
+    const engine = join(worktree, 'engine'), page = join(engine, 'page'), target = join(page, 'core.wasm')
+    if (lstatSync(target, { throwIfNoEntry: false })) return { ok: true, state: 'own', message: 'left existing core.wasm untouched' }
+    if (unlink) return skip('nothing to unlink for core.wasm')
+    if (!existsSync(join(engine, 'core')) || !existsSync(join(page, 'core-meta.ts'))) return skip('missing sources for core.wasm')
+    if (git(worktree, 'status', '--porcelain', '--', 'engine/core')) {
+      return { ok: true, state: 'dirty', message: 'engine/core has local changes, skipping cached core.wasm' }
+    }
+    const hit = findCachedCore(engine, { cacheDir })
+    if (!hit) {
+      const tree = git(worktree, 'rev-parse', 'HEAD:engine/core').slice(0, 12)
+      return { ok: true, state: 'miss', message: `no cached core.wasm for ${tree} (run npm --prefix engine run core when needed)` }
+    }
+    const key = hit.key.slice(0, 12), profile = hit.profile
+    if (!check) {
+      // Publish core last so an interrupted copy can be retried.
+      placeCoreFile(hit.brotli, join(page, 'brotli.wasm'))
+      placeCoreFile(hit.sound, join(page, 'engine-sound.wasm'))
+      rmSync(join(page, 'core.symbols.json'), { force: true })
+      placeCoreFile(hit.core, target)
+    }
+    const state = check ? 'cached' : 'copied'
+    return { ok: true, state, profile, key, message: `${state} core.wasm and helpers (${profile} ${key})` }
+  } catch (error) {
+    return skip(`skipping core.wasm: ${String(error).split('\n')[0]}`)
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({
     options: {
@@ -248,22 +293,25 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       unlink: { type: 'boolean' },
       force: { type: 'boolean' },
       'no-modules': { type: 'boolean' },
+      'no-core': { type: 'boolean' },
       json: { type: 'boolean' },
     },
   })
   if (values.help) { console.log(USAGE); process.exit(0) }
   let result: LinkedBuild
+  let core: LinkedCore | null = null
   let modules: LinkedModules[] = []
   try {
     const opts = { dir: values.worktree ?? process.cwd(), check: values.check, unlink: values.unlink, force: values.force }
     result = linkDistSf({ ...opts, from: values.from ?? null })
     if (!values['no-modules']) modules = linkNodeModules(opts)
+    if (!values['no-core']) core = linkCoreWasm(opts)
   } catch (e) {
     console.error(`worktree-link: ${values.worktree ?? process.cwd()} is not inside a git worktree (${String((e as Error).message).split('\n')[0]})`)
     process.exit(2)
   }
   const everyOk = result.ok && modules.every((m) => m.ok)
-  if (values.json) console.log(JSON.stringify({ ...result, ok: everyOk, distOk: result.ok, modules }))
+  if (values.json) console.log(JSON.stringify({ ...result, ok: everyOk, distOk: result.ok, modules, core }))
   else {
     console.log(`${result.ok ? 'ok' : 'FAIL'}  ${result.message}`)
     if (result.warning) console.log(`warn  ${result.warning}`)
@@ -271,6 +319,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`${m.ok ? 'ok' : 'FAIL'}  ${m.message}`)
       if (m.warning) console.log(`warn  ${m.warning}`)
     }
+    if (core) console.log(`${['copied', 'own', 'cached'].includes(core.state) ? 'ok' : 'skip'}  ${core.message}`)
   }
   process.exit(everyOk ? 0 : 1)
 }
