@@ -418,11 +418,11 @@
     },
     {
       "id": "loop",
-      "name": "Post-Intro Loop & Soft-Lock Recovery",
+      "name": "Free Roam, Vertical Traversal & Recovery",
       "label": "v1:loop",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Police/shootouts, garage/respray, unified deliveries + money, Auto Stores podium (buy + free Test Drive), and all 5 recovery flows.",
+      "summary": "Make routes through the city on foot or by car, play together, take on chases and deliveries, visit garages and Auto Stores, and recover from all five failure states.",
       "gates": [
         "node games/voxels-world/test/garage.mjs",
         "node games/voxels-world/test/garages.mjs",
@@ -446,6 +446,12 @@
         "games/voxels-world/test/north-beach.mjs",
         "games/voxels-world/test/sf-north-beach.mjs",
         "games/voxels-world/places/sf/features/delivery.ts",
+        "games/voxels-world/places/sf/main/combat-spells.ts",
+        "engine/page/traverse.ts",
+        "engine/page/avbd-rubble.ts",
+        "engine/core/src/scratch.rs",
+        "engine/core/src/kinds.rs",
+        "kits/characters/traversal-clips.ts",
         "engine/page/walkin-interiors.ts",
         "engine/page/shop-joinery.ts",
         "games/voxels-world/test/sf-storefronts.mjs",
@@ -455,6 +461,9 @@
         "engine/page/save.ts"
       ],
       "subchecks": [
+        { "id": "loop-breach", "text": "Sprint through an ordinary wall opened by a rocket, punch or shoulder charge. Heavy supports yield visibly to repeated hits. Debris matches the room and settles on real surfaces (#2965, #2966, #2969).", "done": false },
+        { "id": "loop-vertical", "text": "Charge through two ceilings, catch a ledge, smash inward through a window, cross a furnished room, leap out, crater the street and drive away. Recover from a miss without getting stuck (#2967, #2968, #2970).", "done": false },
+        { "id": "loop-shared-route", "text": "Bystanders react locally and friends can follow a breach, including after joining late. Repairs leave occupants safe. Verify both ordinary and powered play at game speed on Clay St and unfamiliar blocks (#2959, #2971, #2972).", "done": false },
         { "id": "loop-delivery-access", "text": "Players can walk into most SF restaurants, cafés and stores for deliveries. Fitted displays leave the doorway and its approach clear (#1407).", "done": true },
         { "id": "loop-free-roam", "text": "Outside jobs, find persistent breakable shortcuts, repeat street challenges against a personal best and hear the city react to stunts and crashes.", "done": true },
         { "id": "loop-north-beach", "text": "Drive a North Beach pizza run, open a reusable shortcut, hear from a regular and earn an upgrade inside ten minutes. Retry against a personal ghost. Street records, discoveries, local reputation and earned car finishes survive a return visit (#1455).", "done": true },
