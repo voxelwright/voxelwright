@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { approachPassed, placeRunner, sprint } from './breach-approach.ts'
 import { lookup, report, storefront, type Approach, type Step, type Volume } from './breach-approach-report.ts'
@@ -350,4 +354,112 @@ test('snapshot keeps non-solid material distinct from air and out-of-bounds cell
   assert.deepEqual(cell(0, 0, 1), { material: 5, solid: false })
   assert.deepEqual(cell(1, 0, 1), { material: 11, solid: true })
   assert.equal(cell(0, 1, 1), null)
+})
+
+function savedTrial(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'breach-approach-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { setup, run, before, after } = trial()
+  // The saved approach starts on the centre line of the selected z cell.
+  setup.start[0] = run.start[0]
+  run.start[2] += 0.5
+  for (const step of run.steps) step.at![2] += 0.5
+  // Pad the little stepped wall out to the recorder's entire frozen volume.
+  function pad(volume: Volume): Volume {
+    const rows = Array<string>(35 * 45).fill('0'.repeat(29))
+    volume.rows.forEach((row, i) => { rows[(22 + Math.floor(i / 13)) * 35 + 5 + i % 13] = '0000' + row + '0000' })
+    return { low: [-14, -5, -22], size: [29, 35, 45], rows }
+  }
+  const save = (name: string, value: unknown) => writeFileSync(join(dir, name + '.json'), JSON.stringify(value))
+  const original = pad(before), later = pad(after)
+  save('setup', setup)
+  save('run', { ...run, pageErrors: 0 })
+  save('before', original)
+  save('after', later)
+  function replay(status: number, ...args: string[]) {
+    const script = join(import.meta.dirname, 'breach-approach.ts')
+    const reads = [import.meta.dirname, join(import.meta.dirname, '../../../engine/rules'),
+      ...['setup', 'run', 'before', 'after'].map(name => join(dir, name + '.json'))]
+    const result = spawnSync(process.execPath, ['--permission', ...reads.map(path => '--allow-fs-read=' + path), script, '--replay', dir, ...args],
+      { encoding: 'utf8', env: { ...process.env, ENGINE_TURN: '' } })
+    assert.equal(result.status, status, result.stdout + result.stderr)
+    return result.stdout + result.stderr
+  }
+  return { dir, setup, run, original, later, save, replay }
+}
+
+test('read-only replay regrades a dropped reply despite a full passing report on disk', t => {
+  const { setup, run, original, later, save, replay } = savedTrial(t)
+  assert.match(replay(0, '--require-sprint'), /sprint pass/)
+  save('report', report(setup, run, original, later, 0))
+  run.steps.splice(4, 1)
+  save('run', { ...run, reverse: run.reverse - 1, pageErrors: 0 })
+  const output = replay(1)
+  assert.match(output, /firstGap .*"index":4.*"tickBefore":360.*"tick mismatch".*"expectedTick":348/)
+  assert.match(output, /entry minimum .*observed replies only/)
+})
+
+test('a run from the adjacent line cannot borrow this wall survey', t => {
+  const { run, save, replay } = savedTrial(t)
+  for (const axis of [0, 2]) {
+    const start = [...run.start]
+    start[axis] += 1
+    save('run', { ...run, start, pageErrors: 0 })
+    assert.match(replay(1, '--require-sprint'), /start does not match setup/)
+  }
+})
+
+test('slow trips only fail strict replay and show the first slow contacts on each leg', t => {
+  const { run, save, replay } = savedTrial(t)
+  Object.assign(run.steps[2], { speed: 32, hits: [{ other: 0, material: 10, born: null }] })
+  run.steps[3].speed = 0
+  Object.assign(run.steps[10], { speed: -25, hits: [{ other: 42, material: 9, born: { cells: 7 } }] })
+  save('run', { ...run, pageErrors: 0 })
+  const output = replay(0)
+  assert.equal(replay(1, '--require-sprint'), output)
+  assert.match(output, /round trip.*\nsprint fail/)
+  assert.match(output, /entry minimum 0\.00 m\/s.*grounded 4\/4.*removed 0 brick, 1 brick/)
+  assert.match(output, /entry first below 4 m\/s.*300.*3\.20 m\/s.*world wood/)
+  assert.match(output, /exit minimum 2\.50 m\/s.*drift 0\.100 m.*removed 2 brick, 1 brick/)
+  assert.match(output, /exit first below 4 m\/s.*1100.*2\.50 m\/s.*body 42 plaster.*7 cells/)
+  run.steps[9].speed = -39.99
+  save('run', { ...run, pageErrors: 0 })
+  assert.match(replay(0), /exit first below 4 m\/s.*1000.*<4\.00 m\/s.*none recorded/)
+})
+
+test('replay requires explicit page errors, complete inputs and intact aligned volumes', t => {
+  const { dir, run, save, replay, original, later } = savedTrial(t)
+  save('run', { ...run, pageErrors: 1 })
+  assert.match(replay(1), /Page error/)
+  for (const pageErrors of [undefined, null, false, -1, 0.5, '0']) {
+    save('run', { ...run, pageErrors })
+    assert.match(replay(1), /pageErrors/)
+  }
+  save('run', { ...run, pageErrors: 0, lostInput: undefined })
+  assert.match(replay(1), /run.json/)
+  save('run', { ...run, pageErrors: 0, strikes: [{ at: [0, 12] }] })
+  assert.match(replay(1), /run.json/)
+  save('run', { ...run, pageErrors: 0, steps: run.steps.with(2, { ...run.steps[2], ms: NaN }) })
+  assert.match(replay(1), /Invalid run.json reply 2/)
+  save('run', { ...run, pageErrors: 0 })
+  for (const rows of [later.rows.slice(1), later.rows.with(0, '0'), later.rows.with(0, '?'.repeat(29)), later.rows.with(0, 'g'.repeat(29))]) {
+    save('after', { ...later, rows })
+    assert.match(replay(1), /after.json/)
+  }
+  save('after', { ...later, low: [-14, -5, -21] })
+  assert.match(replay(1), /after.json/)
+  save('after', later)
+  save('before', { ...original, size: [29, 35, 44], rows: original.rows.slice(0, -35) })
+  assert.match(replay(1), /before.json/)
+  rmSync(join(dir, 'before.json'))
+  assert.match(replay(1), /before.json/)
+  writeFileSync(join(dir, 'setup.json'), '{')
+  assert.match(replay(1), /setup.json/)
+})
+
+test('replay rejects live options even at their defaults, multiple runs and unknown flags', t => {
+  const { dir, replay } = savedTrial(t)
+  for (const arg of ['--index=12', '--offset=0', '--dist=.', '--out=.', '--replay=' + dir])
+    assert.match(replay(1, arg), /Expected --replay DIR/)
+  assert.match(replay(1, '--unknown'), /Unknown option '--unknown'/)
 })
