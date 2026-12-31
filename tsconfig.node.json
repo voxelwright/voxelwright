@@ -6,7 +6,7 @@
   "include": [
     "scripts/**/*.ts", "tools/**/*.ts", "services/**/*.ts", ".agents/skills/**/*.ts", ".claude/hooks/**/*.ts", "engine/bay/**/*.ts",
     "engine/build/**/*.ts", "engine/core/**/*.ts", "engine/ears/**/*.ts", "engine/factory/**/*.ts", "engine/make/**/*.ts",
-    "engine/mind/**/*.ts", "engine/podium/**/*.ts", "engine/rules/**/*.ts", "engine/serve/**/*.ts", "engine/sf/**/*.ts",
+    "engine/mind/**/*.ts", "engine/perf/sim-lab.ts", "engine/podium/**/*.ts", "engine/rules/**/*.ts", "engine/serve/**/*.ts", "engine/sf/**/*.ts",
     "engine/sound/**/*.ts", "engine/workshop/**/*.ts", "engine/*.ts", "engine/plugins/*.ts", "engine/plugins/*/world.ts",
     "engine/blocks/serve.ts", "engine/landing/ina/heroes.ts", "engine/landing/ina/queue.ts", "engine/player/build.ts",
     "engine/player/serve.ts", "engine/shader/*/build.ts", "games/sandbox/build.ts",

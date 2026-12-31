@@ -33,6 +33,7 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | `ab` | `ab.mjs` | Whether the candidate build is better than the base | two builds, an idle GPU |
 | `ceilings` | `ceilings.mjs` | What could be gained, largest first | reports from the tools above |
 | `damage` | `damage-latency.mjs` | How long a rocket hit takes to show, and whether the physics backlog drains | built SF release and the GPU for `run`; a saved run for `analyze` |
+| `sim-lab` (direct script) | `sim-lab.ts` | Fast native CPU SF Bay demolition simulation speed, recovery drain, reopenings, forced flushes, and floating sleepers | Rust toolchain only; no browser, Wasm-opt, SF bundle, or GPU |
 | `audio-track` | `audio-track.mjs` | Whether a change moved, added or dropped a sound | built SF release and the GPU for `record`; two saved tracks for `compare` |
 | `readiness` | `readiness.mjs` | Whether weather or camera changes compile pipelines or meet cold draws | built SF release and the GPU for `run`; a saved report for `judge` |
 
@@ -57,6 +58,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | `ab` | `run --out <dir>`, `judge --out <dir>` | `<dir>/scoreboard.json`, `<dir>/scoreboard.md`; `run` adds `<dir>/matched.json` and a capture per run, such as `<dir>/01-base.json` | Static: `--base` and `--cand` as built, or a URL |
 | `ceilings` | `scan --out <dir>`, `fuse --out <dir>` | `<dir>/ceilings.json`, `<dir>/ceilings.md`; `scan` adds a raw report per tool it ran: `<dir>/raw-isa.json`, `<dir>/raw-frame-vis.json`, `<dir>/raw-frame-shade.json`, `<dir>/raw-autopsy.json`, `<dir>/raw-mem.json`, `<dir>/raw-tape.json` | Offline for `fuse`; `scan --frame-vis` and `--frame-shade` run `frame` |
 | `damage` | `run --out <file>`, `run --report <file>`, `analyze --report <file>` | `--out`: the raw events; `--report`: the analyzed report | Live overlay for `run`; offline for `analyze` |
+| `sim-lab` | `--out <file.json>` | `<file.json>`, the `--json` payload | Offline native Rust binary (`--profile sim-lab`, `--no-build` to reuse) |
 | `audio-track` | `record --out <file>` | `<file>`, and the bare events in `<file>.events.json` | Live overlay for `record`; offline for `compare` |
 | `readiness` | `run --out <dir>` | `<dir>/report.json` | Live overlay for `run`; offline for `judge` |
 
@@ -225,6 +227,18 @@ The `stages` line splits the way to the confirmed picture into hops, each with i
 Raw files saved before these were recorded still analyze, without the `work`, `asleep`, `burning` and `stepStats` parts.
 
 A run passes when both the first and the confirmed picture have p95 at most 50 ms and worst at most 100 ms, and the support and simulation backlog drains within 2000 ms and stays empty. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` (missing evidence, a short volley, a page or GPU error) or bad usage.
+
+## Native CPU demolition loop: `sim-lab`
+
+```sh
+node engine/perf/sim-lab.ts --scenario all --rockets 50 --recovery 30
+node engine/perf/sim-lab.ts --scenario tower --hz 25 --tier phone --no-build --json
+node engine/perf/sim-lab.ts --scenario clay --bay <tile.bayc> --out sim-report.json
+```
+
+`sim-lab.ts` builds (via `--profile sim-lab` with `offline-tools`, capping `CARGO_BUILD_JOBS`) and runs the native Rust `sim-lab` binary (`engine/core/src/bin/sim_lab.rs`) directly against the real `Bodies` + `Ground` + `Fire` + `Support` + `Far` loop without Wasm-opt, SF bundles, Chrome, or WebGPU. Pass `--no-build` to re-run an already-compiled binary in seconds.
+
+Three synthetic SF Bay scenarios (`clay`, `tower`, `shops`, or `all`) fire 50 rockets at 4/s followed by a 30 s simulated recovery tail at 60 Hz (`--hz 25` for stressed cadence, `--tier desktop|phone` for budgets; `--tier phone` enforces tighter sector/body/fire caps and can surface higher recovery latency or reopenings than desktop), or target real buildings inside an optional `--bay <file>` cooked (`BAYC`) / raw (`BAY1`) pack. Each scenario reports wall time, simulated time, `sim_realtime_ratio`, per-blast and per-step latency (`p50`, `p95`, `max`), `recovery_ms` and `first_drain_ms`, post-drain `reopenings`, `forced_flushes`, `max_support_depth`, `max_solve_cells`, `asleep_unsupported` (end and peak), body counts, and burning cells. By default a scenario passes when `sim_realtime_ratio >= 1.0`, `recovery_ms <= 2000`, `reopenings == 0`, `forced_flushes == 0`, and `asleep_unsupported == 0` (override with `--min-realtime`, `--max-recovery-ms`, and optional `--max-step-ms`). Exit 0 is `PASS`, 1 `FAIL`, and 2 usage or build error.
 
 ## Sounds: `audio-track`
 

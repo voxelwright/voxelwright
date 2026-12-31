@@ -9,6 +9,11 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "sim-lab"
+path = "src/bin/sim_lab.rs"
+required-features = ["offline-tools"]
+
 [features]
 default = ["offline-tools", "test-ffi"]
 # Offline Node-only mesh baking, hero mesh topology/QEM/packing, source gates, and far-bake helpers.
@@ -41,6 +46,17 @@ opt-level = 1
 lto = false
 codegen-units = 16
 incremental = true
+strip = false
+
+# Fast native CPU profile for `sim-lab` (`engine/perf/sim-lab.ts`, #2883): opt-level 2, no LTO,
+# incremental, unwind panics so scenario runner diagnostics stay crisp while building in seconds.
+[profile.sim-lab]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
+panic = "unwind"
 strip = false
 
 [profile.test]
