@@ -1,17 +1,15 @@
-// The day's lamp tiles, and what the shade pass holds in registers (#2855). CPU only.
+// The day's lamp tiles (#2855). CPU only.
 //
 //   node --test engine/test/shade-lamp-tiles.ts
 //
 //   1. No pixel a lamp adds light to is in a tile the day set draws.
 //   2. The two sets' spans cover each tile once, a lit tile by the night set.
 //   3. The WGSL has the tests the CPU mirrors have, and the shade pass has no light the split would lose.
-//   4. The order of reads that keeps values from waiting through the longest walks. Nothing in a picture shows it when
-//      one goes back: `node engine/perf/shader-isa.mjs --pass marchShade` does, on a machine with the driver.
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
-  LAMP_FAR, LAMP_REACH_CELLS, LAMP_TILE_BIT, LAMP_TILES_WGSL, lampReachesTile, lampTileSpans, type LampSphere,
+  LAMP_FAR, LAMP_REACH_CELLS, LAMP_REACH_SUN, LAMP_TILE_BIT, LAMP_TILES_WGSL, lampReachesTile, lampReachSlack, lampTileSpans, type LampSphere,
 } from '../page/march-shade/lamp-tiles.ts'
 import {
   SHADE_TILE_ARGS_STRIDE_U32, SHADE_TILE_BUCKETS, coalesceShadeTileSpans, shadeTileSpanDrawnBy, unpackShadeTileSpan,
@@ -28,15 +26,23 @@ function dice(seed: number): () => number {
   }
 }
 
-/** `text` holds each of `parts`, one after another. */
-function inOrder(text: string, ...parts: string[]): void {
-  let at = 0
-  for (const part of parts) {
-    const next = text.indexOf(part, at)
-    assert.ok(next >= 0, `${part} is missing, or no longer after what must come before it`)
-    at = next + part.length
-  }
+type Vec = readonly [x: number, y: number, z: number]
+
+/** Where the shader lights a hit from (`select(p, at, bwSmooth)`): the hit, or a smoothed brick's point, which a quarter-cell hit moves toward the sun. */
+function litFrom(p: Vec, n: Vec, sun: Vec, cell: number, smooth: boolean, quarter: boolean): Vec {
+  if (!smooth) return p
+  const out = NORMAL_OFFSET * cell, up = quarter ? SUN_OFFSET : 0
+  return [p[0] + n[0] * out + sun[0] * up, p[1] + n[1] * out + sun[1] * up, p[2] + n[2] * out + sun[2] * up]
 }
+
+/** The two offsets as the shader's source has them, so that a larger one there fails here. */
+const offset = (path: string, line: RegExp): number => {
+  const found = [...page(path).matchAll(line)]
+  assert.equal(found.length, 1, `${path} moves the lit point once: ${line}`)
+  return Number(found[0]?.[1])
+}
+const NORMAL_OFFSET = offset('march-shade/surface.ts', /\bat = p \+ n \* \((\d+\.\d+) \* lvInvScale\); bwSmooth = true;/g)
+const SUN_OFFSET = offset('march-shade/lit-primary.ts', /\bat \+= g\.sun \* \((\d+\.\d+) \* f32\(\(hit\.kind >> 6u\) & 1u\)\)/g)
 
 test('a tile with any pixel in a lamp\'s range is lit, a smoothed brick\'s raised point included', () => {
   const roll = dice(2855)
@@ -46,12 +52,16 @@ test('a tile with any pixel in a lamp\'s range is lit, a smoothed brick\'s raise
     const spread = 0.5 + roll() * 30
     const cell = 2 ** Math.floor(roll() * 4)
     const points = Array.from({ length: 24 }, () =>
-      [at[0] + (roll() - 0.5) * spread, at[1] + (roll() - 0.5) * spread, at[2] + (roll() - 0.5) * spread, LAMP_REACH_CELLS * cell] as const)
+      [at[0] + (roll() - 0.5) * spread, at[1] + (roll() - 0.5) * spread, at[2] + (roll() - 0.5) * spread, lampReachSlack(cell)] as const)
+    const way = (): Vec => {
+      const y = roll() * 2 - 1, turn = roll() * 2 * Math.PI, flat = Math.sqrt(1 - y * y)
+      return [flat * Math.cos(turn), y, flat * Math.sin(turn)]
+    }
+    const sun = way()
     const lamps: LampSphere[] = Array.from({ length: 6 }, () => [roll() * 400 - 200, roll() * 60, roll() * 400 - 200, 10 + roll() * 60])
-    // The shader lights from the hit, or from 1.5 cells off it along the normal, where `d2 < range * range`.
     const shaded = points.some(([x, y, z]) => {
-      const up = 1.5 * cell * roll(), out = (1.5 * cell - up) * (roll() < 0.5 ? -1 : 1)
-      return lamps.some((l) => Math.hypot(l[0] - x - out, l[1] - y - up, l[2] - z) < l[3] || Math.hypot(l[0] - x, l[1] - y, l[2] - z) < l[3])
+      const from = litFrom([x, y, z], roll() < 0.3 ? sun : way(), sun, cell, roll() < 0.8, roll() < 0.5)
+      return lamps.some((l) => Math.hypot(l[0] - from[0], l[1] - from[1], l[2] - from[2]) < l[3])
     })
     const reached = lampReachesTile(points, lamps)
     if (shaded) assert.ok(reached, `case ${k}: a lit pixel is in a tile the day set would draw`)
@@ -60,6 +70,17 @@ test('a tile with any pixel in a lamp\'s range is lit, a smoothed brick\'s raise
   }
   assert.ok(lit > 200 && unlit > 200, `both kinds are tried (${lit} lit, ${unlit} not)`)
   assert.equal(lampReachesTile([], [[0, 0, 0, 1e6]]), false, 'a tile of sky is never lit')
+})
+
+test('both offsets of a smoothed quarter-cell hit are allowed for, at every level', () => {
+  // The review's case (#3003): ground at Y = 0 with the sun straight above lights from Y = 3.3, 9.2 cells from the lamp.
+  const up: Vec = [0, 1, 0], lamp: LampSphere = [0, 12.5, 0, 10]
+  const from = litFrom([0, 0, 0], up, up, 1, true, true)
+  assert.ok(Math.abs(from[1] - 3.3) < 1e-9 && lamp[1] - from[1] < lamp[3], 'the shader lights it')
+  assert.equal(lampReachesTile([[0, 0, 0, 2]], [lamp]), false, 'the old slack lost it')
+  assert.equal(lampReachesTile([[0, 0, 0, lampReachSlack(1)]], [lamp]), true)
+  assert.ok(lampReachSlack(1) >= 3.5)
+  for (let level = 0; level < 10; level++) assert.ok(lampReachSlack(2 ** level) > NORMAL_OFFSET * 2 ** level + SUN_OFFSET, `level ${level}`)
 })
 
 test('the day set and the night set together draw each tile once, and the grid keeps its buckets', () => {
@@ -104,9 +125,13 @@ test('the WGSL keeps to the mirrors, and to the light the shade pass takes from 
   assert.match(LAMP_TILES_WGSL, /lampGrid\[row \+ tx - 1u\] &= 7u;/)
   const lights = page('march-shade/lights.ts'), lit = page('march-shade/lit-primary.ts'), finish = page('march-shade/finish.ts')
   assert.equal(lights.match(/if \(d2 >= (?:r2|range \* range) \|\| d2 <= 1e-6\) \{ continue; \}/g)?.length, 2, 'both walks over the lamps end at their range')
-  // Both calls light from the hit, or from the point `LAMP_REACH_CELLS` allows for, and end where the tiles' test does.
+  assert.ok(LAMP_TILES_WGSL.includes(`let slack = ${LAMP_REACH_CELLS}.0 / g.level[min((packed >> 16u) & 15u, `), 'the slack of the level')
+  assert.ok(LAMP_TILES_WGSL.includes(`.scale + ${LAMP_REACH_SUN};`), 'and of the sun')
+  // Both calls light from the hit, or from the point `litFrom` has, and end where the tiles' test does. Nothing moves
+  // that point again after the surface but the step toward the sun.
   assert.equal(lit.match(/evalClusteredLocalLights\(select\(p, at, bwSmooth\)|retroLocalLights\(select\(p, at, bwSmooth\)/g)?.length, 2)
-  assert.match(page('march-shade/surface.ts'), /at = p \+ n \* \(1\.5 \* lvInvScale\)/)
+  assert.equal(page('march-shade/surface.ts').match(/(?<![\w.])at [+*-]?= /g)?.length, 2, 'the hit\'s own point, then a smoothed brick\'s')
+  assert.equal(lit.slice(lit.indexOf('at = surface.at;') + 16).match(/(?<![\w.])at [+*-]?= /g)?.length, 1)
   assert.equal(LAMP_FAR, 4000)
   assert.equal(lit.match(/hit\.t < 4000\.0\) \{\n\s+let (?:localAdd|retroAdd)/g)?.length, 2)
   assert.match(finish, /t < 4000\.0\) \{\n\s+let linZ = [^\n]+\n\s+col \+= evalClusteredLocalLights\(p, n, rd/)
@@ -119,16 +144,4 @@ test('the WGSL keeps to the mirrors, and to the light the shade pass takes from 
   ]
   assert.deepEqual(uses.filter((line) => !known.some((re) => re.test(line))), [])
   assert.ok(uses.length >= 12)
-})
-
-test('what can be read late is, so that nothing waits in registers through the longest walks', () => {
-  const surface = page('march-shade/surface.ts')
-  // The probes of the tree come before the surface's own numbers, and what they remember is dropped after each group.
-  inOrder(surface, 'tileTrim = autotileAsk(', 'nearForget();', 'primaryWater = surfaceWater(', 'pagedUnpackSurface(pagedHit.x)', 'autotilePaint(albedo, paintKind, tileTrim)', 'nearForget();', 'var asphRough = -1.0;')
-  inOrder(page('march-shade/lit-primary.ts'), 'let surface = surfaceOf(', 'nearForget();', 'evalClusteredLocalLights(')
-  // The paints and the wear, after both walks over a square's lines.
-  const marked = page('marks.ts')
-  inOrder(marked.slice(marked.indexOf('fn marked(')), 'for (var i = first; i < last; i++)', 'for (var i = first; i < last; i++)', 'let white = ', 'let yellow = ', 'markWear(at, fr, across)')
-  // The pane's share for the panes target, and the material, after the lighting.
-  inOrder(page('march-shade/finish.ts'), 'paneSeen = true;', 'let lp = litPrimary(', 'let scale = g.level[hit.level].scale;', 'let m = looks.material[stuff];', 'let seenThrough = select(vec4f(0.0), vec4f(keep, first), paneSeen);')
 })

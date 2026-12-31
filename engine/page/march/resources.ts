@@ -736,9 +736,11 @@ export function resolveShadeBind2(st: MarchState) {
   return st.cachedClusterBg
 }
 
-/** The bind group of `march-shade/lamp-tiles.ts`, made again when what it reads or writes was. */
-export function resolveLampTilesBind(st: MarchState, layout: GPUBindGroupLayout): GPUBindGroup {
-  const of = [layout, st.globals, st.shadeExtra, st.vis0View, st.vis1View, st.tileGridBuf, st.tileListsBuf, st.tileArgsBuf]
+/** The bind group of `march-shade/lamp-tiles.ts`, made again when what it reads or writes was. Null while there are no tile lists to write. */
+export function resolveLampTilesBind(st: MarchState, layout: GPUBindGroupLayout): GPUBindGroup | null {
+  const { tileGridBuf: grid, tileListsBuf: lists, tileArgsBuf: args } = st
+  if (!grid || !lists || !args) return null
+  const of = [layout, st.globals, st.shadeExtra, st.vis0View, st.vis1View, grid, lists, args]
   const had = st.lampTilesBind
   if (had && of.every((part, i) => part === had.of[i])) return had.group
   const group = st.device.createBindGroup({
@@ -749,9 +751,9 @@ export function resolveLampTilesBind(st: MarchState, layout: GPUBindGroupLayout)
       { binding: 1, resource: { buffer: st.shadeExtra } },
       { binding: 2, resource: st.vis0View },
       { binding: 3, resource: st.vis1View },
-      { binding: 4, resource: { buffer: st.tileGridBuf! } },
-      { binding: 5, resource: { buffer: st.tileListsBuf! } },
-      { binding: 6, resource: { buffer: st.tileArgsBuf! } },
+      { binding: 4, resource: { buffer: grid } },
+      { binding: 5, resource: { buffer: lists } },
+      { binding: 6, resource: { buffer: args } },
     ],
   })
   st.lampTilesBind = { group, of }

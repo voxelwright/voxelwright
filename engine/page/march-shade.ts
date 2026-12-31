@@ -249,12 +249,6 @@ fn nearSeek(c: vec3i, L: u32) {
     }
   }
 }
-// Lets the walk go. Its ten scalars stay in registers as long as any later probe might still use them, across whatever
-// runs in between: the marks, the sun's filter and the lighting spilled for it (#2855). The next probe walks once more.
-fn nearForget() {
-  nearHeld = false; nearLevel = 0u; nearBlock = vec3i(0); nearEntry = 0u;
-  nearMid = 0u; nearMidLo = 0u; nearMidHi = 0u; nearMidChild = 0u;
-}
 fn solidNear(c: vec3i, L: u32) -> bool {
   if (!NEAR_PROBES) { if ((SHADE_CUT & 4096u) != 0u) { tally += 1u; } return solidAt(c, L); }
   nearSeek(c, L);

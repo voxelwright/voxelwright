@@ -27,8 +27,13 @@ export const LAMP_TILE_BIT = 8
 /** Rows one workgroup of `cs_lamp_spans` takes. */
 export const LAMP_SPAN_ROWS = 64
 
-/** How far past a hit the shader may light from, in the hit level's cells (a smoothed brick's point stands 1.5 out), and a rounding margin in cells. */
+/**
+ * How far from a hit the shader may light from. Two offsets add up, and the box allows for both, whichever way they point:
+ * a smoothed brick's point stands 1.5 of the hit level's cells out along its normal (surface.ts), and at a quarter-cell hit
+ * lit-primary.ts moves it another 1.8 cells toward the sun, at any level. The margin, in cells, is for rounding.
+ */
 export const LAMP_REACH_CELLS = 2
+export const LAMP_REACH_SUN = 1.8
 export const LAMP_REACH_MARGIN = 0.05
 
 /** `lit-primary.ts` and `finish.ts` light nothing by the clustered lamps from here on. */
@@ -77,7 +82,7 @@ var<workgroup> tileLit: atomic<u32>;
     rd = select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
     if (((packed >> 23u) & 1u) != 0u && v1.x >= 0.0 && v1.x < ${LAMP_FAR}.0) {
       let p = g.eye + rd * v1.x;
-      let slack = ${LAMP_REACH_CELLS}.0 / g.level[min((packed >> 16u) & 15u, ${MAX_LEVELS - 1}u)].scale;
+      let slack = ${LAMP_REACH_CELLS}.0 / g.level[min((packed >> 16u) & 15u, ${MAX_LEVELS - 1}u)].scale + ${LAMP_REACH_SUN};
       lo = min(lo, p - slack);
       hi = max(hi, p + slack);
     }
@@ -193,6 +198,9 @@ export async function makeLampTiles(device: GPUDevice, clusterLayout: GPUBindGro
 
 /** A lamp as the first four words of `ClusterLight`: its place and its range, in cells from the frame's corner. */
 export type LampSphere = readonly [x: number, y: number, z: number, range: number]
+
+/** The slack `cs_lamp_tiles` gives a hit on a level whose cells are `cell` wide. */
+export const lampReachSlack = (cell: number): number => LAMP_REACH_CELLS * cell + LAMP_REACH_SUN
 
 /** CPU mirror of `cs_lamp_tiles`: whether a lamp reaches the box round `points` (each a place and its slack). */
 export function lampReachesTile(points: readonly (readonly [x: number, y: number, z: number, slack: number])[], lamps: readonly LampSphere[]): boolean {

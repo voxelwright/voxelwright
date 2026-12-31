@@ -823,8 +823,9 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       pass.setBindGroup(1, st.reflClassifyBind1!)
       pass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
       if (emitTiles) {
-        if (lampSplit && st.lampTiles) {
-          pass.setBindGroup(0, resolveLampTilesBind(st, st.lampTiles.layout))
+        const lampBind = lampSplit && st.lampTiles ? resolveLampTilesBind(st, st.lampTiles.layout) : null
+        if (lampBind && st.lampTiles) {
+          pass.setBindGroup(0, lampBind)
           pass.setBindGroup(1, resolveShadeBind2(st))
           pass.setPipeline(st.lampTiles.tiles)
           pass.dispatchWorkgroups(tilesX, tilesY, 1)
