@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
 import { abba, checked, clockDriftWarning, comparePixels, encodePNG, matrixFor, pairedStats, pixelFormat,
   readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize } from './frame-lab-lib.mjs'
-import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, VIEWS, withFrame } from './frame-lab.mjs'
+import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, readLiveStepsGridInPage, readLiveVisPixelInPage, readLiveWorklistStatsInPage, VIEWS, withFrame } from './frame-lab.mjs'
+import { decodeTexelColor } from './frame-debug.ts'
 
 const FRAME_LAB_CLI = fileURLToPath(new URL('./frame-lab.mjs', import.meta.url))
 const PERF_CLI = fileURLToPath(new URL('./cli.mjs', import.meta.url))
@@ -521,6 +522,324 @@ test('offline frame-lab inspect handles ablate/raw-frame and single-row bench JS
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('frame-lab pixel, stats, and heatmap validate CLI arguments offline with exit code 2 without launching Chrome/GPU', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-frame-debug-cli-'))
+  try {
+    const run = args => {
+      const start = performance.now()
+      const res = spawnSync(process.execPath, [FRAME_LAB_CLI, ...args], { encoding: 'utf8', timeout: 5_000 })
+      return { ...res, elapsedMs: performance.now() - start }
+    }
+
+    // --help documents pixel, stats, and heatmap cleanly
+    const help = run(['--help'])
+    assert.equal(help.status, 0, help.stderr)
+    assert.match(help.stdout, /\bpixel\b/)
+    assert.match(help.stdout, /\bstats\b/)
+    assert.match(help.stdout, /\bheatmap\b/)
+    assert.match(help.stdout, /--at-px X,Y/)
+    assert.match(help.stdout, /--worst-diff/)
+    assert.match(help.stdout, /--kind bucket\|steps\|overdraw\|diff/)
+
+    // pixel bad flags -> exit 2 in < 1s
+    const pixelCases = [
+      [['pixel'], /exactly one of --at-px X,Y or --worst-diff/],
+      [['pixel', '--at-px', '10,10', '--worst-diff', '--const', 'MIRRORS=0'], /exactly one of --at-px X,Y or --worst-diff/],
+      [['pixel', '--at-px=-1,5'], /Invalid --at-px/],
+      [['pixel', '--at-px', '-1,5'], /ambiguous|Invalid --at-px/],
+      [['pixel', '--at-px', '1.5,5'], /Invalid --at-px/],
+      [['pixel', '--at-px', '1920,0', '--view', 'clay-calm'], /out of bounds/],
+      [['pixel', '--at-px', '0,1080', '--view', 'clay-calm'], /out of bounds/],
+      [['pixel', '--at-px', '960,540', '--view', 'clay-calm', '--scale', '0.5'], /out of bounds/],
+      [['pixel', '--worst-diff'], /--worst-diff requires a candidate edit/],
+      [['pixel', '--worst-diff', '--const', 'MIRRORS=notanumber'], /numeric/],
+      [['pixel', '--at-px', '0,0', '--pass', 'march-shade'], /pixel --pass requires a candidate edit/],
+      [['pixel', '--at-px', '0,0', '--view', 'no-such-view'], /Unknown view/],
+      [['pixel', '--at-px', '0,0', '--preset', 'shade-flags'], /pixel only accepts/],
+      [['pixel', '--at-px', '0,0', '--bogus-flag'], /Unknown option/],
+      [['pixel', 'extra', '--at-px', '0,0'], /no extra positional/],
+    ]
+    for (const [args, pattern] of pixelCases) {
+      const res = run(args)
+      assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+      assert.match(res.stderr, pattern)
+      assert.ok(res.elapsedMs < 3000, `${args.join(' ')} took ${res.elapsedMs.toFixed(0)}ms`)
+    }
+
+    // stats bad flags -> exit 2 in < 1s
+    const statsCases = [
+      [['stats', '--view', 'no-such-view'], /Unknown view/],
+      [['stats', '--preset', 'shade-flags'], /stats only accepts/],
+      [['stats', '--pass', 'march-shade'], /stats only accepts/],
+      [['stats', '--kind', 'bucket'], /stats only accepts/],
+      [['stats', '--out', dir], /got a directory/],
+      [['stats', 'extra'], /no extra positional/],
+      [['stats', '--bogus-flag'], /Unknown option/],
+    ]
+    for (const [args, pattern] of statsCases) {
+      const res = run(args)
+      assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+      assert.match(res.stderr, pattern)
+      assert.ok(res.elapsedMs < 3000, `${args.join(' ')} took ${res.elapsedMs.toFixed(0)}ms`)
+    }
+
+    // heatmap bad flags -> exit 2 in < 1s
+    const outPng = join(dir, 'out.png')
+    const blockerFile = join(dir, 'not-a-dir')
+    writeFileSync(blockerFile, 'x')
+    const heatmapCases = [
+      [['heatmap'], /Provide --kind/],
+      [['heatmap', '--kind', 'invalid', '--out', outPng], /Provide --kind/],
+      [['heatmap', '--kind', 'bucket'], /Provide --out/],
+      [['heatmap', '--kind', 'bucket', '--out', dir], /got a directory/],
+      [['heatmap', '--kind', 'bucket', '--out', join(blockerFile, 'out.png')], /not a directory/],
+      [['heatmap', '--kind', 'bucket', '--out', outPng, '--max', '10'], /not --kind bucket/],
+      [['heatmap', '--kind', 'diff', '--out', outPng], /requires a candidate edit/],
+      [['heatmap', '--kind', 'bucket', '--out', outPng, '--const', 'MIRRORS=0'], /only valid with heatmap --kind diff/],
+      [['heatmap', '--kind', 'steps', '--out', outPng, '--max', '0'], /positive finite number/],
+      [['heatmap', '--kind', 'overdraw', '--out', outPng, '--view', 'nope'], /Unknown view/],
+      [['heatmap', '--kind', 'bucket', '--out', outPng, '--bogus-flag'], /Unknown option/],
+    ]
+    for (const [args, pattern] of heatmapCases) {
+      const res = run(args)
+      assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+      assert.match(res.stderr, pattern)
+      assert.ok(res.elapsedMs < 3000, `${args.join(' ')} took ${res.elapsedMs.toFixed(0)}ms`)
+    }
+
+    // Offline isolation: rejecting pixel/stats/heatmap args must NEVER import kit.mjs, sf-overlay.mjs, or player/serve.ts
+    const isolationProbe = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `
+        import assert from 'node:assert/strict'
+        import { registerHooks } from 'node:module'
+        import { pathToFileURL } from 'node:url'
+        const loaded = []
+        registerHooks({
+          resolve(specifier, context, nextResolve) {
+            const res = nextResolve(specifier, context)
+            loaded.push(res.url)
+            return res
+          },
+        })
+        const beforeExit = process.listeners('exit').length
+        const mod = await import(pathToFileURL(process.argv[1]).href)
+        for (const bad of [['pixel', '--at-px=-1,0'], ['stats', '--view', 'nope'], ['heatmap', '--kind', 'bogus', '--out', '/tmp/a.png']]) {
+          await assert.rejects(mod.main(bad), err => err.exitCode === 2)
+        }
+        assert.equal(process.listeners('exit').length, beforeExit)
+        for (const forbidden of ['/test/kit.mjs', '/test/sf-overlay.mjs', '/player/serve.ts']) {
+          assert.equal(loaded.some(u => u.includes(forbidden)), false, 'debug arg validation must not import ' + forbidden)
+        }
+      `,
+      FRAME_LAB_CLI,
+    ], { encoding: 'utf8' })
+    assert.equal(isolationProbe.status, 0, isolationProbe.stderr)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('fake-march offline proofs verify Blocker 1 (steps Target & resting), Blocker 2 (shadeDrawn-first & BGRA/HDR readback, never marchShot), and worklist stats', async () => {
+  const makeFakeDevice = ({ onCopyTex, onCopyBuf }) => {
+    const buffers = []
+    const textures = []
+    return {
+      buffers,
+      textures,
+      createBuffer(desc) {
+        const data = new ArrayBuffer(desc.size)
+        const buf = {
+          desc,
+          data,
+          mapped: false,
+          destroyed: false,
+          async mapAsync() { buf.mapped = true },
+          getMappedRange() { return data },
+          unmap() { buf.mapped = false },
+          destroy() { buf.destroyed = true },
+        }
+        buffers.push(buf)
+        return buf
+      },
+      createTexture(desc) {
+        const tex = {
+          desc,
+          label: desc.label,
+          width: desc.size[0],
+          height: desc.size[1],
+          format: desc.format,
+          destroyed: false,
+          createView() { return { __viewOf: tex, format: desc.format } },
+          destroy() { tex.destroyed = true },
+        }
+        textures.push(tex)
+        return tex
+      },
+      createCommandEncoder() {
+        const ops = []
+        return {
+          copyTextureToBuffer(src, dst, size) { ops.push({ kind: 'tex2buf', src, dst, size }) },
+          copyBufferToBuffer(src, srcOff, dst, dstOff, size) { ops.push({ kind: 'buf2buf', src, srcOff, dst, dstOff, size }) },
+          finish() { return { ops } },
+        }
+      },
+      queue: {
+        submit(cmds) {
+          for (const cmd of cmds) {
+            for (const op of cmd.ops) {
+              if (op.kind === 'tex2buf') onCopyTex(op)
+              else if (op.kind === 'buf2buf') onCopyBuf(op)
+            }
+          }
+        },
+      },
+    }
+  }
+
+  // 1. Blocker 1: readLiveStepsGridInPage passes Target={ color, depth, size, ... }, pauses e.resting, restores in finally, decodes r + g*256
+  let seenTarget = null
+  let restingDuringDraw = null
+  let countAsDrawnDuringDraw = null
+  let drawFlags = null
+  const visW = 4, visH = 2
+  const stepsDevice = makeFakeDevice({
+    onCopyTex({ src, dst }) {
+      assert.equal(src.texture.label, 'frame-lab-steps-target')
+      const out = new Uint8Array(dst.buffer.data)
+      // Write step counts: row 0 -> [1, 300, 10, 515], row 1 -> [0, 42, 256, 7]
+      const vals = [1, 300, 10, 515, 0, 42, 256, 7]
+      for (let y = 0; y < visH; y++) {
+        for (let x = 0; x < visW; x++) {
+          const v = vals[y * visW + x]
+          const o = y * dst.bytesPerRow + x * 4
+          out[o] = v & 255
+          out[o + 1] = v >>> 8
+          out[o + 2] = 0
+          out[o + 3] = 255
+        }
+      }
+    },
+    onCopyBuf() {},
+  })
+  const stepsEngine = {
+    resting: false,
+    flags: 1 | 2 | 4 | 16, // SHADOWS | MIRRORS | HEAT | PICK
+    gpu: { device: stepsDevice },
+    view: () => ({ eye: [0, 0, 0] }),
+    march: {
+      countAsDrawn: false,
+      vis1Texture: { width: visW, height: visH },
+      draw(_enc, target, _v, flags) {
+        seenTarget = target
+        restingDuringDraw = stepsEngine.resting
+        countAsDrawnDuringDraw = stepsEngine.march.countAsDrawn
+        drawFlags = flags
+      },
+    },
+  }
+  const stepsRaw = await readLiveStepsGridInPage(stepsEngine)
+  assert.ok(seenTarget && seenTarget.color && seenTarget.depth, 'Target must have color and depth GPUTextureViews')
+  assert.equal(seenTarget.color.__viewOf.label, 'frame-lab-steps-target')
+  assert.equal(seenTarget.depth.__viewOf.label, 'frame-lab-steps-depth')
+  assert.deepEqual(seenTarget.size, [visW, visH])
+  assert.equal(seenTarget.format, 'rgba8unorm')
+  assert.equal(restingDuringDraw, true, 'e.resting must be true during COUNT draw')
+  assert.equal(countAsDrawnDuringDraw, true, 'countAsDrawn must be true during COUNT draw')
+  assert.equal(drawFlags, (1 | 2) | 8, 'HEAT and PICK cleared, COUNT (8) set')
+  assert.equal(stepsEngine.resting, false, 'e.resting must be restored in finally')
+  assert.equal(stepsEngine.march.countAsDrawn, false, 'countAsDrawn must be restored in finally')
+  assert.equal(stepsDevice.buffers.every(b => b.destroyed), true)
+  assert.equal(stepsDevice.textures.every(t => t.destroyed), true)
+  const stepsBuf = Buffer.from(stepsRaw.stepsB64, 'base64')
+  const decodedSteps = new Uint16Array(stepsBuf.buffer, stepsBuf.byteOffset, stepsBuf.byteLength / 2)
+  assert.deepEqual([...decodedSteps], [1, 300, 10, 515, 0, 42, 256, 7])
+
+  // Verify e.resting & countAsDrawn restore even when m.draw throws, and missing m.draw fails loudly (no vis1.w fallback).
+  stepsEngine.march.draw = () => { throw Error('synthetic draw failure') }
+  await assert.rejects(readLiveStepsGridInPage(stepsEngine), /synthetic draw failure/)
+  assert.equal(stepsEngine.resting, false)
+  assert.equal(stepsEngine.march.countAsDrawn, false)
+  stepsEngine.march.draw = undefined
+  await assert.rejects(readLiveStepsGridInPage(stepsEngine), /requires engine\.march\.draw/)
+
+  // 2. Blocker 2: readLiveVisPixelInPage snapshots shadeDrawn BEFORE draw, NEVER calls marchShot, reads full-size BGRA target and decodes RGB
+  let pixelDrawTarget = null
+  let pixelDrawFlags = null
+  let pixelRestingDuringDraw = null
+  const vis0Tex = { label: 'march-vis0', width: 32, height: 32 }
+  const vis1Tex = { label: 'march-vis1', width: 32, height: 32 }
+  const tileGridBuf = { label: 'tile-grid', size: 16 }
+  const pixelDevice = makeFakeDevice({
+    onCopyTex({ src, dst }) {
+      if (src.texture === vis0Tex) {
+        new Uint32Array(dst.buffer.data, dst.offset ?? 0, 4).set([1, 2, 3, 0x0180000b])
+      } else if (src.texture === vis1Tex) {
+        new Float32Array(dst.buffer.data, dst.offset ?? 0, 4).set([15.5, 4.25, 0, 0.06])
+      } else if (src.texture.label === 'frame-lab-pixel-color-target') {
+        assert.deepEqual(src.origin, [20, 18], 'must copy exact full-res (x, y) texel')
+        // BGRA8 bytes: B=10, G=120, R=240, A=255
+        new Uint8Array(dst.buffer.data, dst.offset ?? 0, 4).set([10, 120, 240, 255])
+      }
+    },
+    onCopyBuf({ src, srcOff, dst }) {
+      if (src === tileGridBuf) {
+        // (20, 18) -> tile (1, 1) in 2x2 grid -> idx 3 -> offset 12
+        assert.equal(srcOff, 12)
+        new Uint32Array(dst.data, 0, 1).set([4])
+      }
+    },
+  })
+  const pixelEngine = {
+    resting: false,
+    flags: 3, // SHADOWS | MIRRORS
+    gpu: { device: pixelDevice, format: 'bgra8unorm', sceneFormat: undefined },
+    view: () => ({ eye: [0, 0, 0] }),
+    marchShot() { throw Error('marchShot must NEVER be called by frame pixel!') },
+    march: {
+      vis0Texture: vis0Tex,
+      vis1Texture: vis1Tex,
+      tileGridBuf,
+      tileGrid: [2, 2],
+      shadeDrawn: { key: 'day:mirrors:tiled', tiled: true, wanted: true, mirrors: true, localLights: false },
+      draw(_enc, target, _v, flags) {
+        pixelDrawTarget = target
+        pixelDrawFlags = flags
+        pixelRestingDuringDraw = pixelEngine.resting
+        // Simulate a draw mutating shadeDrawn after snapshot: must NOT corrupt captured shadeDrawn!
+        pixelEngine.march.shadeDrawn = { key: 'corrupted', tiled: false, wanted: false, mirrors: false, localLights: false }
+      },
+    },
+  }
+  const pxRes = await readLiveVisPixelInPage({ x: 20, y: 18, readColor: true }, pixelEngine)
+  assert.equal(pxRes.shadeDrawn.key, 'day:mirrors:tiled', 'shadeDrawn must be read BEFORE color draw')
+  assert.equal(pxRes.shadeDrawn.mirrors, true, 'live mirrors flag preserved even if color draw mutates shadeDrawn')
+  assert.equal(pxRes.tileBucket, 4)
+  assert.deepEqual(pixelDrawTarget.size, [32, 32], 'color draw uses full visW x visH resolution, not 640x360')
+  assert.equal(pixelDrawFlags, 3, 'color draw preserves live e.flags')
+  assert.equal(pixelRestingDuringDraw, true)
+  assert.equal(pixelEngine.resting, false)
+  assert.equal(pxRes.colorFormat, 'bgra8unorm')
+  assert.deepEqual(decodeTexelColor(pxRes.rawColorBytes, pxRes.colorFormat).rgba, [240, 120, 10, 255])
+
+  // 3. readLiveWorklistStatsInPage degrades cleanly when optional helpers are absent
+  const statsRes = await readLiveWorklistStatsInPage({
+    march: {
+      shadeDrawn: { key: 'k', tiled: false, wanted: true, mirrors: false, localLights: false },
+      vis0Texture: { width: 1920, height: 1080 },
+      sparseVis: false,
+      splitRefl: false,
+      reflRan: false,
+      tileListsRan: false,
+    },
+  })
+  assert.equal(statsRes.tiles, null)
+  assert.equal(statsRes.edges, null)
+  assert.equal(statsRes.refl, null)
+  assert.equal(statsRes.tileListsRan, false)
 })
 
 if (!process.argv.includes('--unit')) test('SF GPU timestamps and oracle on a single frozen march-shade pass', async () => {
