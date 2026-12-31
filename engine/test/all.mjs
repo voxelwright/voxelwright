@@ -482,6 +482,7 @@ const ALL_CHECKS = [
   ['weapon-clearance', 'node', ['../kits/test/weapon-clearance.mjs'], false],
   ['character-street', 'node', ['../kits/test/character-street.mjs'], false],
   ['character-turns', 'node', ['../kits/test/character-turns.mjs'], false],
+  ['window-entry', 'node', ['--test', '../kits/test/motion/window-entry.test.ts'], false],
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],
   ['character-rise', 'node', ['../kits/test/character-rise.mjs'], false],
