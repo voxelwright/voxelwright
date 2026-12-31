@@ -7,7 +7,7 @@ import { diagnose } from './doctor.mjs'
 
 // Skin the uploaded vertices with the saved final palette. Keep translation
 // relative to a common camera so a shift in placement survives the comparison.
-function posed(run, f, center) {
+export function posed(run, f, center) {
   const { mesh, palettes } = run
   const stride = mesh.jointNodes.length * 16
   const palette = new Float32Array(palettes.buffer, palettes.byteOffset + f.frame * stride * 4, stride)
@@ -39,9 +39,14 @@ function posed(run, f, center) {
 const identity = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)
 const w = 288, h = 318, gap = 4, top = 46, left = 104, count = 5
 
+export function comparable(a, b) {
+  for (const key of ['scenario', 'seed'])
+    assert.ok(a[key] === b[key], `Use the same scenario and seed. The ${key} is ${a[key]} in the baseline and ${b[key]} in the candidate`)
+}
+
 export function compare(a, b, { time, yaw, focus } = {}, png) {
   const A = a.trace, B = b.trace
-  assert.ok(A.scenario === B.scenario && A.seed === B.seed, 'Use the same scenario and seed')
+  comparable(A, B)
   const fps = Math.min(A.fps, B.fps)
   const length = Math.min(A.frames.length * fps / A.fps, B.frames.length * fps / B.fps)
   assert.ok(Number.isInteger(length) && length >= count, 'Insufficient common samples')

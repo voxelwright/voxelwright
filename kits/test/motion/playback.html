@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Motion</title>
+<style>
+  :root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; background: #161f2b; color: #f2f6fc }
+  body { margin: 0; padding: 12px 16px; display: grid; gap: 10px 20px; grid-template-columns: min(100% - 340px, max(480px, (100vh - 220px) * 1.2)) minmax(300px, 520px); align-items: start }
+  main, #sides { display: grid; gap: 10px; min-width: 0 }
+  .side { min-width: 0 }
+  h1 { font-size: 16px; margin: 0; display: inline }
+  h2 { font-size: 13px; margin: 14px 0 4px }
+  header { display: flex; gap: 10px; align-items: baseline; white-space: nowrap; margin-bottom: 3px }
+  header span, #range { color: #a9bacb }
+  .state { margin-left: auto; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums }
+  .state.held { color: #ffd24d }
+  .state.flagged { color: #ff8a70 }
+  .stage { position: relative }
+  .stage canvas { display: block; width: 100%; aspect-ratio: 720 / 300; border-radius: 4px }
+  .missing { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; color: #29394b; font-size: 18px; font-weight: 600 }
+  .missing[hidden] { display: none }
+  #lanes { width: 100%; height: 40px; cursor: pointer; touch-action: none }
+  #controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+  #time { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 76px }
+  button { font: inherit; color: inherit; background: #2a3a4d; border: 1px solid #40566e; border-radius: 4px; padding: 4px 10px; cursor: pointer }
+  button:hover { background: #35495f }
+  button:disabled { opacity: .45; cursor: default }
+  button[aria-pressed=true] { background: #f2f6fc; color: #161f2b }
+  :focus-visible { outline: 2px solid #7ec2ff; outline-offset: 2px }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
+  li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center }
+  li span { flex: 1 1 200px }
+  input { font: inherit; color: inherit; background: #0f1620; border: 1px solid #40566e; border-radius: 4px; padding: 4px 8px; flex: 1 1 100% }
+  code { font: 12px/1.4 ui-monospace, monospace; background: #0f1620; border-radius: 4px; padding: 6px 8px; display: block; flex: 1 1 100%; overflow-wrap: anywhere; user-select: all }
+  aside p { margin: 6px 0 2px; color: #a9bacb }
+  @media (max-width: 900px) { body { grid-template-columns: minmax(0, 1fr) } header { flex-wrap: wrap; white-space: normal } }
+</style>
+<main>
+  <div><h1 id="title"></h1> <span id="range"></span></div>
+  <div id="sides"></div>
+  <canvas id="lanes" role="slider" tabindex="0" aria-label="Time. Top row: baseline samples. Bottom row: candidate samples."></canvas>
+  <div id="controls">
+    <span id="time"></span>
+    <button id="play" title="Space">Play</button>
+    <button data-speed="1" title="1">1×</button>
+    <button data-speed="0.25" title="4">¼×</button>
+    <button id="back" title="Left arrow">Back a frame</button>
+    <button id="next" title="Right arrow">Next frame</button>
+    <button id="first" title="F">First finding</button>
+    <button id="mark" title="M">Mark this moment</button>
+  </div>
+</main>
+<aside>
+  <h2>Open this moment again</h2>
+  <code id="command"></code>
+  <p>Run it from the repository root. It reads the saved runs.</p>
+  <h2>Findings</h2>
+  <ul id="findings"></ul>
+  <h2>Your marks</h2>
+  <ul id="marks"></ul>
+  <details><summary>Record the runs again</summary><div id="record"></div></details>
+</aside>
+<script type="application/json" id="data">/*DATA*/</script>
+<script type="module">/*SCRIPT*/</script>
+</html>

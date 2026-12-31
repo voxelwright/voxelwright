@@ -31,6 +31,13 @@ export const motionTools = [
     inputSchema: schema({ baseline: id, candidate: id, time: { type: 'number', minimum: 0 },
       yaw: { type: 'number', description: 'Camera degrees from front.' }, focus: { type: 'string', enum: ['body', 'arms', 'feet'] } }, ['baseline', 'candidate']),
   },
+  {
+    name: 'motion_play',
+    description: 'Write one local HTML file that plays baseline and candidate run IDs together at 1x or 0.25x from the front, three-quarter and side. Opens at the first candidate finding, then baseline or the start. Give the person the html path to open.',
+    inputSchema: schema({ baseline: id, candidate: id, time: { type: 'number', minimum: 0, description: 'Open at this second.' },
+      seconds: { type: 'number', exclusiveMinimum: 0, description: 'How much to draw around that moment. Defaults to about 360 poses of the two runs together.' },
+      focus: { type: 'string', enum: ['body', 'arms', 'feet'] } }, ['baseline', 'candidate']),
+  },
 ]
 
 let busy = false
