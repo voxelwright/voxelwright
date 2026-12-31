@@ -1393,7 +1393,7 @@ const SHADE_CONSTANTS = {
 }
 const pipe = (label, shader, entries, constants = {}) => ({ label, shaders: shader ? [shader] : [], entries, constants })
 const bareCapture = (more = []) => ({ view: 'clay-wide', upgradesPending: 0, passes: [
-  { label: 'march-shade', dispatches: 0, draws: 1, pipelines: [pipe(TILED_SHADE, 'march-shade', ['vsTile', 'fs'], { TILE_BUCKET: 1, ...SHADE_CONSTANTS })] },
+  { label: 'march-shade', dispatches: 0, draws: 1, pipelines: [pipe(TILED_SHADE, 'march-shade', ['vsTile', 'fs'], { UNDECLARED_BUCKET: 1, ...SHADE_CONSTANTS })] },
   { label: 'march-vis-edges', dispatches: 1, draws: 0, pipelines: [pipe('march-vis-edges far warp', 'march-vis', ['cs_vis_edges'], { MIRRORS: 1, FAR_MODEL: 1, WARP_LATER: 1 })] },
   ...more,
 ] })
@@ -1406,8 +1406,8 @@ await test('a capture without source gets this checkout\'s real marchShade, with
   assert.deepEqual([spec.label, spec.stage, spec.entryPoint, spec.enginePass, spec.framePasses], [TILED_SHADE, 'fragment', 'fs', 'marchShade', ['march-shade']])
   // No default of the --pass variant gets in, and a constant this source does not declare is named.
   assert.deepEqual(spec.overrides, SHADE_CONSTANTS)
-  assert.deepEqual(spec.ignoredConstants, ['TILE_BUCKET'])
-  assert.equal(listDeclaredOverrides(real.wgsl).has('TILE_BUCKET'), false)
+  assert.deepEqual(spec.ignoredConstants, ['UNDECLARED_BUCKET'])
+  assert.equal(listDeclaredOverrides(real.wgsl).has('UNDECLARED_BUCKET'), false)
   const made = materializeOverrides(spec.wgsl, spec.overrides)
   for (const line of ['const NIGHT: bool = true;', 'const USE_GI: bool = true;', 'const FAST_SHADE: bool = false;']) assert.ok(made.includes(line), line)
   if (hasNaga) {
@@ -1495,12 +1495,12 @@ await test('inspectFromFrame on a capture without source: report, JSON and matri
     const seen = []
     const all = await inspectFromFrame(file, { inspectWgsl: fakeInspector(seen) })
     assert.deepEqual(seen.map((c) => [c.entryPoint, c.overrides.NIGHT]), [['fs', 1], ['cs_vis_edges', undefined]])
-    assert.deepEqual(all.pipelines.map((p) => [p.enginePass, p.ignoredConstants]), [['marchShade', ['TILE_BUCKET']], ['marchVis', []]])
-    assert.match(formatReport(all), /Source: this checkout's marchShade, marchVis, as the capture has none for 2 of 2 pipelines\n +Ignored captured constants that this source does not declare: TILE_BUCKET$/)
+    assert.deepEqual(all.pipelines.map((p) => [p.enginePass, p.ignoredConstants]), [['marchShade', ['UNDECLARED_BUCKET']], ['marchVis', []]])
+    assert.match(formatReport(all), /Source: this checkout's marchShade, marchVis, as the capture has none for 2 of 2 pipelines\n +Ignored captured constants that this source does not declare: UNDECLARED_BUCKET$/)
     const m = await inspectFromFrame(file, { pipeline: 'march-shade', matrix: [{ name: 'live' }, { name: 'day', constants: { NIGHT: 0 } }], inspectWgsl: fakeInspector(seen) })
     assert.deepEqual(m.variants.map((v) => v.overrides.NIGHT), [1, 0])
-    assert.match(formatReport(m), /Ignored captured constants .*TILE_BUCKET$/)
-    await assert.rejects(inspectFromFrame(file, { pipeline: 'march-shade', overrides: { TILE_BUCKET: 1 }, inspectWgsl: fakeInspector([]) }), (e) => e.exitCode === 2 && /Undeclared.*TILE_BUCKET/.test(e.message))
+    assert.match(formatReport(m), /Ignored captured constants .*UNDECLARED_BUCKET$/)
+    await assert.rejects(inspectFromFrame(file, { pipeline: 'march-shade', overrides: { UNDECLARED_BUCKET: 1 }, inspectWgsl: fakeInspector([]) }), (e) => e.exitCode === 2 && /Undeclared.*UNDECLARED_BUCKET/.test(e.message))
     // A capture with its own source has nothing to explain.
     writeFileSync(file, JSON.stringify(capture()))
     assert.doesNotMatch(formatReport(await inspectFromFrame(file, { inspectWgsl: fakeInspector([]) })), /this checkout/)

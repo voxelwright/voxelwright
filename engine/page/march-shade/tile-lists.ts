@@ -1,23 +1,27 @@
-// Disjoint 16x16 shade-class tile lists and DrawIndirectParameters layout (WS1 slice S5, #2646).
-// Five disjoint buckets (0..4): pure sky (1), pure ground (2), pure wall (3), pure soft (4), and fallback monolith (0)
-// for any tile holding a clear pixel (glass/water/pane) or two or more classes. Every in-bounds 16x16 tile lands in
-// exactly one bucket, so tiled class shading (S7a/S7b) never double-shades a tile and never needs a separate clear pipeline.
+// Disjoint 16x16 shade-class tile lists and DrawIndirectParameters layout (WS1 slice S5, #2646, #2855).
+// Six disjoint buckets (0..5): pure sky (1), pure ground (2), pure wall or wall+surveyed (3), pure soft (4),
+// pure surveyed wall (5, incl. single-hit opaque glass), and fallback monolith (0) for tiles holding water,
+// multi-pane glass, or any other multi-class mix. Every in-bounds 16x16 tile lands in exactly one bucket.
 import {
   CLASS_ALL, CLASS_CLEAR, CLASS_GROUND, CLASS_SKY, CLASS_SOFT, CLASS_WALL, shadeClassOf,
 } from './shade-class.ts'
 
-/** Full-resolution pixel width and height of one shading tile (matches cs_refl_classify's 8x8 half-res workgroup). */
+/** Tile-only pixel class tag for single-hit surveyed walls (`0x20000000u`, `!hasPane`, wall/window materials `>= 7 && != 13`). */
+export const TILE_CLASS_SURVEYED = 6
+
+/** Full-resolution pixel width and height of one shading tile (matches one 8x8 half-res cs_refl_classify workgroup). */
 export const SHADE_TILE_SIZE = 16
 
 /** Maximum tile columns supported by the 10-bit `tx0`/`spanLen-1` span packing (1024 x 16 = 16,384 px wide). */
 export const SHADE_TILE_MAX_COLS = 1024
 
-/** Maximum tile rows supported by the single-workgroup `cs_shade_tile_spans` (`workgroup_size(256)` = 4,096 px tall). */
+/** Maximum tile rows supported by the single-workgroup `cs_shade_tile_spans` (256 rows x 16 px = 4,096 px tall). */
 export const SHADE_TILE_SPAN_MAX_ROWS = 256
 
-/** Five disjoint buckets: 0 = fallback (CLASS_ALL: mixed or clear), 1 = sky, 2 = ground, 3 = wall, 4 = soft. */
-export const SHADE_TILE_BUCKETS = 5
-export const SHADE_TILE_BUCKET_NAMES = ['fallback', 'sky', 'ground', 'wall', 'soft'] as const
+/** Six disjoint buckets: 0 = fallback (CLASS_ALL), 1 = sky, 2 = ground, 3 = wall (incl. wall+surveyed), 4 = soft, 5 = surveyed. */
+export const SHADE_TILE_BUCKETS = 6
+export const SHADE_TILE_BUCKET_NAMES = ['fallback', 'sky', 'ground', 'wall', 'soft', 'surveyed'] as const
+export const SHADE_TILE_BUCKET_SURVEYED = 5
 
 /** Two triangles (6 vertices) per instanced 16x16 tile quad in `drawIndirect`. */
 export const SHADE_TILE_DRAW_VERTICES = 6
@@ -28,11 +32,12 @@ export const SHADE_TILE_ARGS_STRIDE_U32 = 4
 /** Byte stride of one `DrawIndirectParameters` record in `tileArgsBuf` (4 x 4 = 16 bytes). */
 export const SHADE_TILE_ARGS_STRIDE_BYTES = SHADE_TILE_ARGS_STRIDE_U32 * 4
 
-/** Byte size of the 5-bucket `drawIndirect` argument buffer (5 x 16 = 80 bytes). */
+/** Byte size of the 6-bucket `drawIndirect` argument buffer (6 x 16 = 96 bytes). */
 export const SHADE_TILE_ARGS_BYTES = SHADE_TILE_BUCKETS * SHADE_TILE_ARGS_STRIDE_BYTES
 
 /** Initial words copied into `tileArgsBuf` before `cs_refl_classify` each frame: vertexCount = 6, instanceCount = 0. */
 export const SHADE_TILE_ARGS_RESET = new Uint32Array([
+  SHADE_TILE_DRAW_VERTICES, 0, 0, 0,
   SHADE_TILE_DRAW_VERTICES, 0, 0, 0,
   SHADE_TILE_DRAW_VERTICES, 0, 0, 0,
   SHADE_TILE_DRAW_VERTICES, 0, 0, 0,
@@ -135,15 +140,37 @@ export function shadeTileVertexNdc(
   return quad?.vertices[vid] ?? [2, 2, 0.5, 1]
 }
 
+const WALL_SURVEYED_MASK = (1 << CLASS_WALL) | (1 << TILE_CLASS_SURVEYED)
+
 /**
- * Maps a 5-bit tile class mask (`1 << c` for each class `c` in `1..5` seen in the 16x16 tile) to its unique disjoint
- * bucket `0..4`. Pure sky/ground/wall/soft land in `1..4`; pure clear or any multi-class tile lands in `0` (monolith).
+ * Tile-level pixel class (`1..6`):
+ * - promotes upright single-hit surveyed wall pixels (`0x20000000u`, `!hasPane`, `face !== 3`, `stuff >= 7 && != 13`) to `TILE_CLASS_SURVEYED` (6),
+ * - routes single-hit water (`stuff === 5`) and non-surveyed single-hit glass (`stuff === 11`) into `CLASS_WALL` (3) so
+ *   skylines over Bay water and single-hit windows escape the fallback monolith (`b0`) with exact parity (#2855).
+ */
+export function shadeTileClassOf(packed: number, hitT: number, hasPane: boolean): number {
+  const stuff = packed & 15
+  const face = (packed >>> 20) & 7
+  const hit = ((packed >>> 23) & 1) !== 0 && hitT >= 0
+  if (!hasPane && hit) {
+    if ((packed & 0x20000000) !== 0 && face !== 3 && stuff >= 7 && stuff !== 13) return TILE_CLASS_SURVEYED
+    if (stuff === 5 || stuff === 11) return CLASS_WALL
+  }
+  return shadeClassOf(packed, hitT, hasPane)
+}
+
+/**
+ * Maps a 6-bit tile class mask (`1 << c` for each class `c` in `1..6` seen in the 16x16 tile) to its unique disjoint
+ * bucket `0..5`. Pure sky/ground/soft land in `1/2/4`, pure surveyed wall lands in `5`, pure wall or `wall+surveyed`
+ * lands in `3`, and water/multi-pane/other mixed tiles land in `0` (monolith).
  */
 export function shadeTileBucketOfMask(tileMask: number): number {
   if (tileMask === (1 << CLASS_SKY)) return CLASS_SKY
-  if (tileMask === (1 << CLASS_GROUND)) return CLASS_GROUND
-  if (tileMask === (1 << CLASS_WALL)) return CLASS_WALL
-  if (tileMask === (1 << CLASS_SOFT)) return CLASS_SOFT
+  const solid = tileMask & ~(1 << CLASS_SKY)
+  if (solid === (1 << CLASS_GROUND)) return CLASS_GROUND
+  if (solid === (1 << TILE_CLASS_SURVEYED)) return SHADE_TILE_BUCKET_SURVEYED
+  if (solid !== 0 && (solid & ~WALL_SURVEYED_MASK) === 0) return CLASS_WALL
+  if (solid === (1 << CLASS_SOFT)) return CLASS_SOFT
   return CLASS_ALL
 }
 
@@ -153,12 +180,26 @@ const SHADE_TILE_BUCKETS = ${SHADE_TILE_BUCKETS}u;
 const SHADE_TILE_DRAW_VERTICES = ${SHADE_TILE_DRAW_VERTICES}u;
 const SHADE_TILE_MAX_COLS = ${SHADE_TILE_MAX_COLS}u;
 const SHADE_TILE_SPAN_MAX_ROWS = ${SHADE_TILE_SPAN_MAX_ROWS}u;
+const TILE_CLASS_SURVEYED = ${TILE_CLASS_SURVEYED}u;
+const SHADE_TILE_BUCKET_SURVEYED = ${SHADE_TILE_BUCKET_SURVEYED}u;
+const WALL_SURVEYED_MASK = (1u << CLASS_WALL) | (1u << TILE_CLASS_SURVEYED);
+fn shadeTileClassOf(packed: u32, hitT: f32, hasPane: bool) -> u32 {
+  let base = shadeClassOf(packed, hitT, hasPane);
+  let stuff = packed & 15u;
+  let face = (packed >> 20u) & 7u;
+  let singleHit = !hasPane && ((packed >> 23u) & 1u) != 0u && hitT >= 0.0;
+  let isSurveyed = singleHit && (packed & 0x20000000u) != 0u && face != 3u && stuff >= 7u && stuff != 13u;
+  let isWallAux = singleHit && (stuff == 5u || stuff == 11u);
+  return select(select(base, CLASS_WALL, isWallAux), TILE_CLASS_SURVEYED, isSurveyed);
+}
 fn shadeTileBucketOfMask(tileMask: u32) -> u32 {
   var bucket = CLASS_ALL;
+  let solid = tileMask & ~(1u << CLASS_SKY);
   if (tileMask == (1u << CLASS_SKY)) { bucket = CLASS_SKY; }
-  else if (tileMask == (1u << CLASS_GROUND)) { bucket = CLASS_GROUND; }
-  else if (tileMask == (1u << CLASS_WALL)) { bucket = CLASS_WALL; }
-  else if (tileMask == (1u << CLASS_SOFT)) { bucket = CLASS_SOFT; }
+  else if (solid == (1u << CLASS_GROUND)) { bucket = CLASS_GROUND; }
+  else if (solid == (1u << TILE_CLASS_SURVEYED)) { bucket = SHADE_TILE_BUCKET_SURVEYED; }
+  else if (solid != 0u && (solid & ~WALL_SURVEYED_MASK) == 0u) { bucket = CLASS_WALL; }
+  else if (solid == (1u << CLASS_SOFT)) { bucket = CLASS_SOFT; }
   return bucket;
 }
 fn packShadeTileSpan(tx0: u32, spanLen: u32, ty: u32) -> u32 {
@@ -169,26 +210,26 @@ fn packShadeTileSpan(tx0: u32, spanLen: u32, ty: u32) -> u32 {
 export interface ShadeTileClassification {
   readonly grid: readonly [number, number]
   readonly maxTiles: number
-  /** Linear `cols * rows` tile-bucket grid (`0..4`, row-major) matching GPU `tileGridRW`. */
+  /** Linear `cols * rows` tile-bucket grid (`0..5`, row-major) matching GPU `tileGridRW`. */
   readonly tileGrid: Uint32Array
-  /** Per-bucket coalesced horizontal span counts `[fallback, sky, ground, wall, soft]` matching `tileArgsBuf.instanceCount`. */
-  readonly counts: readonly [number, number, number, number, number]
-  /** Per-bucket raw 16x16 tile counts `[fallback, sky, ground, wall, soft]`. */
-  readonly tileCounts: readonly [number, number, number, number, number]
-  /** Sum of coalesced spans across all 5 buckets (`<= totalTiles`). */
+  /** Per-bucket coalesced horizontal span counts `[fallback, sky, ground, wall, soft, surveyed]` matching `tileArgsBuf.instanceCount`. */
+  readonly counts: readonly [number, number, number, number, number, number]
+  /** Per-bucket raw 16x16 tile counts `[fallback, sky, ground, wall, soft, surveyed]`. */
+  readonly tileCounts: readonly [number, number, number, number, number, number]
+  /** Sum of coalesced spans across all 6 buckets (`<= totalTiles`). */
   readonly totalSpans: number
   /** Total in-bounds 16x16 tiles (`grid[0] * grid[1]`). */
   readonly totalTiles: number
-  /** 20-word `DrawIndirectParameters[5]` buffer matching GPU `tileArgsBuf`. */
+  /** 24-word `DrawIndirectParameters[6]` buffer matching GPU `tileArgsBuf`. */
   readonly args: Uint32Array
-  /** Flat `5 * maxTiles` scanline-ordered packed horizontal span buffer matching GPU `tileListsBuf`. */
+  /** Flat `6 * maxTiles` scanline-ordered packed horizontal span buffer matching GPU `tileListsBuf`. */
   readonly lists: Uint32Array
 }
 
 /**
  * Pure CPU reference mirror of `cs_shade_tile_spans` (#2646, slice S7b):
  * Coalesces maximal contiguous same-bucket horizontal tile runs in strict top-to-bottom, left-to-right scanline order
- * across `cols x rows` from `tileGrid`, writing packed spans into `5 * stride` words and `DrawIndirectParameters[5]`.
+ * across `cols x rows` from `tileGrid`, writing packed spans into `6 * stride` words and `DrawIndirectParameters[6]`.
  */
 export function coalesceShadeTileSpans(
   tileGrid: Uint32Array,
@@ -200,8 +241,8 @@ export function coalesceShadeTileSpans(
     throw new RangeError(`tileGrid length ${tileGrid.length} is smaller than ${cols} x ${rows}`)
   }
   const maxTiles = Math.max(stride, cols * rows)
-  const counts: [number, number, number, number, number] = [0, 0, 0, 0, 0]
-  const tileCounts: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+  const counts: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
+  const tileCounts: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
   const args = new Uint32Array(SHADE_TILE_ARGS_RESET)
   const lists = new Uint32Array(SHADE_TILE_BUCKETS * maxTiles)
 
@@ -226,7 +267,7 @@ export function coalesceShadeTileSpans(
       if (slot < maxTiles) lists[bucket * maxTiles + slot] = packShadeTileSpan(tx0, spanLen, ty)
     }
   }
-  const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4]
+  const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4] + counts[5]
   return { grid: [cols, rows], maxTiles, tileGrid, counts, tileCounts, totalSpans, totalTiles: cols * rows, args, lists }
 }
 
@@ -268,7 +309,7 @@ export function classifyShadeTiles16(
           const hitT = vis1 ? vis1[i * 4]! : (hitValid ? 1 : -1)
           const paneBit = ((packed >>> 24) & 1) !== 0
           const hasPane = mirrors && paneBit && (vis1 ? vis1[i * 4 + 1]! >= 0 : true)
-          const cls = shadeClassOf(packed, hitT, hasPane)
+          const cls = shadeTileClassOf(packed, hitT, hasPane)
           tileMask |= 1 << cls
         }
       }
