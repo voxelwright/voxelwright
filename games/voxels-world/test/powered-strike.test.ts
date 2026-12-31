@@ -156,6 +156,14 @@ test('only a completed swing reports a miss and no feedback leaks into another a
   assert.equal(tool.feedback(400)?.detail, 'Missed')
   assert.equal(tool.feedback(600), null)
   miss()
+  tool.reset()
+  assert.equal(tool.feedback(16), null, 'reset clears a result even with the same tool equipped')
+  press(true)
+  reply(0.01)
+  reply(0.11)
+  assert.equal(tool.feedback(16), null, 'a cancelled swing has no contact result')
+  press(false)
+  miss()
   press(true)
   assert.equal(tool.feedback(16)?.fill, 0, 'the next press replaces the result immediately')
   tool.cancel()
@@ -171,6 +179,9 @@ test('only a completed swing reports a miss and no feedback leaks into another a
   assert.equal(tool.feedback(16), null)
   close()
   assert.equal(tool.feedback(16), null, 'closing the wheel cannot restore a stale miss')
+  miss()
+  Object.defineProperty(me, 'id', { value: me.id + 1 })
+  assert.equal(tool.feedback(16), null, 'a new body cannot inherit the result')
 })
 
 test('one HUD strip updates in place and leaves ordinary notices alone on a tool switch', async t => {
@@ -180,7 +191,11 @@ test('one HUD strip updates in place and leaves ordinary notices alone on a tool
   const tool = localStrike(controls, me, core, () => {}, () => false)
   const ordinary = { textContent: 'Existing notice' }
   const stack = new Set<object>([ordinary])
-  const notices = { append(node: object) { stack.add(node); Object.assign(node, { parentNode: notices }) } }
+  const notices = {
+    style: { top: '96px' },
+    get childElementCount() { return stack.size },
+    append(node: object) { stack.add(node); Object.assign(node, { parentNode: notices }) },
+  }
   const title = { textContent: '' }, detail = { textContent: '', ariaHidden: null as string | null }
   const style = new Map<string, string>(), attrs = new Map<string, string>()
   const strip = {
@@ -219,6 +234,7 @@ test('one HUD strip updates in place and leaves ordinary notices alone on a tool
   tool.pick(false)
   frame(16)
   assert.deepEqual([...stack], [ordinary])
+  assert.equal(notices.style.top, '96px', 'an ordinary notice still needs the space')
   tool.pick(true)
   controls.press(true)
   frame(16)
@@ -226,6 +242,10 @@ test('one HUD strip updates in place and leaves ordinary notices alone on a tool
   frame(16)
   assert.deepEqual([...stack], [ordinary, strip])
   assert.equal(detail.textContent, '0%')
+  stack.delete(ordinary)
+  tool.pick(false)
+  frame(16)
+  assert.equal(notices.style.top, '', 'an empty stack releases the space for a closed card')
 })
 
 test('SF uses the matching live speed and current feet, cancellation survives re-equipping', async t => {

@@ -40,7 +40,11 @@ export function strikeHud(notices: HTMLElement, tool: ReturnType<typeof localStr
     const view = tool.feedback(gapMs)
     if (view === shown || (view?.fill != null && view.fill === shown?.fill)) return
     shown = view
-    if (!view) { strip.remove(); return }
+    if (!view) {
+      strip.remove()
+      if (!notices.childElementCount) notices.style.top = ''
+      return
+    }
     // Announce the change to ready once, without reading each percentage.
     const hideNumber = view.fill !== null && view.fill < 1 ? 'true' : null
     if (detail.ariaHidden !== hideNumber) detail.ariaHidden = hideNumber

@@ -348,6 +348,7 @@ check('the district toast yields to a notice and to the arrival\'s title, which 
   assert.ok(hide, 'a hide rule')
   const has = hide[2].split(',').map((s) => s.trim())
   assert.ok(has.includes('#notices p'), 'while a notice is up')
+  assert.ok(has.includes('[data-panel="powered-strike"]'), 'while charging or showing the result of a strike')
   assert.ok(has.includes('#entry-title.on'), 'while the arrival\'s title is up')
   assert.ok(hide[1].split(',').map((s) => s.trim()).includes('.arriving'), 'and through the arrival itself')
   // (What those selectors name is what the page makes.)
