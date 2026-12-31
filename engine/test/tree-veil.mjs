@@ -380,8 +380,8 @@ test('only the look from the eye reads the veil: sun, beam, podium and reflectio
     const march = fns.get('march').body
     // Leaves and not cloth: 143 keeps bit 128, which an awning has. Each use asks how far the look has gone first.
     assert.equal([...march.matchAll(/& 143u\) == 13u/g)].length, 2, `${name}: a brick's cells and a whole node`)
-    assert.equal([...march.matchAll(/t < f32\(tp\.veil\.w\)/g)].length, 3, `${name}: and a crown the wind moves`)
-    assert.match(march, /isFoliageBrick = [^;]*!\(t < f32\(tp\.veil\.w\) && veilBrick\(/)
+    assert.equal([...march.matchAll(/t < f32\(tp\.veil\.w\)/g)].length, 4, `${name}: and a crown the wind moves`)
+    assert.match(march, /foliageUnveiled = [^;]*!\(t < f32\(tp\.veil\.w\) && veilBrick\(/)
     assert.match(fns.get('cs_vis_flat').body, /passed = tPlane < f32\(tp\.veil\.w\) && \(hitKind & 143u\) == 13u && veiled\(/)
     for (const helper of ['veilSpan', 'veiled', 'veilBrick']) {
       assert.equal(fns.get(helper).body.match(/\breturn\b/g).length, 1, `${name}: ${helper} has one way out`)
