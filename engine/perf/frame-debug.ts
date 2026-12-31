@@ -105,8 +105,42 @@ export interface DecodedVisFlags {
 export interface DecodeVisPixelOptions {
   readonly x?: number
   readonly y?: number
+  /** Optional vis-space coordinates `(vx, vy)` used to compute 16x16 `(tx, ty)` when `x, y` are in a different pass's resolution. */
+  readonly visX?: number
+  readonly visY?: number
   readonly mirrors?: boolean
   readonly tileBucket?: number | null
+}
+
+export type ScalarMetric = number | 'Infinity'
+
+export interface DecodedTexelColor {
+  readonly rgba: Vec4
+  readonly format: string
+  readonly colorSpace: 'srgb-8bit' | 'linear-hdr' | 'linear-unorm'
+}
+
+export interface PassDiffTargetInput {
+  readonly label?: string
+  readonly format?: string
+  readonly scratch?: boolean
+  readonly bitExact: boolean
+  readonly differingPixels: number
+  readonly totalPixels: number
+  readonly maxChannelDiff?: number | null
+  readonly nonFiniteDiffs?: number
+  readonly maxDeltaE?: number | null
+}
+
+export interface PassDiffOracle {
+  readonly bitExact: boolean
+  readonly allOutputsBitExact: boolean
+  readonly differingPixels: number
+  readonly totalPixels: number
+  readonly nonFiniteDiffs: number
+  readonly maxChannelDiff: number | null
+  readonly maxDeltaE: number | null
+  readonly targetCount: number
 }
 
 export interface DecodedVisPixel {
@@ -158,15 +192,21 @@ export interface DiffPixelEntry {
   readonly base: Vec4
   readonly cand: Vec4
   readonly delta: Vec4
-  readonly l1: number
-  readonly linf: number
+  readonly l1: ScalarMetric
+  readonly linf: ScalarMetric
   readonly nonFinite: boolean
+  readonly maskSeverity?: number
+  readonly maskOnly?: boolean
   readonly regionDiffPixels?: number
 }
 
 export interface FindWorstDiffOptions {
   readonly topK?: number
   readonly regionRadius?: number
+  /** Optional panel-3 diff mask (`width * height` bytes, `0` = bit-exact, `>= 32` = raw GPU target changed). */
+  readonly diffMask?: Uint8Array | null
+  /** Optional ground-truth pass oracle from `preview.diffs` so 8-bit preview rounding never falsely claims bit-exact. */
+  readonly oracle?: PassDiffOracle | null
 }
 
 export interface WorstDiffResult {
@@ -174,11 +214,13 @@ export interface WorstDiffResult {
   readonly height: number
   readonly totalPixels: number
   readonly differingPixels: number
+  readonly previewDifferingPixels: number
   readonly nonFinitePixels: number
   readonly bitExact: boolean
-  readonly maxLinf: number
-  readonly maxL1: number
+  readonly maxLinf: ScalarMetric
+  readonly maxL1: ScalarMetric
   readonly meanRgbL1: number
+  readonly oracle: PassDiffOracle | null
   readonly worst: DiffPixelEntry | null
   readonly hotspots: readonly DiffPixelEntry[]
 }
@@ -230,6 +272,10 @@ export interface WorklistStatsInput {
   readonly near?: GenericWorklistStatsInput | null
   readonly walls?: GenericWorklistStatsInput | null
   readonly shadeDrawn?: ShadeDrawnInput | null
+  /** Live feature flags from `engine.march`: when explicitly `false`, the corresponding worklist is reported unavailable. */
+  readonly tileListsRan?: boolean
+  readonly reflRan?: boolean
+  readonly sparseVis?: boolean
   readonly width: number
   readonly height: number
 }
@@ -550,13 +596,16 @@ export function decodeVisPixel(
 
   const hasCoords = opts.x !== undefined && opts.y !== undefined
   const pixel = hasCoords ? { x: opts.x, y: opts.y } : null
+  const tileRefX = opts.visX ?? opts.x
+  const tileRefY = opts.visY ?? opts.y
+  const hasTileCoords = tileRefX !== undefined && tileRefY !== undefined
   const bucketVal = opts.tileBucket !== undefined && opts.tileBucket !== null
     ? (opts.tileBucket >= 0 && opts.tileBucket < SHADE_TILE_BUCKETS ? opts.tileBucket : CLASS_ALL)
     : null
-  const tile = hasCoords
+  const tile = hasTileCoords
     ? {
-        tx: Math.floor(opts.x / SHADE_TILE_SIZE),
-        ty: Math.floor(opts.y / SHADE_TILE_SIZE),
+        tx: Math.floor(tileRefX / SHADE_TILE_SIZE),
+        ty: Math.floor(tileRefY / SHADE_TILE_SIZE),
         bucket: bucketVal,
         bucketName: bucketVal !== null ? (SHADE_TILE_BUCKET_NAMES[bucketVal] ?? 'fallback') : null,
       }
@@ -634,9 +683,140 @@ export function isHeatmapKind(value: unknown): value is HeatmapKind {
   return value === 'bucket' || value === 'steps' || value === 'overdraw' || value === 'diff'
 }
 
+function decodeUnsignedFloat(bits: number, mantissaBits: number): number {
+  const e = bits >>> mantissaBits
+  const mask = (1 << mantissaBits) - 1
+  const fraction = (bits & mask) / (1 << mantissaBits)
+  if (e === 31) return fraction ? Number.NaN : Number.POSITIVE_INFINITY
+  return e ? (1 + fraction) * (2 ** (e - 15)) : fraction * (2 ** -14)
+}
+
+function decodeFloat16Bits(bits: number): number {
+  const sign = (bits & 0x8000) !== 0 ? -1 : 1
+  const exp = (bits >>> 10) & 0x1f
+  const frac = bits & 0x3ff
+  if (exp === 0) return frac === 0 ? sign * 0 : sign * (frac / 1024) * (2 ** -14)
+  if (exp === 31) return frac === 0 ? sign * Number.POSITIVE_INFINITY : Number.NaN
+  return sign * (1 + frac / 1024) * (2 ** (exp - 15))
+}
+
+/**
+ * Decodes a single raw GPU texel into `[r, g, b, a]`, swapping B and R for `bgra*` formats
+ * and unpacking HDR float formats (`rg11b10ufloat`, `rgba16float`, `rgba32float`).
+ */
+export function decodeTexelColor(bytes: Uint8Array | readonly number[], format: string): DecodedTexelColor {
+  const raw = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+  if (format === 'rgba8unorm' || format === 'rgba8unorm-srgb') {
+    if (raw.byteLength < 4) throw new RangeError(`${format} requires 4 bytes, got ${raw.byteLength}`)
+    return { rgba: [raw[0] ?? 0, raw[1] ?? 0, raw[2] ?? 0, raw[3] ?? 0], format, colorSpace: 'srgb-8bit' }
+  }
+  if (format === 'bgra8unorm' || format === 'bgra8unorm-srgb') {
+    if (raw.byteLength < 4) throw new RangeError(`${format} requires 4 bytes, got ${raw.byteLength}`)
+    return { rgba: [raw[2] ?? 0, raw[1] ?? 0, raw[0] ?? 0, raw[3] ?? 0], format, colorSpace: 'srgb-8bit' }
+  }
+  if (format === 'rg11b10ufloat') {
+    if (raw.byteLength < 4) throw new RangeError(`${format} requires 4 bytes, got ${raw.byteLength}`)
+    const w = view.getUint32(0, true)
+    return {
+      rgba: [
+        decodeUnsignedFloat(w & 2047, 6),
+        decodeUnsignedFloat((w >>> 11) & 2047, 6),
+        decodeUnsignedFloat(w >>> 22, 5),
+        1,
+      ],
+      format,
+      colorSpace: 'linear-hdr',
+    }
+  }
+  if (format === 'rgb10a2unorm') {
+    if (raw.byteLength < 4) throw new RangeError(`${format} requires 4 bytes, got ${raw.byteLength}`)
+    const w = view.getUint32(0, true)
+    return {
+      rgba: [
+        (w & 1023) / 1023,
+        ((w >>> 10) & 1023) / 1023,
+        ((w >>> 20) & 1023) / 1023,
+        (w >>> 30) / 3,
+      ],
+      format,
+      colorSpace: 'linear-unorm',
+    }
+  }
+  if (format === 'rgba16float') {
+    if (raw.byteLength < 8) throw new RangeError(`${format} requires 8 bytes, got ${raw.byteLength}`)
+    return {
+      rgba: [
+        decodeFloat16Bits(view.getUint16(0, true)),
+        decodeFloat16Bits(view.getUint16(2, true)),
+        decodeFloat16Bits(view.getUint16(4, true)),
+        decodeFloat16Bits(view.getUint16(6, true)),
+      ],
+      format,
+      colorSpace: 'linear-hdr',
+    }
+  }
+  if (format === 'rgba32float') {
+    if (raw.byteLength < 16) throw new RangeError(`${format} requires 16 bytes, got ${raw.byteLength}`)
+    return {
+      rgba: [
+        view.getFloat32(0, true),
+        view.getFloat32(4, true),
+        view.getFloat32(8, true),
+        view.getFloat32(12, true),
+      ],
+      format,
+      colorSpace: 'linear-hdr',
+    }
+  }
+  throw new RangeError(`Unsupported texel color format "${format}"`)
+}
+
+/**
+ * Derives the ground-truth pass diff oracle strictly from `window.frameLab.bench`'s `diffs` array
+ * (ignoring scratch work queues for `bitExact`, matching `frame-lab.mjs`).
+ */
+export function summarizePassDiffs(diffs: readonly PassDiffTargetInput[]): PassDiffOracle {
+  const targets = diffs.filter((d) => !d.scratch)
+  const list = targets.length ? targets : diffs
+  let differingPixels = 0
+  let totalPixels = 0
+  let nonFiniteDiffs = 0
+  let maxChannelDiff: number | null = 0
+  let maxDeltaE: number | null = null
+  for (const d of list) {
+    differingPixels += d.differingPixels
+    totalPixels += d.totalPixels
+    const nf = d.nonFiniteDiffs ?? 0
+    nonFiniteDiffs += nf
+    if (nf > 0 || d.maxChannelDiff === null) {
+      maxChannelDiff = null
+    } else if (maxChannelDiff !== null && typeof d.maxChannelDiff === 'number' && Number.isFinite(d.maxChannelDiff)) {
+      maxChannelDiff = Math.max(maxChannelDiff, d.maxChannelDiff)
+    }
+    if (typeof d.maxDeltaE === 'number' && Number.isFinite(d.maxDeltaE)) {
+      maxDeltaE = maxDeltaE === null ? d.maxDeltaE : Math.max(maxDeltaE, d.maxDeltaE)
+    }
+  }
+  const bitExact = list.length > 0 && list.every((d) => d.bitExact) && differingPixels === 0 && nonFiniteDiffs === 0
+  const allOutputsBitExact = diffs.length > 0 && diffs.every((d) => d.bitExact)
+  return {
+    bitExact,
+    allOutputsBitExact,
+    differingPixels,
+    totalPixels,
+    nonFiniteDiffs,
+    maxChannelDiff,
+    maxDeltaE,
+    targetCount: list.length,
+  }
+}
+
 /**
  * Finds the exact pixel `(x, y)` with maximum RGB delta between `baseRgba` and `candRgba`,
  * along with per-channel deltas, L1/Linf errors, and top-K spatially distinct hotspot regions.
+ * When `opts.diffMask` (panel 3 of the triptych) and/or `opts.oracle` (`preview.diffs`) are supplied,
+ * raw GPU changes invisible in the 8-bit preview are preserved and `bitExact` is derived from `oracle`.
  */
 export function findWorstDiffPixel(
   baseRgba: Uint8Array | Uint8ClampedArray | Float32Array,
@@ -653,6 +833,11 @@ export function findWorstDiffPixel(
   if (baseRgba.length !== expectedLen || candRgba.length !== expectedLen) {
     throw new RangeError(`Expected RGBA buffers of length ${expectedLen} (${width}x${height}x4), got base=${baseRgba.length} cand=${candRgba.length}`)
   }
+  const diffMask = opts.diffMask ?? null
+  if (diffMask !== null && diffMask.length !== totalPixels) {
+    throw new RangeError(`Expected diffMask length ${totalPixels}, got ${diffMask.length}`)
+  }
+  const oracle = opts.oracle ?? null
   const topK = Math.max(1, Math.trunc(opts.topK ?? 5))
   const regionRadius = Math.max(1, Math.trunc(opts.regionRadius ?? SHADE_TILE_SIZE))
 
@@ -661,16 +846,18 @@ export function findWorstDiffPixel(
   const binCount = binCols * binRows
   const binBestIdx = new Int32Array(binCount).fill(-1)
   const binBestLinf = new Float64Array(binCount).fill(-1)
+  const binBestMask = new Uint8Array(binCount)
   const binBestL1 = new Float64Array(binCount).fill(-1)
   const binBestNonFinite = new Uint8Array(binCount)
   const binDiffCount = new Uint32Array(binCount)
 
-  let differingPixels = 0
+  let previewDifferingPixels = 0
   let nonFinitePixels = 0
   let totalRgbL1 = 0
   let worstIdx = -1
   let worstNonFinite = false
   let worstLinf = -1
+  let worstMask = 0
   let worstL1 = -1
   let worstAbsDa = -1
 
@@ -688,10 +875,12 @@ export function findWorstDiffPixel(
       const cg = candRgba[i + 1] ?? 0
       const cb = candRgba[i + 2] ?? 0
       const ca = candRgba[i + 3] ?? 0
+      const maskVal = diffMask ? (diffMask[p] ?? 0) : 0
 
-      if (Object.is(br, cr) && Object.is(bg, cg) && Object.is(bb, cb) && Object.is(ba, ca)) continue
+      const rgbSame = Object.is(br, cr) && Object.is(bg, cg) && Object.is(bb, cb) && Object.is(ba, ca)
+      if (rgbSame && maskVal === 0) continue
 
-      differingPixels++
+      previewDifferingPixels++
       const dr = cr - br
       const dg = cg - bg
       const db = cb - bb
@@ -718,12 +907,16 @@ export function findWorstDiffPixel(
         || (nonFinite && !worstNonFinite)
         || (nonFinite === worstNonFinite && (
           linf > worstLinf
-          || (linf === worstLinf && (l1 > worstL1 || (l1 === worstL1 && absDa > worstAbsDa)))
+          || (linf === worstLinf && (
+            maskVal > worstMask
+            || (maskVal === worstMask && (l1 > worstL1 || (l1 === worstL1 && absDa > worstAbsDa)))
+          ))
         ))
       if (betterWorst) {
         worstIdx = p
         worstNonFinite = nonFinite
         worstLinf = linf
+        worstMask = maskVal
         worstL1 = l1
         worstAbsDa = absDa
       }
@@ -736,11 +929,15 @@ export function findWorstDiffPixel(
         || (nonFinite && !prevNf)
         || (nonFinite === prevNf && (
           linf > binBestLinf[bin]
-          || (linf === binBestLinf[bin] && l1 > binBestL1[bin])
+          || (linf === binBestLinf[bin] && (
+            maskVal > binBestMask[bin]
+            || (maskVal === binBestMask[bin] && l1 > binBestL1[bin])
+          ))
         ))
       if (betterBin) {
         binBestIdx[bin] = p
         binBestLinf[bin] = linf
+        binBestMask[bin] = maskVal
         binBestL1[bin] = l1
         binBestNonFinite[bin] = nonFinite ? 1 : 0
       }
@@ -763,10 +960,14 @@ export function findWorstDiffPixel(
     const dg = cg - bg
     const db = cb - bb
     const da = ca - ba
+    const maskVal = diffMask ? (diffMask[p] ?? 0) : 0
     const nonFinite = !Number.isFinite(dr) || !Number.isFinite(dg) || !Number.isFinite(db)
-    const linf = nonFinite ? Infinity : Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db))
-    const l1 = nonFinite ? Infinity : Math.abs(dr) + Math.abs(dg) + Math.abs(db)
-    const entry: DiffPixelEntry = {
+    const linfNum = nonFinite ? Infinity : Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db))
+    const l1Num = nonFinite ? Infinity : Math.abs(dr) + Math.abs(dg) + Math.abs(db)
+    const linf: ScalarMetric = nonFinite ? 'Infinity' : linfNum
+    const l1: ScalarMetric = nonFinite ? 'Infinity' : l1Num
+    const maskOnly = !nonFinite && linfNum === 0 && maskVal > 0
+    return {
       x,
       y,
       tx: Math.floor(x / SHADE_TILE_SIZE),
@@ -777,9 +978,9 @@ export function findWorstDiffPixel(
       l1,
       linf,
       nonFinite,
+      ...(diffMask !== null ? { maskSeverity: maskVal, maskOnly } : {}),
       ...(regionDiffPixels !== undefined ? { regionDiffPixels } : {}),
     }
-    return entry
   }
 
   const candidateBins: number[] = []
@@ -790,6 +991,7 @@ export function findWorstDiffPixel(
     const nfDiff = binBestNonFinite[b] - binBestNonFinite[a]
     if (nfDiff !== 0) return nfDiff
     if (binBestLinf[b] !== binBestLinf[a]) return binBestLinf[b] > binBestLinf[a] ? 1 : -1
+    if (binBestMask[b] !== binBestMask[a]) return binBestMask[b] - binBestMask[a]
     if (binBestL1[b] !== binBestL1[a]) return binBestL1[b] > binBestL1[a] ? 1 : -1
     return binBestIdx[a] - binBestIdx[b]
   })
@@ -807,16 +1009,20 @@ export function findWorstDiffPixel(
 
   const worst = worstIdx >= 0 ? makeEntry(worstIdx) : null
   const finitePixels = totalPixels - nonFinitePixels
+  const differingPixels = oracle ? Math.max(previewDifferingPixels, oracle.differingPixels) : previewDifferingPixels
+  const bitExact = oracle ? oracle.bitExact : previewDifferingPixels === 0
   return {
     width,
     height,
-    totalPixels,
+    totalPixels: oracle ? Math.max(totalPixels, oracle.totalPixels) : totalPixels,
     differingPixels,
-    nonFinitePixels,
-    bitExact: differingPixels === 0,
+    previewDifferingPixels,
+    nonFinitePixels: oracle ? Math.max(nonFinitePixels, oracle.nonFiniteDiffs) : nonFinitePixels,
+    bitExact,
     maxLinf: worst ? worst.linf : 0,
     maxL1: worst ? worst.l1 : 0,
     meanRgbL1: finitePixels > 0 ? totalRgbL1 / finitePixels : 0,
+    oracle,
     worst,
     hotspots,
   }
@@ -824,13 +1030,13 @@ export function findWorstDiffPixel(
 
 /**
  * Unpacks a 3x-wide RGB triptych (`[base | cand | red-diff]`, produced by `frame-lab-lib.mjs` `comparePixels(..., preview=true)`)
- * into separate `width x height` RGBA8 buffers for `base` and `cand`.
+ * into separate `width x height` RGBA8 buffers for `base`, `cand`, and the panel-3 `diffMask` (red channel: `0` = bit-exact, `>= 32` = changed).
  */
 export function unpackTriptychRgba(
   triptychRgb: Uint8Array | Uint8ClampedArray,
   width: number,
   height: number,
-): { readonly baseRgba: Uint8Array; readonly candRgba: Uint8Array } {
+): { readonly baseRgba: Uint8Array; readonly candRgba: Uint8Array; readonly diffMask: Uint8Array } {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
     throw new RangeError(`Expected positive integer dimensions, got ${width}x${height}`)
   }
@@ -840,14 +1046,18 @@ export function unpackTriptychRgba(
   }
   const baseRgba = new Uint8Array(width * height * 4)
   const candRgba = new Uint8Array(width * height * 4)
+  const diffMask = new Uint8Array(width * height)
   const rowStride = width * 9
   const candOffset = width * 3
+  const diffOffset = width * 6
   for (let y = 0; y < height; y++) {
     const srcRow = y * rowStride
     const dstRow = y * width * 4
+    const maskRow = y * width
     for (let x = 0; x < width; x++) {
       const sb = srcRow + x * 3
       const sc = sb + candOffset
+      const sd = sb + diffOffset
       const d = dstRow + x * 4
       baseRgba[d] = triptychRgb[sb] ?? 0
       baseRgba[d + 1] = triptychRgb[sb + 1] ?? 0
@@ -857,17 +1067,23 @@ export function unpackTriptychRgba(
       candRgba[d + 1] = triptychRgb[sc + 1] ?? 0
       candRgba[d + 2] = triptychRgb[sc + 2] ?? 0
       candRgba[d + 3] = 255
+      diffMask[maskRow + x] = triptychRgb[sd] ?? 0
     }
   }
-  return { baseRgba, candRgba }
+  return { baseRgba, candRgba, diffMask }
 }
 
-/** Computes a per-pixel Linf RGB diff scalar grid (`Float32Array` of length `width * height`) from base vs cand RGBA. */
+/**
+ * Computes a per-pixel Linf RGB diff scalar grid (`Float32Array` of length `width * height`) from base vs cand RGBA.
+ * When `diffMask` (panel 3 of triptych) is supplied, takes `max(rgbLinf, diffMask[p])` so raw HDR / `vis0.w` changes
+ * invisible in 8-bit display panels still appear on the diff heatmap.
+ */
 export function computeRgbDiffGrid(
   baseRgba: Uint8Array | Uint8ClampedArray | Float32Array,
   candRgba: Uint8Array | Uint8ClampedArray | Float32Array,
   width: number,
   height: number,
+  diffMask: Uint8Array | null = null,
 ): Float32Array {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
     throw new RangeError(`Expected positive integer dimensions, got ${width}x${height}`)
@@ -876,15 +1092,20 @@ export function computeRgbDiffGrid(
   if (baseRgba.length !== total * 4 || candRgba.length !== total * 4) {
     throw new RangeError(`Expected RGBA buffers of length ${total * 4}`)
   }
+  if (diffMask !== null && diffMask.length !== total) {
+    throw new RangeError(`Expected diffMask length ${total}, got ${diffMask.length}`)
+  }
   const grid = new Float32Array(total)
   for (let p = 0; p < total; p++) {
     const i = p * 4
     const dr = Math.abs((candRgba[i] ?? 0) - (baseRgba[i] ?? 0))
     const dg = Math.abs((candRgba[i + 1] ?? 0) - (baseRgba[i + 1] ?? 0))
     const db = Math.abs((candRgba[i + 2] ?? 0) - (baseRgba[i + 2] ?? 0))
-    grid[p] = Number.isFinite(dr) && Number.isFinite(dg) && Number.isFinite(db)
+    const rgbLinf = Number.isFinite(dr) && Number.isFinite(dg) && Number.isFinite(db)
       ? Math.max(dr, dg, db)
       : 255
+    const maskVal = diffMask ? (diffMask[p] ?? 0) : 0
+    grid[p] = Math.max(rgbLinf, maskVal)
   }
   return grid
 }
@@ -897,13 +1118,16 @@ export function summarizeWorklistStats(input: WorklistStatsInput): WorklistSumma
   }
   const totalPixels = width * height
   const fallbackGrid = shadeTileGrid(width, height)
-  const tilesRaw = input.tiles ?? null
-
-  const grid: readonly [number, number] = tilesRaw?.grid && tilesRaw.grid.length === 2
-    ? [tilesRaw.grid[0], tilesRaw.grid[1]]
+  const tilesCandidate = input.tileListsRan === false ? null : (input.tiles ?? null)
+  const candidateGrid: readonly [number, number] = tilesCandidate?.grid && tilesCandidate.grid.length === 2
+    ? [tilesCandidate.grid[0], tilesCandidate.grid[1]]
     : fallbackGrid
-  const computedTotalTiles = grid[0] * grid[1]
-  const totalTiles = tilesRaw ? (tilesRaw.totalTiles ?? computedTotalTiles) : computedTotalTiles
+  const candidateTotalTiles = tilesCandidate ? (tilesCandidate.totalTiles ?? candidateGrid[0] * candidateGrid[1]) : 0
+  const tilesAvailable = tilesCandidate !== null && candidateTotalTiles > 0
+  const tilesRaw = tilesAvailable ? tilesCandidate : null
+
+  const grid: readonly [number, number] = tilesRaw ? candidateGrid : fallbackGrid
+  const totalTiles = tilesRaw ? candidateTotalTiles : 0
   const buckets: ShadeBucketStat[] = []
   let totalSpans = 0
 
@@ -927,7 +1151,7 @@ export function summarizeWorklistStats(input: WorklistStatsInput): WorklistSumma
       vertexCount,
     })
   }
-  const resolvedTotalSpans = tilesRaw?.totalSpans ?? totalSpans
+  const resolvedTotalSpans = tilesRaw ? (tilesRaw.totalSpans ?? totalSpans) : 0
   const fallbackTiles = buckets[0]?.tiles ?? 0
   const fallbackTilePct = totalTiles > 0 ? (fallbackTiles / totalTiles) * 100 : 0
   const pureTilePct = totalTiles > 0 ? ((totalTiles - fallbackTiles) / totalTiles) * 100 : 0
@@ -939,17 +1163,18 @@ export function summarizeWorklistStats(input: WorklistStatsInput): WorklistSumma
     data: { readonly wgX: number; readonly wgY: number; readonly count: number } | null | undefined,
     capacity: number | null,
     unit: WorklistEntryStat['unit'],
+    enabled = true,
   ): WorklistEntryStat => {
-    if (!data) {
-      return { name, available: false, active: null, capacity, fillPct: null, wgX: null, wgY: null, unit }
+    if (!enabled || !data || (capacity !== null && capacity <= 0)) {
+      return { name, available: false, active: null, capacity: enabled ? capacity : null, fillPct: null, wgX: null, wgY: null, unit }
     }
     const fillPct = capacity !== null && capacity > 0 ? (data.count / capacity) * 100 : null
     return { name, available: true, active: data.count, capacity, fillPct, wgX: data.wgX, wgY: data.wgY, unit }
   }
 
   const worklists: WorklistEntryStat[] = [
-    makeWorklist('edges', input.edges, input.edges?.capacity ?? totalPixels, 'px'),
-    makeWorklist('refl', input.refl, input.refl ? input.refl.totalTiles : null, 'tiles'),
+    makeWorklist('edges', input.edges, input.edges?.capacity ?? totalPixels, 'px', input.sparseVis !== false),
+    makeWorklist('refl', input.refl, input.refl ? input.refl.totalTiles : null, 'tiles', input.reflRan !== false),
   ]
   if (input.panes !== undefined) worklists.push(makeWorklist('panes', input.panes, input.panes?.capacity ?? totalPixels, 'rays'))
   if (input.near !== undefined) worklists.push(makeWorklist('near', input.near, input.near?.capacity ?? totalPixels, 'px'))
@@ -1053,8 +1278,8 @@ export function upscaleTileGrid(
 }
 
 /**
- * Computes a deterministic per-pixel shading/refinement overdraw complexity grid from `vis0`/`vis1`
- * and optional 16x16 `tileGrid`:
+ * Computes a deterministic estimated per-pixel shading/refinement complexity score from `vis0`/`vis1`
+ * and optional 16x16 `tileGrid` (estimated work complexity, not hardware fragment overdraw):
  *   0 = sky / miss
  *   1 = pure opaque single-pass surface
  *  +1 = fallback (mixed/clear) 16x16 tile bucket
@@ -1278,6 +1503,12 @@ export function encodeRgbaPng(rgba: Uint8Array | Uint8ClampedArray, width: numbe
   ])
 }
 
+function formatScalarMetric(v: ScalarMetric | undefined, digits = 2): string {
+  if (v === undefined) return '0.00'
+  if (v === 'Infinity') return 'Infinity'
+  return Number.isFinite(v) ? v.toFixed(digits) : 'Infinity'
+}
+
 /** Formats a decoded pixel inspection report into readable Markdown for CLI output. */
 export function formatPixelReport(report: {
   readonly view: string
@@ -1289,8 +1520,11 @@ export function formatPixelReport(report: {
     readonly base?: Vec4 | null
     readonly cand?: Vec4 | null
     readonly delta?: Vec4 | null
-    readonly l1?: number
-    readonly linf?: number
+    readonly l1?: ScalarMetric
+    readonly linf?: ScalarMetric
+    readonly format?: string | null
+    readonly colorSpace?: string | null
+    readonly preview?: boolean
   } | null
   readonly worstDiff?: WorstDiffResult | null
 }): string {
@@ -1328,35 +1562,44 @@ export function formatPixelReport(report: {
   if (report.shadeDrawn) {
     lines.push(`| Shade pipeline | \`${report.shadeDrawn.key}\` (tiled=\`${report.shadeDrawn.tiled}\`) |`)
   }
+  const isPreviewColor = Boolean(report.color?.preview)
+  const colorQual = isPreviewColor
+    ? ' (8-bit display preview)'
+    : report.color?.format
+      ? ` (${report.color.format}${report.color.colorSpace ? `, ${report.color.colorSpace}` : ''})`
+      : ''
   if (report.color?.base) {
-    lines.push(`| Base RGBA | \`[${report.color.base.join(', ')}]\` |`)
+    lines.push(`| Base RGBA${colorQual} | \`[${report.color.base.join(', ')}]\` |`)
   }
   if (report.color?.cand) {
-    lines.push(`| Cand RGBA | \`[${report.color.cand.join(', ')}]\` |`)
+    lines.push(`| Cand RGBA${colorQual} | \`[${report.color.cand.join(', ')}]\` |`)
   }
   if (report.color?.delta) {
     lines.push(
-      `| Pixel Delta | \`[${report.color.delta.join(', ')}]\` (Linf=\`${(report.color.linf ?? 0).toFixed(2)}\`, L1=\`${(report.color.l1 ?? 0).toFixed(2)}\`) |`,
+      `| Pixel Delta${isPreviewColor ? ' (8-bit preview)' : ''} | \`[${report.color.delta.join(', ')}]\` (Linf=\`${formatScalarMetric(report.color.linf)}\`, L1=\`${formatScalarMetric(report.color.l1)}\`) |`,
     )
   }
   if (report.worstDiff) {
     lines.push('')
     if (report.worstDiff.bitExact) {
-      lines.push('Candidate diff: **bit-exact** (0 differing pixels).')
+      lines.push('Candidate diff: **bit-exact** (0 differing pixels across pass outputs).')
     } else {
+      const oracleNote = report.worstDiff.oracle
+        ? ` · pass oracle maxChannelDiff=${report.worstDiff.oracle.maxChannelDiff === null ? 'non-finite' : report.worstDiff.oracle.maxChannelDiff}`
+        : ''
       lines.push(
         `Candidate diff: **${report.worstDiff.differingPixels.toLocaleString('en-US')} / ${report.worstDiff.totalPixels.toLocaleString('en-US')}** `
-        + `differing pixels (max Linf=${report.worstDiff.maxLinf.toFixed(2)}, mean RGB L1=${report.worstDiff.meanRgbL1.toFixed(4)}).`,
+        + `differing pixels (preview max Linf=${formatScalarMetric(report.worstDiff.maxLinf)}, mean RGB L1=${report.worstDiff.meanRgbL1.toFixed(4)}${oracleNote}).`,
       )
       if (report.worstDiff.hotspots.length) {
         lines.push('')
-        lines.push('#### Top Diff Hotspots')
+        lines.push('#### Top Diff Hotspots (8-bit display preview + raw diff mask)')
         lines.push('')
-        lines.push('| # | Pixel | Tile | Linf | L1 | Base RGB | Cand RGB |')
+        lines.push('| # | Pixel | Tile | Linf | L1 | Base RGB (preview) | Cand RGB (preview) |')
         lines.push('| ---: | --- | --- | ---: | ---: | --- | --- |')
         report.worstDiff.hotspots.forEach((h, idx) => {
           lines.push(
-            `| ${idx + 1} | (${h.x}, ${h.y}) | (${h.tx}, ${h.ty}) | ${h.linf.toFixed(2)} | ${h.l1.toFixed(2)} | `
+            `| ${idx + 1} | (${h.x}, ${h.y}) | (${h.tx}, ${h.ty}) | ${formatScalarMetric(h.linf)} | ${formatScalarMetric(h.l1)} | `
             + `[${h.base.slice(0, 3).join(', ')}] | [${h.cand.slice(0, 3).join(', ')}] |`,
           )
         })
@@ -1372,8 +1615,11 @@ export function formatHeatmapSummary(
   outPath: string,
   extra?: { readonly view?: string; readonly source?: string; readonly worstDiff?: WorstDiffResult | null },
 ): string {
+  const kindTitle = result.kind === 'overdraw'
+    ? 'overdraw — estimated complexity score (not hardware fragment overdraw)'
+    : result.kind
   const lines: string[] = [
-    `### Spatial Heatmap (${result.kind}) — ${result.width}x${result.height}`,
+    `### Spatial Heatmap (${kindTitle}) — ${result.width}x${result.height}`,
     `Output: \`${outPath}\``
     + (extra?.view ? ` · view=\`${extra.view}\`` : '')
     + (extra?.source ? ` · source=\`${extra.source}\`` : ''),
@@ -1395,13 +1641,22 @@ export function formatHeatmapSummary(
       lines.push(`| ${k} | ${count} | ${pct.toFixed(2)}% |`)
     }
   }
-  if (extra?.worstDiff && !extra.worstDiff.bitExact && extra.worstDiff.worst) {
-    const w = extra.worstDiff.worst
+  if (extra?.worstDiff) {
     lines.push('')
-    lines.push(
-      `Worst diff pixel: \`(${w.x}, ${w.y})\` (tile \`(${w.tx}, ${w.ty})\`, Linf=\`${w.linf.toFixed(2)}\`, `
-      + `${extra.worstDiff.differingPixels}/${extra.worstDiff.totalPixels} differing pixels).`,
-    )
+    if (extra.worstDiff.bitExact) {
+      lines.push('Pass diff oracle: **bit-exact** (0 differing pixels).')
+    } else if (extra.worstDiff.worst) {
+      const w = extra.worstDiff.worst
+      lines.push(
+        `Worst diff pixel: \`(${w.x}, ${w.y})\` (tile \`(${w.tx}, ${w.ty})\`, preview Linf=\`${formatScalarMetric(w.linf)}\`, `
+        + `${extra.worstDiff.differingPixels}/${extra.worstDiff.totalPixels} differing pixels).`,
+      )
+    } else {
+      lines.push(
+        `Pass diff oracle: **${extra.worstDiff.differingPixels}/${extra.worstDiff.totalPixels}** differing pixels `
+        + `(no differing pixel in preview texture).`,
+      )
+    }
   }
   return lines.join('\n')
 }

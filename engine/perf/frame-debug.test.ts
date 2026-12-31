@@ -10,6 +10,7 @@ import {
   computeOverdrawGrid,
   computeRgbDiffGrid,
   decodePaneMeta,
+  decodeTexelColor,
   decodeVisPixel,
   decodeWallMeta,
   encodeRgbaPng,
@@ -28,6 +29,7 @@ import {
   refinedRoad,
   refinedWall,
   renderHeatmapRgba,
+  summarizePassDiffs,
   summarizeWorklistStats,
   unpackFace,
   unpackTriptychRgba,
@@ -304,7 +306,7 @@ test('findWorstDiffPixel finds exact max-delta pixel, top-K distinct hotspots, n
   assert.deepEqual(diff.hotspots.map((e) => [e.x, e.y]), [[50, 40], [5, 6], [32, 20]])
   assert.equal(diff.hotspots[0]?.regionDiffPixels, 2)
 
-  // Float32 non-finite pixel wins as worst diff
+  // Float32 non-finite pixel wins as worst diff and serializes cleanly as "Infinity" (never null) in JSON
   const fb = new Float32Array(16).fill(1)
   const fc = new Float32Array(fb)
   fc[0] = 2 // pixel (0,0): Linf = 1
@@ -314,6 +316,12 @@ test('findWorstDiffPixel finds exact max-delta pixel, top-K distinct hotspots, n
   assert.equal(nf.worst?.x, 1)
   assert.equal(nf.worst?.y, 1)
   assert.equal(nf.worst?.nonFinite, true)
+  assert.equal(nf.worst?.linf, 'Infinity')
+  assert.equal(nf.worst?.l1, 'Infinity')
+  assert.equal(nf.maxLinf, 'Infinity')
+  const nfJson = JSON.parse(JSON.stringify(nf))
+  assert.equal(nfJson.maxLinf, 'Infinity')
+  assert.equal(nfJson.worst.linf, 'Infinity')
 
   // Triptych round-trip against frame-lab-lib comparePixels
   const a8 = new Uint8Array(4 * 3 * 4).fill(20)
@@ -322,15 +330,92 @@ test('findWorstDiffPixel finds exact max-delta pixel, top-K distinct hotspots, n
   const { rgb } = comparePixels('rgba8unorm', a8, b8, 4, true)
   assert.ok(rgb instanceof Uint8ClampedArray, 'expected preview triptych RGB buffer')
   const unpacked = unpackTriptychRgba(rgb, 4, 3)
-  const fromTrip = findWorstDiffPixel(unpacked.baseRgba, unpacked.candRgba, 4, 3)
+  const fromTrip = findWorstDiffPixel(unpacked.baseRgba, unpacked.candRgba, 4, 3, { diffMask: unpacked.diffMask })
   assert.equal(fromTrip.worst?.x, 3)
   assert.equal(fromTrip.worst?.y, 2)
-  assert.ok((fromTrip.worst?.linf ?? 0) > 150)
+  assert.ok(typeof fromTrip.worst?.linf === 'number' && fromTrip.worst.linf > 150)
 
-  const diffGrid = computeRgbDiffGrid(unpacked.baseRgba, unpacked.candRgba, 4, 3)
+  const diffGrid = computeRgbDiffGrid(unpacked.baseRgba, unpacked.candRgba, 4, 3, unpacked.diffMask)
   assert.equal(diffGrid.length, 12)
   assert.equal(diffGrid[0], 0)
   assert.ok(diffGrid[2 * 4 + 3] > 150)
+})
+
+test('Blocker 3: vis0.w / HDR changes invisible in 8-bit preview panels never report bit-exact and still target changed pixel', () => {
+  // Simulate rgba32uint vis0 where ONLY channel 3 (vis0.w) changes at pixel (2, 1):
+  // comparePixels display panels 1 & 2 only show channels 0..2, so panels 1 & 2 are identical,
+  // while panel 3 (diffMask) marks pixel (2, 1) red >= 32 and metrics.bitExact is false!
+  const w = 4, h = 3
+  const baseWords = new Uint32Array(w * h * 4)
+  const candWords = new Uint32Array(baseWords)
+  candWords[(1 * w + 2) * 4 + 3] = 0x04800006 // changed vis0.w only
+  const { metrics, rgb } = comparePixels('rgba32uint', baseWords, candWords, w, true)
+  assert.equal(metrics.bitExact, false)
+  assert.equal(metrics.differingPixels, 1)
+  assert.ok(rgb instanceof Uint8ClampedArray)
+
+  const { baseRgba, candRgba, diffMask } = unpackTriptychRgba(rgb, w, h)
+  // Confirm panels 1 & 2 are identical even though the raw vis0 target differed.
+  assert.deepEqual(baseRgba, candRgba)
+  assert.ok(diffMask[1 * w + 2] >= 32, 'panel 3 must mark changed pixel with red >= 32')
+
+  const oracle = summarizePassDiffs([{ label: 'march-vis0', scratch: false, ...metrics }])
+  assert.equal(oracle.bitExact, false)
+  assert.equal(oracle.differingPixels, 1)
+
+  const res = findWorstDiffPixel(baseRgba, candRgba, w, h, { diffMask, oracle })
+  assert.equal(res.bitExact, false)
+  assert.equal(res.differingPixels, 1)
+  assert.equal(res.worst?.x, 2)
+  assert.equal(res.worst?.y, 1)
+  assert.equal(res.worst?.maskOnly, true)
+  assert.ok((res.worst?.maskSeverity ?? 0) >= 32)
+
+  // Diff heatmap grid also lights up pixel (2, 1) via diffMask.
+  const grid = computeRgbDiffGrid(baseRgba, candRgba, w, h, diffMask)
+  assert.equal(grid[0], 0)
+  assert.ok(grid[1 * w + 2] >= 32)
+
+  // Reports never claim bit-exact and label preview RGB clearly.
+  const decoded = decodeVisPixel([0, 0, 0, 0], [-1, -1, 0, 0], { x: 2, y: 1, visX: 32, visY: 16, tileBucket: 1 })
+  assert.deepEqual(decoded.tile, { tx: 2, ty: 1, bucket: 1, bucketName: 'sky' })
+  const md = formatPixelReport({
+    view: 'clay-calm',
+    width: w,
+    height: h,
+    decoded,
+    color: { base: [0, 0, 0, 255], cand: [0, 0, 0, 255], delta: [0, 0, 0, 0], l1: 0, linf: 0, preview: true },
+    worstDiff: res,
+  })
+  assert.equal(md.includes('**bit-exact**'), false)
+  assert.match(md, /8-bit display preview/)
+})
+
+test('decodeTexelColor decodes BGRA swap, RGBA8, rg11b10ufloat, rgba16float, rgba32float, and rgb10a2unorm accurately', () => {
+  const bgra = decodeTexelColor([10, 20, 240, 255], 'bgra8unorm')
+  assert.deepEqual(bgra.rgba, [240, 20, 10, 255])
+  assert.equal(bgra.colorSpace, 'srgb-8bit')
+
+  const rgba = decodeTexelColor([240, 20, 10, 255], 'rgba8unorm')
+  assert.deepEqual(rgba.rgba, [240, 20, 10, 255])
+
+  // rg11b10ufloat: exp=15, frac=0 => 1.0 on all 3 channels
+  const packed1110 = new Uint8Array(new Uint32Array([(15 << 6) | (15 << 17) | (15 << 27)]).buffer)
+  const hdr1110 = decodeTexelColor(packed1110, 'rg11b10ufloat')
+  assert.deepEqual(hdr1110.rgba, [1, 1, 1, 1])
+  assert.equal(hdr1110.colorSpace, 'linear-hdr')
+
+  // rgba16float: [1.0 (0x3c00), -2.0 (0xc000), 0.5 (0x3800), 0.0 (0x0000)]
+  const f16 = new Uint8Array(new Uint16Array([0x3c00, 0xc000, 0x3800, 0x0000]).buffer)
+  const hdr16 = decodeTexelColor(f16, 'rgba16float')
+  assert.deepEqual(hdr16.rgba, [1, -2, 0.5, 0])
+  assert.equal(hdr16.colorSpace, 'linear-hdr')
+
+  const f32 = new Uint8Array(new Float32Array([0.25, 1.5, 3.75, 1]).buffer)
+  assert.deepEqual(decodeTexelColor(f32, 'rgba32float').rgba, [0.25, 1.5, 3.75, 1])
+
+  assert.throws(() => decodeTexelColor([0, 0], 'bgra8unorm'), /requires 4 bytes/)
+  assert.throws(() => decodeTexelColor([0, 0, 0, 0], 'unknown'), /Unsupported texel color format/)
 })
 
 test('summarizeWorklistStats computes exact bucket shares, worklist fill ratios, and handles missing helpers', () => {
@@ -379,6 +464,23 @@ test('summarizeWorklistStats computes exact bucket shares, worklist fill ratios,
   assert.equal(partial.tiles.available, false)
   assert.equal(partial.worklists.every((w) => !w.available), true)
   assert.match(partial.markdown, /Unavailable/)
+
+  // Disabled flags or totalTiles === 0 report unavailable rather than misleading "0x0 = 0 tiles, 304 spans"
+  const disabled = summarizeWorklistStats({
+    width: 1920,
+    height: 1080,
+    tileListsRan: false,
+    reflRan: false,
+    sparseVis: false,
+    tiles: { grid: [0, 0], totalTiles: 0, totalSpans: 304, counts: [304, 0, 0, 0, 0], tileCounts: [0, 0, 0, 0, 0] },
+    edges: { wgX: 10, wgY: 1, count: 640 },
+    refl: { wgX: 5, wgY: 1, count: 50, totalTiles: 8160 },
+  })
+  assert.equal(disabled.tiles.available, false)
+  assert.equal(disabled.tiles.totalSpans, 0)
+  assert.equal(disabled.worklists.every((w) => !w.available), true)
+  assert.equal(disabled.markdown.includes('304 spans'), false)
+  assert.match(disabled.markdown, /Unavailable/)
 })
 
 test('renderHeatmapRgba + encodeRgbaPng produce deterministic palettes, scalar ramps, overdraw grids, and valid RGBA PNGs', () => {
@@ -471,8 +573,11 @@ test('renderHeatmapRgba + encodeRgbaPng produce deterministic palettes, scalar r
     assert.deepEqual([...rowSlice], [...bucketRes.rgba.subarray(y * stride, (y + 1) * stride)])
   }
 
-  // Markdown summary smoke check
+  // Markdown summary smoke check (including explicit complexity-score label for overdraw)
   const summaryMd = formatHeatmapSummary(bucketRes, '/tmp/buckets.png', { view: 'clay-calm', source: 'tileGridBuf' })
   assert.match(summaryMd, /Spatial Heatmap \(bucket\)/)
   assert.match(summaryMd, /\| 0: fallback \|/)
+  const ovHeat = renderHeatmapRgba(ovFallback, 4, 1, { kind: 'overdraw' })
+  const ovMd = formatHeatmapSummary(ovHeat, '/tmp/overdraw.png', { view: 'clay-calm', source: 'vis+tileGrid' })
+  assert.match(ovMd, /estimated complexity score \(not hardware fragment overdraw\)/)
 })
