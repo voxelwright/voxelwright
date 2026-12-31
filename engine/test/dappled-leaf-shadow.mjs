@@ -114,7 +114,7 @@ test('adds zero new bindings or overrides to shadeCode', () => {
     'MIRRORS', 'GLASS_THROUGH', 'SPLIT_REFL', 'INLINE_REFL', 'SUN_SHADOW_TRACE', 'FOGGY', 'NIGHT', 'UNDERWATER',
     'LOCAL_OCCLUDE', 'USE_GTAO', 'USE_CLUSTER_LIGHTS', 'USE_CLUSTER_GOBO', 'USE_GI', 'USE_RESTIR', 'USE_WATER_CAUSTICS',
     'USE_VOL_CLOUDS', 'USE_BRICK_SURFACE', 'USE_GROUND_TRAILS', 'USE_FOLIAGE_SHADE', 'USE_LAYERED_ASPHALT',
-    'USE_UPPER_WINDOW', 'USE_STUDIO_PODIUM', 'AUTOTILE', 'TERRACE_SUN', 'CLASS', 'CLASS_EXACT', 'CLASS_CHECK_DISCARD', 'FAST_SHADE',
+    'USE_UPPER_WINDOW', 'USE_STUDIO_PODIUM', 'AUTOTILE', 'TERRACE_SUN', 'CLASS', 'CLASS_EXACT', 'CLASS_CHECK_DISCARD', 'TILE_BUCKET', 'TILE_SURVEYED', 'FAST_SHADE',
   ]
   assert.deepEqual(new Set(overrides), new Set([...expectedCoreOverrides, ...gateOverrides]), 'shadeCode override set must be unchanged')
   assert.equal(overrides.length, expectedCoreOverrides.length + gateOverrides.length)

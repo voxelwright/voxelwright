@@ -528,7 +528,6 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
     words.set([0, 1, 1, 0, 1, 0, 0, 0], NEAR_HEAD)
     st.nearResetBuf.unmap()
   }
-  const nearNone = (st.nearNoneBuf ??= st.device.createBuffer({ label: 'march-vis-near-none', size: (NEAR_HEAD + 4) * 4, usage: GPUBufferUsage.STORAGE }))
   if (!st.laterResetBuf) {
     st.laterResetBuf = st.device.createBuffer({ label: 'march-vis-later-reset', size: (FAR_GOES + 1) * LATER_RESET_BYTES, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true })
     const words = new Uint32Array(st.laterResetBuf.getMappedRange())
@@ -600,11 +599,12 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
       { binding: 15, resource: { buffer: near } },
     ],
   })
-  const takenUp = (list: GPUBuffer, later: GPUBuffer) => edges({ buffer: list, offset: LATER_GO * 4, size: 16 }, { buffer: list, offset: LATER_HEAD * 4 }, later, nearNone)
+  const takenUp = (list: GPUBuffer, later: GPUBuffer, near: GPUBuffer) => edges({ buffer: list, offset: LATER_GO * 4, size: 16 }, { buffer: list, offset: LATER_HEAD * 4 }, later, near)
   st.visEdgeBind1 ??= edges({ buffer: st.edgeArgsBuf }, { buffer: st.edgeListBuf }, st.laterBuf, st.nearBuf)
-  // (A ray through a pane ends in this pass whatever it meets: it leaves nothing, and its own list cannot be written while it is read.)
-  st.visPanesBind1 ??= takenUp(st.laterBuf, st.laterNoneBuf)
-  st.visAgainBind1 ??= takenUp(st.againBuf, st.laterBuf)
+  // A ray deferred for panes either writes its 2-layer glass hit directly or routes single-hit window glass (level <= 1)
+  // into `nearBuf` so `cs_vis_near` refines it (and forwards any L1 top/bottom face to `laterBuf`) without aliasing `laterBuf`.
+  st.visPanesBind1 ??= takenUp(st.laterBuf, st.laterNoneBuf, st.nearBuf)
+  st.visAgainBind1 ??= takenUp(st.againBuf, st.laterBuf, st.nearBuf)
   if (!st.visWallsBind1) {
     const walls = (vis0: GPUTextureView, vis1: GPUTextureView) => st.device.createBindGroup({
       layout: st.visWallsLayout1,
@@ -1097,7 +1097,6 @@ export function createFrameBuffers(st: MarchState): void {
   st.nearBuf = null
   st.nearCapPixels = 0
   st.nearResetBuf = null
-  st.nearNoneBuf = null
   st.halfGbufBind1 = null
   st.shadeBind1 = null
   st.shadeBind1Refl = null

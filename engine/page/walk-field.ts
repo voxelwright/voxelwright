@@ -16,6 +16,21 @@ ${source === 'marks' ? `// Tangents meet at the curb. A row inset d meets the sa
 // d*tan(turn/2) earlier. They share a station there. Ease that correction
 // out over one flag, with its derivative for the projected pixel and tool.
 // Only consecutive edges of the same run can move each other's joints.
+fn walkJoinEnd(first: u32, end: u32, j: u32, next: bool, origin: vec2f, u: vec2f, span: f32, start: f32, width: f32, d: f32, distK: f32) -> vec2f {
+  if (distK > d + 16.0) { return vec2f(0.0); }
+  let h = select(j - 7u, j + 7u, next);
+  if (h < first || h >= end) { return vec2f(0.0); }
+  let size = walkWord(h + 4u);
+  if (size <= 0.0) { return vec2f(0.0); }
+  let v = walkPair(h + 2u);
+  let gap = walkPair(h) - origin + select(v * size, -u * span, next);
+  let step = walkWord(h + 5u) - start + select(size, -span, next);
+  if (dot(gap, gap) > 0.0001 || abs(step) > 0.01) { return vec2f(0.0); }
+  let turn = select(-1.0, 1.0, next) * dot(acrossWalk(u), v);
+  let halfTurn = turn / max(0.01, 1.0 + dot(u, v));
+  // A change of course width ends both grids on one tooled joint.
+  return vec2f(clamp(halfTurn, 0.0, 1.0), select(0.0, 1.0, width != walkWord(h + 6u)));
+}
 fn walkJoin(first: u32, end: u32, j: u32, a: f32, d: f32) -> vec4f {
   let u = walkPair(j + 2u);
   let span = walkWord(j + 4u);
@@ -24,25 +39,10 @@ fn walkJoin(first: u32, end: u32, j: u32, a: f32, d: f32) -> vec4f {
   if (d <= 0.0 || min(dist.x, dist.y) > d + 16.0) { return vec4f(0.0, 1.0, 0.0, 9.0); }
   let origin = walkPair(j);
   let width = walkWord(j + 6u);
-  var inset = vec2f(0.0);
-  var terminate = vec2f(0.0);
-  for (var k = 0u; k < 2u; k++) {
-    if (dist[k] > d + 16.0) { continue; }
-    let next = k != 0u;
-    let h = select(j - 7u, j + 7u, next);
-    if (h < first || h >= end) { continue; }
-    let size = walkWord(h + 4u);
-    if (size <= 0.0) { continue; }
-    let v = walkPair(h + 2u);
-    let gap = walkPair(h) - origin + select(v * size, -u * span, next);
-    let step = walkWord(h + 5u) - start + select(size, -span, next);
-    if (dot(gap, gap) > 0.0001 || abs(step) > 0.01) { continue; }
-    let turn = select(-1.0, 1.0, next) * dot(acrossWalk(u), v);
-    let halfTurn = turn / max(0.01, 1.0 + dot(u, v));
-    inset[k] = clamp(halfTurn, 0.0, 1.0);
-    // A change of course width ends both grids on one tooled joint.
-    if (width != walkWord(h + 6u)) { terminate[k] = 1.0; }
-  }
+  let e0 = walkJoinEnd(first, end, j, false, origin, u, span, start, width, d, dist.x);
+  let e1 = walkJoinEnd(first, end, j, true, origin, u, span, start, width, d, dist.y);
+  let inset = vec2f(e0.x, e1.x);
+  let terminate = vec2f(e0.y, e1.y);
   let cut = d * inset;
   let run = span - cut.x - cut.y;
   let reach = clamp(run, 0.05, 16.0);

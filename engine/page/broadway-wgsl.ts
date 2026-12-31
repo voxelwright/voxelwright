@@ -174,7 +174,7 @@ fn bwSurface(
         // 1. East & West Approach Plazas: suppress misaligned marks.bin and paint C1-tangent-matched 4-lane striping + gore.
         let onEastPlaza = d >= -310.0 && d <= 2.0 && abs(w) < 90.0;
         let onWestPlaza = d >= 5836.0 && d <= 6170.0 && abs(w) < 80.5;
-        if ((onEastPlaza || onWestPlaza) && stuff == 6u && dy >= -10.0 && dy <= 5.0) {
+        if (HAS_ROAD && (onEastPlaza || onWestPlaza) && stuff == 6u && dy >= -10.0 && dy <= 5.0) {
           res.skipMarks = true;
           res.n = vec3f(0.0, 1.0, 0.0);
           res.smoothed = true;
@@ -231,7 +231,7 @@ fn bwSurface(
         }
 
         // 2. Interior Tunnel Roadbed (d in 0..5838.3): smooth analytical slope normal + soft curb AO + razor-sharp 3.3 m lane lines.
-        if (!done && d >= -1.0 && d <= 5839.3 && stuff == 7u && dy >= -0.4 && dy <= 1.8 && uBore > -boreHalf + 2.6 && uBore < boreHalf - 6.6) {
+        if (HAS_ROAD && !done && d >= -1.0 && d <= 5839.3 && stuff == 7u && dy >= -0.4 && dy <= 1.8 && uBore > -boreHalf + 2.6 && uBore < boreHalf - 6.6) {
           let mSlope = bwFloorSlope(d);
           res.n = normalize(vec3f(-mSlope * -0.9859887, 1.0, -mSlope * 0.1668122));
           res.smoothed = true;
@@ -257,7 +257,7 @@ fn bwSurface(
         }
 
         // 2b. Interior Raised Safety Curbs & Pedestrian Walkways: smooth analytical slope/side normals with zero step stripes.
-        if (!done && d >= 10.0 && d <= 5828.3 && stuff == 7u && dy >= 0.4 && dy <= 6.4 && lw < boreHalf - 0.3) {
+        if (HAS_ROAD && !done && d >= 10.0 && d <= 5828.3 && stuff == 7u && dy >= 0.4 && dy <= 6.4 && lw < boreHalf - 0.3) {
           let onInner = uBore <= -boreHalf + 3.5 && dy <= 4.4;
           let onOuter = uBore >= boreHalf - 7.5 && dy <= 6.4;
           if (onInner || onOuter) {
@@ -290,7 +290,7 @@ fn bwSurface(
           let pH = select(87.0, 69.0, onEastFace);
           if (facingOut) {
             // Centered Caltrans highway green "BROADWAY / TUNNEL" sign with subtle retroreflective lettering at night.
-            if (stuff == 12u && abs(w) <= 26.4 && dy >= 52.8 && dy <= 61.2) {
+            if (HAS_MASONRY && stuff == 12u && abs(w) <= 26.4 && dy >= 52.8 && dy <= 61.2) {
               res.n = faceN;
               res.smoothed = true;
               res.ao = 0.96;
@@ -305,7 +305,7 @@ fn bwSurface(
               res.rough = 0.38;
               res.emit = ink * 0.42 * clamp(g.weather.z * 1.4, 0.0, 1.0);
               done = true;
-            } else if (onEastFace && stuff == 7u && abs(w) >= 30.8 && abs(w) <= 90.2 && dy >= 54.8 && dy <= 61.2) {
+            } else if (HAS_ROAD && onEastFace && stuff == 7u && abs(w) >= 30.8 && abs(w) <= 90.2 && dy >= 54.8 && dy <= 61.2) {
               // East Portal sculpted patinated-bronze bas-relief dragon/cloud scrollwork frieze flanking the sign.
               res.n = faceN;
               res.smoothed = true;
@@ -326,7 +326,7 @@ fn bwSurface(
               res.albedo = c;
               res.rough = 0.40;
               done = true;
-            } else if (stuff == 7u && abs(w) <= 108.0 && dy >= 0.0 && dy <= pH) {
+            } else if (HAS_ROAD && stuff == 7u && abs(w) <= 108.0 && dy >= 0.0 && dy <= pH) {
               // Smooth analytical concrete portal masonry face (eliminating 60 cm vertical pleats & 10 cm paint squares).
               res.n = faceN;
               res.smoothed = true;
@@ -345,7 +345,7 @@ fn bwSurface(
         // 3b. Smooth Curved Arch Barrel inside East & West Portal Mouths (d_face in -2.2..14.5): eliminates arch stippling.
         let inEastArch = d >= -2.2 && d <= 14.5;
         let inWestArch = d >= 5823.8 && d <= 5840.5;
-        if (!done && (inEastArch || inWestArch) && stuff == 7u && dy >= 24.0 && dy <= 52.0) {
+        if (HAS_ROAD && !done && (inEastArch || inWestArch) && stuff == 7u && dy >= 24.0 && dy <= 52.0) {
           let rxA = lw / boreHalf;
           let ryA = max(dy - 28.0, 0.0) / 20.0;
           let r2A = rxA * rxA + ryA * ryA;
@@ -370,7 +370,7 @@ fn bwSurface(
         if (!done && d >= 14.0 && d <= 5824.3 && abs(nIn.y) < 0.5 && dy >= 3.2 && dy <= 47.6 && abs(lw - boreHalf) < 1.6) {
           let cd = floor((d + 450.0) / 900.0) * 900.0;
           let nearDoor = d >= 600.0 && d <= 5238.0 && uBore < 0.0 && abs(d - cd) <= 13.2 && dy <= 28.5;
-          if (!nearDoor && (stuff == 9u || stuff == 7u)) {
+          if (!nearDoor && ((HAS_MASONRY && stuff == 9u) || (HAS_ROAD && stuff == 7u))) {
             let wSide = select(-1.0, 1.0, w >= 0.0);
             let inDir = select(-1.0, 1.0, uBore < 0.0);
             let nWall = vec3f(wSide * inDir * 0.1668122, 0.0, wSide * inDir * 0.9859887);
@@ -381,7 +381,7 @@ fn bwSurface(
               let topAo = mix(0.84, 1.0, smoothstep(45.5, 37.5, dy));
               res.ao = botAo * topAo;
             }
-            if (dy <= 37.0 && stuff == 9u) {
+            if (HAS_MASONRY && dy <= 37.0 && stuff == 9u) {
               let tileRow = floor(dy);
               let stagger = (tileRow - 2.0 * floor(tileRow * 0.5)) * 1.0;
               let tileCol = floor((d + stagger) * 0.5);
@@ -401,7 +401,7 @@ fn bwSurface(
               res.albedo = c;
               res.rough = 0.28;
               done = true;
-            } else if (dy > 37.0 && stuff == 7u) {
+            } else if (HAS_ROAD && dy > 37.0 && stuff == 7u) {
               let panelV = markPeriodic(d, 60.0, 0.25, aa);
               let formH = markPeriodic(dy, 3.0, 0.08, aa) * (1.0 - smoothstep(200.0, 600.0, t));
               let micro = (noise2(vec2f(d * 0.4, dy * 0.6)) - 0.5) * 0.032;
@@ -415,7 +415,7 @@ fn bwSurface(
         }
 
         // 5. Interior Flat Suspended Concrete Ceiling, Cornice Haunches & 6 m Transverse Beams (dy >= 43.2).
-        if (!done && d >= 14.0 && d <= 5824.3 && stuff == 7u && dy >= 43.2 && dy <= 49.5 && lw < boreHalf + 0.5) {
+        if (HAS_ROAD && !done && d >= 14.0 && d <= 5824.3 && stuff == 7u && dy >= 43.2 && dy <= 49.5 && lw < boreHalf + 0.5) {
           if (nIn.y < -0.5) {
             res.n = vec3f(0.0, -1.0, 0.0);
             res.smoothed = true;
@@ -452,7 +452,7 @@ fn bwSurface(
         }
 
         // 6. Exterior East Portal Wing-Walls, West Portal Cut Retaining Walls & Central Medians (zero moire on both sides).
-        if (!done && (d < -2.0 || d > 5840.0)) {
+        if (HAS_ROAD && !done && (d < -2.0 || d > 5840.0)) {
           let wSide = select(-1.0, 1.0, w >= 0.0);
           if (d >= -118.0 && d <= -2.0 && stuff == 7u && abs(w) >= 87.0 && abs(w) <= 107.5 && dy >= 0.2 && dy <= 20.0) {
             // East Portal architectural concrete wing-walls & outer sidewalk curbs.

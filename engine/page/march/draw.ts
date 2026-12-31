@@ -136,9 +136,10 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     && w >= 16 && h >= 16,
   )
   const wantRestir = Boolean(restirSupported && extra?.restirActive && !extra?.skipRestir)
-  // Reuse the active USE_RESTIR=1 shade pipeline when `restirOff` sheds ReSTIR (`extra.skipRestir`, zeroing
-  // `moonshotInfo.w` and binding `zeroHalfArrayView` so `litPrimary` evaluates clustered lights directly, #2646).
-  const shadeUseRestir = Boolean(wantRestir || (restirSupported && (st.restirExpected || Boolean(st.extRestir)) && Boolean(extra?.skipRestir)))
+  // Reuse the already-warmed USE_RESTIR=1 shade pipeline (and its 5 tiled class pipelines) whenever ReSTIR is
+  // supported on a ReSTIR-expected tier (e.g. daytime local lights when lampsWantRestir is false, or `restirOff`
+  // shed steps): `runRestir` stays false so `moonshotInfo.w = 0` and `litPrimary` evaluates clustered lights directly (#2646, #2855).
+  const shadeUseRestir = Boolean(wantRestir || (restirSupported && (st.restirExpected || (Boolean(st.extRestir) && Boolean(extra?.skipRestir)))))
 
   // Select active vis + shade pipelines with non-blocking async warming so FAR_MODEL / MIRRORS / NIGHT / LOCAL_OCCLUDE / CLUSTER / GI / RESTIR
   // transitions never stall the main thread with synchronous Metal compilation.
@@ -622,21 +623,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         edgePass.setBindGroup(1, st.visEdgeBind1!)
         edgePass.dispatchWorkgroupsIndirect(st.edgeArgsBuf!, 0)
         edgePass.end()
+        if (wholePipe !== edgePipe && visMirrors) takeUp('march-vis-panes', st.laterBuf!, st.visPanesBind1!)
         if (nearPipe) layNear('march-vis-near', st.visNearBind1![1])
-        if (wholePipe !== edgePipe && (visMirrors || useFoliageWarp)) takeUp('march-vis-panes', st.laterBuf!, st.visPanesBind1!)
         if (wallsPipe) {
           layFarWalls('march-vis-walls', st.visWallsBind1![1])
           if (mostGoes > 0) {
-            if (wholePipe !== edgePipe) {
-              // wholePipe runs with FAR_LATER=0 and resolves all remaining farOver continuations in one pass (#2855).
+            for (let goes = mostGoes - 1; goes >= 0; goes--) {
+              beginLater(st.laterBuf!, goes)
+              if (nearPipe) beginNear(false)
               takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
-            } else {
-              for (let goes = mostGoes - 1; goes >= 0; goes--) {
-                beginLater(st.laterBuf!, goes)
-                takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
-                beginLater(st.againBuf!, 0)
-                layFarWalls('march-vis-walls', st.visWallsBind1![1])
-              }
+              if (nearPipe) layNear('march-vis-near-again', st.visNearBind1![1])
+              beginLater(st.againBuf!, 0)
+              layFarWalls('march-vis-walls', st.visWallsBind1![1])
             }
           }
         }

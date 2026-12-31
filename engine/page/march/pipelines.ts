@@ -11,7 +11,7 @@ import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELO
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from '../sun.ts'
 import { shader, DEPTH, withShader } from '../../probe/gpu.ts'
 import { sunCode, beamCode, visCode, visPodiumCode, halfGbufCode, reflCode } from '../march-trace.ts'
-import { createComputePipelineAsync, createRenderPipelineAsync, createComputePipeline, createRenderPipeline, isLoaderDismissed, opensOnStandIns, takesUpgrades } from '../pipeline-registry.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync, createComputePipeline, createRenderPipeline, isLoaderDismissed, opensOnStandIns, prioritizeUpgradeCompiles, takesUpgrades } from '../pipeline-registry.ts'
 import type { WorldVoxelizer } from '../gi-world.ts'
 import { lightsNow } from './globals.ts'
 import { mark, SHADER_COMPILE } from '../pace-probe.ts'
@@ -76,7 +76,6 @@ export function visDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, 
 }
 
 export function visCoarseDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false): GPUComputePipelineDescriptor {
-  const deferWarp = foliageWarp && st.panesLaterEnabled
   return ({
   label: `march-vis-coarse${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
   layout: st.visCoarseLayout,
@@ -87,8 +86,8 @@ export function visCoarseDesc(st: MarchState, mod: GPUShaderModule, mirrors: boo
       MIRRORS: mirrors ? 1 : 0,
       FAR_MODEL: far ? 1 : 0,
       UNDERWATER: isUnder ? 1 : 0,
-      USE_FOLIAGE_WARP: foliageWarp && !deferWarp ? 1 : 0,
-      WARP_LATER: deferWarp ? 1 : 0,
+      USE_FOLIAGE_WARP: foliageWarp ? 1 : 0,
+      WARP_LATER: 0,
       ...st.visExtraConstants,
       ...visLater(st, mirrors, true),
     },
@@ -109,7 +108,6 @@ export function visFlatDesc(st: MarchState, mod: GPUShaderModule, mirrors: boole
 }
 
 export function visEdgeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false, whole: boolean = false): GPUComputePipelineDescriptor {
-  const deferWarp = !whole && foliageWarp && st.panesLaterEnabled
   return ({
   label: `march-vis-${whole ? 'panes' : 'edges'}${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
   layout: st.visEdgeLayout,
@@ -120,10 +118,10 @@ export function visEdgeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boole
       MIRRORS: mirrors ? 1 : 0,
       FAR_MODEL: far ? 1 : 0,
       UNDERWATER: isUnder ? 1 : 0,
-      USE_FOLIAGE_WARP: foliageWarp && !deferWarp ? 1 : 0,
-      WARP_LATER: deferWarp ? 1 : 0,
+      USE_FOLIAGE_WARP: foliageWarp ? 1 : 0,
+      WARP_LATER: 0,
       ...st.visExtraConstants,
-      ...(whole ? {} : visLater(st, mirrors, true)),
+      ...(whole ? visLater(st, false, true) : visLater(st, mirrors, true)),
     },
   },
 })
@@ -185,8 +183,8 @@ export function makeVisFlatPipeline(st: MarchState, mod: GPUShaderModule | null,
 
 export function makeVisEdgePipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null) }
 
-/** The edge stage with the whole walk in it, for panes, unveiled foliage warp, and rays past far walls. */
-export function makeVisPanesPipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute && (mirrors || foliageWarp || st.farWallsEnabled) && st.panesLaterEnabled ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp, true), { warmPhase: 'boot' }) : Promise.resolve(null) }
+/** The edge stage with transparent pane traversal in it, still deferring near/far surface refinement (#2855). */
+export function makeVisPanesPipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute && mirrors && st.panesLaterEnabled ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp, true), { warmPhase: 'boot' }) : Promise.resolve(null) }
 
 export function makeHalfGbufPipeline(st: MarchState, mod: GPUShaderModule | null) {
   return mod && st.hasCompute
@@ -413,7 +411,7 @@ export function tiledShadeDesc(st: MarchState, mod: GPUShaderModule, s: ShadeVar
   return {
     label: `${shadeLabel(st, s)} tile:${bucketName}`,
     layout: st.shadeLayout,
-    vertex: { module: mod, entryPoint: 'vsTile', constants: { CLASS: bucket } },
+    vertex: { module: mod, entryPoint: 'vsTile', constants: { TILE_BUCKET: bucket } },
     fragment: {
       module: mod,
       entryPoint: 'fs',
@@ -489,7 +487,7 @@ export function isTransientClassVariant(st: MarchState, s: ShadeVariant): boolea
 async function compileTiledShadeSet(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): Promise<CompiledTiledShade | null> {
   const key = shadeKeyOf(s)
   const gen = st.reshadeGen
-  const bucketMs: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+  const bucketMs: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
   let firstDoneStart = Infinity
   let lastDoneEnd = 0
   const round2 = (v: number) => Math.round(v * 100) / 100
@@ -508,7 +506,7 @@ async function compileTiledShadeSet(st: MarchState, mod: GPUShaderModule, s: Sha
       })),
   )
   if (st.marchDestroyed || gen !== st.reshadeGen || !st.shadeClassPipelines.hasKey(key)) return null
-  const total = round2(bucketMs[0] + bucketMs[1] + bucketMs[2] + bucketMs[3] + bucketMs[4])
+  const total = round2(bucketMs[0] + bucketMs[1] + bucketMs[2] + bucketMs[3] + bucketMs[4] + bucketMs[5])
   const wall = Number.isFinite(firstDoneStart) ? round2(Math.max(0, lastDoneEnd - firstDoneStart)) : total
   const compile: ShadeClassCompileRecord = { buckets: bucketMs, total, wall }
   st.shadeClassCompileByVariant.set(key, compile)
@@ -537,6 +535,7 @@ export function warmClassPipelines(st: MarchState, active: ShadeVariant, include
   }
   const mod = st.shadeModNow
   st.shadeClassPipelines.warm(activeKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, active), true)
+  prioritizeUpgradeCompiles(st.device, `${shadeLabel(st, active)} tile:`)
   if (includeNeighbour && neighbourKey !== activeKey && canWarmTiledClass(st, neighbour) && !isTransientClassVariant(st, neighbour) && st.shadeClassPipelines.size < MAX_LIVE_CLASS_VARIANTS) {
     st.shadeClassPipelines.warm(neighbourKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, neighbour), true)
   }
@@ -561,11 +560,11 @@ export function classCompileMsSnapshot(st: MarchState): ShadeClassCompileMs | nu
   if (!latest) return null
   const byVariant: Record<string, ShadeClassCompileRecord> = {}
   for (const [k, rec] of st.shadeClassCompileByVariant) {
-    byVariant[k] = { buckets: [...rec.buckets] as unknown as readonly [number, number, number, number, number], total: rec.total, wall: rec.wall }
+    byVariant[k] = { buckets: [...rec.buckets] as unknown as readonly [number, number, number, number, number, number], total: rec.total, wall: rec.wall }
   }
   return {
     key,
-    buckets: [...latest.buckets] as unknown as readonly [number, number, number, number, number],
+    buckets: [...latest.buckets] as unknown as readonly [number, number, number, number, number, number],
     total: latest.total,
     wall: latest.wall,
     byVariant,

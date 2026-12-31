@@ -86,13 +86,19 @@ export function evalCanopyDapplePattern(
 
 /** Sunlight and sky: shadow-map taps, soft sun, micro-bevel normals, clouds, the physical sky and the wall steps the sky looks past. */
 export function shadeSunSkyWgsl(world: World, deps: ShadeCodeDeps, useF16: boolean): string {
-  return /* wgsl */ `fn sunMapTap(L: u32, uvCenter: vec2f, atCenter: vec2i, centerTile: u32, dBase: f32, slopeTexel: vec2f, maxDd: f32, graded: bool, off: vec2f) -> vec2f {
+  return /* wgsl */ `fn sunTileWord(L: u32, tile: u32) -> u32 {
+  let wIdx = tile >> 5u;
+  let v = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, wIdx >= 4u);
+  let c = wIdx & 3u;
+  return select(select(v.x, v.y, c == 1u), select(v.z, v.w, c == 3u), c >= 2u);
+}
+fn sunMapTap(L: u32, uvCenter: vec2f, atCenter: vec2i, centerTile: u32, dBase: f32, slopeTexel: vec2f, maxDd: f32, graded: bool, off: vec2f) -> vec2f {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
   let at = (vec2i(floor(uvCenter + off)) + ${deps.SUN_SIDE}) & wrap;
   let tile = u32(at.x >> ${Math.log2(deps.SUN_TILE)}u) + ${deps.SUN_SIDE / deps.SUN_TILE}u * u32(at.y >> ${Math.log2(deps.SUN_TILE)}u);
   var useAt = at;
   if (tile != centerTile) {
-    let word = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    let word = sunTileWord(L, tile);
     if (((word >> (tile & 31u)) & 1u) == 0u) { useAt = atCenter; }
   }
   let r = textureLoad(sunMap, useAt, L, 0).r;
@@ -156,7 +162,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u, gr
     let uvBase = uv + g.sunLevel[L].base;
     let at = (vec2i(floor(uvBase)) + ${deps.SUN_SIDE}) & wrap;
     let tile = u32(at.x >> ${Math.log2(deps.SUN_TILE)}u) + ${deps.SUN_SIDE / deps.SUN_TILE}u * u32(at.y >> ${Math.log2(deps.SUN_TILE)}u);
-    let word = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    let word = sunTileWord(L, tile);
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let texel = 1.0 / scale;
     let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) * texel;
@@ -191,10 +197,38 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
     let maxDd = 6.0 * texel;
 
     // Coarse diamond probe at +-3.0 texels detects penumbra zones while fast-exiting deep lit/umbra regions.
-    let c0 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(3.0, 0.0));
-    let c1 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(-3.0, 0.0));
-    let c2 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, 3.0));
-    let c3 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, -3.0));
+    // When all 4 +-3 texel neighbors lie inside the already-validated sun tile (~66% of pixels), skip floor/sunTileWord (#2855).
+    var c0 = vec2f(0.0);
+    var c1 = vec2f(0.0);
+    var c2 = vec2f(0.0);
+    var c3 = vec2f(0.0);
+    let tileMask = ${deps.SUN_TILE - 1};
+    let inTileX = (at.x & tileMask) >= 3 && (at.x & tileMask) <= ${deps.SUN_TILE - 4};
+    let inTileY = (at.y & tileMask) >= 3 && (at.y & tileMask) <= ${deps.SUN_TILE - 4};
+    if (inTileX && inTileY) {
+      let gOff = select(vec2f(0.0), vec2f(0.5) - fract(uvBase), graded);
+      let dOffX = clamp(dot(vec2f(3.0, 0.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let dOffNX = clamp(dot(vec2f(-3.0, 0.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let dOffY = clamp(dot(vec2f(0.0, 3.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let dOffNY = clamp(dot(vec2f(0.0, -3.0) + gOff, slopeTexel), -maxDd, maxDd);
+      let rC0 = textureLoad(sunMap, at + vec2i(3, 0), L, 0).r;
+      let rC1 = textureLoad(sunMap, at + vec2i(-3, 0), L, 0).r;
+      let rC2 = textureLoad(sunMap, at + vec2i(0, 3), L, 0).r;
+      let rC3 = textureLoad(sunMap, at + vec2i(0, -3), L, 0).r;
+      let dC0 = d + dOffX;
+      let dC1 = d + dOffNX;
+      let dC2 = d + dOffY;
+      let dC3 = d + dOffNY;
+      c0 = vec2f(step(rC0, dC0), max(rC0 - dC0, 0.0));
+      c1 = vec2f(step(rC1, dC1), max(rC1 - dC1, 0.0));
+      c2 = vec2f(step(rC2, dC2), max(rC2 - dC2, 0.0));
+      c3 = vec2f(step(rC3, dC3), max(rC3 - dC3, 0.0));
+    } else {
+      c0 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(3.0, 0.0));
+      c1 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(-3.0, 0.0));
+      c2 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, 3.0));
+      c3 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, -3.0));
+    }
     let coarseLit = c0.x + c1.x + c2.x + c3.x;
     if (baseVis >= 0.999 && coarseLit >= 3.99) { return 1.0; }
     if (baseVis <= 0.001 && coarseLit <= 0.01) { return 0.0; }
