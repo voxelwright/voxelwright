@@ -431,7 +431,7 @@ Raw positions and sizes use 10 cm cells, speeds use cells per second and the cam
 
 ### Check a round trip in a real storefront
 
-Use `engine/test/breach-approach.ts` with a local SF release and the expected core digest. The setup and flags are in `engine/test/breach-approach.md`. The runner fires once on approach, crosses two metres into the shop, then backs up one metre outside. The report checks the pre-shot wall against each actual path. A detour through a doorway fails even if the runner travels far enough.
+Use `kits/test/motion/breach-approach.ts` with a local SF release and the expected core digest. The setup and flags are in `kits/test/motion/breach-approach.md`. The runner fires once on approach, crosses two metres into the shop, then backs up one metre outside. The report checks the pre-shot wall against each actual path. A detour through a doorway fails even if the runner travels far enough.
 
 Check `entry` and `exit` separately. Each records the slowest speed within a metre of the wall and the contacts when the runner first drops below 4 m/s or 1 m/s. A round trip can include a complete stop. The final snapshot may include settled debris, so use the solver samples to investigate what happened on arrival.
 

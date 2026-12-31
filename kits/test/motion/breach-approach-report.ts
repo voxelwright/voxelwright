@@ -1,5 +1,5 @@
 // World cells (10/m). The two faces are boundaries, not cell centres.
-import { breachBand } from '../../kits/test/motion/breach-path.ts'
+import { breachBand } from './breach-path.ts'
 
 type Point = [number, number, number]
 export type Approach = { target: Point; start: Point; sign: number }

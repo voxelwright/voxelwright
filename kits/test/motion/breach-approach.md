@@ -3,7 +3,7 @@
 Use a local built SF folder and the expected **full SHA-256 of its release browser core**. Set `DIST`, `CORE` and a private output directory `OUT` outside the checkout. From the repository root, submit one run with a fresh name.
 
 ```sh
-node engine/heavy.ts submit gpu --alone -- node engine/test/breach-approach.ts \
+node engine/heavy.ts submit gpu --alone -- node kits/test/motion/breach-approach.ts \
   --dist "$DIST" --core "$CORE" --out "$OUT" --name centre-01 --index 12 --offset=0
 ```
 
@@ -18,7 +18,7 @@ Each run creates `$OUT/breach-approach/<name>/` and refuses to overwrite it.
 - `setup.json` records the approach, SF release and verified core identity.
 - `run.json` records solver feet, lateral drift, forward and displayed speeds in cells/s, grounded feet and hits. A row is one advancing mover reply, which can batch physics substeps. Times in ms are relative to the start of input on the page clock. Recorder strike `t` uses its own clock. The first `reverse` replies precede the key change. A null split means the runner never reversed.
 - `before.json` and `after.json` hold identical world bounds around the intended line. Each base-32 digit stores material in the low four bits and whether the cell stops the body in bit four. Rows run along x, then y, then z. Use `lookup` in `breach-approach-report.ts` to read them.
-- `report.json` gives the distance thresholds, both [breachBand](../../kits/test/motion/breach-path.md) results and any reasons the trip failed. A missing or off-target strike can leave no wall to score.
+- `report.json` gives the distance thresholds, both [breachBand](./breach-path.md) results and any reasons the trip failed. A missing or off-target strike can leave no wall to score.
 
 The band spans the first solid run near the target on the offset line at the rounded strike height, plus two cells each side for facade steps. Inspect the band if another wall or furniture is close. Each leg must cross previously solid torso material that is air in the later volume. Existing doorways and incomplete returns fail. Foot probes are separate from the torso verdict.
 
@@ -26,4 +26,4 @@ Check `entry` and `exit` even on a successful trip. Within a metre on each side 
 
 The later sample is taken **after travel** and may include settlement. It cannot identify the exact obstruction at arrival, establish full body clearance or measure rendering performance. This command records no film.
 
-Run the offline checks with `node --test engine/test/breach-approach.test.ts kits/test/motion/breach-path.test.ts`.
+Run the offline checks with `node --test kits/test/motion/breach-approach.test.ts kits/test/motion/breach-path.test.ts`.
