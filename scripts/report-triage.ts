@@ -44,6 +44,7 @@ import { runCfD1Query, type Hotspot, type RunCommand } from '../services/deploy/
 import { sanitizeUntrustedText, SEVERITY_RANK, type JevSeverity, type SentAnomaly } from '../services/deploy/jev-classifier.ts'
 import type { SentReport } from '../services/deploy/feedback-store.ts'
 import type { AnomalyKind } from '../engine/page/recorder.ts'
+import type { PinReason } from '../engine/page/res-governor.ts'
 
 /** Which site a report was filed on, each with a database of its own. */
 export type Target = 'prod' | 'dev'
@@ -52,8 +53,8 @@ export type Priority = 'P0' | 'P1' | 'P2' | 'P3'
 export type AutoMergeDefect = 'crash' | 'perf' | 'softlock'
 export type DefectClass = AutoMergeDefect | 'feature' | 'visual' | 'gameplay' | 'other'
 export type ClusterStatus = 'new' | 'triaging' | 'issue_opened' | 'fixing' | 'pr_open' | 'merged' | 'resolved' | 'ignored' | 'needs_owner' | 'stale_review'
-/** The page's anomaly kinds that are read here, and two that it uses only for events. */
-export type TriageKind = Exclude<AnomalyKind, 'paged_stall'> | 'device_lost' | 'beacon_dropped'
+/** The page's anomaly kinds plus two event kinds read by triage. */
+export type TriageKind = AnomalyKind | 'device_lost' | 'beacon_dropped'
 
 /** A closed list of words. `has` is the set's own, said to tell the type of what it finds. */
 interface KnownWords<Word extends string> extends ReadonlySet<Word> { has(said: unknown): said is Word }
@@ -68,8 +69,14 @@ export interface TriageAnomaly extends StoredAnomaly { kind: TriageKind | 'unkno
 /** What `context_json` holds (feedback-store.ts `buildBoundedContextJson`). Only the two flags are the Worker's own word. */
 interface StoredContext {
   release?: unknown; build?: unknown; commit?: unknown; sessionId?: unknown; anomalies?: unknown; pick?: unknown
-  client?: { settings?: { graphics?: unknown } | null } | null
-  summary?: { fpsP50?: unknown; worstGapMs?: unknown } | null
+  client?: {
+    settings?: { graphics?: unknown } | null
+    latePipelineCompileCount?: unknown
+  } | null
+  summary?: {
+    fpsP50?: unknown
+    worstGapMs?: unknown
+  } | null
   previousCrash?: { mode?: unknown } | null
   ownerVerified?: unknown; urgent?: unknown
 }
@@ -140,7 +147,7 @@ export interface TriageState {
 interface LockRecord { pid: number; startTicks: string | null; token: string; createdAt: string }
 
 /** A report's saved trace: the page's own word, like the report. */
-type SentTrace = SentReport & { events?: unknown; edits?: unknown }
+type SentTrace = SentReport & { events?: unknown; edits?: unknown; startedAt?: unknown; capturedAt?: unknown }
 /** How commands are run: `execFileSync`, or a test's own. */
 interface RunOptions { exec?: RunCommand }
 type StaleHotspot = Hotspot & { target: Target }
@@ -231,12 +238,69 @@ export const KNOWN_ANOMALY_KINDS = new Set<TriageKind>([
   'console_error',
   'invisible_hit',
   'asleep_unsupported',
+  'paged_stall',
   'beacon_dropped',
 ]) as ReadonlySet<TriageKind> as KnownWords<TriageKind>
 export const KNOWN_SEVERITIES = new Set<JevSeverity>(['low', 'medium', 'high', 'critical']) as ReadonlySet<JevSeverity> as KnownWords<JevSeverity>
 export const KNOWN_GRAPHICS = new Set(['min', 'low', 'med', 'medium', 'high', 'ultra'])
 export const KNOWN_MEMORY_REASONS = new Set(['growth', 'sustained_growth', 'spike', 'oom', 'budget', 'limit', 'high'])
 const TILE_RE = /^\d+\/\d+_\d+$/
+
+const KNOWN_PIN_REASONS = ['manual-scale', 'saved-scale', 'query-scale', 'dynamic-off', 'podium', 'external'] as const satisfies readonly PinReason[]
+const KNOWN_DEVICE_LOST_REASONS = ['destroyed', 'unknown'] as const
+const KNOWN_WORKERS = ['mover', 'maker', 'shadow', 'smoother', 'paged'] as const
+const KNOWN_BUSY_KINDS = ['compile', 'async-compile', 'shader', 'upload', 'worker', 'wasm-grow', 'longtask', 'edit', 'gpu-queue'] as const
+const KNOWN_INVISIBLE_HIT_KINDS = ['pole', 'sector', 'predicted_opening'] as const
+const KNOWN_PAGED_KINDS = ['stalled', 'reopened', 'halted'] as const
+const KNOWN_TRACE_MEMORY_REASONS = [
+  'growth',
+  'sustained_growth',
+  'spike',
+  'oom',
+  'budget',
+  'limit',
+  'high',
+  'wasm_gpu_budget',
+  'wasm_gpu_reset_leak',
+  'wasm_gpu_growth',
+  'heap_limit',
+  'reset_leak',
+] as const
+const JS_HEAP_MEMORY_REASONS = new Set<string>(['heap_limit', 'reset_leak', 'spike', 'sustained_growth'])
+// Closed allowlist of frame laps & sub-laps emitted by frame-loop.ts & timing-probe.ts (N2: zero open regex).
+const KNOWN_TOP_LAPS = [
+  'steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present',
+  'ui', 'overlay', 'tail', 'simulation', 'loading', 'paused', 'error',
+] as const
+const KNOWN_LAP_IDS = [
+  ...KNOWN_TOP_LAPS,
+  'steer.record', 'steer.input', 'steer.ahead', 'steer.living', 'steer.carEntry', 'steer.me', 'steer.walk',
+  'steer.hud', 'steer.governor', 'steer.spells', 'steer.features', 'steer.view', 'steer.fit', 'steer.room',
+  'steer.staff', 'steer.ears', 'steer.hands',
+  'draw.scene', 'draw.overlays', 'draw.spells', 'draw.taa', 'draw.blit', 'draw.afterSubmit',
+  'overlay.playHud', 'overlay.hud', 'overlay.interiors', 'overlay.social', 'overlay.gpuTimes',
+  'overlay.status', 'overlay.readiness', 'overlay.features',
+] as const
+const KNOWN_LAP_ID_SET: ReadonlySet<string> = new Set(KNOWN_LAP_IDS)
+const KNOWN_TOP_LAP_SET: ReadonlySet<string> = new Set(KNOWN_TOP_LAPS)
+const VALID_MODES = new Set(['foot', 'riding', 'driving', 'fly', 'flying', 'spectate', 'menu'])
+const ANOMALY_SEVERITY_RANK: Readonly<Record<JevSeverity | 'unknown', number>> = Object.freeze({
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  unknown: 0,
+})
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function matchWord<Word extends string>(words: readonly Word[], raw: unknown): Word | undefined {
+  if (typeof raw !== 'string') return undefined
+  const s = raw.trim().toLowerCase()
+  return words.find((w) => w === s)
+}
 
 const CRASH_ANOMALY_KINDS = new Set<TriageKind>([
   'device_lost',
@@ -328,22 +392,26 @@ function stableHash(input: string, len = 10) {
 }
 
 function allowlistKind(raw: unknown): TriageAnomaly['kind'] {
-  const k = String(raw ?? '').trim().toLowerCase()
+  if (typeof raw !== 'string') return 'unknown'
+  const k = raw.trim().toLowerCase()
   return KNOWN_ANOMALY_KINDS.has(k) ? k : 'unknown'
 }
 
 function allowlistSeverity(raw: unknown): TriageAnomaly['severity'] {
-  const s = String(raw ?? '').trim().toLowerCase()
+  if (typeof raw !== 'string') return 'unknown'
+  const s = raw.trim().toLowerCase()
   return KNOWN_SEVERITIES.has(s) ? s : 'unknown'
 }
 
 function allowlistGraphics(raw: unknown) {
-  const g = String(raw ?? '').trim().toLowerCase()
+  if (typeof raw !== 'string') return null
+  const g = raw.trim().toLowerCase()
   return KNOWN_GRAPHICS.has(g) ? g : null
 }
 
 function allowlistTile(raw: unknown) {
-  const t = String(raw ?? '').trim()
+  if (typeof raw !== 'string') return null
+  const t = raw.trim()
   return TILE_RE.test(t) ? t : null
 }
 
@@ -359,31 +427,33 @@ export function detectPromptInjection(rawText: string) {
 }
 
 function collectRawUntrustedStrings(row: ReportRow, context: StoredContext | null) {
-  const parts: unknown[] = [
-    row?.message,
-    row?.canonical_issue,
-    row?.street,
-    row?.tile,
-    context?.client?.settings?.graphics,
-  ]
+  const parts: string[] = []
+  const pushStr = (v: unknown) => {
+    if (typeof v === 'string' && v) parts.push(v)
+  }
+  pushStr(row?.message)
+  pushStr(row?.canonical_issue)
+  pushStr(row?.street)
+  pushStr(row?.tile)
+  pushStr(context?.client?.settings?.graphics)
   const rawAnomalies: (StoredAnomaly | string | null)[] = Array.isArray(context?.anomalies) ? context.anomalies : []
   for (const a of rawAnomalies) {
     if (!a || typeof a !== 'object') {
-      if (typeof a === 'string') parts.push(a)
+      pushStr(a)
       continue
     }
-    if (a.kind) parts.push(String(a.kind))
-    if (a.severity) parts.push(String(a.severity))
-    if (a.summary) parts.push(String(a.summary))
-    if (a.where?.street) parts.push(String(a.where.street))
-    if (a.where?.tile) parts.push(String(a.where.tile))
+    pushStr(a.kind)
+    pushStr(a.severity)
+    pushStr(a.summary)
+    pushStr(a.where?.street)
+    pushStr(a.where?.tile)
     if (a.detail && typeof a.detail === 'object') {
       for (const k of ['message', 'reason', 'cause', 'summary', 'lastError']) {
-        if (typeof a.detail[k] === 'string') parts.push(a.detail[k])
+        pushStr(a.detail[k])
       }
     }
   }
-  return parts.filter(Boolean).join('\n')
+  return parts.join('\n')
 }
 
 /** Parses `context_json` safely, scans raw fields for injection BEFORE allowlisting, and normalizes a D1 report row. */
@@ -971,45 +1041,708 @@ function targetList(raw: string | undefined): Target[] {
   throw new Error(`Invalid --target "${raw}" (expected both, prod, or dev)`)
 }
 
-/** Builds a strictly allowlisted, untrusted-text-free trace summary JSON for coding agents (N2). */
-export function buildSanitizedTraceSummary(trace: SentTrace | null) {
-  if (!trace || typeof trace !== 'object') return null
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : undefined)
-  const nums = (arr: unknown, max: number) => (Array.isArray(arr) ? arr.slice(0, max).map(num).filter((v) => v !== undefined) : undefined)
-  const kfs = Array.isArray(trace.keyframes) ? trace.keyframes : []
-  const lastKf: { mode?: unknown; pose?: unknown } | null = kfs.length ? kfs[kfs.length - 1] : null
-  const VALID_MODES = new Set(['foot', 'riding', 'driving', 'fly', 'spectate', 'menu'])
-  const rawMode = typeof lastKf?.mode === 'string' ? lastKf.mode.trim().toLowerCase() : ''
-  const anomalies = Array.isArray(trace.anomalies)
-    ? trace.anomalies.slice(0, 20).map((a: SentAnomaly) => ({
-      kind: allowlistKind(a?.kind),
-      severity: allowlistSeverity(a?.severity),
-      behindLoader: a?.behindLoader === true,
-      t: num(a?.t),
-    }))
-    : []
+interface TraceBlameEntry {
+  id: string
+  ms: number
+}
+
+interface SanitizedAnomalyDetail {
+  gapMs?: number
+  droppedSeconds?: number
+  wasmGrow?: boolean
+  culpritKind?: string
+  topBlame?: TraceBlameEntry[]
+  reason?: string
+  usedMb?: number
+  budgetMb?: number
+  wasmMb?: number
+  gpuMb?: number
+  jsHeapMb?: number
+  growthMb?: number
+  netMb?: number
+  deltaMb?: number
+  count?: number
+  bodyId?: number
+  pos?: [number, number, number]
+  fps?: number
+  targetFps?: number
+  scale?: number
+  shed?: number
+  gpuMs?: number
+  cpuMs?: number
+  hidden?: boolean
+  ageS?: number
+  deviceLost?: boolean
+  lostReason?: 'destroyed' | 'unknown' | 'other'
+  worker?: (typeof KNOWN_WORKERS)[number]
+  full?: number
+  poolUsed?: number
+  poolWords?: number
+  total?: number
+  hitKind?: (typeof KNOWN_INVISIBLE_HIT_KINDS)[number]
+  pagedKind?: (typeof KNOWN_PAGED_KINDS)[number]
+  recovered?: number
+  sig?: string
+}
+
+interface SanitizedTraceAnomaly {
+  kind: TriageKind | 'unknown'
+  severity: JevSeverity | 'unknown'
+  behindLoader: boolean
+  t?: number
+  occurrences?: number
+  detail?: SanitizedAnomalyDetail
+}
+
+interface SanitizedTracePerf {
+  gpuMs?: { p50: number; max: number }
+  totalGpuMs?: { max: number }
+  workCpuMs?: { p50: number; max: number }
+  presentWaitMs?: { max: number }
+  minScale?: number
+  maxPoolPct?: number
+  maxPoolFull?: number
+  poolFullDelta?: number
+  maxBodies?: number
+  maxBurning?: number
+}
+
+interface SanitizedTraceGovernor {
+  scale?: number
+  floor?: number
+  shed?: number
+  pinned?: boolean
+  pinReason?: PinReason
+}
+
+interface SanitizedTraceReadiness {
+  latePipelineCompiles?: number
+  playCompilesStarted?: number
+  playCompilesPending?: number
+  coldDraws?: number
+  worstColdDrawGapMs?: number
+}
+
+interface SanitizedCrashMemory {
+  wasmMb?: number
+  jsUsedMb?: number
+  jsLimitMb?: number
+  gpuMb?: number
+}
+
+interface SanitizedPreviousCrash {
+  hidden?: boolean
+  ageS?: number
+  phase?: 'boot' | 'hidden' | 'play'
+  deviceLost?: boolean
+  lostReason?: 'destroyed' | 'unknown' | 'other'
+  memory?: SanitizedCrashMemory
+}
+
+interface SanitizedTraceSummary {
+  version: 3
+  keyframeCount: number
+  eventCount: number
+  editCount: number
+  lastPose?: number[]
+  lastMode: string | null
+  viewport?: number[]
+  dpr?: number
+  graphics: string | null
+  summary: {
+    durationS?: number
+    frames?: number
+    fpsP50?: number
+    fpsP95?: number
+    worstGapMs?: number
+    stalls?: number
+    criticalCount?: number
+    highCount?: number
+  } | null
+  perf?: SanitizedTracePerf
+  governor?: SanitizedTraceGovernor
+  readiness?: SanitizedTraceReadiness
+  previousCrash?: SanitizedPreviousCrash
+  anomaliesByKind?: KindCounts
+  anomalies: SanitizedTraceAnomaly[]
+}
+
+function round3(v: number): number | undefined {
+  const r = Math.round(v * 1000) / 1000
+  return Number.isFinite(r) ? r : undefined
+}
+
+function round1(v: number): number | undefined {
+  const r = Math.round(v * 10) / 10
+  return Number.isFinite(r) ? r : undefined
+}
+
+function finiteNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? round3(v) : undefined
+}
+
+function posNum(v: unknown): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return undefined
+  const r = round3(v)
+  return r !== undefined && r > 0 ? r : undefined
+}
+
+function nonNegNum(v: unknown): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return undefined
+  const r = round3(v)
+  return r !== undefined && r >= 0 ? r : undefined
+}
+
+function bytesToMb(v: unknown): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return undefined
+  const r = round1(v / 1048576)
+  return r !== undefined && r > 0 ? r : undefined
+}
+
+function medianOf(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  const raw = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+  return round3(raw) ?? raw
+}
+
+function maxOf(values: readonly number[]): number {
+  let hi = values[0]
+  for (let i = 1; i < values.length; i++) if (values[i] > hi) hi = values[i]
+  return round3(hi) ?? hi
+}
+
+/** Maps `timing-probe.ts` `detail.culprit` into a strictly closed allowlist of frame laps or busy kinds. */
+function allowlistCulpritKind(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const lower = trimmed.toLowerCase()
+  if (lower === 'unknown') return undefined
+  if (lower.startsWith('main-thread ')) return 'worker'
+  if (lower.startsWith('frame ')) {
+    const lap = trimmed.slice(6).trim()
+    return KNOWN_TOP_LAP_SET.has(lap) ? lap : 'frame'
+  }
+  const spaceIdx = lower.indexOf(' ')
+  const head = spaceIdx >= 0 ? lower.slice(0, spaceIdx) : lower
+  return matchWord(KNOWN_BUSY_KINDS, head)
+}
+
+function allowlistLapId(raw: string): string {
+  const trimmed = raw.trim()
+  return KNOWN_LAP_ID_SET.has(trimmed) ? trimmed : 'other'
+}
+
+function extractTopBlame(d: Record<string, unknown>): { culpritKind?: string; topBlame?: TraceBlameEntry[]; wasmGrow?: boolean } {
+  const byId = new Map<string, number>()
+  const culpritKind = allowlistCulpritKind(d.culprit)
+  let wasmGrow = culpritKind === 'wasm-grow'
+
+  const add = (id: string, ms: number | undefined) => {
+    if (!id || ms === undefined || ms <= 0) return
+    const rounded = round1(ms)
+    if (rounded === undefined || rounded <= 0) return
+    const prev = byId.get(id) ?? 0
+    if (rounded > prev) byId.set(id, rounded)
+  }
+
+  if (Array.isArray(d.culprits)) {
+    for (const raw of d.culprits) {
+      if (!isRecord(raw)) continue
+      const kind = matchWord(KNOWN_BUSY_KINDS, raw.kind)
+      if (kind === 'wasm-grow') {
+        wasmGrow = true
+        continue
+      }
+      const ms = posNum(raw.overlapMs) ?? posNum(raw.ms)
+      if (ms === undefined) continue
+      // Strictly closed allowlist: emit only the allowlisted BusyKind (never raw culprit names).
+      add(kind ?? 'other', ms)
+    }
+  }
+
+  if (isRecord(d.laps)) {
+    for (const [k, v] of Object.entries(d.laps)) {
+      add(allowlistLapId(k), posNum(v))
+    }
+  }
+
+  const ranked = [...byId.entries()]
+    .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0])))
+    .slice(0, 4)
+    .map(([id, ms]) => ({ id, ms }))
+
   return {
-    version: 2,
+    ...(culpritKind ? { culpritKind } : {}),
+    ...(ranked.length ? { topBlame: ranked } : {}),
+    ...(wasmGrow ? { wasmGrow: true } : {}),
+  }
+}
+
+function normalizeFaultMessageSig(d: Record<string, unknown> | null, raw: Record<string, unknown>, kind: TriageKind | 'unknown'): string | undefined {
+  const msg = typeof d?.message === 'string' ? d.message : typeof raw.summary === 'string' ? raw.summary : ''
+  const norm = msg
+    .toLowerCase()
+    .replace(/^(?:frame error|runtime error|uncaught(?:\s+\w*error)?|unhandled(?:\s+promise)?\s+rejection|webgpu fault|typeerror|referenceerror|rangeerror)\s*:\s*/i, '')
+    .replace(/\d+/g, '#')
+    .trim()
+    .slice(0, 120)
+  if (norm) return stableHash(norm, 8)
+  if (kind === 'nan_state' && d) {
+    const flags = [d.badPose === true ? 'pose' : '', d.badFoot === true ? 'foot' : '', d.badRide === true ? 'ride' : ''].filter(Boolean).join(',')
+    if (flags) return stableHash(flags, 8)
+  }
+  return undefined
+}
+
+function extractCrashMemory(rawMem: unknown): SanitizedCrashMemory | undefined {
+  if (!isRecord(rawMem)) return undefined
+  let wasmMb = bytesToMb(rawMem.totalWasm)
+  if (wasmMb === undefined) {
+    let sum = 0
+    for (const key of ['pageWasm', 'moverWasm', 'pagedWasm'] as const) {
+      const n = rawMem[key]
+      if (typeof n === 'number' && Number.isFinite(n) && n > 0) sum += n
+    }
+    if (Array.isArray(rawMem.makerWasm)) {
+      for (const n of rawMem.makerWasm) {
+        if (typeof n === 'number' && Number.isFinite(n) && n > 0) sum += n
+      }
+    }
+    wasmMb = bytesToMb(sum)
+  }
+  const jsHeap = isRecord(rawMem.jsHeap) ? rawMem.jsHeap : null
+  const gpu = isRecord(rawMem.gpu) ? rawMem.gpu : null
+  const jsUsedMb = bytesToMb(jsHeap?.used)
+  const jsLimitMb = bytesToMb(jsHeap?.limit)
+  const gpuMb = bytesToMb(gpu?.totalBytes)
+
+  const out: SanitizedCrashMemory = {}
+  if (wasmMb !== undefined) out.wasmMb = wasmMb
+  if (jsUsedMb !== undefined) out.jsUsedMb = jsUsedMb
+  if (jsLimitMb !== undefined) out.jsLimitMb = jsLimitMb
+  if (gpuMb !== undefined) out.gpuMb = gpuMb
+  return Object.keys(out).length ? out : undefined
+}
+
+function extractLostInfo(rawLost: unknown): { deviceLost: true; lostReason: 'destroyed' | 'unknown' | 'other' } | undefined {
+  if (!isRecord(rawLost)) return undefined
+  const reason = matchWord(KNOWN_DEVICE_LOST_REASONS, rawLost.reason) ?? 'other'
+  return { deviceLost: true, lostReason: reason }
+}
+
+function extractPos3(raw: unknown): [number, number, number] | undefined {
+  if (!Array.isArray(raw) || raw.length < 3) return undefined
+  const x = finiteNum(raw[0])
+  const y = finiteNum(raw[1])
+  const z = finiteNum(raw[2])
+  if (x === undefined || y === undefined || z === undefined) return undefined
+  return [x, y, z]
+}
+
+function extractSanitizedAnomalyDetail(kind: TriageKind | 'unknown', raw: Record<string, unknown>): SanitizedAnomalyDetail | undefined {
+  const d = isRecord(raw.detail) ? raw.detail : null
+  const where = isRecord(raw.where) ? raw.where : null
+  const hasFaultText = (kind === 'runtime_error' || kind === 'nan_state' || kind === 'console_error' || kind === 'gpu_fault') && typeof raw.summary === 'string'
+  if (!d && kind !== 'asleep_unsupported' && !hasFaultText) return undefined
+
+  const out: SanitizedAnomalyDetail = {}
+  if (kind === 'frame_stall' && d) {
+    const gapMs = posNum(d.gapMs) ?? posNum(d.frameGapMs) ?? posNum(d.gpuIntervalMs)
+    const droppedSeconds = posNum(d.dropped_seconds)
+    const { culpritKind, topBlame, wasmGrow } = extractTopBlame(d)
+    if (gapMs !== undefined) out.gapMs = gapMs
+    if (droppedSeconds !== undefined) out.droppedSeconds = droppedSeconds
+    if (wasmGrow) out.wasmGrow = true
+    if (culpritKind) out.culpritKind = culpritKind
+    if (topBlame) out.topBlame = topBlame
+  } else if (kind === 'memory_pressure' && d) {
+    const reason = matchWord(KNOWN_TRACE_MEMORY_REASONS, d.reason)
+    const usedMb = posNum(d.usedMb)
+    const budgetMb = posNum(d.budgetMb) ?? posNum(d.limitMb)
+    const wasmMb = posNum(d.wasmMb)
+    const gpuMb = posNum(d.gpuMb)
+    const jsHeapMb = reason && JS_HEAP_MEMORY_REASONS.has(reason) ? usedMb : undefined
+    const growthMb = posNum(d.growthMb)
+    const netMb = posNum(d.netMb)
+    const deltaMb = posNum(d.deltaMb)
+    if (reason) out.reason = reason
+    if (usedMb !== undefined) out.usedMb = usedMb
+    if (budgetMb !== undefined) out.budgetMb = budgetMb
+    if (wasmMb !== undefined) out.wasmMb = wasmMb
+    if (gpuMb !== undefined) out.gpuMb = gpuMb
+    if (jsHeapMb !== undefined) out.jsHeapMb = jsHeapMb
+    if (growthMb !== undefined) out.growthMb = growthMb
+    if (netMb !== undefined) out.netMb = netMb
+    if (deltaMb !== undefined) out.deltaMb = deltaMb
+  } else if (kind === 'asleep_unsupported') {
+    const count = d ? posNum(d.count) : undefined
+    const bodyId = d ? nonNegNum(d.id) : undefined
+    const pos = (d ? extractPos3(d.at) : undefined) ?? extractPos3(where?.cell)
+    if (count !== undefined) out.count = count
+    if (bodyId !== undefined) out.bodyId = bodyId
+    if (pos) out.pos = pos
+  } else if (kind === 'low_frame_rate' && d) {
+    const gov = isRecord(d.governor) ? d.governor : null
+    const fps = posNum(d.fpsP50)
+    const targetFps = posNum(d.targetFps)
+    const scale = posNum(d.scale) ?? posNum(gov?.scale)
+    const shed = posNum(gov?.shed)
+    const gpuMs = posNum(d.gpuMs)
+    const cpuMs = posNum(d.cpuMs)
+    if (fps !== undefined) out.fps = fps
+    if (targetFps !== undefined) out.targetFps = targetFps
+    if (scale !== undefined) out.scale = scale
+    if (shed !== undefined) out.shed = shed
+    if (gpuMs !== undefined) out.gpuMs = gpuMs
+    if (cpuMs !== undefined) out.cpuMs = cpuMs
+  } else if (kind === 'unclean_exit' && d) {
+    const crumb = isRecord(d.breadcrumb) ? d.breadcrumb : null
+    const hidden = d.hidden === true || crumb?.hidden === true
+    const ageS = typeof d.ageMs === 'number' && Number.isFinite(d.ageMs) && d.ageMs >= 0 ? round1(d.ageMs / 1000) : undefined
+    const lost = extractLostInfo(d.lost) ?? extractLostInfo(crumb?.lost)
+    const mem = extractCrashMemory(crumb?.memory)
+    const wasmMb = mem?.wasmMb
+    const combinedMb = mem && (mem.wasmMb !== undefined || mem.gpuMb !== undefined)
+      ? round1((mem.wasmMb ?? 0) + (mem.gpuMb ?? 0))
+      : undefined
+    const usedMb = combinedMb && combinedMb > 0 ? combinedMb : mem?.jsUsedMb
+    if (hidden) out.hidden = true
+    if (ageS !== undefined) out.ageS = ageS
+    if (lost) {
+      out.deviceLost = true
+      out.lostReason = lost.lostReason
+    }
+    if (usedMb !== undefined) out.usedMb = usedMb
+    if (wasmMb !== undefined) out.wasmMb = wasmMb
+  } else if (kind === 'device_lost' || kind === 'gpu_fault') {
+    if (d) {
+      const reason = matchWord(KNOWN_DEVICE_LOST_REASONS, d.reason)
+      if (reason) out.reason = reason
+      if (d.deviceLost === true) out.deviceLost = true
+    }
+    const sig = normalizeFaultMessageSig(d, raw, kind)
+    if (sig) out.sig = sig
+  } else if (kind === 'runtime_error' || kind === 'nan_state' || kind === 'console_error') {
+    const sig = normalizeFaultMessageSig(d, raw, kind)
+    if (sig) out.sig = sig
+  } else if (kind === 'worker_lost' && d) {
+    const worker = matchWord(KNOWN_WORKERS, d.which)
+    const count = posNum(d.count)
+    if (worker) out.worker = worker
+    if (count !== undefined) out.count = count
+  } else if (kind === 'pool_exhausted' && d) {
+    const full = posNum(d.full)
+    const poolUsed = posNum(d.poolUsed)
+    const poolWords = posNum(d.poolWords)
+    if (full !== undefined) out.full = full
+    if (poolUsed !== undefined) out.poolUsed = poolUsed
+    if (poolWords !== undefined) out.poolWords = poolWords
+  } else if (kind === 'late_sector_in_frustum' && d) {
+    const count = posNum(d.count)
+    const total = posNum(d.total)
+    if (count !== undefined) out.count = count
+    if (total !== undefined) out.total = total
+  } else if (kind === 'invisible_hit' && d) {
+    const hitKind = matchWord(KNOWN_INVISIBLE_HIT_KINDS, d.kind)
+    const total = posNum(d.total)
+    if (hitKind) out.hitKind = hitKind
+    if (total !== undefined) out.total = total
+  } else if (kind === 'paged_stall' && d) {
+    const pagedKind = matchWord(KNOWN_PAGED_KINDS, d.kind)
+    const recovered = nonNegNum(d.recovered)
+    if (pagedKind) out.pagedKind = pagedKind
+    if (recovered !== undefined && recovered > 0) out.recovered = recovered
+  }
+
+  return Object.keys(out).length ? out : undefined
+}
+
+function anomalyGroupKey(entry: SanitizedTraceAnomaly): string {
+  const phase = entry.behindLoader ? 'boot' : 'play'
+  const d = entry.detail
+  if (entry.kind === 'frame_stall') return `frame_stall:${phase}:${d?.culpritKind ?? d?.topBlame?.[0]?.id ?? 'other'}`
+  if (entry.kind === 'memory_pressure') return `memory_pressure:${d?.reason ?? 'other'}`
+  if (entry.kind === 'worker_lost') return `worker_lost:${d?.worker ?? 'other'}`
+  if (entry.kind === 'gpu_fault' || entry.kind === 'device_lost') {
+    return `${entry.kind}:${phase}:${d?.deviceLost ? 'lost' : 'fault'}:${d?.reason ?? 'other'}:${d?.sig ?? 'none'}`
+  }
+  if (entry.kind === 'runtime_error' || entry.kind === 'nan_state' || entry.kind === 'console_error') {
+    return `${entry.kind}:${entry.severity}:${phase}:${d?.sig ?? 'none'}`
+  }
+  if (entry.kind === 'unclean_exit') return `unclean_exit:${d?.hidden ? 'hidden' : 'fg'}:${d?.deviceLost ? `lost:${d.lostReason ?? 'other'}` : 'exit'}`
+  if (entry.kind === 'paged_stall') return `paged_stall:${phase}:${d?.pagedKind ?? 'other'}`
+  if (entry.kind === 'asleep_unsupported' || entry.kind === 'low_frame_rate') return `${entry.kind}:${phase}`
+  return `${entry.kind}:${entry.severity}:${phase}`
+}
+
+function anomalyMagnitude(entry: SanitizedTraceAnomaly): number {
+  const d = entry.detail
+  if (!d) return 0
+  if (entry.kind === 'frame_stall') return d.gapMs ?? 0
+  if (entry.kind === 'memory_pressure') return d.usedMb ?? d.wasmMb ?? d.jsHeapMb ?? 0
+  if (entry.kind === 'asleep_unsupported') return d.count ?? 0
+  if (entry.kind === 'low_frame_rate') return d.fps !== undefined ? 1000 / Math.max(1, d.fps) : (d.gpuMs ?? 0)
+  if (entry.kind === 'unclean_exit') return d.usedMb ?? d.wasmMb ?? 0
+  if (entry.kind === 'worker_lost') return d.count ?? 0
+  if (entry.kind === 'pool_exhausted') return d.full ?? 0
+  return d.count ?? d.total ?? 0
+}
+
+function anomalyKindPriority(kind: TriageKind | 'unknown'): number {
+  if (kind === 'unknown') return 0
+  if (CRASH_ANOMALY_KINDS.has(kind)) return 4
+  if (kind === 'memory_pressure' || kind === 'unclean_exit' || kind === 'asleep_unsupported' || kind === 'paged_stall') return 3
+  if (SOFTLOCK_ANOMALY_KINDS.has(kind) || kind === 'pool_exhausted') return 2
+  if (kind === 'frame_stall' || kind === 'low_frame_rate') return 1
+  return 0
+}
+
+function compareAnomalies(a: SanitizedTraceAnomaly, b: SanitizedTraceAnomaly): number {
+  const sevDiff = ANOMALY_SEVERITY_RANK[b.severity] - ANOMALY_SEVERITY_RANK[a.severity]
+  if (sevDiff !== 0) return sevDiff
+  if (a.behindLoader !== b.behindLoader) return a.behindLoader ? 1 : -1
+  const kindDiff = anomalyKindPriority(b.kind) - anomalyKindPriority(a.kind)
+  if (kindDiff !== 0) return kindDiff
+  const magDiff = anomalyMagnitude(b) - anomalyMagnitude(a)
+  if (magDiff !== 0) return magDiff
+  const occDiff = (b.occurrences ?? 1) - (a.occurrences ?? 1)
+  if (occDiff !== 0) return occDiff
+  return (a.t ?? Number.MAX_SAFE_INTEGER) - (b.t ?? Number.MAX_SAFE_INTEGER)
+}
+
+/** Builds a strictly allowlisted, untrusted-text-free trace summary JSON (v3) for coding agents (N2). */
+export function buildSanitizedTraceSummary(trace: SentTrace | null): SanitizedTraceSummary | null {
+  if (!trace || typeof trace !== 'object') return null
+  const nums = (arr: unknown, max: number) => {
+    if (!Array.isArray(arr)) return undefined
+    const out = arr.slice(0, max).map(finiteNum).filter((v): v is number => v !== undefined)
+    return out.length ? out : undefined
+  }
+
+  const kfs = Array.isArray(trace.keyframes) ? trace.keyframes : []
+  const lastKf = kfs.length && isRecord(kfs[kfs.length - 1]) ? kfs[kfs.length - 1] : null
+  const rawMode = typeof lastKf?.mode === 'string' ? lastKf.mode.trim().toLowerCase() : ''
+
+  // Aggregate keyframe perf metrics (no raw per-keyframe dump).
+  const gpuVals: number[] = []
+  const totalGpuVals: number[] = []
+  const workCpuVals: number[] = []
+  const presentWaitVals: number[] = []
+  let minScale = Infinity
+  let maxPoolPct = 0
+  let firstPoolFull: number | undefined
+  let lastPoolFull: number | undefined
+  let maxPoolFull = 0
+  let maxBodies = 0
+  let maxBurning = 0
+  for (const kf of kfs) {
+    if (!isRecord(kf) || !isRecord(kf.perf)) continue
+    const p = kf.perf
+    const gpu = posNum(p.gpuMs)
+    if (gpu !== undefined) gpuVals.push(gpu)
+    const totalGpu = posNum(p.totalGpuMs)
+    if (totalGpu !== undefined) totalGpuVals.push(totalGpu)
+    const workCpu = posNum(p.workCpuMs)
+    if (workCpu !== undefined) workCpuVals.push(workCpu)
+    const presentWait = posNum(p.presentWaitMs)
+    if (presentWait !== undefined) presentWaitVals.push(presentWait)
+    const scale = posNum(p.scale)
+    if (scale !== undefined && scale < minScale) minScale = scale
+    const poolPct = posNum(p.poolPct)
+    if (poolPct !== undefined && poolPct > maxPoolPct) maxPoolPct = poolPct
+    const poolFull = nonNegNum(p.poolFull)
+    if (poolFull !== undefined) {
+      if (firstPoolFull === undefined) firstPoolFull = poolFull
+      lastPoolFull = poolFull
+      if (poolFull > maxPoolFull) maxPoolFull = poolFull
+    }
+    const bodies = posNum(p.bodies)
+    if (bodies !== undefined && bodies > maxBodies) maxBodies = bodies
+    const burning = posNum(p.burning)
+    if (burning !== undefined && burning > maxBurning) maxBurning = burning
+  }
+  const perf: SanitizedTracePerf = {}
+  if (gpuVals.length) perf.gpuMs = { p50: medianOf(gpuVals), max: maxOf(gpuVals) }
+  if (totalGpuVals.length) perf.totalGpuMs = { max: maxOf(totalGpuVals) }
+  if (workCpuVals.length) perf.workCpuMs = { p50: medianOf(workCpuVals), max: maxOf(workCpuVals) }
+  if (presentWaitVals.length) perf.presentWaitMs = { max: maxOf(presentWaitVals) }
+  const safeMinScale = Number.isFinite(minScale) ? round3(minScale) : undefined
+  if (safeMinScale !== undefined) perf.minScale = safeMinScale
+  const safeMaxPoolPct = maxPoolPct > 0 ? round3(maxPoolPct) : undefined
+  if (safeMaxPoolPct !== undefined) perf.maxPoolPct = safeMaxPoolPct
+  const safeMaxPoolFull = maxPoolFull > 0 ? round3(maxPoolFull) : undefined
+  if (safeMaxPoolFull !== undefined) perf.maxPoolFull = safeMaxPoolFull
+  if (firstPoolFull !== undefined && lastPoolFull !== undefined && lastPoolFull > firstPoolFull) {
+    const delta = round3(lastPoolFull - firstPoolFull)
+    if (delta !== undefined && delta > 0) perf.poolFullDelta = delta
+  }
+  const safeMaxBodies = maxBodies > 0 ? round3(maxBodies) : undefined
+  if (safeMaxBodies !== undefined) perf.maxBodies = safeMaxBodies
+  const safeMaxBurning = maxBurning > 0 ? round3(maxBurning) : undefined
+  if (safeMaxBurning !== undefined) perf.maxBurning = safeMaxBurning
+
+  // Allowlisted governor facts from meta.governor (real recorder field: `pinnedReason`).
+  const metaRec = isRecord(trace.meta) ? trace.meta : null
+  const govRaw = isRecord(metaRec?.governor) ? metaRec.governor : null
+  const governor: SanitizedTraceGovernor = {}
+  if (govRaw) {
+    const scale = posNum(govRaw.scale)
+    const floor = posNum(govRaw.floor)
+    const shed = posNum(govRaw.shed)
+    const pinReason = matchWord(KNOWN_PIN_REASONS, govRaw.pinnedReason)
+    if (scale !== undefined) governor.scale = scale
+    if (floor !== undefined) governor.floor = floor
+    if (shed !== undefined) governor.shed = shed
+    if (govRaw.pinned === true) governor.pinned = true
+    if (pinReason) governor.pinReason = pinReason
+  }
+
+  // Readiness / compile / cold-draw counters (omitted when all 0/absent).
+  const sumRec = isRecord(trace.summary) ? trace.summary : null
+  let coldDrawCountFromMeta = 0
+  let worstColdDrawFromMeta = 0
+  if (Array.isArray(metaRec?.coldDrawGaps)) {
+    for (const g of metaRec.coldDrawGaps) {
+      if (!isRecord(g) || g.behindLoader === true) continue
+      coldDrawCountFromMeta++
+      const gap = posNum(g.maxGapMs)
+      if (gap !== undefined && gap > worstColdDrawFromMeta) worstColdDrawFromMeta = gap
+    }
+  }
+  const latePipelineCompiles =
+    posNum(sumRec?.latePipelineCompiles) ??
+    posNum(metaRec?.latePipelineCompileCount) ??
+    (Array.isArray(metaRec?.latePipelineCompiles) && metaRec.latePipelineCompiles.length > 0 ? metaRec.latePipelineCompiles.length : undefined)
+  const playCompilesStarted = posNum(sumRec?.playCompilesStarted) ?? posNum(metaRec?.playCompilesStarted)
+  const playCompilesPending = posNum(sumRec?.playCompilesPending) ?? posNum(metaRec?.playCompilesPending)
+  const coldDraws = posNum(sumRec?.coldDraws) ?? (coldDrawCountFromMeta > 0 ? coldDrawCountFromMeta : undefined)
+  const worstColdDrawGapMs = posNum(sumRec?.worstColdDrawGapMs) ?? (worstColdDrawFromMeta > 0 ? round3(worstColdDrawFromMeta) : undefined)
+  const readiness: SanitizedTraceReadiness = {}
+  if (latePipelineCompiles !== undefined) readiness.latePipelineCompiles = latePipelineCompiles
+  if (playCompilesStarted !== undefined) readiness.playCompilesStarted = playCompilesStarted
+  if (playCompilesPending !== undefined) readiness.playCompilesPending = playCompilesPending
+  if (coldDraws !== undefined) readiness.coldDraws = coldDraws
+  if (worstColdDrawGapMs !== undefined) readiness.worstColdDrawGapMs = worstColdDrawGapMs
+
+  // Deduplicated, prioritized anomalies + allowlisted anomaliesByKind map.
+  const rawAnomalies = Array.isArray(trace.anomalies) ? trace.anomalies : []
+  const arrayKindCounts: KindCounts = {}
+  const grouped = new Map<string, { best: SanitizedTraceAnomaly; occurrences: number }>()
+  let uncleanExitAgeS: number | undefined
+  let uncleanExitCrumb: Record<string, unknown> | null = null
+
+  for (const item of rawAnomalies) {
+    if (!isRecord(item)) continue
+    const kind = allowlistKind(item.kind)
+    const severity = allowlistSeverity(item.severity)
+    const behindLoader = item.behindLoader === true
+    const t = finiteNum(item.t)
+    const detail = extractSanitizedAnomalyDetail(kind, item)
+    arrayKindCounts[kind] = (arrayKindCounts[kind] ?? 0) + 1
+
+    if (kind === 'unclean_exit' && isRecord(item.detail)) {
+      if (uncleanExitAgeS === undefined && detail?.ageS !== undefined) uncleanExitAgeS = detail.ageS
+      if (!uncleanExitCrumb && isRecord(item.detail.breadcrumb)) uncleanExitCrumb = item.detail.breadcrumb
+    }
+
+    const entry: SanitizedTraceAnomaly = {
+      kind,
+      severity,
+      behindLoader,
+      ...(t !== undefined ? { t } : {}),
+      ...(detail ? { detail } : {}),
+    }
+    const key = anomalyGroupKey(entry)
+    const existing = grouped.get(key)
+    if (!existing) {
+      grouped.set(key, { best: entry, occurrences: 1 })
+    } else {
+      existing.occurrences++
+      if (compareAnomalies(entry, existing.best) < 0) existing.best = entry
+    }
+  }
+
+  const anomaliesByKind: KindCounts = {}
+  if (isRecord(sumRec?.anomaliesByKind)) {
+    for (const [rawKind, rawCount] of Object.entries(sumRec.anomaliesByKind)) {
+      const count = posNum(rawCount)
+      if (count === undefined) continue
+      const k = allowlistKind(rawKind)
+      anomaliesByKind[k] = (anomaliesByKind[k] ?? 0) + Math.round(count)
+    }
+  }
+  for (const [k, count] of Object.entries(arrayKindCounts)) {
+    if (!count || count <= 0) continue
+    const ak = allowlistKind(k)
+    const prev = anomaliesByKind[ak] ?? 0
+    if (count > prev) anomaliesByKind[ak] = count
+  }
+
+  const anomalies: SanitizedTraceAnomaly[] = [...grouped.values()]
+    .map(({ best, occurrences }) => (occurrences > 1 ? { ...best, occurrences } : best))
+    .sort(compareAnomalies)
+    .slice(0, 10)
+
+  // Sanitized previousCrash (real CrashBreadcrumb fields only: behindLoader, hidden, at, lost, memory).
+  const pcRaw = isRecord(trace.previousCrash) ? trace.previousCrash : uncleanExitCrumb
+  const previousCrash: SanitizedPreviousCrash = {}
+  if (pcRaw) {
+    if (pcRaw.hidden === true) previousCrash.hidden = true
+    let ageS = uncleanExitAgeS
+    if (ageS === undefined && typeof pcRaw.at === 'number' && Number.isFinite(pcRaw.at)) {
+      const refIso = typeof trace.startedAt === 'string' ? trace.startedAt : typeof trace.capturedAt === 'string' ? trace.capturedAt : ''
+      const refMs = refIso ? Date.parse(refIso) : NaN
+      if (Number.isFinite(refMs) && refMs >= pcRaw.at) ageS = round1((refMs - pcRaw.at) / 1000)
+    }
+    if (ageS !== undefined) previousCrash.ageS = ageS
+
+    const phase = pcRaw.behindLoader === true ? 'boot' : pcRaw.hidden === true ? 'hidden' : pcRaw.behindLoader === false ? 'play' : undefined
+    if (phase) previousCrash.phase = phase
+
+    const lost = extractLostInfo(pcRaw.lost)
+    if (lost) {
+      previousCrash.deviceLost = true
+      previousCrash.lostReason = lost.lostReason
+    }
+
+    const memory = extractCrashMemory(pcRaw.memory)
+    if (memory) previousCrash.memory = memory
+  }
+
+  const lastPose = nums(lastKf?.pose, 6)
+  const viewport = nums(metaRec?.viewport, 2)
+  const dpr = finiteNum(metaRec?.dpr)
+  const settingsRec = isRecord(metaRec?.settings) ? metaRec.settings : null
+
+  return {
+    version: 3,
     keyframeCount: kfs.length,
     eventCount: Array.isArray(trace.events) ? trace.events.length : 0,
     editCount: Array.isArray(trace.edits) ? trace.edits.length : 0,
-    lastPose: nums(lastKf?.pose, 6),
+    ...(lastPose ? { lastPose } : {}),
     lastMode: VALID_MODES.has(rawMode) ? rawMode : null,
-    viewport: nums(trace.meta?.viewport, 2),
-    dpr: num(trace.meta?.dpr),
-    graphics: allowlistGraphics(trace.meta?.settings?.graphics),
-    summary: trace.summary && typeof trace.summary === 'object'
+    ...(viewport ? { viewport } : {}),
+    ...(dpr !== undefined ? { dpr } : {}),
+    graphics: allowlistGraphics(settingsRec?.graphics),
+    summary: sumRec
       ? {
-        durationS: num(trace.summary.durationS),
-        frames: num(trace.summary.frames),
-        fpsP50: num(trace.summary.fpsP50),
-        fpsP95: num(trace.summary.fpsP95),
-        worstGapMs: num(trace.summary.worstGapMs),
-        stalls: num(trace.summary.stalls),
-        criticalCount: num(trace.summary.criticalCount),
-        highCount: num(trace.summary.highCount),
+        durationS: finiteNum(sumRec.durationS),
+        frames: finiteNum(sumRec.frames),
+        fpsP50: finiteNum(sumRec.fpsP50),
+        fpsP95: finiteNum(sumRec.fpsP95),
+        worstGapMs: finiteNum(sumRec.worstGapMs),
+        stalls: finiteNum(sumRec.stalls),
+        criticalCount: finiteNum(sumRec.criticalCount),
+        highCount: finiteNum(sumRec.highCount),
       }
       : null,
+    ...(Object.keys(perf).length ? { perf } : {}),
+    ...(Object.keys(governor).length ? { governor } : {}),
+    ...(Object.keys(readiness).length ? { readiness } : {}),
+    ...(Object.keys(previousCrash).length ? { previousCrash } : {}),
+    ...(Object.keys(anomaliesByKind).length ? { anomaliesByKind } : {}),
     anomalies,
   }
 }
@@ -1042,6 +1775,31 @@ export function syncReportBlobs(target: Target, dbId: string, report: TriageRepo
   if (existsSync(cachedTrace)) result.tracePath = cachedTrace
   if (existsSync(cachedTraceGz)) result.traceGzPath = cachedTraceGz
   if (existsSync(cachedSummary)) result.traceSummaryPath = cachedSummary
+
+  // Auto-rebuild missing or pre-v3 cached summaries from the local trace without re-fetching D1.
+  if (result.tracePath) {
+    let needsRebuild = !result.traceSummaryPath
+    if (!needsRebuild && result.traceSummaryPath) {
+      try {
+        const cached: unknown = JSON.parse(readFileSync(result.traceSummaryPath, 'utf8'))
+        if (!isRecord(cached) || cached.version !== 3) needsRebuild = true
+      } catch {
+        needsRebuild = true
+      }
+    }
+    if (needsRebuild) {
+      try {
+        const parsedTrace = JSON.parse(readFileSync(result.tracePath, 'utf8'))
+        const rebuilt = buildSanitizedTraceSummary(parsedTrace)
+        if (rebuilt) {
+          writeFileSync(cachedSummary, JSON.stringify(rebuilt, null, 2) + '\n')
+          result.traceSummaryPath = cachedSummary
+        }
+      } catch {
+        // Keep raw trace for replay.mjs even if summary rebuild fails.
+      }
+    }
+  }
 
   const kindsToFetch: ('shot' | 'trace')[] = []
   if (typeof report.r2_shot_key === 'string' && report.r2_shot_key.startsWith('d1:') && !result.screenshotPath) {
@@ -1483,21 +2241,222 @@ function projectStaleHotspotForCli(h: StaleHotspot) {
   }
 }
 
+export interface RecommendedPerfLabCommand {
+  reason: string
+  command: string
+}
+
+interface TraceSummaryRoutingSignals {
+  hasReadiness: boolean
+  hasDemolitionLoad: boolean
+  hasGpuLoad: boolean
+  hasForegroundFrameStall: boolean
+  hasMemoryPressureOrOomExit: boolean
+  hasPhysicsOrDemoAnomaly: boolean
+  hasForegroundLowFps: boolean
+}
+
+function classifyRoutingAnomaly(
+  kind: TriageKind | 'unknown',
+  severity: JevSeverity | 'unknown',
+  behindLoader: boolean,
+  detail: Record<string, unknown> | null,
+  previousCrashDeviceLost: boolean,
+  out: Pick<TraceSummaryRoutingSignals, 'hasForegroundFrameStall' | 'hasMemoryPressureOrOomExit' | 'hasPhysicsOrDemoAnomaly' | 'hasForegroundLowFps'>,
+) {
+  if (kind === 'unknown') return
+  if ((kind === 'frame_stall' || kind === 'paged_stall') && !behindLoader) {
+    out.hasForegroundFrameStall = true
+  } else if (kind === 'memory_pressure' && (!behindLoader || severity === 'critical' || severity === 'high')) {
+    out.hasMemoryPressureOrOomExit = true
+  } else if (kind === 'pool_exhausted' && !behindLoader) {
+    out.hasMemoryPressureOrOomExit = true
+  } else if (kind === 'unclean_exit') {
+    // Mirror N1/B2: ignore low-severity/hidden background iOS tab evictions and known WebGPU device_lost exits.
+    const crumb = isRecord(detail?.breadcrumb) ? detail.breadcrumb : null
+    const hidden = detail?.hidden === true || crumb?.hidden === true
+    const lost = detail?.deviceLost === true || isRecord(detail?.lost) || isRecord(crumb?.lost) || previousCrashDeviceLost
+    if ((severity === 'critical' || severity === 'high') && !hidden && !lost) {
+      out.hasMemoryPressureOrOomExit = true
+    }
+  } else if (kind === 'asleep_unsupported' || kind === 'physics_explosion') {
+    out.hasPhysicsOrDemoAnomaly = true
+  } else if (kind === 'low_frame_rate' && !behindLoader) {
+    out.hasForegroundLowFps = true
+  }
+}
+
+function readTraceSummaryMetrics(path: string | null | undefined): TraceSummaryRoutingSignals | null {
+  if (!path || !existsSync(path)) return null
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (!isRecord(parsed)) return null
+    const readiness = isRecord(parsed.readiness) ? parsed.readiness : null
+    const hasReadiness = Boolean(
+      readiness &&
+      ((posNum(readiness.coldDraws) ?? 0) > 0 ||
+        (posNum(readiness.latePipelineCompiles) ?? 0) > 0 ||
+        (posNum(readiness.playCompilesStarted) ?? 0) > 0 ||
+        (posNum(readiness.playCompilesPending) ?? 0) > 0),
+    )
+    const perf = isRecord(parsed.perf) ? parsed.perf : null
+    const gpuMs = isRecord(perf?.gpuMs) ? perf.gpuMs : null
+    const hasDemolitionLoad = Boolean(perf && ((posNum(perf.maxBodies) ?? 0) > 0 || (posNum(perf.maxBurning) ?? 0) > 0))
+    const hasGpuLoad = Boolean(gpuMs && (posNum(gpuMs.max) ?? 0) >= 12)
+    const prevCrash = isRecord(parsed.previousCrash) ? parsed.previousCrash : null
+    const previousCrashDeviceLost = prevCrash?.deviceLost === true
+
+    const out: TraceSummaryRoutingSignals = {
+      hasReadiness,
+      hasDemolitionLoad,
+      hasGpuLoad,
+      hasForegroundFrameStall: false,
+      hasMemoryPressureOrOomExit: false,
+      hasPhysicsOrDemoAnomaly: false,
+      hasForegroundLowFps: false,
+    }
+    if (Array.isArray(parsed.anomalies)) {
+      for (const a of parsed.anomalies) {
+        if (!isRecord(a)) continue
+        const kind = allowlistKind(a.kind)
+        const severity = allowlistSeverity(a.severity)
+        const behindLoader = a.behindLoader === true
+        const detail = isRecord(a.detail) ? a.detail : null
+        classifyRoutingAnomaly(kind, severity, behindLoader, detail, previousCrashDeviceLost, out)
+      }
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+/** Deterministically maps allowlisted cluster signals & sanitized trace metrics to relevant Perf Lab commands. */
+export function recommendPerfLabCommands(cluster: ReportCluster): RecommendedPerfLabCommand[] {
+  const effectiveClass = cluster.confirmedDefectClass || cluster.defectClass
+  if (effectiveClass === 'feature' || effectiveClass === 'visual') return []
+
+  const reports = Array.isArray(cluster.reports) ? cluster.reports : []
+  const signals: TraceSummaryRoutingSignals = {
+    hasReadiness: false,
+    hasDemolitionLoad: false,
+    hasGpuLoad: false,
+    hasForegroundFrameStall: false,
+    hasMemoryPressureOrOomExit: false,
+    hasPhysicsOrDemoAnomaly: false,
+    hasForegroundLowFps: false,
+  }
+  let sawDetailedAnomalies = false
+
+  for (const r of reports) {
+    // Only read fields feedback-store.ts actually persists on report rows (`client.latePipelineCompileCount`).
+    if ((posNum(r.client?.latePipelineCompileCount) ?? 0) > 0) {
+      signals.hasReadiness = true
+    }
+    const ts = readTraceSummaryMetrics(r.blobs?.traceSummaryPath)
+    if (ts) {
+      if (ts.hasReadiness) signals.hasReadiness = true
+      if (ts.hasDemolitionLoad) signals.hasDemolitionLoad = true
+      if (ts.hasGpuLoad) signals.hasGpuLoad = true
+      if (ts.hasForegroundFrameStall) signals.hasForegroundFrameStall = true
+      if (ts.hasMemoryPressureOrOomExit) signals.hasMemoryPressureOrOomExit = true
+      if (ts.hasPhysicsOrDemoAnomaly) signals.hasPhysicsOrDemoAnomaly = true
+      if (ts.hasForegroundLowFps) signals.hasForegroundLowFps = true
+    }
+    for (const a of r.anomalies || []) {
+      sawDetailedAnomalies = true
+      const kind = allowlistKind(a.kind)
+      const severity = allowlistSeverity(a.severity)
+      const detail = isRecord(a.detail) ? a.detail : null
+      const behindLoader = a.behindLoader === true || detail?.behindLoader === true
+      classifyRoutingAnomaly(kind, severity, behindLoader, detail, false, signals)
+    }
+  }
+
+  // Fallback for synthetic clusters that carry only `cluster.anomalyKinds` with no report anomaly objects.
+  if (!sawDetailedAnomalies) {
+    for (const [k, count] of Object.entries(cluster.anomalyKinds || {})) {
+      if (Number(count || 0) <= 0) continue
+      const ak = allowlistKind(k)
+      classifyRoutingAnomaly(ak, cluster.maxSeverity, false, null, false, signals)
+    }
+  }
+
+  const systems = new Set(cluster.pipelineSystems || [])
+  const out: RecommendedPerfLabCommand[] = []
+  const seen = new Set<string>()
+  const push = (reason: string, command: string) => {
+    if (seen.has(command)) return
+    seen.add(command)
+    out.push({ reason, command })
+  }
+
+  const hasFrameStall = signals.hasForegroundFrameStall
+  const hasMemoryOrExit = signals.hasMemoryPressureOrOomExit
+  const hasPhysicsOrDemo =
+    signals.hasPhysicsOrDemoAnomaly ||
+    ((hasFrameStall || effectiveClass === 'perf') && (signals.hasDemolitionLoad || systems.has('vehicle_physics')))
+  const hasLowFpsOrGpu =
+    signals.hasForegroundLowFps ||
+    (effectiveClass === 'perf' && (systems.has('march_rendering') || signals.hasGpuLoad))
+
+  if (hasFrameStall) {
+    push('Capture frame-stall trace', 'node engine/test/play-gate.mjs --dist <dist> --trace <trace-dir> --json <out.json>')
+    push(
+      'Attribute stall onsets & symbols',
+      'npm --prefix engine run -s perf -- autopsy <trace-dir> --symbols engine/page/core.symbols.json --dist <dist> --onsets --drill <fn>',
+    )
+  }
+  if (signals.hasReadiness) {
+    push('Check cold draws & late pipeline compiles', 'npm --prefix engine run -s perf -- readiness run --dist <dist>')
+  }
+  if (hasMemoryOrExit) {
+    push('Profile memory peaks & leaks (phone budget)', 'npm --prefix engine run -s perf -- mem run --profile phone --route tower --dist <dist>')
+  }
+  if (hasPhysicsOrDemo) {
+    push('Run native CPU demolition & sleep loop', 'node engine/perf/sim-lab.ts --scenario all')
+    push('Measure demolition impact latency & support transitions', 'npm --prefix engine run -s perf -- damage run --scene drive --dist <dist> --impacts --transitions')
+  }
+  if (hasLowFpsOrGpu) {
+    push('Benchmark GPU pass breakdown', 'npm --prefix engine run -s perf -- frame bench --view clay-wide --pass march-shade --passes')
+    push('Inspect shader registers & occupancy', 'npm --prefix engine run -s perf -- isa --pass marchShade')
+  }
+  if (effectiveClass === 'perf' || hasFrameStall || hasLowFpsOrGpu || hasMemoryOrExit) {
+    push('Prove perf fix with paired A/B gate', 'npm --prefix engine run -s perf -- ab run --preset <preset> --base <base-dist> --cand <cand-dist> --pairs 3 --verbose')
+  }
+
+  return out
+}
+
 /** Builds a prompt-injection-hardened engineering dossier for one cluster (human/triage use only). */
 export function formatHardenedClusterBrief(cluster: ReportCluster) {
   const reports = Array.isArray(cluster.reports) ? cluster.reports : []
+  const metaParts = [
+    cluster.pipelineSystems?.length ? `systems=[${cluster.pipelineSystems.join(', ')}]` : null,
+    cluster.buckets?.length ? `buckets=[${cluster.buckets.join(', ')}]` : null,
+    cluster.categories?.length ? `categories=[${cluster.categories.join(', ')}]` : null,
+  ].filter((v): v is string => Boolean(v))
+  const buildParts = [
+    cluster.commits?.length ? `commits=[${cluster.commits.join(', ')}]` : null,
+    cluster.releases?.length ? `releases=[${cluster.releases.map((s) => s.slice(0, 12)).join(', ')}]` : null,
+  ].filter((v): v is string => Boolean(v))
+  const flagParts = [
+    cluster.ownerVerified ? 'ownerVerified=true' : null,
+    cluster.urgent ? 'urgent=true' : null,
+  ].filter((v): v is string => Boolean(v))
+
   const telemetryLines = [
-    `- **Cluster ID:** \`${cluster.clusterId}\` (\`${cluster.signature}\`)`,
-    `- **Priority / Defect Class:** \`${cluster.priority}\` / \`${cluster.defectClass}\`${cluster.confirmedDefectClass ? ` (confirmed: \`${cluster.confirmedDefectClass}\`)` : ''}`,
-    `- **Owner-verified report present:** \`${cluster.ownerVerified ? 'true' : 'false'}\` · **Owner urgent flag:** \`${cluster.urgent ? 'true' : 'false'}\``,
-    `- **Local reproduction recorded:** \`${cluster.reproducedLocally ? `true (${cluster.reproCmd || 'recorded'})` : 'false'}\``,
-    `- **Auto-merge status:** \`${cluster.autoMergeEligible ? 'eligible (still gated by live can-merge + adversarial APPROVE_AUTO_MERGE)' : cluster.needsReproForAutoMerge ? 'blocked until reproduced & confirmed (mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>)' : 'not eligible (PR for owner review)'}\``,
-    ...(cluster.telemetrySignals?.length ? [`- **Client-reported signals:** ${cluster.telemetrySignals.join(', ')}`] : []),
-    `- **Targets:** ${cluster.targets.join(', ')} · **Reports:** ${cluster.reportCount} (${cluster.firstAt} -> ${cluster.latestAt})`,
-    `- **Hotspots:** ${(cluster.hotspots || []).map((h) => `${h.target}:${h.city_id}/${h.grid_cell}`).join(', ')}`,
-    `- **Systems / buckets / categories:** systems=[${(cluster.pipelineSystems || []).join(', ')}] · buckets=[${(cluster.buckets || []).join(', ')}] · categories=[${(cluster.categories || []).join(', ')}]`,
-    `- **Builds / commits:** commits=[${(cluster.commits || []).join(', ') || 'unknown'}] · releases=[${(cluster.releases || []).map((s) => s.slice(0, 12)).join(', ') || 'unknown'}]`,
-    `- **Allowlisted anomaly kinds:** ${Object.keys(cluster.anomalyKinds || {}).length ? JSON.stringify(cluster.anomalyKinds) : 'none'}`,
+    `- **Cluster:** \`${cluster.clusterId}\` (\`${cluster.signature}\`)`,
+    `- **Priority / Class:** \`${cluster.priority}\` / \`${cluster.defectClass}\`${cluster.confirmedDefectClass ? ` (confirmed: \`${cluster.confirmedDefectClass}\`)` : ''}`,
+    ...(flagParts.length ? [`- **Flags:** ${flagParts.join(' · ')}`] : []),
+    ...(cluster.reproducedLocally ? [`- **Local repro:** \`${cluster.reproCmd || 'recorded'}\``] : []),
+    `- **Auto-merge:** \`${cluster.autoMergeEligible ? 'eligible (gated by live can-merge + APPROVE_AUTO_MERGE)' : cluster.needsReproForAutoMerge ? 'blocked until reproduced & confirmed (mark --reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>)' : 'not eligible (PR for owner review)'}\``,
+    ...(cluster.telemetrySignals?.length ? [`- **Signals:** ${cluster.telemetrySignals.join(', ')}`] : []),
+    `- **Scope:** ${cluster.targets.join(', ')} · ${cluster.reportCount} report(s) (${cluster.firstAt} -> ${cluster.latestAt})`,
+    ...(cluster.hotspots?.length ? [`- **Hotspots:** ${cluster.hotspots.map((h) => `${h.target}:${h.city_id}/${h.grid_cell}`).join(', ')}`] : []),
+    ...(metaParts.length ? [`- **Classification:** ${metaParts.join(' · ')}`] : []),
+    ...(buildParts.length ? [`- **Builds:** ${buildParts.join(' · ')}`] : []),
+    ...(Object.keys(cluster.anomalyKinds || {}).length ? [`- **Anomaly kinds:** ${JSON.stringify(cluster.anomalyKinds)}`] : []),
   ]
   if (cluster.injectionWarnings?.length) {
     telemetryLines.push(`- **SECURITY WARNING — Suspected prompt injection detected (auto-merge locked OFF):** ${JSON.stringify(cluster.injectionWarnings)}`)
@@ -1506,25 +2465,30 @@ export function formatHardenedClusterBrief(cluster: ReportCluster) {
   const artifactLines: string[] = []
   for (const r of reports) {
     const b: Partial<ReportBlobs> = r.blobs || {}
-    if (b.screenshotPath) artifactLines.push(`- Screenshot (${r.id}): ${b.screenshotPath}`)
-    if (b.traceSummaryPath) artifactLines.push(`- Sanitized trace summary (${r.id}, allowlisted enums/numbers only): ${b.traceSummaryPath}`)
-    if (b.tracePath) artifactLines.push(`- Replay command (${r.id}, input to replay.mjs only): node engine/replay.ts ${JSON.stringify(b.tracePath)}`)
+    if (b.screenshotPath) artifactLines.push(`- Shot (${r.id}): ${b.screenshotPath}`)
+    if (b.traceSummaryPath) artifactLines.push(`- Trace summary v3 (${r.id}): ${b.traceSummaryPath}`)
+    if (b.tracePath) artifactLines.push(`- Replay (${r.id}): node engine/replay.ts ${JSON.stringify(b.tracePath)}`)
     if (b.blobErrors?.length) artifactLines.push(`- Blob warnings (${r.id}): ${b.blobErrors.join('; ')}`)
   }
 
+  const perfLabCommands = recommendPerfLabCommands(cluster)
+  const singleCategory = (cluster.categories?.length ?? 0) === 1
+  const singleCommit = (cluster.commits?.length ?? 0) === 1
+  const singleTarget = (cluster.targets?.length ?? 0) === 1
+
   const structuredSamples = reports.slice(0, 8).map((r) => {
     const bits = [
-      `${r.target}:${r.id} (${r.created_at})`,
-      `owner=${r.ownerVerified ? 'yes' : 'no'}`,
-      `cat=${r.category}`,
-      r.commit ? `commit=${r.commit}` : null,
+      `${singleTarget ? r.id : `${r.target}:${r.id}`} (${r.created_at})`,
+      r.ownerVerified ? 'owner=yes' : null,
+      !singleCategory && r.category ? `cat=${r.category}` : null,
+      !singleCommit && r.commit ? `commit=${r.commit}` : null,
       r.cell ? `cell=[${r.cell.join(',')}]` : null,
       r.tile ? `tile=${r.tile}` : null,
       r.summary?.fpsP50 ? `fpsP50=${r.summary.fpsP50}` : null,
       r.summary?.worstGapMs ? `worstGapMs=${r.summary.worstGapMs}` : null,
       r.client?.settings?.graphics ? `gfx=${r.client.settings.graphics}` : null,
       r.anomalies?.length ? `anomalies=${r.anomalies.map((a) => `${allowlistKind(a.kind)}(${allowlistSeverity(a.severity)})`).slice(0, 5).join(',')}` : null,
-    ].filter(Boolean)
+    ].filter((v): v is string => Boolean(v))
     return `- ${bits.join(' · ')}`
   })
 
@@ -1535,14 +2499,25 @@ export function formatHardenedClusterBrief(cluster: ReportCluster) {
     return `- [${r.id}${street}] ${msg}${canon}`
   })
 
-  return [
+  const sections = [
     `# Triage Dossier: Cluster \`${cluster.clusterId}\``,
     '',
     '## Client-Reported Telemetry (Unverified unless ownerVerified=true)',
     ...telemetryLines,
     '',
     '## Local Artifacts (inspect full-size screenshots before diagnosing)',
-    ...(artifactLines.length ? artifactLines : ['- (no D1 blobs downloaded for this cluster)']),
+    ...(artifactLines.length ? artifactLines : ['- (no D1 blobs downloaded)']),
+  ]
+
+  if (perfLabCommands.length) {
+    sections.push(
+      '',
+      '## Recommended Perf Lab Commands',
+      ...perfLabCommands.map((c) => `- **${c.reason}:** \`${c.command}\``),
+    )
+  }
+
+  sections.push(
     '',
     '## Structured Report Telemetry',
     ...structuredSamples,
@@ -1551,7 +2526,9 @@ export function formatHardenedClusterBrief(cluster: ReportCluster) {
     '```text',
     ...untrustedQuotes,
     '```',
-  ].join('\n')
+  )
+
+  return sections.join('\n')
 }
 
 /** Formats a public GitHub issue for a promoted triage cluster with ZERO raw player text or un-allowlisted strings (H1, N2). */

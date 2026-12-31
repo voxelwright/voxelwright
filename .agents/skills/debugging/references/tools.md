@@ -112,6 +112,17 @@ How to drive them is in `game-studio`. For debugging:
 - **Missing:** there is no 3D debug draw: no wireframes, colliders, contact points, normals, nav meshes or AABBs
   drawn over the game. Diagnose geometry with picks, `game_eval` reads and numbers until one exists.
 
+## Perf Lab & causal anomaly ring (`guide/perf-lab.md`)
+
+Run unified Perf Lab subcommands with `npm --prefix engine run -s perf -- <subcommand>` (see `engine/perf/cli.mjs` and `guide/perf-lab.md` for full flags):
+
+- **Late-frame attribution (`engine/perf/autopsy.mjs`):** captures from `node engine/test/play-gate.mjs --trace <dir>` can be diagnosed offline with `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` (symbolicates Wasm frames via `engine/perf/wasm-symbols.mjs` / `engine/core/build.ts --symbols` and shows minified JS snippets from `--dist`).
+- **In-play compile & cold-draw readiness (`engine/perf/readiness.mjs`):** `node engine/perf/readiness.mjs run --dist <dist>` sweeps weather/hour × drive cameras for `playCompilesStarted`, late compiles, and `cold_draw` gaps.
+- **Unified JS/Wasm/GPU memory (`engine/perf/mem-ledger.mjs`):** `node engine/perf/mem-ledger.mjs run --profile phone --route tower --dist <dist>` attributes peak memory, drops, and leaks against phone and iOS budgets.
+- **Demolition, physics & causal anomaly ring (`engine/perf/sim-lab.ts`, `engine/perf/damage-latency.mjs`, `engine/page/anomalies.ts`):** `node engine/perf/sim-lab.ts --scenario all` runs the real native Rust `Bodies` + `Ground` + `Fire` + `Support` + `Far` loop on CPU with no browser or GPU; `node engine/perf/damage-latency.mjs run --scene drive --dist <dist> --impacts --transitions` breaks down rocket hit-to-screen hops and post-impact support transitions; and enabling `bodies_anomalies_enable(1)` (`bodies_anomalies_count`, `bodies_anomalies_ptr`, decoded by `readAnomalies` in `engine/page/anomalies.ts`) records exact cause tags (`BLAST`, `POST_SOLVE_CRUSH`, `FIRE_BURN`, `RELEASE_TREE`, `FAR_RELEASE`, `SLEEP_CHECK`, etc.) for support reopenings, large solves, forced flushes, and `asleep_unsupported`.
+- **GPU passes & shader ISA (`engine/perf/frame-lab.mjs`, `engine/perf/shader-isa.mjs`):** `node engine/perf/frame-lab.mjs bench --view clay-wide --pass march-shade --passes` (plus `ablate`/`inspect --passes`) isolates per-subpass GPU costs and pixel diffs on a frozen frame; `node engine/perf/shader-isa.mjs --pass marchShade` (with `--const`, `--replace`, `--matrix`) inspects Vulkan register/local-memory usage offline.
+- **Paired A/B proof (`engine/perf/ab.mjs`):** `ab run --preset <preset> --base <base-dist> --cand <cand-dist> --pairs 3 --verbose` proves performance or memory fixes with statistical `SHIP`/`REJECT`/`INCONCLUSIVE` verdicts.
+
 ## Errors, panics and lost devices
 
 - **JS errors.** The recorder listens to `error` and `unhandledrejection` and wraps `console.error`

@@ -21,6 +21,7 @@ section when it works.
   failures over N runs before and after a fix; one green run proves nothing.
 - **Not on this machine during soaks.** Extra load shows up as `frame_stall` in whoever is recording. Use an
   isolated machine for load experiments.
+- **Perf Lab attribution.** For `frame_stall` hitches, capture with `node engine/test/play-gate.mjs --trace <dir>` and diagnose with `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` (`engine/perf/autopsy.mjs`). For compile or `cold_draw` hitches, run `node engine/perf/readiness.mjs run --dist <dist>`. Prove timing fixes with paired `ab run --verbose` (`guide/perf-lab.md`).
 
 ## WebGPU
 
@@ -49,6 +50,7 @@ section when it works.
 - **Wrong pictures.** Use `game_frame` `heat` (march step count) and `farIds`; switch passes off with `engine.off`
   one at a time; pin resolution with `?scale=`; turn off TAA (`?taa=0`) to separate a temporal fault from a
   spatial one; the march's `PLAIN` bit gives a slow reference. Compare at full size, same camera, before and after.
+- **Slow passes & register pressure.** Use `node engine/perf/frame-lab.mjs bench --view clay-wide --pass march-shade --passes` (and `ablate` / `inspect --passes`) for frozen-frame subpass GPU costs and pixel oracles, `node engine/perf/shader-isa.mjs --pass marchShade` (`--const`, `--replace`, `--matrix`) for offline Vulkan register/local-memory deltas, and `node engine/perf/readiness.mjs run --dist <dist>` for in-play compile stalls.
 
 ## Wasm
 
@@ -65,6 +67,7 @@ section when it works.
   every record field with the writer's type, and test the decode with known values.
 - **After a trap.** The instance's state may be half-written. On the main thread nothing reinstantiates it, so
   any reading after a trap is suspect.
+- **Core profiling & physics cause attribution.** Build with `node engine/core/build.ts --release --symbols` so `engine/perf/autopsy.mjs` resolves `wasm-function[N]` frames to Rust symbols (`engine/perf/wasm-symbols.mjs`). For fast CPU-only demolition, support-reopening, and `asleep_unsupported` diagnosis, run `node engine/perf/sim-lab.ts --scenario all`, inspect `bodies_anomalies_*` via `engine/page/anomalies.ts`, and verify end-to-end hit latency with `node engine/perf/damage-latency.mjs run --scene drive --dist <dist> --impacts --transitions`.
 - **Not verified.** A panic hook for our core. `engine/core` has no dependencies and the page instantiates it
   with an empty import object (`bay.ts`: `instantiateStreaming(fetch(url), {})`), so `console_error_panic_hook`,
   which logs through JS, does not fit as is. A hook that writes the message and location into a static buffer
@@ -78,12 +81,10 @@ section when it works.
   (`webkit-footprint`). Nothing is thrown; the page reloads.
 - **What survives.** The crash breadcrumb (`vw.crashbox.v1`), every 2 s and on notable events; the next boot
   reports `unclean_exit` with memory, counts and the last 20 events (#296).
-- **Reproduce in desktop Chrome.** `engine/test/phone-memory.mjs` (phone viewport, tier, budget), `drive-soak.mjs`,
-  `chaos-soak.mjs` (seeded), `replay-session.mjs` for a report's keyframes and crash breadcrumb (#300). The old
-  scripted test passed while the phone died; prefer the plain drive.
+- **Reproduce in desktop Chrome.** `node engine/perf/mem-ledger.mjs run --profile phone --route tower --dist <dist>` attributes peak JS/Wasm/GPU memory and leaks against phone/iOS caps; `engine/test/phone-memory.mjs`, `drive-soak.mjs`, `chaos-soak.mjs` (seeded), and `replay-session.mjs` cover soak/breadcrumb repro; prove phone memory fixes with paired `ab run --preset phone-tower --verbose` (`guide/perf-lab.md`). The old scripted test passed while the phone died; prefer the plain drive.
 - **Phone-only timing.** iOS waits on the swapchain inside `getCurrentTexture()`/`submit()` (case 4), and its
   `timestamp-query` is not trusted (`raw-webgpu`). Read `presentWaitMs`, not `cpuMs`, for that wait.
-- **Blind spots.** `memory_pressure` is silent on Safari. Desktop emulation does not reproduce jetsam; the owner's
+- **Blind spots.** `performance.memory` is absent on Safari (though `memory_pressure` still watches `crashState` WASM + GPU ledger budgets). Desktop emulation does not reproduce jetsam; the owner's
   phone is the final check, so batch that ask.
 
 ## Multiplayer desync
