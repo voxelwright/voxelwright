@@ -25,35 +25,40 @@ export type StrikeResult =
  * since bodies_blast replaces it. No shared-world edits or ignition.
  */
 export function poweredStrike(world: World) {
-  let down = false, remaining = 0
+  let down = false
   let held: number | null = null
+  let swing: { elapsed: number; from: Vec3 } | null = null
   return function step(dt: number, pressed: boolean, runner: Striker | null, cancel = false): StrikeResult | null {
     const wasDown = down
     down = pressed
     if (cancel || !runner || !(dt > 0 && dt <= 0.1)) {
       const active = held !== null
       held = null
-      remaining = 0
+      swing = null
       return active ? { outcome: 'cancelled' } : null
     }
     if (held === null) {
       if (pressed && !wasDown) held = 0
       return null
     }
-    if (remaining > 0) {
-      remaining -= dt
-      if (remaining <= 0) {
-        held = null
-        remaining = 0
-        return { outcome: 'miss' }
-      }
-    } else {
+    let [x, y, z] = runner.at
+    const elapsed = swing ? swing.elapsed + dt : 0
+    // Summed steps can fall just short of the deadline (e.g. 71 + 89 ms).
+    const closing = elapsed + Number.EPSILON >= SWING
+    if (!swing) {
       held += dt
       if (pressed) return null
-      remaining = SWING
+    } else if (closing) {
+      // Interpolate between the two measured positions at the deadline.
+      // Keep the current facing so turning away can't fire behind us.
+      const fraction = (SWING - swing.elapsed) / (elapsed - swing.elapsed)
+      const [px, py, pz] = swing.from
+      x = px + (x - px) * fraction
+      y = py + (y - py) * fraction
+      z = pz + (z - pz) * fraction
     }
 
-    const { at: [x, y, z], yaw, speed } = runner
+    const { yaw, speed } = runner
     const forward = [Math.sin(yaw), 0, -Math.cos(yaw)]
     // Keep the exact voxel visited by the static ray. Reconstructing it
     // from a face position can round to a neighbour at an edge.
@@ -65,13 +70,18 @@ export function poweredStrike(world: World) {
         return world.world_kind(x, y, z)
       },
     })
-    if (!hit) return null
+    if (!hit && !closing) {
+      swing = { elapsed, from: [x, y, z] }
+      return null
+    }
+    const charged = held + 1e-9 >= CHARGE
+    held = null
+    swing = null
+    if (!hit) return { outcome: 'miss' }
 
     const into = -speed * (forward[0] * hit.normal[0] + forward[2] * hit.normal[2])
-    const mode = held + 1e-9 >= CHARGE ? 'charge' : into >= RUN ? 'sprint' : 'tap'
+    const mode = charged ? 'charge' : into >= RUN ? 'sprint' : 'tap'
     const radius = mode === 'tap' ? CHIP : BREACH
-    held = null
-    remaining = 0
     world.bodies_blast(...cell, radius, -1, 0)
     return { outcome: 'hit', mode, cell, distance: hit.dist, radius }
   }
