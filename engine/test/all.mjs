@@ -82,6 +82,7 @@ const ALL_CHECKS = [
   ['perf-mcp', 'node', ['perf/mcp-perf.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-frame-unit', 'node', ['perf/frame-lab.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-mem-unit', 'node', ['perf/mem-ledger.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-liveness-unit', 'node', ['perf/spirv-liveness.test.ts', '--unit'], false, here, { noCore: true }],
   ['perf-isa-unit', 'node', ['perf/shader-isa.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-ceilings-unit', 'node', ['perf/ceilings.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-damage-unit', 'node', ['perf/damage-latency.test.mjs', '--unit'], false, here, { noCore: true }],
