@@ -17,7 +17,8 @@ import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-g
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, RULES, covering } from './changed.mjs'
 import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
-import { PLAY_GATE_FLAGS, PLAY_GATE_USAGE, faultRecord, validatePlayGateArgs } from './play-gate.mjs'
+import { PLAY_GATE_FLAGS, PLAY_GATE_USAGE, faultRecord, probeOwnerScreen, validatePlayGateArgs } from './play-gate.mjs'
+import { SCREEN } from './lib/screen165.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = (path) => readFileSync(join(ROOT, path), 'utf8')
@@ -606,6 +607,30 @@ test('sf/build.ts --fast warns on stderr when bundling a non-release page/core.w
   assert.doesNotMatch(relRun.stderr, /WARN sf\/build: bundling non-release/)
   assert.match(relRun.stderr, /missing-staged.*is missing/)
 })
+
+// A1 (#2855) had the right cadence but was 87 px short. Each reading is a separate blank page.
+const a1 = { frames: 412, medianMs: 6.1, window: [3384, 1202] }
+const ready = { ...a1, window: [3384, 1289] }
+const slow = { ...ready, medianMs: SCREEN.periodMs * 1.031 }
+const narrow = { ...ready, window: [3383, 1289] }
+const nearLimit = { ...ready, medianMs: SCREEN.periodMs * 0.971 }
+for (const [name, probes, expected, reasons] of [
+  ['retries A1 then stops at the first valid probe', [a1, ready, slow], ready, [/height/, /ok/]],
+  ['cannot combine cadence and size from different probes', [a1, slow, narrow], null, [/height/, /refresh/, /width/]],
+  ['gives up after three short windows', [a1, a1, a1, ready], null, [/height/, /height/, /height/]],
+  ['accepts the first valid window immediately', [ready, a1], ready, [/ok/]],
+  ['accepts a third probe within 3% after both faults', [{ ...slow, window: narrow.window }, slow, nearLimit], nearLimit, [/width.*refresh/, /refresh/, /ok/]],
+]) {
+  test(`play-gate owner preflight ${name}`, async () => {
+    let calls = 0
+    const logs = []
+    const result = await probeOwnerScreen(() => probes[calls++], line => logs.push(line))
+    assert.equal(calls, reasons.length)
+    assert.equal(result, expected)
+    assert.equal(logs.length, calls)
+    reasons.forEach((reason, i) => assert.match(logs[i], reason))
+  })
+}
 
 const PLAY_GATE = join(ROOT, 'engine/test/play-gate.mjs')
 /** The gate's own process, in an empty folder, with a browser that cannot start: killed, not exited, if it goes past its flags. */

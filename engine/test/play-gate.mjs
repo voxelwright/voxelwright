@@ -17,9 +17,9 @@
 //              iPhone's (440 x 755 at 3, touch), `phone-landscape` one held sideways (826 x 378 at 3); on every profile a
 //              pipeline compiled in play after the loader fails the run (#1736)
 //              `owner` is that window headed on a private 164.9 Hz display (test/lib/screen165.ts; Linux with sway and
-//              gcc), in the installed Google Chrome. A blank page measures the refresh first (6.06 ms within 3%, or the
-//              run is void), the verdict also says whether the run held a steady 82 or 165 (play-verdict.mjs
-//              `judgeScreen`), and after the window the player, on foot, turns and jumps 20 times to time a key press to
+//              gcc), in the installed Google Chrome. One of up to three blank pages must see the exact window size
+//              and a median gap within 3% of 6.06 ms or the run is void. The verdict says whether play held a steady
+//              82 or 165 (play-verdict.mjs `judgeScreen`). After the window the player turns and jumps 20 times to time a key press to
 //              the screen (test/lib/key-to-screen.ts). Without the display it exits 2: a 60 Hz clock judges nothing.
 //   --prefs    the saved Graphics setting: `auto` is a first visit (the page detects its tier), a tier's name is that
 //              tier chosen in Settings, as the owner's desktop has `ultra`
@@ -434,6 +434,22 @@ export function faultRecord(verdict, { gpuErrors, outsideWindow } = {}) {
   return { verdict: voidReason ? { ...verdict, ok: false, void: verdict.void || true, voidReason } : verdict, gpuErrors: errors, outsideWindow: outside }
 }
 
+/** Only the blank page can be retried. Its context closes before the game opens. */
+export async function probeOwnerScreen(measure, log = console.log) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const probe = await measure()
+    const { medianMs, frames, window: [width, height] } = probe
+    const reasons = []
+    if (width !== SCREEN.width) reasons.push(`expected width ${SCREEN.width}`)
+    if (height !== SCREEN.height) reasons.push(`expected height ${SCREEN.height}`)
+    const onRefresh = Math.abs(medianMs - SCREEN.periodMs) / SCREEN.periodMs <= 0.03
+    if (!onRefresh) reasons.push('refresh outside 3% tolerance')
+    log(`the private display: blank page ${attempt}/3, ${Math.round(medianMs * 100) / 100} ms apart (median of ${frames}), window ${width} x ${height}: ${reasons.join(', ') || 'ok'}`)
+    if (!reasons.length) return probe
+  }
+  return null
+}
+
 async function main() {
   // First, before a folder, a server, a turn on the GPU or Chrome.
   try {
@@ -516,10 +532,8 @@ async function main() {
     browser = await launchChrome({ ...chrome, executablePath: screen.executablePath ?? executablePath, ...(screen.executablePath || executablePath ? {} : { channel }), headless: false, env: screen.env,
       ignoreDefaultArgs: ['--enable-automation'], args: [...screen.args, '--disable-gpu-shader-disk-cache', '--disable-blink-features=AutomationControlled', ...chromeArgs] })
     // Before anything is judged: this is a 165 Hz display to the page, or the run says nothing.
-    const off = () => Math.abs(refresh.medianMs - SCREEN.periodMs) / SCREEN.periodMs
-    for (let i = 0; i < 3 && (!refresh || off() > 0.03); i++) refresh = await measureRefresh(browser)
-    console.log(`the private display: a blank page's frames are ${Math.round(refresh.medianMs * 100) / 100} ms apart (median of ${refresh.frames}), its window ${refresh.window.join(' x ')}`)
-    if (off() > 0.03 || refresh.window[0] !== SCREEN.width || refresh.window[1] !== SCREEN.height) {
+    refresh = await probeOwnerScreen(() => measureRefresh(browser))
+    if (!refresh) {
       console.error(`\nVOID: the private display is not the owner's screen (wanted ${SCREEN.width} x ${SCREEN.height} with frames ${SCREEN.periodMs.toFixed(2)} ms apart within 3%). Nothing was judged.`)
       await browser.close().catch(() => {})
       screen.stop(); site.stop?.(); giveQuiet?.(); giveBack()
