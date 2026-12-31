@@ -49,6 +49,32 @@ for (const fps of [30, 60, 120] as const) {
     }
   })
 
+  test(`${fps} Hz • cancelling after launch cannot turn a second tap into another impulse`, () => {
+    const scene = course({ fps })
+    const action = createChargedJump(scene.me)
+    let presses = 0, apex = 0
+    function step(held: boolean) {
+      action.step(held, 1 / fps, jump => {
+        if (jump) presses++
+        scene.step(jump ? ['KeyW', 'Space'] : ['KeyW'])
+      })
+    }
+    for (let i = 0; i < fps; i++) step(false)
+    const start = scene.me.feet!.at[1]
+    step(true)
+    step(false)
+    action.cancel()
+    step(false)
+    step(true)
+    step(false)
+    for (let i = 0; i < fps; i++) {
+      step(false)
+      apex = Math.max(apex, scene.me.feet!.at[1] - start)
+    }
+    assert.ok(apex > 7 && apex < 8, `tap rose ${apex} cells with ${presses} requests`)
+    assert.equal(presses, 1)
+  })
+
   test(`${fps} Hz • cancel consumes the held button through release`, () => {
     const run = jumpCourse('cancel', fps)
     assert.equal(run.presses, 0)

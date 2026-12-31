@@ -16,7 +16,7 @@ export function createChargedJump(me: Me) {
   function cancel() {
     seconds = 0
     blocked = true // wait for button up even if control returns mid-hold
-    leavingY = null
+    // A launch already sent to the solver still needs its takeoff guard.
   }
 
   function step(held: boolean, dt: number, advance: (jump: boolean) => void) {
