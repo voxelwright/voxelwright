@@ -55,6 +55,59 @@ test('an exact fit for the collision box fails with a narrower opening or lower 
   assert.equal(look().state, 'low')
 })
 
+const lip = [-2, 40, 11, 2, 41, 12]
+
+test('a recessed lip raises the entire crossing, from the outside lift to the far corner of the descent', () => {
+  const { put, look } = house()
+  put([lip], MAT.WOOD)
+  assert.deepEqual(look(), {
+    state: 'open', sill: [x, FLOOR + 40, z - 10], crossingY: FLOOR + 41, depth: 2, landing: [x, FLOOR + 32, z - 14],
+  })
+  assert.equal(look([x, hanging[1] - 0.1, hanging[2]]).state, 'unreachable')
+  assert.equal(look([x, hanging[1], hanging[2] + 1.1]).state, 'unreachable')
+  for (const [f, state] of [[5, 'blocked'], [9, 'blocked'], [10, 'narrow'], [11, 'narrow'], [15, 'blocked-landing']] as const) {
+    const corner = [1, 54, f, 2, 55, f + 1]
+    put([corner], MAT.BRICK)
+    assert.equal(look().state, state, `head corner at depth ${f}`)
+    put([corner], 0)
+  }
+  put([[-2, 54, 10, 2, 55, 11]], MAT.WOOD)
+  assert.equal(look().state, 'low', 'a projecting lintel leaves only thirteen rows')
+  put([[-2, 54, 10, 2, 55, 11]], 0)
+  put([[1, 54, 11, 2, 55, 12]], glass)
+  assert.equal(look().state, 'partial')
+})
+
+test('only a supported, solid, full-width single step clears the recessed edge', () => {
+  const { put, look } = house()
+  put([lip], glass)
+  assert.equal(look().state, 'partial')
+  put([lip], MAT.WOOD)
+  put([[1, 40, 11, 2, 41, 12]], 0)
+  assert.equal(look().state, 'narrow')
+  put([lip, [-2, 41, 11, 2, 42, 12]], MAT.WOOD)
+  assert.equal(look().state, 'low')
+  put([[-2, 41, 11, 2, 42, 12]], 0)
+  put([[0, 40, 10, 1, 41, 11]], MAT.STEEL)
+  assert.equal(look().state, 'blocked', 'a post on the front edge')
+  put([[0, 40, 10, 1, 41, 11], [1, 39, 11, 2, 40, 12]], 0)
+  assert.equal(look().state, 'blocked-landing', 'a missing support under the lip')
+})
+
+test('the drop limit starts at the raised crossing, even at maximum hand reach', () => {
+  const { put, look } = house()
+  put([[-10, 30, 12, 10, 32, 30]], 0)
+  put([lip, [-10, 26, 12, 10, 28, 30]], MAT.WOOD)
+  assert.equal(look().state, 'open')
+  put([[1, 28, 15, 2, 29, 16]], MAT.WOOD)
+  assert.equal(look().state, 'blocked-landing', 'one corner above the rest of the floor')
+  put([[1, 28, 15, 2, 29, 16]], 0)
+  put([[-10, 27, 12, 10, 28, 30]], 0)
+  assert.equal(look().state, 'unsupported')
+  put([lip], 0)
+  assert.equal(look().state, 'open', 'the same floor is reachable from the bare sill')
+})
+
 test('a steel post still stops entry when the glass in front of it goes', () => {
   const { put, look } = house()
   put([[-2, 40, 10, 2, 55, 11]], glass)

@@ -6,7 +6,7 @@ import { MAT, materialOfKind } from '../../engine/page/ray-hit.ts'
 import { HANGS, REACH, type Vec3 } from '../../engine/page/traverse.ts'
 
 type World = Pick<CoreBrowserExports, 'world_stops' | 'world_kind'>
-type Opening = { sill: Vec3; depth: number; landing: Vec3 }
+type Opening = { sill: Vec3; crossingY?: number; depth: number; landing: Vec3 }
 export type WindowEntry =
   | { state: 'unreachable' | 'blocked' | 'narrow' | 'low' | 'unsupported' | 'blocked-landing' }
   | (Opening & { state: 'glass' | 'partial'; hit: Vec3 })
@@ -62,10 +62,16 @@ export function windowEntry(world: World, feet: Readonly<Vec3>, into: readonly [
   while (inside <= face + MAX_DEPTH && sillRow(inside, sill - 1)) inside++
   if (inside > face + MAX_DEPTH) return { state: 'unreachable' }
 
+  // The inner edge can carry one full-width step. Its support was checked
+  // at sill - 1 above. Lift the body over it without moving the handhold.
+  const raised = inside - 1 > face && sillRow(inside - 1, sill)
+  const crossingY = raised ? sill + 1 : sill
+  const crossingHead = crossingY + HEIGHT
+
   // Check the lift outside, then the whole body through every layer of
   // the wall. A remaining post between clear lanes defeats even a glass hit.
   for (let f = Math.floor(forward - HALF); f < face; f++) {
-    const head = f < forward + HALF ? Math.max(y + STANDS, sill + HEIGHT) : sill + HEIGHT
+    const head = f < forward + HALF ? Math.max(y + STANDS, crossingHead) : crossingHead
     for (let r = left; r < end; r++) for (let h = Math.floor(y); h < head; h++) {
       if (stops(f, h, r)) return { state: 'blocked' }
     }
@@ -73,7 +79,9 @@ export function windowEntry(world: World, feet: Readonly<Vec3>, into: readonly [
   let hit: Vec3 | undefined, intact = false
   for (let f = face; f < inside; f++) {
     let pane = true
-    for (let h = sill; h < sill + HEIGHT; h++) {
+    // Only the step itself may occupy the bottom row.
+    const bottom = f === inside - 1 ? crossingY : sill
+    for (let h = bottom; h < crossingHead; h++) {
       let first = end, last = left - 1, clear = 0
       for (let r = left; r < end; r++) {
         const kind = barrier(f, h, r)
@@ -93,18 +101,20 @@ export function windowEntry(world: World, feet: Readonly<Vec3>, into: readonly [
 
   // Look down no further than a vault's drop. Require one level surface
   // under the entire footprint and a clear descent to standing height.
+  const lowest = crossingY - REACH.vault
   let floor: number | undefined
   for (let f = inside; f < inside + 2 * HALF; f++) for (let r = left; r < end; r++) {
     let top = sill
-    while (top >= sill - REACH.vault && !stops(f, top - 1, r)) top--
-    if (top < sill - REACH.vault) return { state: 'unsupported' }
+    while (top >= lowest && !stops(f, top - 1, r)) top--
+    if (top < lowest) return { state: 'unsupported' }
     if (top === sill || floor !== undefined && top !== floor) return { state: 'blocked-landing' }
     floor = top
-    for (let h = top; h < Math.max(sill + HEIGHT, top + STANDS); h++) {
+    for (let h = top; h < Math.max(crossingHead, top + STANDS); h++) {
       if (stops(f, h, r)) return { state: 'blocked-landing' }
     }
   }
   if (floor === undefined) return { state: 'unsupported' }
-  const opening = { sill: place(face, sill), depth: inside - face, landing: place(inside + HALF, floor) }
+  const opening: Opening = { sill: place(face, sill), depth: inside - face, landing: place(inside + HALF, floor) }
+  if (raised) opening.crossingY = crossingY
   return hit ? { ...opening, state: intact ? 'glass' : 'partial', hit } : { ...opening, state: 'open' }
 }
