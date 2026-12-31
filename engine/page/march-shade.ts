@@ -7,7 +7,7 @@
 // rgba16float world normals, and optional rgba16float glass panes MRT.
 //
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
-import type { World } from './world.ts'
+import type { ShaderWorldSpec } from './march-trace/common.ts'
 import { MARKS } from './marks.ts'
 import { asphaltLookWgsl, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
@@ -64,7 +64,7 @@ export interface ShadeCodeDeps {
  * Keeps `litPrimary`, `litPane`, and `litReflect` separated so Metal never duplicates the 200-line primary
  * shading + localLights + worldClear body across reflection/pane loops, preventing the >60 s compile cliff.
  */
-export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean, probe = false, canGroundTrails = true): string {
+export function shadeCode(world: ShaderWorldSpec, deps: ShadeCodeDeps, useF16: boolean, probe = false, canGroundTrails = true): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedShade = `var hit = shadeMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''

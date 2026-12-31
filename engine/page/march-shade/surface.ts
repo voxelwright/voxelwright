@@ -3,9 +3,9 @@ import { HILL_FOLDS } from './common.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
 import { WALL_RAIN } from '../material/wall-rain.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 
-export function surfaceWgsl(world: World, canGroundTrails: boolean): string {
+export function surfaceWgsl(world: ShaderWorldSpec, canGroundTrails: boolean): string {
   return /* wgsl */ `
 // The fitted normal can differ from the face used by paint and shadows on a slope.
 struct SurfaceGeometry {

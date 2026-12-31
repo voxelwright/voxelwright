@@ -6,7 +6,7 @@ import { palette } from './palette.ts'
 import { DEFAULT_SKY_EXPOSURE } from './style.ts'
 import type { World } from './world.ts'
 import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air, Beacon, NeonLight } from './march/types.ts'
-import { MarchState } from './march/state.ts'
+import { MarchState, marchStates } from './march/state.ts'
 import { DEVICE, BUDGET, BUDGETS } from './bay.ts'
 import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.ts'
 import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, CS_SURFACE_GBUF_ON, TILE_LISTS_ON, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
@@ -1282,6 +1282,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     try { await warmUnderwater(st) }
     catch (error) { console.warn('Underwater warmup draw failed', error) }
   }
+  marchStates.set(st.self, st)
   return st.self
 }
 

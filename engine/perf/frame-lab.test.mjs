@@ -8,9 +8,11 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
-import { abba, checked, clockDriftWarning, comparePixels, encodePNG, matrixFor, pairedStats, pixelFormat,
-  readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize } from './frame-lab-lib.mjs'
-import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, readLiveStepsGridInPage, readLiveVisPixelInPage, readLiveWorklistStatsInPage, VIEWS, withFrame } from './frame-lab.mjs'
+import { abba, checked, clockDriftWarning, comparePixels, encodePNG, extractPipelineStages, initScript, matchCandidatePipeline, matrixFor, pairedStats, pixelFormat,
+  readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize, validateMatrix } from './frame-lab-lib.mjs'
+import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, readLiveMarchRuntimeInPage, readLiveStepsGridInPage, readLiveVisPixelInPage, readLiveWorklistStatsInPage, resolveCandidateBenchVariant, validateBenchCandidateOptions, VIEWS, withFrame } from './frame-lab.mjs'
+import { createOverlayCoreWasmHandler, extractPuffsCandidatePipelines, extractWorktreeCandidate, flattenCapturedPasses, normalizeLiveMarchRuntime } from './cand-extract.ts'
+import { runInNewContext } from 'node:vm'
 import { decodeTexelColor } from './frame-debug.ts'
 
 const FRAME_LAB_CLI = fileURLToPath(new URL('./frame-lab.mjs', import.meta.url))
@@ -840,6 +842,533 @@ test('fake-march offline proofs verify Blocker 1 (steps Target & resting), Block
   assert.equal(statsRes.edges, null)
   assert.equal(statsRes.refl, null)
   assert.equal(statsRes.tileListsRan, false)
+})
+
+test('summary() in initScript embeds stages[] for compute and render pipelines and compile() swaps candidate stages/modules', async () => {
+  // 1. Direct helper checks for extractPipelineStages + matchCandidatePipeline + validateMatrix
+  const computeMod = { label: 'march-vis' }
+  const shadeMod = { label: 'march-shade' }
+  const modMap = new WeakMap([
+    [computeMod, { label: 'march-vis', code: '@compute @workgroup_size(8,8) fn cs_vis_coarse() {}' }],
+    [shadeMod, { label: 'march-shade', code: '@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0); } @fragment fn fs() -> @location(0) vec4f { return vec4f(1); }' }],
+  ])
+  const compStages = extractPipelineStages(
+    { compute: { module: computeMod, entryPoint: 'cs_vis_coarse', constants: { MIRRORS: 1, FAR_LATER: 1 } } },
+    m => modMap.get(m),
+  )
+  assert.deepEqual(compStages, [{
+    stage: 'compute',
+    entryPoint: 'cs_vis_coarse',
+    code: '@compute @workgroup_size(8,8) fn cs_vis_coarse() {}',
+    constants: { MIRRORS: 1, FAR_LATER: 1 },
+  }])
+  const rendStages = extractPipelineStages(
+    {
+      vertex: { module: shadeMod, entryPoint: 'vs' },
+      fragment: { module: shadeMod, entryPoint: 'fs', constants: { USE_GI: 1 } },
+    },
+    m => modMap.get(m),
+  )
+  assert.equal(rendStages.length, 2)
+  assert.equal(rendStages[0].stage, 'vertex')
+  assert.equal(rendStages[0].entryPoint, 'vs')
+  assert.deepEqual(rendStages[0].constants, {})
+  assert.equal(rendStages[1].stage, 'fragment')
+  assert.equal(rendStages[1].entryPoint, 'fs')
+  assert.deepEqual(rendStages[1].constants, { USE_GI: 1 })
+  assert.equal(rendStages[0].code, rendStages[1].code)
+
+  const matched = matchCandidatePipeline(
+    { label: 'march-shade day', shaders: ['march-shade'], stages: rendStages },
+    [
+      { label: 'march-shade night', shaders: ['march-shade'], stages: rendStages },
+      { label: 'march-shade day', shaders: ['march-shade'], stages: rendStages },
+    ],
+  )
+  assert.equal(matched?.label, 'march-shade day')
+  assert.equal(validateMatrix([{ name: 'cand-overlay', shaderModules: { 'march-shade': 'fn x() {}' } }])[0].name, 'cand-overlay')
+  assert.equal(validateMatrix([{ name: 'cand-dist', pipelineStages: [{ label: 'p', stages: compStages }] }])[0].name, 'cand-dist')
+  assert.throws(() => validateMatrix([{ name: 'bad', shaderModules: { 'march-shade': 123 } }]), /shaderModules/)
+  assert.throws(() => validateMatrix([{ name: 'bad', pipelineStages: ['nope'] }]), /pipelineStages/)
+
+  // 2. End-to-end execution of initScript in a fake WebGPU context verifying summary() emits exact stages[]
+  class FakeGPUBuffer {
+    constructor(desc) { this.size = desc.size; this.usage = desc.usage; this.label = desc.label ?? '' }
+    destroy() {}
+  }
+  class FakeGPUTexture {
+    constructor(desc) {
+      this.label = desc.label ?? ''
+      this.width = desc.size[0]
+      this.height = desc.size[1]
+      this.depthOrArrayLayers = 1
+      this.format = desc.format
+      this.sampleCount = desc.sampleCount ?? 1
+      this.mipLevelCount = 1
+      this.dimension = '2d'
+      this.usage = desc.usage
+    }
+    createView() { return { __tex: this } }
+    destroy() {}
+  }
+  class FakeGPUCanvasContext {
+    getCurrentTexture() { return new FakeGPUTexture({ label: 'swapchain', size: [4, 4], format: 'bgra8unorm', usage: 0x10 }) }
+  }
+  class FakeGPUAdapter {
+    constructor() { this.features = new Set(['timestamp-query']) }
+    async requestDevice(desc) { return new FakeGPUDevice(desc) }
+  }
+  class FakeGPUQueue {
+    submit() {}
+    writeBuffer() {}
+    writeTexture() {}
+    copyExternalImageToTexture() {}
+  }
+  class FakeGPUDevice {
+    constructor() {
+      this.features = new Set(['timestamp-query'])
+      this.queue = new FakeGPUQueue()
+    }
+    pushErrorScope() {}
+    async popErrorScope() { return null }
+    createShaderModule(desc) { return { label: desc.label ?? '', code: desc.code, async getCompilationInfo() { return { messages: [] } } } }
+    createComputePipeline(desc) { return { label: desc.label ?? '' } }
+    createRenderPipeline(desc) { return { label: desc.label ?? '' } }
+    async createComputePipelineAsync(desc) { return { label: desc.label ?? '' } }
+    async createRenderPipelineAsync(desc) { return { label: desc.label ?? '' } }
+    createBindGroupLayout(desc) { return { label: desc.label ?? '' } }
+    createBindGroup(desc) { return { label: desc.label ?? '' } }
+    createBuffer(desc) { return new FakeGPUBuffer(desc) }
+    createTexture(desc) { return new FakeGPUTexture(desc) }
+    createCommandEncoder() {
+      return {
+        beginComputePass() { return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
+        beginRenderPass() { return { setPipeline() {}, setBindGroup() {}, draw() {}, end() {} } },
+        copyBufferToBuffer() {},
+        copyTextureToTexture() {},
+        finish() { return {} },
+      }
+    }
+  }
+  const rafQueue = []
+  const sandbox = {
+    GPUDevice: FakeGPUDevice,
+    GPUAdapter: FakeGPUAdapter,
+    GPUQueue: FakeGPUQueue,
+    GPUCanvasContext: FakeGPUCanvasContext,
+    GPUTexture: FakeGPUTexture,
+    GPUBuffer: FakeGPUBuffer,
+    GPUBufferUsage: { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, STORAGE: 128, QUERY_RESOLVE: 512 },
+    GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, RENDER_ATTACHMENT: 16, STORAGE_BINDING: 8 },
+    GPUMapMode: { READ: 1 },
+    requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length },
+    setTimeout,
+    clearTimeout,
+    performance,
+    window: {},
+    document: { documentElement: { dataset: {} } },
+  }
+  sandbox.globalThis = sandbox
+  sandbox.window.requestAnimationFrame = sandbox.requestAnimationFrame
+  runInNewContext(initScript, sandbox)
+
+  const device = new FakeGPUDevice()
+  const visWgsl = 'override MIRRORS: u32 = 1u;\n@compute @workgroup_size(8,8) fn cs_vis_coarse() {}'
+  const shadeWgsl = 'override USE_GI: u32 = 1u;\n@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0); }\n@fragment fn fs() -> @location(0) vec4f { return vec4f(1); }'
+  const visMod = device.createShaderModule({ label: 'march-vis', code: visWgsl })
+  const shadeModGpu = device.createShaderModule({ label: 'march-shade', code: shadeWgsl })
+  const visPipe = await device.createComputePipelineAsync({
+    label: 'march-vis-coarse far',
+    compute: { module: visMod, entryPoint: 'cs_vis_coarse', constants: { MIRRORS: 1, FAR_MODEL: 1 } },
+  })
+  const shadePipe = await device.createRenderPipelineAsync({
+    label: 'march-shade day',
+    vertex: { module: shadeModGpu, entryPoint: 'vs' },
+    fragment: { module: shadeModGpu, entryPoint: 'fs', constants: { USE_GI: 1 } },
+  })
+  const visBgl = device.createBindGroupLayout({
+    entries: [{ binding: 0, storageTexture: { access: 'write-only', format: 'rgba32uint' } }],
+  })
+  const visOut = device.createTexture({ label: 'march-vis0', size: [4, 4], format: 'rgba32uint', usage: 8 })
+  const visBg = device.createBindGroup({ layout: visBgl, entries: [{ binding: 0, resource: visOut.createView() }] })
+  const shadeOut = device.createTexture({ label: 'scene-hdr', size: [4, 4], format: 'rgba16float', usage: 16 })
+
+  // Arm list capture (label = undefined) to inspect BOTH compute + render pass summaries in one frame
+  const capturePromise = sandbox.window.frameLab.capture(undefined)
+  const enc = device.createCommandEncoder()
+  const cp = enc.beginComputePass({ label: 'march-vis-coarse' })
+  cp.setPipeline(visPipe)
+  cp.setBindGroup(0, visBg)
+  cp.dispatchWorkgroups(1, 1, 1)
+  cp.end()
+  const rp = enc.beginRenderPass({ label: 'march-shade', colorAttachments: [{ view: shadeOut.createView() }] })
+  rp.setPipeline(shadePipe)
+  rp.draw(3)
+  rp.end()
+  device.queue.submit([enc.finish()])
+  while (rafQueue.length) rafQueue.shift()(16)
+
+  const passes = await capturePromise
+  assert.equal(passes.length, 2)
+  // Verify exact JSON round-trip and backwards-compatible fields + new stages[]
+  const roundTripped = JSON.parse(JSON.stringify(passes))
+  const visSummary = roundTripped[0]
+  assert.equal(visSummary.label, 'march-vis-coarse')
+  assert.equal(visSummary.dispatches, 1)
+  assert.deepEqual(visSummary.pipelines[0].shaders, ['march-vis'])
+  assert.deepEqual(visSummary.pipelines[0].entries, ['cs_vis_coarse'])
+  assert.deepEqual(visSummary.pipelines[0].constants, { MIRRORS: 1, FAR_MODEL: 1 })
+  assert.deepEqual(visSummary.pipelines[0].stages, [{
+    stage: 'compute',
+    entryPoint: 'cs_vis_coarse',
+    code: visWgsl,
+    constants: { MIRRORS: 1, FAR_MODEL: 1 },
+  }])
+
+  const shadeSummary = roundTripped[1]
+  assert.equal(shadeSummary.label, 'march-shade')
+  assert.equal(shadeSummary.draws, 1)
+  assert.deepEqual(shadeSummary.pipelines[0].shaders, ['march-shade'])
+  assert.deepEqual(shadeSummary.pipelines[0].entries, ['vs', 'fs'])
+  assert.deepEqual(shadeSummary.pipelines[0].constants, { USE_GI: 1 })
+  assert.deepEqual(shadeSummary.pipelines[0].stages, [
+    { stage: 'vertex', entryPoint: 'vs', code: shadeWgsl, constants: {} },
+    { stage: 'fragment', entryPoint: 'fs', code: shadeWgsl, constants: { USE_GI: 1 } },
+  ])
+
+  // 3. Blocker 1 regression: reject incompatible stage types (compute vs render, missing vertex/code) and apply candidate entryPoint
+  assert.equal(
+    matchCandidatePipeline(
+      { label: 'march-vis-coarse far', shaders: ['march-vis'], stages: compStages },
+      [{ label: 'march-vis-coarse far', shaders: ['march-vis'], stages: [{ stage: 'fragment', entryPoint: 'fs', code: 'fn fs(){}', constants: {} }] }],
+    ),
+    null,
+    'label-only match with incompatible compute vs fragment stage must be rejected',
+  )
+  assert.equal(
+    matchCandidatePipeline(
+      { label: 'march-shade day', shaders: ['march-shade'], stages: rendStages },
+      [{ label: 'march-shade day', shaders: ['march-shade'], stages: [{ stage: 'fragment', entryPoint: 'fs', code: 'fn fs(){}', constants: {} }] }],
+    ),
+    null,
+    'render candidate missing vertex stage must not match a vertex+fragment render pipeline',
+  )
+
+  // Freeze march-vis-coarse pass on a second fake device to verify compile() entryPoint swap, incompatibility rejection, and zero unhandled rejections
+  const compiledDescs = []
+  let failComputeBuilds = false
+  class BenchFakeDevice extends FakeGPUDevice {
+    async createComputePipelineAsync(desc) {
+      compiledDescs.push(desc)
+      if (failComputeBuilds) throw new Error('synthetic pipeline build reject')
+      return { label: desc.label ?? '' }
+    }
+    createQuerySet() { return { destroy() {} } }
+  }
+  const benchDevice = new BenchFakeDevice()
+  const vMod = benchDevice.createShaderModule({ label: 'march-vis', code: visWgsl })
+  const vPipe = await benchDevice.createComputePipelineAsync({
+    label: 'march-vis-coarse far',
+    compute: { module: vMod, entryPoint: 'cs_vis_coarse', constants: { MIRRORS: 1 } },
+  })
+  const vPipe2 = await benchDevice.createComputePipelineAsync({
+    label: 'march-vis-edges far',
+    compute: { module: vMod, entryPoint: 'cs_vis_edges', constants: { MIRRORS: 1 } },
+  })
+  compiledDescs.length = 0
+  const vBgl = benchDevice.createBindGroupLayout({
+    entries: [{ binding: 0, storageTexture: { access: 'write-only', format: 'rgba32uint' } }],
+  })
+  const vOut = benchDevice.createTexture({ label: 'march-vis0', size: [2, 2], format: 'rgba32uint', usage: 8 })
+  const vBg = benchDevice.createBindGroup({ layout: vBgl, entries: [{ binding: 0, resource: vOut.createView() }] })
+  const sandbox2 = {
+    GPUDevice: BenchFakeDevice,
+    GPUAdapter: FakeGPUAdapter,
+    GPUQueue: FakeGPUQueue,
+    GPUCanvasContext: FakeGPUCanvasContext,
+    GPUTexture: FakeGPUTexture,
+    GPUBuffer: FakeGPUBuffer,
+    GPUBufferUsage: { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, STORAGE: 128, QUERY_RESOLVE: 512 },
+    GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, RENDER_ATTACHMENT: 16, STORAGE_BINDING: 8 },
+    GPUMapMode: { READ: 1 },
+    requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length },
+    setTimeout,
+    clearTimeout,
+    performance,
+    window: {},
+    document: { documentElement: { dataset: {} } },
+  }
+  sandbox2.globalThis = sandbox2
+  sandbox2.window.requestAnimationFrame = sandbox2.requestAnimationFrame
+  runInNewContext(initScript, sandbox2)
+  const benchDev2 = new BenchFakeDevice()
+  const vMod2 = benchDev2.createShaderModule({ label: 'march-vis', code: visWgsl })
+  const p1 = await benchDev2.createComputePipelineAsync({
+    label: 'march-vis-coarse far',
+    compute: { module: vMod2, entryPoint: 'cs_vis_coarse', constants: { MIRRORS: 1 } },
+  })
+  const p2 = await benchDev2.createComputePipelineAsync({
+    label: 'march-vis-edges far',
+    compute: { module: vMod2, entryPoint: 'cs_vis_edges', constants: { MIRRORS: 1 } },
+  })
+  compiledDescs.length = 0
+  const bgl2 = benchDev2.createBindGroupLayout({
+    entries: [{ binding: 0, storageTexture: { access: 'write-only', format: 'rgba32uint' } }],
+  })
+  const out2 = benchDev2.createTexture({ label: 'march-vis0', size: [2, 2], format: 'rgba32uint', usage: 8 })
+  const bg2 = benchDev2.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: out2.createView() }] })
+  const freezePromise = sandbox2.window.frameLab.capture('march-vis-coarse')
+  const enc2 = benchDev2.createCommandEncoder()
+  const cp2 = enc2.beginComputePass({ label: 'march-vis-coarse' })
+  cp2.setPipeline(p1)
+  cp2.setBindGroup(0, bg2)
+  cp2.dispatchWorkgroups(1, 1, 1)
+  cp2.setPipeline(p2)
+  cp2.dispatchWorkgroups(1, 1, 1)
+  cp2.end()
+  benchDev2.queue.submit([enc2.finish()])
+  await freezePromise
+
+  // Incompatible candidate (wrong stage type) must fail loudly instead of silently returning zero swaps
+  await assert.rejects(
+    sandbox2.window.frameLab.bench({
+      variant: {
+        name: 'incompat',
+        pipelineStages: [{ label: 'march-vis-coarse far', shaders: ['march-vis'], stages: [{ stage: 'fragment', entryPoint: 'fs', code: 'fn fs(){}', constants: {} }] }],
+      },
+      order: abba(2),
+      preview: false,
+    }),
+    /No compatible candidate pipeline matched/,
+  )
+
+  // Candidate with renamed entryPoint compiles using the candidate's entryPoint (not the base cs_vis_coarse!)
+  failComputeBuilds = true
+  const unhandled = []
+  const onUnhandled = reason => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    await assert.rejects(
+      sandbox2.window.frameLab.bench({
+        variant: {
+          name: 'renamed-entry',
+          pipelineStages: [
+            { label: 'march-vis-coarse far', shaders: ['march-vis'], stages: [{ stage: 'compute', entryPoint: 'cs_vis_coarse_v2', code: '@compute @workgroup_size(8,8) fn cs_vis_coarse_v2() {}', constants: { MIRRORS: 0 } }] },
+            { label: 'march-vis-edges far', shaders: ['march-vis'], stages: [{ stage: 'compute', entryPoint: 'cs_vis_edges_v2', code: '@compute @workgroup_size(8,8) fn cs_vis_edges_v2() {}', constants: { MIRRORS: 0 } }] },
+          ],
+        },
+        order: abba(2),
+        preview: false,
+      }),
+      /synthetic pipeline build reject/,
+    )
+    await new Promise(r => setTimeout(r, 10))
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+    failComputeBuilds = false
+  }
+  assert.equal(unhandled.length, 0, 'multiple rejecting pipeline builds must produce zero unhandled rejections')
+  assert.equal(compiledDescs.length, 2)
+  assert.equal(compiledDescs[0].compute.entryPoint, 'cs_vis_coarse_v2')
+  assert.equal(compiledDescs[1].compute.entryPoint, 'cs_vis_edges_v2')
+})
+
+test('frame bench --cand-overlay and --cand-dist validate CLI args offline (exit 2) and resolve worktree/dist candidates', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-frame-cand-'))
+  try {
+    const baseDist = join(dir, 'base-dist')
+    const candDist = join(dir, 'cand-dist')
+    const brokenDist = join(dir, 'broken-dist')
+    mkdirSync(join(baseDist, 'sf'), { recursive: true })
+    mkdirSync(join(candDist, 'sf'), { recursive: true })
+    mkdirSync(brokenDist, { recursive: true })
+    writeFileSync(join(baseDist, 'sf', 'index.html'), '<!doctype html>')
+    writeFileSync(join(candDist, 'sf', 'index.html'), '<!doctype html>')
+
+    const run = args => {
+      const start = performance.now()
+      const res = spawnSync(process.execPath, [FRAME_LAB_CLI, ...args], { encoding: 'utf8', timeout: 5_000 })
+      return { ...res, elapsedMs: performance.now() - start }
+    }
+
+    const help = run(['--help'])
+    assert.equal(help.status, 0, help.stderr)
+    assert.match(help.stdout, /--cand-overlay/)
+    assert.match(help.stdout, /--cand-dist <dir>/)
+
+    const badCases = [
+      [['bench', '--pass', 'march-shade', '--dist', baseDist, '--cand-overlay', '--cand-dist', candDist], /at most one of --cand-overlay or --cand-dist/],
+      [['bench', '--pass', 'march-shade', '--dist', baseDist, '--cand-overlay', '--replace', 'a=b'], /cannot be combined with --wgsl, --replace, or --patch/],
+      [['bench', '--pass', 'march-shade', '--dist', baseDist, '--cand-dist', candDist, '--replace', 'a=b'], /cannot be combined with --wgsl, --replace, or --patch/],
+      [['bench', '--pass', 'march-shade', '--dist', baseDist, '--cand-dist', candDist, '--wgsl', 'foo.wgsl'], /cannot be combined with --wgsl, --replace, or --patch/],
+      [['bench', '--pass', 'march-shade', '--dist', baseDist, '--cand-dist', join(dir, 'missing-dist')], /does not exist/],
+      [['bench', '--pass', 'march-shade', '--dist', baseDist, '--cand-dist', brokenDist], /missing .*sf\/index\.html/],
+      [['bench', '--pass', 'march-shade', '--dist', brokenDist, '--cand-overlay'], /missing .*sf\/index\.html/],
+      [['bench', '--pass', 'march-shade', '--dist', baseDist, '--cand-overlay', '--const', 'MIRRORS=nope'], /Invalid --const/],
+      [['bench', '--pass', 'march-shade', '--cand-dist'], /argument missing|Expected a directory/],
+      [['list', '--cand-overlay'], /only valid for bench/],
+      [['ablate', '--pass', 'march-shade', '--preset', 'shade-flags', '--cand-dist', candDist], /only valid for bench/],
+      [['pixel', '--at-px', '0,0', '--cand-overlay'], /pixel only accepts/],
+      [['stats', '--cand-dist', candDist], /stats only accepts/],
+      [['heatmap', '--kind', 'bucket', '--out', join(dir, 'h.png'), '--cand-overlay'], /heatmap only accepts/],
+    ]
+    for (const [args, pattern] of badCases) {
+      const res = run(args)
+      assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+      assert.match(res.stderr, pattern)
+      assert.ok(res.elapsedMs < 3000)
+    }
+
+    // Valid option combos return normalized mode + resolved paths
+    const validOverlay = validateBenchCandidateOptions({ dist: baseDist, 'cand-overlay': true, replace: [], const: [] })
+    assert.deepEqual(validOverlay, { mode: 'cand-overlay', baseDist, candDist: null })
+    const validDist = validateBenchCandidateOptions({ dist: baseDist, 'cand-dist': candDist, replace: [], const: [] })
+    assert.deepEqual(validDist, { mode: 'cand-dist', baseDist, candDist })
+
+    // readLiveMarchRuntimeInPage + normalizeLiveMarchRuntime
+    const snap = readLiveMarchRuntimeInPage({
+      world: { stride: 1024, levels: [{ grid: [16, 8, 16] }], options: { grid: [16, 8, 16], bricks: true, surveyedWalls: true, fine: 0, fineSun: false } },
+      gpu: { canF16: true },
+      march: { canGroundTrails: true, behind: false },
+    })
+    const norm = normalizeLiveMarchRuntime(snap)
+    assert.equal(norm.world.stride, 1024)
+    assert.equal(norm.canF16, true)
+
+    // 1. --cand-overlay direct worktree extraction for march-shade + march-vis (zero browser capture needed!)
+    let fallbackCalled = false
+    const directRes = await resolveCandidateBenchVariant({
+      mode: 'cand-overlay',
+      baseDist,
+      candDist: null,
+      basePasses: [
+        { label: 'march-shade', pipelines: [{ label: 'march-shade day', shaders: ['march-shade'] }] },
+        { label: 'march-vis-coarse', pipelines: [{ label: 'march-vis-coarse', shaders: ['march-vis'] }] },
+      ],
+      runtime: norm,
+      constants: { USE_GI: 0 },
+      captureCandidatePasses: async () => { fallbackCalled = true; return [] },
+    })
+    assert.equal(fallbackCalled, false, 'march-shade and march-vis should extract directly from live worktree without second browser capture')
+    assert.equal(directRes.name, 'cand-overlay')
+    assert.ok(typeof directRes.shaderModules['march-shade'] === 'string' && directRes.shaderModules['march-shade'].includes('@fragment'))
+    assert.ok(typeof directRes.shaderModules['march-vis'] === 'string' && directRes.shaderModules['march-vis'].includes('cs_vis_coarse'))
+    assert.deepEqual(directRes.constants, { USE_GI: 0 })
+
+    // 2. --cand-overlay falls back to overlay browser capture when pass has uncovered custom shaders (e.g. far/gtao)
+    const overlayCaptureCalls = []
+    const fallbackRes = await resolveCandidateBenchVariant({
+      mode: 'cand-overlay',
+      baseDist,
+      candDist: null,
+      basePasses: [{ label: 'gtao-main', pipelines: [{ label: 'gtao-pipe', shaders: ['gtao'] }] }],
+      runtime: norm,
+      captureCandidatePasses: async (req) => {
+        overlayCaptureCalls.push(req)
+        return [{
+          label: 'gtao-main',
+          pipelines: [{
+            label: 'gtao-pipe',
+            shaders: ['gtao'],
+            stages: [{ stage: 'compute', entryPoint: 'cs_gtao', code: '@compute @workgroup_size(8,8) fn cs_gtao() {}', constants: { RADIUS: 4 } }],
+          }],
+        }]
+      },
+    })
+    assert.deepEqual(overlayCaptureCalls, [{ distDir: baseDist, useOverlay: true }])
+    assert.equal(fallbackRes.pipelineStages.length, 1)
+    assert.equal(fallbackRes.pipelineStages[0].label, 'gtao-pipe')
+    assert.equal(fallbackRes.pipelineStages[0].stages[0].entryPoint, 'cs_gtao')
+
+    // 3. --cand-dist captures candidate stages from second built dist (useOverlay: false) and preserves constants
+    const distCaptureCalls = []
+    const candDistRes = await resolveCandidateBenchVariant({
+      mode: 'cand-dist',
+      baseDist,
+      candDist,
+      basePasses: [{ label: 'march-shade', pipelines: [{ label: 'march-shade day', shaders: ['march-shade'] }] }],
+      runtime: norm,
+      constants: { MIRRORS: 0 },
+      captureCandidatePasses: async (req) => {
+        distCaptureCalls.push(req)
+        return [{
+          label: 'march-shade',
+          pipelines: [{
+            label: 'march-shade day',
+            shaders: ['march-shade'],
+            stages: [
+              { stage: 'vertex', entryPoint: 'vs', code: '// cand vs', constants: {} },
+              { stage: 'fragment', entryPoint: 'fs', code: '// cand fs', constants: { USE_GI: 1 } },
+            ],
+          }],
+        }]
+      },
+    })
+    assert.deepEqual(distCaptureCalls, [{ distDir: candDist, useOverlay: false }])
+    assert.equal(candDistRes.name, 'cand-dist')
+    assert.equal(candDistRes.pipelineStages.length, 1)
+    assert.equal(candDistRes.pipelineStages[0].stages[1].code, '// cand fs')
+    assert.deepEqual(candDistRes.constants, { MIRRORS: 0 })
+
+    // flattenCapturedPasses deduplicates identical pipeline entries
+    const flat = flattenCapturedPasses([
+      { label: 'p1', pipelines: [{ label: 'dup', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'main', code: 'x', constants: {} }] }] },
+      { label: 'p2', pipelines: [{ label: 'dup', shaders: ['s'], stages: [{ stage: 'compute', entryPoint: 'main', code: 'x', constants: {} }] }] },
+    ])
+    assert.equal(flat.length, 1)
+
+    // extractWorktreeCandidate reports uncovered shaders accurately, including TAA (which depends on live viewport/config)
+    const partial = await extractWorktreeCandidate({
+      basePasses: [
+        { label: 'custom', pipelines: [{ label: 'custom', shaders: ['unknown-pass'] }] },
+        { label: 'taa-resolve', pipelines: [{ label: 'taa', shaders: ['taa'] }] },
+      ],
+      runtime: norm,
+    })
+    assert.deepEqual(partial.uncoveredShaders, ['taa', 'unknown-pass'])
+
+    // Blocker 2 regression: direct puffs extraction captures BOTH vertex and fragment stages on every render pipeline
+    const puffsPipelines = await extractPuffsCandidatePipelines('rgba16float')
+    assert.ok(puffsPipelines.length > 0, 'expected puffs pipelines')
+    const puffsRenderPipelines = puffsPipelines.filter(p => p.stages.some(s => s.stage === 'fragment'))
+    assert.ok(puffsRenderPipelines.length > 0, 'expected puffs render pipelines')
+    for (const rp of puffsRenderPipelines) {
+      const vs = rp.stages.find(s => s.stage === 'vertex')
+      const fs = rp.stages.find(s => s.stage === 'fragment')
+      assert.ok(vs && typeof vs.code === 'string' && vs.code.includes('@vertex'), `puffs pipeline "${rp.label}" must include vertex stage WGSL`)
+      assert.ok(fs && typeof fs.code === 'string' && fs.code.includes('@fragment'), `puffs pipeline "${rp.label}" must include fragment stage WGSL`)
+    }
+
+    // Blocker 3 regression: overlay core.wasm fallback aliases bundled assets/core-*.wasm or fails fast with exit 2
+    const fakeCodeDir = join(dir, 'fake-code')
+    mkdirSync(join(fakeCodeDir, 'page'), { recursive: true })
+    // Missing everywhere -> exit 2 with actionable build hint
+    assert.throws(
+      () => createOverlayCoreWasmHandler({ distDir: baseDist, codeDir: fakeCodeDir }),
+      err => err.exitCode === 2 && /core\.wasm/.test(err.message) && /npm --prefix engine run core/.test(err.message),
+    )
+    // Present as bundled assets/core-deadbeef.wasm -> handler serves 200 application/wasm for /page/core.wasm
+    const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+    mkdirSync(join(baseDist, 'assets'), { recursive: true })
+    writeFileSync(join(baseDist, 'assets', 'core-deadbeef.wasm'), wasmBytes)
+    const handler = createOverlayCoreWasmHandler({ distDir: baseDist, codeDir: fakeCodeDir })
+    assert.equal(typeof handler, 'function')
+    let servedStatus = 0, servedHeaders = {}, servedBody = null
+    const handled = handler(
+      { method: 'GET', url: '/page/core.wasm?v=1' },
+      {
+        writeHead(status, headers) { servedStatus = status; servedHeaders = headers },
+        end(body) { servedBody = body },
+      },
+    )
+    assert.equal(handled, true)
+    assert.equal(servedStatus, 200)
+    assert.equal(servedHeaders['Content-Type'], 'application/wasm')
+    assert.deepEqual(servedBody, wasmBytes)
+    assert.equal(handler({ method: 'GET', url: '/page/other.js' }, {}), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 if (!process.argv.includes('--unit')) test('SF GPU timestamps and oracle on a single frozen march-shade pass', async () => {

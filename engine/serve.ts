@@ -29,6 +29,7 @@ import { overlayClip, overlayDir, withRecordedOverlay } from './sound/packs/over
 import { openTo } from './serve/open.ts'
 import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders, type HttpProblem, type StreamOptions } from './http-util.ts'
 import { createStudioHandler } from './serve/studio.ts'
+import { bustRelativeImports, createShaderHotswapHub, isValidHotswapToken } from './serve/shader-hotswap.ts'
 import { createWorkbenchHandler } from './serve/workbench.ts'
 import { createBayAssetsHandler } from './serve/bay-assets.ts'
 import {
@@ -117,6 +118,7 @@ async function report(req: IncomingMessage, res: ServerResponse) {
 }
 
 const { studioAsset } = createStudioHandler({ root, send })
+const shaderHotswap = createShaderHotswapHub({ rootDir: root })
 const { handleWorkbenchCharactersRoute, handleWorkbenchRoute } = createWorkbenchHandler({
   root, workbenchDir, studioOn, workbenchOn, send, readJsonBody, isLoopbackReq,
 })
@@ -273,7 +275,7 @@ function anchorsFor(wf: string): AnchorsKept | null {
 }
 
 // ── Static page & kit serving ────────────────────────────────────────────
-async function file(res: ServerResponse, path: string, host = '', allowRecorded = false, realmId: string | null = null) {
+async function file(res: ServerResponse, path: string, host = '', allowRecorded = false, realmId: string | null = null, hotswapToken: string | null = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   const { ok, enginePrefixed: isEnginePrefixed, repo: isRepoLayer } = openTo(rel)
   if (!ok) return send(res, 404, 'not here')
@@ -290,7 +292,9 @@ async function file(res: ServerResponse, path: string, host = '', allowRecorded 
       if ((e as NodeJS.ErrnoException | null)?.code === 'ENOENT' || (e as NodeJS.ErrnoException | null)?.code === 'EISDIR' || (e as NodeJS.ErrnoException | null)?.code === 'ENOTDIR') return send(res, 404, 'not here')
       return send(res, 500, `${rel}: ${(e as Error).message}`)
     }
-    return send(res, 200, isRepoLayer ? pageImports(code) : code, TYPES['.ts'])
+    const rewritten = isRepoLayer ? pageImports(code) : code
+    const finalCode = hotswapToken && rel.startsWith('page/') ? bustRelativeImports(rewritten, hotswapToken) : rewritten
+    return send(res, 200, finalCode, TYPES['.ts'])
   }
   let body: string | Buffer
   // On rebuilt buildings every page has the core the server started with, whatever is on the disk since.
@@ -582,6 +586,12 @@ const server = createServer((req, res) => {
   }
   if (url.pathname === '/plugins/look' && req.method === 'POST') return foreign(req) ? send(res, 403, 'not from another site') : done(pluginsLook().then((r) => send(res, 200, JSON.stringify(r), TYPES['.json'])))
   if (req.method === 'POST' && url.pathname === '/report') return foreign(req) ? send(res, 403, 'not from another site') : done(report(req, res))
+  if (req.method === 'GET' && url.pathname === '/__dev/shader-events') {
+    return isLoopbackReq(req) ? shaderHotswap.handleEvents(req, res) : send(res, 403, 'loopback only')
+  }
+  if (req.method === 'GET' && url.pathname === '/__dev/shader-status') {
+    return isLoopbackReq(req) ? shaderHotswap.handleStatus(res) : send(res, 403, 'loopback only')
+  }
   if (req.method === 'GET' && url.pathname === '/studio/bootstrap') {
     const reqHost = String(req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase()
     if (foreign(req) || !['127.0.0.1', 'localhost', '[::1]'].includes(reqHost)) return send(res, 403, 'loopback only')
@@ -708,7 +718,9 @@ const server = createServer((req, res) => {
     : url.pathname === '/games/sandbox/'
       ? 'games/sandbox/index.html'
       : url.pathname
-  done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
+  const rawHotswap = url.searchParams.get('hotswap')
+  const hotswapToken = isLoopbackReq(req) && isValidHotswapToken(rawHotswap) ? rawHotswap : null
+  done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm'), hotswapToken))
 })
 /** What else ends with this process (server.ts's door): each is started when it is told to stop, and waited for. */
 export const endings: (() => unknown)[] = []
@@ -725,6 +737,7 @@ export function shutdown() {
     tasks.push(w.close().catch(() => {}))
   }
   if (studioBridge) tasks.push(studioBridge.close().catch(() => {}))
+  shaderHotswap.close()
   server.close()
   void Promise.race([Promise.allSettled(tasks).then(() => 'stopped: every world is in its file'), new Promise((r) => setTimeout(r, 10_000, 'stopped: a world did not answer in 10 s and was left'))])
     .then((said) => { console.log(said); process.exit(0) })

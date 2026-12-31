@@ -4,10 +4,10 @@ import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
 import { SHADE_TILE_BUCKETS, SHADE_TILE_SIZE } from './tile-lists.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
-export function shadeFinishWgsl(world: World, probe: boolean): string {
+export function shadeFinishWgsl(world: ShaderWorldSpec, probe: boolean): string {
   return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f, pSurf: PagedSurface, coloured: bool) -> vec3f {
   let m = looks.material[11u];
   let ci = (kind >> 8u) & 255u;

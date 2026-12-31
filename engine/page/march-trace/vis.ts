@@ -1,5 +1,5 @@
 // The beam pre-pass and the visibility compute passes (full, coarse, flat, edge and the studio podium) (#1603: split from march-trace.ts).
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from './common.ts'
 import { type TraceCodeDeps, FINER_ON_WGSL, TRACE_PARAMS_WGSL, treeCommonWgsl, VIS_PACK_WGSL } from './common.ts'
 import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../wind-field-wgsl.ts'
 import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './core.ts'
@@ -20,7 +20,7 @@ import { RING_WGSL } from '../march-shade/common.ts'
  *  - Inflates tight AABBs by conservative cone margin so a narrow pole inside a larger node cannot slip past.
  *  - Pulls back by max(2.0 / lv.scale, 6.0 * g.pixel * t) cells so Pass 1 always begins strictly in empty air.
  */
-export function beamCode(world: World, deps: TraceCodeDeps, behind = false): string {
+export function beamCode(world: ShaderWorldSpec, deps: TraceCodeDeps, behind = false): string {
   return /* wgsl */ `
 ${deps.GLOBALS}
 ${TRACE_PARAMS_WGSL}
@@ -338,7 +338,7 @@ const goPutWgsl = (list: string, px: string, how: string, at: string, done: stri
  * Reads min of 2x2 beamDepth neighborhood as t0, runs ONLY trace() + optional glass pane discovery,
  * and writes compact vis0 (rgba32uint) + vis1 (rgba32float) with ZERO lighting/paint/localLights registers.
  */
-export function visCode(world: World, deps: TraceCodeDeps, behind = false): string {
+export function visCode(world: ShaderWorldSpec, deps: TraceCodeDeps, behind = false): string {
   return /* wgsl */ `
 override GLASS_THROUGH: f32 = 2.0;
 override GLASS_PANES: u32 = 2u;

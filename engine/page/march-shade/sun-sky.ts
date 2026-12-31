@@ -2,7 +2,7 @@
 import { localLightsEval } from '../lights.ts'
 import { NIGHT_SURFACE_WGSL, SKY_BASE_PHYS_WGSL } from '../march-shade-wgsl.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from '../march-trace/common.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
 /**
@@ -85,7 +85,7 @@ export function evalCanopyDapplePattern(
 }
 
 /** Sunlight and sky: shadow-map taps, soft sun, micro-bevel normals, clouds, the physical sky and the wall steps the sky looks past. */
-export function shadeSunSkyWgsl(world: World, deps: ShadeCodeDeps, useF16: boolean): string {
+export function shadeSunSkyWgsl(world: ShaderWorldSpec, deps: ShadeCodeDeps, useF16: boolean): string {
   return /* wgsl */ `fn sunTileWord(L: u32, tile: u32) -> u32 {
   let wIdx = tile >> 5u;
   let v = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, wIdx >= 4u);

@@ -62,13 +62,69 @@ export function validateMatrix(variants) {
   for (const v of variants) {
     if (typeof v?.name !== 'string' || !v.name.trim() || names.has(v.name)) throw Error('Expected unique variant names')
     names.add(v.name)
-    for (const k of Object.keys(v)) if (!['name', 'replace', 'wgsl', 'constants'].includes(k)) throw Error('Unknown edit ' + k)
+    for (const k of Object.keys(v)) if (!['name', 'replace', 'wgsl', 'constants', 'pipelineStages', 'shaderModules'].includes(k)) throw Error('Unknown edit ' + k)
     if (v.wgsl !== undefined && typeof v.wgsl !== 'string') throw Error('Expected WGSL text')
     if (v.replace !== undefined && !Array.isArray(v.replace)) throw Error('Expected replacement pairs')
     if (v.constants !== undefined && (!v.constants || typeof v.constants !== 'object' || Array.isArray(v.constants) ||
       !Object.values(v.constants).every(Number.isFinite))) throw Error('Expected numeric constants')
+    if (v.pipelineStages !== undefined && (!Array.isArray(v.pipelineStages) ||
+      !v.pipelineStages.every(p => p && typeof p === 'object' && Array.isArray(p.stages)))) throw Error('Expected pipelineStages array')
+    if (v.shaderModules !== undefined && (!v.shaderModules || typeof v.shaderModules !== 'object' || Array.isArray(v.shaderModules) ||
+      !Object.values(v.shaderModules).every(code => typeof code === 'string'))) throw Error('Expected shaderModules map of WGSL strings')
   }
   return variants
+}
+
+export function extractPipelineStages(desc, getModuleDesc) {
+  const stages = []
+  for (const stage of ['compute', 'vertex', 'fragment']) {
+    const s = desc?.[stage]
+    if (!s) continue
+    const mod = typeof getModuleDesc === 'function' ? getModuleDesc(s.module) : null
+    stages.push({
+      stage,
+      entryPoint: s.entryPoint ?? null,
+      code: typeof mod?.code === 'string' ? mod.code : null,
+      constants: s.constants ? { ...s.constants } : {},
+    })
+  }
+  return stages
+}
+
+export function matchCandidatePipeline(basePipe, candidates) {
+  if (!Array.isArray(candidates) || !candidates.length) return null
+  const sig = list => (list ?? []).map(s => (s.stage ?? '') + ':' + (s.entryPoint ?? '')).join('+')
+  const kindOf = list => {
+    const stages = list ?? []
+    if (stages.some(s => s.stage === 'compute')) return 'compute'
+    if (stages.some(s => s.stage === 'vertex' || s.stage === 'fragment')) return 'render'
+    return 'unknown'
+  }
+  const baseStages = basePipe.stages ?? []
+  const baseKind = kindOf(baseStages)
+  if (baseKind === 'unknown') return null
+  const compatible = cand => {
+    const candStages = cand?.stages ?? []
+    if (kindOf(candStages) !== baseKind) return false
+    return baseStages.every(bs => candStages.some(cs => cs.stage === bs.stage && typeof cs.code === 'string'))
+  }
+  const validCandidates = candidates.filter(compatible)
+  if (!validCandidates.length) return null
+  const baseSig = sig(baseStages)
+  const baseShaders = new Set((basePipe.shaders ?? []).filter(Boolean))
+  if (basePipe.label) {
+    const exact = validCandidates.find(c => c.label === basePipe.label && sig(c.stages) === baseSig)
+    if (exact) return exact
+    const byLabel = validCandidates.find(c => c.label === basePipe.label)
+    if (byLabel) return byLabel
+  }
+  const sameSig = validCandidates.filter(c => sig(c.stages) === baseSig)
+  if (sameSig.length === 1) return sameSig[0]
+  if (sameSig.length > 1 && baseShaders.size) {
+    const byShader = sameSig.find(c => (c.shaders ?? []).some(sh => baseShaders.has(sh)))
+    if (byShader) return byShader
+  }
+  return null
 }
 
 // One frozen frame owns the handles. Mutations run serially so that snapshots,
@@ -282,12 +338,16 @@ function installLab() {
     return original.call(this, { ...desc, requiredFeatures: [...requiredFeatures] })
   })
   const proto = GPUDevice.prototype
+  const rawCreate = {}
   for (const name of ['ShaderModule', 'ComputePipeline', 'RenderPipeline', 'ComputePipelineAsync', 'RenderPipelineAsync', 'BindGroup', 'BindGroupLayout']) {
-    wrap(proto, 'create' + name, original => function (desc) {
-      const d = copy(desc)
-      const remember = obj => { descriptors.set(obj, d); return obj }
-      const result = original.call(this, desc)
-      return name.endsWith('Async') ? result.then(remember) : remember(result)
+    wrap(proto, 'create' + name, original => {
+      rawCreate[name] = original
+      return function (desc) {
+        const d = copy(desc)
+        const remember = obj => { descriptors.set(obj, d); return obj }
+        const result = original.call(this, desc)
+        return name.endsWith('Async') ? result.then(remember) : remember(result)
+      }
     })
   }
   wrap(proto, 'createBuffer', original => function (d) {
@@ -357,9 +417,10 @@ function installLab() {
   function summary(p) {
     const pipelines = pipelineList(p).map(pipe => {
       const d = descriptors.get(pipe)
-      const stages = [d.compute, d.vertex, d.fragment].filter(Boolean)
-      return { label: pipe.label, shaders: [...new Set(stages.map(s => s.module.label))], entries: stages.map(s => s.entryPoint),
-        constants: Object.assign({}, ...stages.map(s => s.constants)) }
+      const stageDescs = [d.compute, d.vertex, d.fragment].filter(Boolean)
+      const stages = extractPipelineStages(d, mod => descriptors.get(mod))
+      return { label: pipe.label, shaders: [...new Set(stageDescs.map(s => s.module.label))], entries: stageDescs.map(s => s.entryPoint),
+        constants: Object.assign({}, ...stageDescs.map(s => s.constants)), stages }
     })
     return { label: p.label, pipelines, draws: p.calls.filter(c => c.key.startsWith('draw')).length,
       dispatches: p.calls.filter(c => c.key.startsWith('dispatch')).length,
@@ -472,47 +533,96 @@ function installLab() {
     }
   }
 
-  async function compile({ wgsl, replace = [], constants = {} }) {
-    const { createComputePipelineAsync, createRenderPipelineAsync } = await import('/page/pipeline-registry.js')
+  async function compile({ wgsl, replace = [], constants = {}, pipelineStages, shaderModules }) {
+    let makeCompute, makeRender
+    try {
+      const { createComputePipelineAsync, createRenderPipelineAsync } = await import('/page/pipeline-registry.js')
+      makeCompute = d => createComputePipelineAsync(device, d, { warmPhase: 'studio' })
+      makeRender = d => createRenderPipelineAsync(device, d, { warmPhase: 'studio' })
+    } catch {
+      makeCompute = d => rawCreate.ComputePipelineAsync.call(device, d)
+      makeRender = d => rawCreate.RenderPipelineAsync.call(device, d)
+    }
     const swaps = new Map(), modules = new Map(), used = new Set()
     const pipelines = new Set([...selected].flatMap(pipelineList))
+    const hasCandidateSources = Boolean((pipelineStages && pipelineStages.length) || (shaderModules && Object.keys(shaderModules).length))
+    const pendingBuilds = []
+    let replacedPipelines = 0
+    async function compileModule(src, code) {
+      let byCode = modules.get(src)
+      if (!byCode) { byCode = new Map(); modules.set(src, byCode) }
+      if (byCode.has(code)) return byCode.get(code)
+      const mod = device.createShaderModule({ ...src, code })
+      const info = await mod.getCompilationInfo()
+      const errors = info.messages.filter(m => m.type === 'error')
+      if (errors.length) throw Error(errors.map(m => m.lineNum + ':' + m.linePos + ' ' + m.message).join('\n'))
+      byCode.set(code, mod)
+      return mod
+    }
     for (const pipe of pipelines) {
       const d = { ...descriptors.get(pipe) }
       const primary = d.compute ?? d.fragment ?? d.vertex
+      const baseStages = extractPipelineStages(d, mod => descriptors.get(mod))
+      const baseShaders = [...new Set([d.compute, d.vertex, d.fragment].filter(Boolean).map(s => s.module?.label).filter(Boolean))]
+      const candPipe = pipelineStages ? matchCandidatePipeline({ label: pipe.label, shaders: baseShaders, stages: baseStages }, pipelineStages) : null
       let changed = false
+      let replacedStages = 0
       for (const stage of ['compute', 'vertex', 'fragment']) {
         const s = d[stage]
         if (!s) continue
         const src = descriptors.get(s.module)
         const next = { ...s, constants: { ...s.constants } }
-        if ((wgsl !== undefined || replace.length) && s.module === primary.module) {
-          if (!modules.has(s.module)) {
-            const code = replaceWGSL(wgsl ?? src.code, replace)
-            const mod = device.createShaderModule({ ...src, code })
-            const info = await mod.getCompilationInfo()
-            const errors = info.messages.filter(m => m.type === 'error')
-            if (errors.length) throw Error(errors.map(m => m.lineNum + ':' + m.linePos + ' ' + m.message).join('\n'))
-            modules.set(s.module, mod)
+        const candStage = candPipe?.stages?.find(cs => cs.stage === stage && (cs.entryPoint === s.entryPoint || cs.entryPoint == null))
+          ?? candPipe?.stages?.find(cs => cs.stage === stage)
+        const modLabel = s.module?.label
+        const candModuleCode = shaderModules && modLabel && Object.hasOwn(shaderModules, modLabel) ? shaderModules[modLabel] : undefined
+        if (candPipe) {
+          if (!candStage || typeof candStage.code !== 'string') {
+            throw Error('Incompatible candidate pipeline for ' + (pipe.label || stage) + ': missing ' + stage + ' WGSL code')
           }
-          next.module = modules.get(s.module)
+          next.module = await compileModule(src, candStage.code)
+          if (typeof candStage.entryPoint === 'string' && candStage.entryPoint.length > 0) {
+            next.entryPoint = candStage.entryPoint
+          }
+          if (candStage.constants && typeof candStage.constants === 'object') next.constants = { ...candStage.constants }
+          changed = true
+          replacedStages++
+        } else if (candModuleCode !== undefined) {
+          next.module = await compileModule(src, candModuleCode)
+          for (const k of Object.keys(next.constants)) {
+            if (!new RegExp('\\boverride\\s+' + k + '\\b').test(candModuleCode)) delete next.constants[k]
+          }
+          changed = true
+          replacedStages++
+        } else if ((wgsl !== undefined || replace.length) && s.module === primary.module) {
+          const code = replaceWGSL(wgsl ?? src.code, replace)
+          next.module = await compileModule(src, code)
           changed = true
         }
+        const nextCode = descriptors.get(next.module)?.code ?? ''
         for (const [k, value] of Object.entries(constants)) {
           if (!/^\w+$/.test(k) || !Number.isFinite(value)) throw Error('Invalid pipeline constant ' + k)
-          if (!(k in next.constants) && (s !== primary || !new RegExp('\\boverride\\s+' + k + '\\b').test(descriptors.get(next.module).code))) continue
+          if (!(k in next.constants) && (s !== primary || !new RegExp('\\boverride\\s+' + k + '\\b').test(nextCode))) continue
           used.add(k)
           next.constants[k] = value
           changed = true
         }
         d[stage] = next
       }
-      if (changed) {
-        const candidate = d.compute ? createComputePipelineAsync(device, d, { warmPhase: 'studio' }) : createRenderPipelineAsync(device, d, { warmPhase: 'studio' })
-        swaps.set(pipe, candidate)
-      }
+      if (replacedStages > 0) replacedPipelines++
+      if (changed) pendingBuilds.push({ pipe, d })
     }
-    await Promise.all([...swaps].map(async ([pipe, pending]) => swaps.set(pipe, await pending)))
     for (const key of Object.keys(constants)) if (!used.has(key)) throw Error('Unknown WGSL override ' + key)
+    if (hasCandidateSources && replacedPipelines === 0) {
+      throw Error('No compatible candidate pipeline matched selected pass(es): ' + [...pipelines].map(p => p.label || '(unlabelled)').join(', '))
+    }
+    const settled = await Promise.allSettled(pendingBuilds.map(async ({ pipe, d }) => {
+      const built = await (d.compute ? makeCompute(d) : makeRender(d))
+      return [pipe, built]
+    }))
+    const firstRejected = settled.find(r => r.status === 'rejected')
+    if (firstRejected) throw firstRejected.reason
+    for (const r of settled) swaps.set(r.value[0], r.value[1])
     return swaps
   }
 
@@ -660,4 +770,4 @@ function installLab() {
   }
 }
 
-export const initScript = '(() => {\n' + [abba, pairedStats, pixelFormat, comparePixels, replaceWGSL, checked, readyForCapture, replayUsage, renderTargets, timestampBatchSize, installLab].map(fn => fn.toString()).join('\n') + '\ninstallLab()\n})()'
+export const initScript = '(() => {\n' + [abba, pairedStats, pixelFormat, comparePixels, replaceWGSL, extractPipelineStages, matchCandidatePipeline, checked, readyForCapture, replayUsage, renderTargets, timestampBatchSize, installLab].map(fn => fn.toString()).join('\n') + '\ninstallLab()\n})()'

@@ -1,5 +1,5 @@
 // The march through the world's cells that the visibility and reflection traces share, and the glass classes (#1603: split from march-trace.ts).
-import type { World } from '../world.ts'
+import type { ShaderWorldSpec } from './common.ts'
 import { type TraceCodeDeps, fineCellWgsl, OCTANT_SKIP, CASCADE_BAND } from './common.ts'
 import { FOLIAGE_WARP_MAX_XZ, FOLIAGE_WARP_MAX_Y } from '../wind-field-wgsl.ts'
 import { DISPLAY_PANE } from '../storefront-layout.ts'
@@ -119,7 +119,7 @@ fn leafVeilClass(node: u32, info: u32) -> u32 {
  * `trace()` and is done. A look from the eye (vis.ts `tracePixel`) calls it once a leg, in one loop: what it meets may
  * be fine cells to look into, ground the far model draws, or glass to look through, and the next leg goes on from there.
  */
-export function marchTraceCoreWgsl(world: World, deps: TraceCodeDeps, withFarModel: boolean, withThrough: boolean, withWindFoliage = false, veilLeaves = false): string {
+export function marchTraceCoreWgsl(world: ShaderWorldSpec, deps: TraceCodeDeps, withFarModel: boolean, withThrough: boolean, withWindFoliage = false, veilLeaves = false): string {
   // A line through everything (a sun map's) must meet the whole crown, whoever asks.
   if (veilLeaves && withThrough) throw new Error('only a look from the eye may pass veiled leaves')
   const fine = fineCellWgsl(deps.TRIES)
