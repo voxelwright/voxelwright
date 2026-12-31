@@ -262,7 +262,7 @@ function closingAngle(text: string, open: number): number {
     else if (ch === '}' && brace > 0) brace--
     else if (paren === 0 && bracket === 0 && brace === 0) {
       const two = text.slice(i, i + 2)
-      if (two === '<<' || two === '>>' || two === '<=' || two === '>=') {
+      if (two === '<<' || two === '<=' || two === '>=') {
         i++
         continue
       }
@@ -290,7 +290,7 @@ function splitTopLevel(text: string, sep = ','): string[] {
     else if (ch === '}' && brace > 0) brace--
     else if (paren === 0 && bracket === 0 && brace === 0 && (ch === '<' || ch === '>')) {
       const two = text.slice(i, i + 2)
-      if (two === '<<' || two === '>>' || two === '<=' || two === '>=') {
+      if (two === '<<' || two === '<=' || two === '>=') {
         i++
         continue
       }
@@ -701,7 +701,7 @@ function parseRawStructs(code: string, lineStarts: readonly number[], consts: Re
       else if (ch === '}' && brace > 0) brace--
       else if (paren === 0 && bracket === 0 && brace === 0 && (ch === '<' || ch === '>')) {
         const two = body.slice(i, i + 2)
-        if (two === '<<' || two === '>>' || two === '<=' || two === '>=') {
+        if (two === '<<' || two === '<=' || two === '>=') {
           i++
           continue
         }

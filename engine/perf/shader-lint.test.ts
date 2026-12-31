@@ -878,3 +878,63 @@ fn shadowedParam(N: u32) -> f32 {
   assert.equal(privRes.findings[0].code, 'spill-dynamic-index')
   assert.match(privRes.findings[0].snippet ?? '', /scratch\[N\]/)
 })
+
+test('regression 18: nested template closers (>>) with trailing commas parse cleanly without swallowing fields', () => {
+  const wgsl = `
+struct StorageVec3 {
+  count: u32,
+  items: array<vec3<f32>>,
+}
+
+struct StorageAtomic {
+  head: u32,
+  counters: array<atomic<u32>>,
+}
+
+struct StorageNested {
+  tag: u32,
+  rows: array<array<f32, 4>>,
+}
+
+@group(0) @binding(0) var<storage, read> s0: StorageVec3;
+@group(0) @binding(1) var<storage, read_write> s1: StorageAtomic;
+@group(0) @binding(2) var<storage, read> s2: StorageNested;
+
+fn localNested(i: u32) -> f32 {
+  var buf: array<vec3<f32>, 4>;
+  return buf[i].x;
+}
+`
+  const layouts = computeWgslStructLayout(wgsl)
+
+  assert.equal(layouts.StorageVec3.unresolved, false)
+  assert.equal(layouts.StorageVec3.runtimeSized, true)
+  assert.equal(layouts.StorageVec3.fields.length, 2)
+  assert.equal(layouts.StorageVec3.fields[1].name, 'items')
+  assert.equal(layouts.StorageVec3.fields[1].offset, 16)
+  assert.equal(layouts.StorageVec3.fields[1].arrayStride, 16)
+  assert.equal(layouts.StorageVec3.fields[1].runtimeSized, true)
+
+  assert.equal(layouts.StorageAtomic.unresolved, false)
+  assert.equal(layouts.StorageAtomic.runtimeSized, true)
+  assert.equal(layouts.StorageAtomic.fields.length, 2)
+  assert.equal(layouts.StorageAtomic.fields[1].name, 'counters')
+  assert.equal(layouts.StorageAtomic.fields[1].offset, 4)
+  assert.equal(layouts.StorageAtomic.fields[1].arrayStride, 4)
+  assert.equal(layouts.StorageAtomic.fields[1].runtimeSized, true)
+
+  assert.equal(layouts.StorageNested.unresolved, false)
+  assert.equal(layouts.StorageNested.runtimeSized, true)
+  assert.equal(layouts.StorageNested.fields.length, 2)
+  assert.equal(layouts.StorageNested.fields[1].name, 'rows')
+  assert.equal(layouts.StorageNested.fields[1].offset, 4)
+  assert.equal(layouts.StorageNested.fields[1].arrayStride, 16)
+  assert.equal(layouts.StorageNested.fields[1].runtimeSized, true)
+
+  const abiRes = lintWgsl(wgsl, { rules: ['struct-abi'] })
+  assert.equal(abiRes.findings.length, 0)
+
+  const spillRes = lintWgsl(wgsl, { rules: ['spill-hazard'] })
+  assert.equal(spillRes.findings.length, 1)
+  assert.equal(spillRes.findings[0].code, 'spill-dynamic-index')
+})
