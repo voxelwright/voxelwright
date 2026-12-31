@@ -352,7 +352,9 @@ try {
   for (let k = 0; k < 6; k++) await ask('/world/ask', { by: 'ada', shots: [[ROUND, 1, 610 + k * 4, wall, 4040, 0, 0, -1, 60, 0], [WAVE, 620, wall, front + 2, 12, 4, 8]] })
   await ask('/world/ask', { by: 'ada', blast: [620, wall, front], radius: 6 })
   await ask('/world/ask', { by: 'ada', blast: mid(CRATER), radius: 8 })
-  await ask('/world/ask', { by: 'ada', blast: [913, high(913, 4092), 4092], radius: 5 })
+  // Leave enough changed ground outside the shed even when airborne cells
+  // land elsewhere. THEIRS starts at the shed edge and excludes the build.
+  await ask('/world/ask', { by: 'ada', blast: [913, high(913, 4092), 4092], radius: 6 })
   for (const b of [BOB, CAR]) await ask('/world/ask', { by: 'ada', blast: mid(b), radius: 7 })
   for (const [x, up] of [[460, 6], [500, 6], [480, 30], [470, 70]]) { await ask('/world/ask', { by: 'ada', blast: [x, high(x, 4000) + up, 3996], radius: 11 }); await sleep(120) }
   await still()
