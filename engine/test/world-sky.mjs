@@ -132,7 +132,8 @@ try {
     const run = (seconds) => { for (let i = 0; i < seconds * 10; i++) sky.step(0.1) }
     sky.set('fog')
     run(3)
-    assert.ok(Math.abs(march.front + 41_250) < 0.01 && march.fog === 1 && sky.moving)
+    assert.ok(Math.abs(march.front + 15_656.25) < 0.01 && march.fog === 1 && sky.moving,
+      'at three seconds the bank is thick and still more than 1.5 km west')
     return { march, sky, run }
   }
   for (const change of [{}, { rain: 0.5 }, { cloud: 0.7 }, { fog: 0.4 }]) {
@@ -210,6 +211,7 @@ try {
   assert.equal(a.choice.shared, false, 'and so does one whose record is no sky')
 }
 for (let f = 0; f <= 1; f += 0.01) { const b = bank(f, 500); assert.ok(b.fog >= 0 && b.fog <= 1 && Number.isFinite(b.front)) }
+assert.deepEqual(bank(0.25, 500), { fog: 1, front: -29_500 }, 'the shared bank still travels linearly with world weather')
 {
   let mono = 1000, off = T0 / 1000
   const air = airClock(() => off + mono / 1000, () => mono)

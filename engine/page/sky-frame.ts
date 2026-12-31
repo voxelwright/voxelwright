@@ -26,6 +26,11 @@ export interface SkyInput {
   /** The fog's strength, and how much of it the sky above a low bank still shows. */
   fogLvl: number
   fogSky: number
+  /** The sky fog ahead of the weather front, and the fraction of cloud cover in a low bank. */
+  marineSky?: number
+  cloudBank?: number
+  /** How much of the incoming weather bank has reached the eye, independent of marine fog. */
+  weatherBank?: number
   overcast: number
   /** How much of the day is left through twilight, 0 to 1. */
   dayFade: number
@@ -36,6 +41,29 @@ export interface SkyInput {
 }
 
 export type SkyMarch = Pick<Marcher, 'air' | 'rain' | 'cloud'>
+
+const mix = (a: number, b: number, t: number) => a * (1 - t) + b * t
+// At zero width keep the settled weather's strict threshold.
+const weatherMix = (strength: number, width: number) => strength <= 0 ? 0 : width > 0 ? Math.min(1, strength / width) : 1
+
+/** Set sky inputs at the eye, returning the full overcast for scene shadows. Front and eye are in 10 cm cells. */
+export function setSkyWeather(i: SkyInput, march: Pick<Marcher, 'rain' | 'cloud' | 'fog' | 'front'>, marine: number): number {
+  const level = Math.max(march.fog, marine)
+  // Ease the sky across 900 m either side of the eye. Mix the two skies *after* shaping the low bank:
+  // ramping strength first would turn a passing bank into high overcast and then clear it again.
+  const t = Math.max(0, Math.min(1, 0.5 + (march.front - i.v.eye[0]) / 18_000))
+  const arrival = t * t * (3 - 2 * t)
+  const low = 0.85 * getSkyControls().fogLowLying
+  const ahead = fogBank(marine), behind = fogBank(level)
+  const fullSky = level * (1 - low * behind)
+  i.fogLvl = mix(marine, level, arrival)
+  i.marineSky = marine * (1 - low * ahead)
+  i.fogSky = mix(i.marineSky, fullSky, arrival)
+  i.cloudBank = mix(ahead, behind, arrival)
+  i.weatherBank = arrival * fogBank(march.fog)
+  i.overcast = Math.max(march.rain, march.cloud, 0.72 * i.fogSky)
+  return Math.max(march.rain, march.cloud, 0.72 * fullSky)
+}
 
 interface MutableSkyLutParams {
   sunDir: readonly [number, number, number]
@@ -186,28 +214,35 @@ export function skyFrame(shown: SkyLight): SkyFrame {
       const crisp = airCloud > 0 && skyControls !== BAY_DAWN_SKY ? Math.min(1, skyControls.clearCloudCover / SKY_CONTROLS.clearCloudCover) * Math.max(0, 1 - Math.max(march.cloud, march.rain, fogSky) * 4) : 0
       dens += 2.6 * crisp
       erosion += 0.2 * crisp
+      // Keep the marine layer's light showers. Widen the fade only as weather fog arrives.
+      const marineSky = i.marineSky ?? fogSky
+      const wetFade = marineSky > 0 ? 0.1 * (i.weatherBank ?? 0) : 0.1
+      const cloudMix = weatherMix(march.cloud, wetFade)
       if (march.cloud > 0) {
-        cov = Math.max(cov, 0.58 + march.cloud * 0.32)
+        cov = mix(cov, Math.max(cov, 0.58 + march.cloud * 0.32), cloudMix)
         dens = Math.max(dens, 7.2 + march.cloud * 2.0)
         cType = Math.min(cType, 0.78 - march.cloud * 0.46)
-        erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
+        erosion = mix(erosion, Math.min(erosion, 0.36 - march.cloud * 0.12), cloudMix)
       }
-      // Style C (#1160): over a low dawn bank the sky stays mostly clear (`fogBankCloudCover`), not the fog's overcast.
-      const bankSky = skyControls.fogBankCloudCover > 0 ? skyControls.fogLowLying * fogBank(fogLvl) : 0
-      if (fogSky > 0) {
-        cov = Math.max(cov, 0.60 + fogSky * 0.26)
-        dens = Math.max(dens, 6.2 + fogSky * 1.8)
-        cType = Math.min(cType, 0.35)
-        erosion = Math.min(erosion, 0.24)
-      }
+      // Even thin marine fog shapes clouds. Fade rain back to that shape as the shower ends.
+      const bank = i.cloudBank ?? fogBank(fogLvl)
+      const shape = marineSky > 0 ? 1 : bank
+      cType = mix(cType, Math.min(cType, 0.35), shape)
+      erosion = mix(erosion, Math.min(erosion, 0.24), shape)
       if (march.rain > 0) {
-        cov = Math.max(cov, 0.66 + march.rain * 0.28)
+        const rainMix = weatherMix(march.rain, wetFade)
+        cov = mix(cov, Math.max(cov, 0.66 + march.rain * 0.28), rainMix)
         dens = Math.max(dens, 6.4 + march.rain * 2.8)
-        cType = Math.min(cType, 0.22)
-        erosion = Math.min(erosion, 0.20)
+        cType = mix(cType, Math.min(cType, 0.22), rainMix)
+        erosion = mix(erosion, Math.min(erosion, 0.20), rainMix)
       }
+      // Only the low part of the bank clears cover. With no marine layer, both weights rise
+      // together so the arriving front never produces a pulse of high overcast.
       const drySky = Math.max(0, 1 - Math.max(march.rain, march.cloud) * 4)
-      if (bankSky > 0 && drySky > 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky * drySky
+      const low = skyControls.fogBankCloudCover > 0 ? skyControls.fogLowLying * drySky : 0
+      const cover = Math.max(cov, 0.60 + fogSky * 0.26)
+      cov = mix(cov, cover, shape) + (skyControls.fogBankCloudCover - cover) * low * bank
+      dens = mix(dens, Math.max(dens, 6.2 + fogSky * 1.8), shape)
       // Style C golden hour (C-04, #1160): crisp sculpted clouds with bright gold sun-lit rims and rose-lavender shadow faces.
       const goldenCloud = goldenWarmAmount(skyControls, physSun[1], fogLvl) * drySky
       if (goldenCloud > 0) {
@@ -224,22 +259,16 @@ export function skyFrame(shown: SkyLight): SkyFrame {
       sunCol[1] = 3.40 * sunAtten * (1 + 0.65 * goldenCloud)
       sunCol[2] = 3.22 * sunAtten * (1 + 0.04 * goldenCloud)
       const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogSky)
-      const fogAmbBoost = fogSky > 0.05 || march.cloud > 0.1 ? Math.max(fogSky, march.cloud) : 0
-      if (fogAmbBoost > 0) {
-        ambSky[0] = 0.34 + 0.20 * fogAmbBoost
-        ambSky[1] = 0.42 + 0.18 * fogAmbBoost
-        ambSky[2] = 0.54 + 0.14 * fogAmbBoost
-        ambGnd[0] = 0.22 + 0.14 * fogAmbBoost
-        ambGnd[1] = 0.25 + 0.15 * fogAmbBoost
-        ambGnd[2] = 0.30 + 0.16 * fogAmbBoost
-      } else {
-        ambSky[0] = 0.30 + 0.08 * shown.low + 0.14 * goldenCloud
-        ambSky[1] = 0.44 - 0.12 * shown.low - 0.09 * goldenCloud
-        ambSky[2] = 0.68 - 0.26 * shown.low + 0.09 * goldenCloud
-        ambGnd[0] = 0.15 + 0.08 * shown.low + 0.08 * goldenCloud
-        ambGnd[1] = 0.17 - 0.02 * shown.low - 0.03 * goldenCloud
-        ambGnd[2] = 0.22 - 0.06 * shown.low + 0.11 * goldenCloud
-      }
+      const boost = Math.max(fogSky, march.cloud)
+      // Test the stationary layer alone. Applying its threshold to the moving sky would pop at 0.05.
+      const cloudAmbient = marineSky > 0 ? weatherMix(march.cloud - 0.1, wetFade) : cloudMix
+      const ambient = marineSky > 0.05 ? 1 : Math.max(bank, cloudAmbient)
+      ambSky[0] = mix(0.30 + 0.08 * shown.low + 0.14 * goldenCloud, 0.34 + 0.20 * boost, ambient)
+      ambSky[1] = mix(0.44 - 0.12 * shown.low - 0.09 * goldenCloud, 0.42 + 0.18 * boost, ambient)
+      ambSky[2] = mix(0.68 - 0.26 * shown.low + 0.09 * goldenCloud, 0.54 + 0.14 * boost, ambient)
+      ambGnd[0] = mix(0.15 + 0.08 * shown.low + 0.08 * goldenCloud, 0.22 + 0.14 * boost, ambient)
+      ambGnd[1] = mix(0.17 - 0.02 * shown.low - 0.03 * goldenCloud, 0.25 + 0.15 * boost, ambient)
+      ambGnd[2] = mix(0.22 - 0.06 * shown.low + 0.11 * goldenCloud, 0.30 + 0.16 * boost, ambient)
       cloud.renderSize = size
       cloud.cameraPosKm = posKm
       cloud.cameraForward = v.forward

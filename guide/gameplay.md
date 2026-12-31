@@ -277,7 +277,7 @@ On phones, every button is a `>= 44 px` frosted octagonal lens kept inside safe-
 
 ## Sky, sun and weather
 
-Three sky modes (`engine/page/modes.ts`): **Light** (17:15 clear), **Dark** (21:30 clear), and **SF now** (live San Francisco clock, sun/moon position via `almanac.ts`, and National Weather Service SFO `/weather` observations every 10 min via `services/deploy/worker.ts` mapped to **clear**, **overcast**, **fog**, or **rain**). Transitions ease smoothly (`weather.ts`); the Golden Gate has its own diurnal strait fog (`gateFog`); showers form downhill runoff puddles on desktop High/Ultra while wet grip applies city-wide. In multiplayer, the server owns the sky.
+Three sky modes (`engine/page/modes.ts`): **Light** (17:15 clear), **Dark** (21:30 clear), and **SF now** (live San Francisco clock, sun/moon position via `almanac.ts`, and National Weather Service SFO `/weather` observations every 10 min via `services/deploy/worker.ts` mapped to **clear**, **overcast**, **fog**, or **rain**). Local fog rolls east for 12 seconds (`weather.ts`). The bank slows near the starting viewpoint, crossing it at six seconds even if you move. The sky changes as the bank approaches you. The Golden Gate has its own diurnal strait fog (`gateFog`). Showers form downhill runoff puddles on desktop High/Ultra while wet grip applies city-wide. In multiplayer, the server owns the sky.
 
 ## Signs, banner planes, AI billboards & eggs
 
