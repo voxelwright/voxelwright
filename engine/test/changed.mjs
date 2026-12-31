@@ -15,7 +15,7 @@ const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-
 /** The checks that call the core's navigation and crowd (`nav_*`, `crowd_*`), by themselves or through the street. */
 const NAV = ['core', 'types', 'ffi-abi', 'nav-rvo', 'eqs-perception', 'crowd-wiring', 'walk-work', 'npc-avoid-physics', 'ped-stuck-sunk', 'ped-yield-car', 'folk-rise', 'folk-off-car', 'traffic-ai', 'street', 'street-between-steps', 'feedback-anomalies', 'pool-and-reach-bounds', 'phone-streaming-lifecycle', 'wasm-core-memory-soak', 'mover-memory-soak', 'phase4c-gpu', 'sf-residents', 'about']
 /** The checks that step the core's bodies (`bodies_*`, `living_*`), and those that look at what falls, breaks and drives. */
-const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'joints-fine-sectors',
+const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'perf-sim-lab-unit', 'joints-fine-sectors',
   'blast', 'blast-core', 'blast-mover', 'blast-reach', 'blast-latency', 'shop-front-blast', 'falls', 'rubble-ground', 'rubble-color', 'building-damage', 'city-demolition', 'cleave-clock', 'effects-clock', 'regrow-and-warm', 'fold-mends', 'server-mends', 'shop-front', 'prop-breakage', 'goods-breakage', 'planter-breakage',
   'sleep-watch', 'step-stats', 'mover-pace', 'frame-worker-fixes', 'worker-recovery', 'worker-resilience', 'mover-memory-soak', 'wasm-core-memory-soak', 'pool-and-reach-bounds', 'phase4c-gpu', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'brickmap-phase4b', 'paged-turns', 'paged-watchdog', 'world-fold',
   'living', 'driven', 'drivable', 'drives', 'even-car', 'timed-cars', 'timed-people', 'drive-pace', 'drive-lab', 'drive-feedback', 'fleet-handling', 'riding', 'turns', 'valet-hill', 'water', 'rotorcraft-worker', 'wrecker-worker', 'flight',
@@ -154,7 +154,7 @@ export const RULES = [
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
   [/^engine\/landing\//, 'the landing', ['types']],
   [/^engine\/perf\/(?:ab|dist-guard)\.mjs$/, 'the A/B runner, and what it and the play gate refuse to measure (#2872)', ['types', 'runners', 'perf-ab', 'perf-mcp', 'play-gate-crash', 'play-verdict']],
-  [/^engine\/perf\//, 'the Perf Lab (#2862)', ['perf-ab', 'perf-autopsy', 'perf-tape', 'perf-mcp', 'perf-frame-unit', 'perf-mem-unit', 'perf-isa-unit', 'perf-ceilings-unit', 'perf-damage-unit', 'perf-audio-unit', 'perf-readiness-unit']],
+  [/^engine\/perf\//, 'the Perf Lab (#2862)', ['perf-ab', 'perf-autopsy', 'perf-tape', 'perf-mcp', 'perf-frame-unit', 'perf-mem-unit', 'perf-isa-unit', 'perf-ceilings-unit', 'perf-damage-unit', 'perf-audio-unit', 'perf-readiness-unit', 'perf-sim-lab-unit', 'perf-sim-gate-unit']],
   [/^engine\/studio\/perf\.ts$/, 'the Perf Lab MCP tools', ['types', 'perf-mcp']],
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'shader-studio', 'build-server-regressions', 'buffer-qa', 'motion-lab', 'perf-mcp']],
   [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (voxels.world/studio)', ['types', 'podium']],
@@ -253,7 +253,7 @@ export const RULES = [
   [/^engine\/page\/offline(-ui)?\.ts$/, 'keeping a Place, a race corridor and release updates on the device (#1623)', ['types', 'stream-r5', 'stream-r3', 'settings-craft']],
   [/^engine\/(page\/build-skew\.ts|test\/build-skew\.mjs)$/, 'telling a player their build is no longer live when a lazy chunk will not load (#1732)', ['types', 'build-skew']],
   [/^engine\/page\/(emotes|moves|play-hud\/emote-wheel)\.ts$/, "the moves there are, the player's emotes and their wheel (#1968)", ['types', 'emotes', 'moves', 'character-motion', 'keys', 'ui-gates', ...REALM]],
-  [/^engine\/page\/anomalies\.ts$/, "the names of the core's ring of causes (#2883)", ['types', 'ffi-abi']],
+  [/^engine\/page\/anomalies\.ts$/, "the names of the core's ring of causes (#2883)", ['types', 'ffi-abi', 'perf-damage-unit', 'perf-sim-lab-unit']],
   [/^engine\/page\/(mover|worker-messages|step-budget|step-stats)\.ts$/, 'the worker that moves what is loose, how much time a step of it takes and what it says it was slow at (#1924)', ['types', 'mover-pace', 'foot-late', 'city-demolition', 'step-stats', 'frame-worker-fixes', 'mover-memory-soak', 'worker-resilience', 'wrecker-worker', 'rotorcraft-worker', ...REALM]],
   [/^engine\/(page\/hw-ui\/wgsl\/(panel|bindings)\.ts|test\/(hud-glass\.mjs|lib\/glass-stage\.ts))$/, "the glass of the HUD in play on the hardware pass, and the live picture its checks and the wheel's stand on (#2437)", ['types', 'hud-glass', 'wheel-glass', 'hw-ui-gpu', 'hw-ui-budget', 'wgsl-dawn-check']],
   [/^engine\/(page\/(radial|hw-ui\/(wheel-shape|wgsl\/wheel))\.ts|test\/wheel-glass\.mjs)$/, "the radial wheel: its shape, its own SVG, and its glass on the hardware pass (#2414)", ['types', 'wheel-glass', 'weapon-wheel', 'onfoot-radial-craft', 'hw-ui-gpu', 'hw-ui-budget', 'emotes', 'ui-gates']],
@@ -269,6 +269,7 @@ export const RULES = [
   // exports. What the rest of the core is built on (lib.rs, abi_check.rs, ffi/mod.rs, kinds, paged, bay) runs everything.
   [/^engine\/core\/src\/(?:ffi\/)?acoustics\.rs$/, 'how sound reaches the ear through walls, in the core', ['core', 'types', 'ffi-abi', 'acoustics', 'sound', 'sounded', 'follows', 'perf-tape', 'iphone-perf-fixes']],
   [/^engine\/core\/src\/(?:ffi\/nav\.rs|nav\/.+\.rs)$/, "the core's walkable tiles, paths, flow and crowd", NAV],
+  [/^engine\/core\/src\/(?:bin\/sim_lab|bodies\/sim_scenarios)\.rs$/, "the native demolition scenarios (#2883): offline, nothing a page calls", ['core', 'types', 'perf-sim-lab-unit', 'perf-sim-gate-unit']],
   [/^engine\/core\/src\/(?:bodies\/.+|ffi\/bodies|ffi\/living)\.rs$/, "the core's bodies: rubble, blasts, cars and people that move", BODIES],
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]

@@ -5,11 +5,13 @@
 //! cooked (`BAYC`) or raw (`BAY1`) Bay packs. Gated behind `#[cfg(any(test, feature = "offline-tools"))]`
 //! so slim browser Wasm (`--no-default-features --lib`) stays completely untouched.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::bodies::anomalies;
 use crate::bodies::{Bodies, Tier};
-use crate::kinds::{BRICK, CONCRETE, OWN, PLASTER, WOOD, kind};
+use crate::kinds::{BRICK, CONCRETE, OWN, PLASTER, WOOD, kind, material_name};
 use crate::tree::Kind;
 
 /// Maximum allowed rocket count per run so pathological CLI inputs fail cleanly instead of OOM-aborting.
@@ -648,6 +650,92 @@ fn targets_from_loaded_bay(kind_id: ScenarioKind, bounds: ([i32; 2], [i32; 2]), 
     out
 }
 
+/// Everything the ring of causes (`anomalies.rs`) told with one event, cause and material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CauseGroup {
+    pub event: &'static str,
+    pub cause: &'static str,
+    pub material: &'static str,
+    pub count: u64,
+    /// Cells of the boxes (of the body, for a sleeper), added up over the group: one box told twice counts twice.
+    pub total_cells: u64,
+    pub max_cells: u32,
+    /// Ticks (`advance` calls begun since the scenario started) of the first and last record.
+    pub first_tick: u32,
+    pub last_tick: u32,
+    /// The first body named in the group, 0 when none was.
+    pub sample_body_id: u32,
+}
+
+/// What brought about a scenario's anomalies, largest group first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CauseReport {
+    /// Records in `groups`. Those in `dropped` are not among them.
+    pub total: u64,
+    /// Records the ring had no room for.
+    pub dropped: u64,
+    pub groups: Vec<CauseGroup>,
+}
+
+/// The ring on while a scenario runs. Dropping it switches the ring off again, on an error or a panic too.
+struct CauseTally {
+    /// By event, cause and material, as the wire numbers them.
+    groups: BTreeMap<(u32, u32, u32), CauseGroup>,
+    dropped: u64,
+}
+
+impl CauseTally {
+    fn start() -> Self {
+        anomalies::set_enabled(true);
+        Self { groups: BTreeMap::new(), dropped: 0 }
+    }
+
+    /// Takes what the ring holds. It keeps only the first `MAX_ANOMALIES`, so it is emptied after every call into the
+    /// solver: a barrage tells of more than that, and the recovery's would be the ones lost.
+    fn drain(&mut self) {
+        if anomalies::len() == 0 {
+            return;
+        }
+        let (records, dropped) = anomalies::snapshot();
+        anomalies::clear();
+        self.dropped += u64::from(dropped);
+        for r in records {
+            let group = self.groups.entry((r.event_kind, r.cause_tag, r.material_kind)).or_insert(CauseGroup {
+                event: anomalies::event_name(r.event_kind),
+                cause: anomalies::cause_name(r.cause_tag),
+                material: material_name(r.material_kind),
+                count: 0,
+                total_cells: 0,
+                max_cells: 0,
+                first_tick: r.tick,
+                last_tick: r.tick,
+                sample_body_id: 0,
+            });
+            group.count += 1;
+            group.total_cells += u64::from(r.box_cells);
+            group.max_cells = group.max_cells.max(r.box_cells);
+            group.last_tick = r.tick;
+            if group.sample_body_id == 0 {
+                group.sample_body_id = r.body_id;
+            }
+        }
+    }
+
+    fn report(mut self) -> CauseReport {
+        self.drain();
+        let mut groups: Vec<CauseGroup> = std::mem::take(&mut self.groups).into_values().collect();
+        // (Stable: groups alike in both stay in the order of their numbers.)
+        groups.sort_by(|a, b| b.count.cmp(&a.count).then(b.total_cells.cmp(&a.total_cells)));
+        CauseReport { total: groups.iter().map(|g| g.count).sum(), dropped: self.dropped, groups }
+    }
+}
+
+impl Drop for CauseTally {
+    fn drop(&mut self) {
+        anomalies::set_enabled(false);
+    }
+}
+
 /// Pass/fail thresholds checked at the end of [`run_scenario`].
 #[derive(Clone, Copy, Debug)]
 pub struct ScenarioThresholds {
@@ -685,6 +773,8 @@ pub struct ScenarioConfig {
     pub spark: bool,
     pub bay_path: Option<PathBuf>,
     pub thresholds: ScenarioThresholds,
+    /// Say what brought about each reopening, forced flush, large solve, wide box and unsupported sleeper.
+    pub causes: bool,
 }
 
 impl ScenarioConfig {
@@ -700,6 +790,7 @@ impl ScenarioConfig {
             spark: true,
             bay_path: None,
             thresholds: ScenarioThresholds::default(),
+            causes: false,
         }
     }
 }
@@ -751,6 +842,8 @@ pub struct ScenarioReport {
     pub burning_end: u32,
     pub pass: bool,
     pub failures: Vec<String>,
+    /// `Some` when the run was asked for causes.
+    pub causes: Option<CauseReport>,
 }
 
 fn percentile(xs: &[f64], frac: f64) -> f64 {
@@ -903,6 +996,8 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
         return Err("fire_rate_hz must be finite and > 0".to_owned());
     }
 
+    let mut causes = cfg.causes.then(CauseTally::start);
+
     let (_bay_guard, targets, bay_label) = match &cfg.bay_path {
         Some(path) => {
             let (guard, bounds) = load_disk_bay(path)?;
@@ -980,6 +1075,9 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
         let tb = Instant::now();
         bodies.blast(at, cfg.blast_radius, None, cfg.spark);
         blast_times_ms.push(tb.elapsed().as_secs_f64() * 1e3);
+        if let Some(tally) = &mut causes {
+            tally.drain();
+        }
         let blast_st = crate::bodies::stats::take_tally();
         acc.forced_flushes = acc.forced_flushes.saturating_add(u64::from(blast_st.forced_jobs));
         acc.max_solve_cells = acc.max_solve_cells.max(blast_st.solve_cells).max(blast_st.forced_cells);
@@ -991,6 +1089,9 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
         if idx + 1 < targets.len() {
             for _ in 0..frames_per_rocket {
                 step_once(&mut bodies, dt, dt_f64, &mut acc);
+                if let Some(tally) = &mut causes {
+                    tally.drain();
+                }
             }
         }
     }
@@ -1010,6 +1111,9 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
             let unsup = bodies.asleep_unsupported();
             diag_s += td.elapsed().as_secs_f64();
             asleep_unsupported_peak = asleep_unsupported_peak.max(unsup);
+        }
+        if let Some(tally) = &mut causes {
+            tally.drain();
         }
     }
 
@@ -1052,6 +1156,7 @@ pub fn run_scenario(cfg: &ScenarioConfig) -> Result<ScenarioReport, String> {
         burning_end: acc.burning_end,
         pass: true,
         failures: Vec::new(),
+        causes: causes.map(CauseTally::report),
     };
     report.failures = evaluate_thresholds(&report, &cfg.thresholds);
     report.pass = report.failures.is_empty();
@@ -1130,6 +1235,7 @@ mod tests {
             burning_end: 0,
             pass: false,
             failures: Vec::new(),
+            causes: None,
         };
         let fails = evaluate_thresholds(&base, &ScenarioThresholds::default());
         assert_eq!(fails.len(), 4, "expected 4 invariant failures, got {fails:?}");
@@ -1197,5 +1303,93 @@ mod tests {
             "failures must cite forced_flushes: {:?}",
             report.failures
         );
+    }
+    /// A stressed barrage that fills the phone's queue of four, for a run that has every kind of thing to tell.
+    fn saturating(causes: bool) -> ScenarioConfig {
+        let mut cfg = ScenarioConfig::new(ScenarioKind::Shops);
+        cfg.tier = Tier::Phone;
+        cfg.rockets = 12;
+        cfg.fire_rate_hz = 60.0;
+        cfg.recovery_s = 1.0;
+        cfg.hz = 25;
+        cfg.causes = causes;
+        cfg
+    }
+
+    #[test]
+    fn sim_scenarios_causes_name_what_saturated_the_queue_and_change_nothing() {
+        let plain = run_scenario(&saturating(false)).expect("plain run");
+        assert_eq!(plain.causes, None, "causes are told only when asked for");
+        let told = run_scenario(&saturating(true)).expect("run with causes");
+        assert!(!anomalies::enabled(), "the ring must be off again after the run");
+        assert_eq!((anomalies::len(), anomalies::dropped()), (0, 0));
+
+        let causes = told.causes.as_ref().expect("a run asked for causes has them");
+        assert_eq!(causes.total, causes.groups.iter().map(|g| g.count).sum::<u64>());
+        assert_eq!(causes.dropped, 0, "emptied after every step, the ring never fills");
+        let flushes: Vec<_> = causes.groups.iter().filter(|g| g.event == "FORCED_FLUSH").collect();
+        assert_eq!(flushes.iter().map(|g| g.count).sum::<u64>(), told.forced_flushes, "each flush counted is a flush told: {flushes:?}");
+        assert!(flushes.iter().any(|g| g.cause == "BLAST" && g.total_cells > 0), "{flushes:?}");
+        for pair in causes.groups.windows(2) {
+            assert!((pair[0].count, pair[0].total_cells) >= (pair[1].count, pair[1].total_cells), "largest first: {pair:?}");
+        }
+        for g in &causes.groups {
+            assert!(g.first_tick <= g.last_tick && u64::from(g.max_cells) <= g.total_cells, "{g:?}");
+            assert!(!g.event.starts_with("UNNAMED") && !g.cause.starts_with("UNNAMED") && g.material != "unnamed", "{g:?}");
+        }
+
+        // The world goes the same way with the ring on.
+        let world = |r: &ScenarioReport| (r.forced_flushes, r.reopenings, r.max_solve_cells, r.peak_bodies, r.final_bodies, r.burning_peak, r.recovery_ms);
+        assert_eq!(world(&plain), world(&told));
+    }
+
+    #[test]
+    fn sim_scenarios_causes_leave_the_ring_off_after_an_error_or_a_panic() {
+        let mut cfg = saturating(true);
+        cfg.bay_path = Some(PathBuf::from("/nonexistent/tile.bayc"));
+        assert!(run_scenario(&cfg).is_err());
+        assert!(!anomalies::enabled(), "an error must not leave the ring on");
+
+        let panicked = std::panic::catch_unwind(|| {
+            let _tally = CauseTally::start();
+            anomalies::record(anomalies::EVENT_FORCED_FLUSH, 0, 0, 1);
+            panic!("a scenario that dies half way (expected by this test)");
+        });
+        assert!(panicked.is_err());
+        assert_eq!((anomalies::enabled(), anomalies::len()), (false, 0), "a panic must not leave the ring on");
+    }
+
+    #[test]
+    fn sim_scenarios_cause_tally_groups_sorts_and_counts_what_was_dropped() {
+        use anomalies::*;
+        let mut tally = CauseTally::start();
+        record(EVENT_FORCED_FLUSH, 0, 0, 500);
+        {
+            let _fire = scope_cause(CAUSE_FIRE_BURN, 0, u32::from(WOOD));
+            record(EVENT_SUPPORT_REOPENED, 0, 0, 10);
+        }
+        tally.drain();
+        bump_tick();
+        bump_tick();
+        {
+            let _fire = scope_cause(CAUSE_FIRE_BURN, 31, u32::from(WOOD));
+            record(EVENT_SUPPORT_REOPENED, 0, 0, 30);
+            let _crush = scope_cause(CAUSE_POST_SOLVE_CRUSH, 7, u32::from(BRICK));
+            for _ in 0..MAX_ANOMALIES + 4 {
+                record(EVENT_SOLVE_CELLS_LARGE, 0, 0, 60_000);
+            }
+        }
+        let report = tally.report();
+        assert!(!enabled());
+        assert_eq!((report.total, report.dropped), (2 + MAX_ANOMALIES as u64, 5));
+        let group = |event, cause, material, count, total_cells, max_cells, ticks: (u32, u32), sample_body_id| CauseGroup {
+            event, cause, material, count, total_cells, max_cells, first_tick: ticks.0, last_tick: ticks.1, sample_body_id,
+        };
+        let large = MAX_ANOMALIES as u64 - 1;
+        assert_eq!(report.groups, [
+            group("SOLVE_CELLS_LARGE", "POST_SOLVE_CRUSH", "brick", large, large * 60_000, 60_000, (2, 2), 7),
+            group("SUPPORT_REOPENED", "FIRE_BURN", "wood", 2, 40, 30, (0, 2), 31),
+            group("FORCED_FLUSH", "UNKNOWN", "none", 1, 500, 500, (0, 0), 0),
+        ]);
     }
 }

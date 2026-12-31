@@ -99,7 +99,7 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
     return r.stdout.trim().split('\n').at(-1).split(', ').sort()
   }
   assert.deepEqual(listed('engine/perf/ab-lib.mjs'),
-    ['ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'tape'].map((n) => 'perf-' + n).sort())
+    ['ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'sim-gate-unit', 'sim-lab-unit', 'tape'].map((n) => 'perf-' + n).sort())
   assert.deepEqual(listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
 })
 

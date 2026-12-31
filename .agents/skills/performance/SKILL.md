@@ -20,7 +20,7 @@ Depth and primary-source numbers live in `references/` (read only the file the t
 ## Non-negotiables
 
 Every optimization trades simplicity, compile time, or memory for speed, and earns its keep only when a profile proves it matters. What does not bend:
-- Measure before and after on a representative workload and quiet machine, with Perf Lab (`npm --prefix engine run -s perf`: `ceilings`, `frame`, `isa`, `autopsy`, `mem`, `tape`, `ab`, `damage`, `audio-track`, `readiness`) and, for smoothness, `node engine/test/play-gate.mjs`.
+- Measure before and after on a representative workload and quiet machine, with Perf Lab (`npm --prefix engine run -s perf`: `ceilings`, `frame`, `isa`, `autopsy`, `mem`, `tape`, `ab`, `damage`, `sim-lab`, `sim-gate`, `audio-track`, `readiness`) and, for smoothness, `node engine/test/play-gate.mjs`.
 - Never hold a JS view across a Wasm call that can grow linear memory.
 - Obey the iOS `WebContent` jetsam ceiling (`2048 MiB`, with WebGPU memory charged to it) independently of GPU shading tier (`#1573`, `#1613`).
 - True GPU cuts (`#2646`): never close shader work with TS-only file splits that re-concatenate into one uber-shader; keep GPU perf changes only when they hit `>= 0.4 ms` verified savings on RTX 4090 Ultra.
@@ -72,4 +72,4 @@ Report each finding with `file:line`, class (`bug`, `chain risk`, `design choice
 
 ## Perf Lab
 
-Before hand-rolling a probe, use the Perf Lab: `npm --prefix engine run -s perf` on the command line, or the `game_perf_*` MCP tools. It ranks what is left, isolates shader, pass, late-frame, memory and physics costs, and judges a change by paired A/B. Workflow, outputs and limits: [guide/perf-lab.md](../../../guide/perf-lab.md).
+Before hand-rolling a probe, use the Perf Lab: `npm --prefix engine run -s perf` on the command line, or the `game_perf_*` MCP tools (not for `damage`, `sim-lab`, `sim-gate`, `audio-track` or `readiness`). It ranks what is left, isolates shader, pass, late-frame, memory and physics costs, and judges a change by paired A/B. For physics and demolition work, loop on `sim-lab` (the native core, CPU only) and pass `sim-gate` (about 15 s once built, no GPU) before any GPU run. When support work reopens, floods or leaves something floating, add `--causes` to `sim-lab`, `sim-gate` or `damage`: it reads the core's `bodies_anomalies_*` ring and ranks the events by cause and material. Workflow, outputs and limits: [guide/perf-lab.md](../../../guide/perf-lab.md).

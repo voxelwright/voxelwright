@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use village_core::bodies::Tier;
 use village_core::bodies::sim_scenarios::{
-    MAX_ROCKETS, ScenarioConfig, ScenarioKind, ScenarioReport, ScenarioThresholds, run_scenario,
+    CauseReport, MAX_ROCKETS, ScenarioConfig, ScenarioKind, ScenarioReport, ScenarioThresholds, run_scenario,
 };
 
 const USAGE: &str = "\
@@ -31,6 +31,7 @@ Options:
   --max-recovery-ms <N>              Max simulated recovery time in ms (default: 2000)
   --min-realtime <f>                 Min simulated-to-wall realtime ratio (default: 1.0)
   --max-step-ms <f>                  Optional max single-step wall time in ms
+  --causes                           Say which event, cause and material opened the queues
   --json                             Emit machine-readable JSON to stdout
   -h, --help                         Show this help and exit
 
@@ -50,6 +51,7 @@ struct CliArgs {
     bay_path: Option<PathBuf>,
     thresholds: ScenarioThresholds,
     json: bool,
+    causes: bool,
 }
 
 enum ParseOutcome {
@@ -96,6 +98,7 @@ fn parse_args(args: &[String]) -> ParseOutcome {
     let mut bay_path: Option<PathBuf> = None;
     let mut thresholds = ScenarioThresholds::default();
     let mut json = false;
+    let mut causes = false;
 
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -110,6 +113,12 @@ fn parse_args(args: &[String]) -> ParseOutcome {
                     return ParseOutcome::Error("--json does not take a value".to_owned());
                 }
                 json = true;
+            }
+            "--causes" => {
+                if inline.is_some() {
+                    return ParseOutcome::Error("--causes does not take a value".to_owned());
+                }
+                causes = true;
             }
             "--scenario" => {
                 let val = match next_val(flag, inline, &mut iter) {
@@ -226,6 +235,7 @@ fn parse_args(args: &[String]) -> ParseOutcome {
         bay_path,
         thresholds,
         json,
+        causes,
     })
 }
 
@@ -277,6 +287,24 @@ fn push_json_opt_str(out: &mut String, v: Option<&str>) {
         Some(s) => push_json_str(out, s),
         None => out.push_str("null"),
     }
+}
+
+fn push_json_causes(out: &mut String, causes: &CauseReport) {
+    let _ = write!(out, "{{\"enabled\":true,\"total\":{},\"dropped\":{},\"groups\":[", causes.total, causes.dropped);
+    for (i, g) in causes.groups.iter().enumerate() {
+        out.push_str(if i > 0 { ",{\"event\":" } else { "{\"event\":" });
+        push_json_str(out, g.event);
+        out.push_str(",\"cause\":");
+        push_json_str(out, g.cause);
+        out.push_str(",\"material\":");
+        push_json_str(out, g.material);
+        let _ = write!(
+            out,
+            ",\"count\":{},\"total_cells\":{},\"max_cells\":{},\"first_tick\":{},\"last_tick\":{},\"sample_body_id\":{}}}",
+            g.count, g.total_cells, g.max_cells, g.first_tick, g.last_tick, g.sample_body_id
+        );
+    }
+    out.push_str("]}");
 }
 
 fn format_report_json(cli: &CliArgs, reports: &[ScenarioReport], total_wall_ms: f64) -> String {
@@ -368,7 +396,12 @@ fn format_report_json(cli: &CliArgs, reports: &[ScenarioReport], total_wall_ms: 
             }
             push_json_str(&mut out, msg);
         }
-        out.push_str("]}");
+        out.push(']');
+        if let Some(causes) = &r.causes {
+            out.push_str(",\"causes\":");
+            push_json_causes(&mut out, causes);
+        }
+        out.push('}');
     }
 
     out.push_str("]}");
@@ -410,6 +443,12 @@ fn format_report_human(reports: &[ScenarioReport], total_wall_ms: f64) -> String
         for f in &r.failures {
             let _ = writeln!(out, "  FAIL [{}]: {f}", r.scenario.as_str());
         }
+        if let Some(causes) = &r.causes {
+            let _ = writeln!(out, "  causes [{}]: {} told, {} dropped", r.scenario.as_str(), causes.total, causes.dropped);
+            for g in &causes.groups {
+                let _ = writeln!(out, "    {:>6} x {} by {} ({}), {} cells", g.count, g.event, g.cause, g.material, g.total_cells);
+            }
+        }
     }
     let all_pass = reports.iter().all(|r| r.pass);
     let _ = write!(
@@ -447,6 +486,7 @@ fn main() -> ExitCode {
         cfg.tier = cli.tier;
         cfg.bay_path = cli.bay_path.clone();
         cfg.thresholds = cli.thresholds;
+        cfg.causes = cli.causes;
 
         match run_scenario(&cfg) {
             Ok(report) => reports.push(report),
@@ -499,6 +539,7 @@ mod tests {
         assert_eq!(def.hz, 60);
         assert_eq!(def.tier, Tier::Desktop);
         assert!(!def.json);
+        assert!(!def.causes);
 
         let ParseOutcome::Run(all) = parse_args(&vec_s(&[
             "--scenario", "all",
@@ -511,6 +552,7 @@ mod tests {
             "--min-realtime", "2.5",
             "--max-step-ms", "16.5",
             "--json",
+            "--causes",
         ])) else {
             panic!("valid flags must parse");
         };
@@ -524,6 +566,7 @@ mod tests {
         assert_eq!(all.thresholds.min_realtime, 2.5);
         assert_eq!(all.thresholds.max_step_ms, Some(16.5));
         assert!(all.json);
+        assert!(all.causes);
     }
 
     #[test]
@@ -533,6 +576,7 @@ mod tests {
         assert!(matches!(parse_args(&vec_s(&["--scenario", "bogus"])), ParseOutcome::Error(_)));
         assert!(matches!(parse_args(&vec_s(&["--hz", "30"])), ParseOutcome::Error(_)));
         assert!(matches!(parse_args(&vec_s(&["--tier", "xbox"])), ParseOutcome::Error(_)));
+        assert!(matches!(parse_args(&vec_s(&["--causes=yes"])), ParseOutcome::Error(_)));
         assert!(matches!(parse_args(&vec_s(&["--unknown"])), ParseOutcome::Error(_)));
         assert!(matches!(parse_args(&vec_s(&["--rockets"])), ParseOutcome::Error(_)));
         assert!(matches!(parse_args(&vec_s(&["--rockets", "999999"])), ParseOutcome::Error(_)));
@@ -543,5 +587,22 @@ mod tests {
         let mut s = String::new();
         push_json_str(&mut s, "a\"b\\c\nd\te\x01");
         assert_eq!(s, "\"a\\\"b\\\\c\\nd\\te\\u0001\"");
+    }
+    #[test]
+    fn causes_are_in_the_report_only_when_asked_for() {
+        let run = |flags: &[&str]| {
+            let ParseOutcome::Run(cli) = parse_args(&vec_s(flags)) else { panic!("valid flags must parse") };
+            let mut cfg = ScenarioConfig::new(ScenarioKind::Clay);
+            (cfg.rockets, cfg.recovery_s, cfg.hz, cfg.causes) = (cli.rockets, cli.recovery_s, cli.hz, cli.causes);
+            let reports = [run_scenario(&cfg).expect("scenario must run")];
+            (format_report_json(&cli, &reports, 1.0), format_report_human(&reports, 1.0))
+        };
+        let (json, human) = run(&["--rockets", "2", "--recovery", "0.2", "--hz", "25"]);
+        assert!(!json.contains("causes") && !human.contains("causes"), "{json}\n{human}");
+        assert!(json.ends_with("]}]}"), "{json}");
+        let (json, human) = run(&["--rockets", "2", "--recovery", "0.2", "--hz", "25", "--causes"]);
+        assert!(json.contains("\"causes\":{\"enabled\":true,\"total\":"), "{json}");
+        assert!(json.contains("{\"event\":\"SUPPORT_REOPENED\",\"cause\":\"BLAST\",\"material\":\"none\",\"count\":"), "{json}");
+        assert!(human.contains("causes [clay]:"), "{human}");
     }
 }

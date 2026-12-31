@@ -184,8 +184,8 @@ fn release_latency_follows_world_time_at_low_frame_rates_and_bounds_queue() {
     }
 }
 
-/// SF-like Bay barrage benchmark: Salesforce Tower + Transamerica Pyramid heroes plus dense tall/medium
-/// mapped Bay buildings, 48 overlapping r=40 rockets fired at 4/s sweeping foot faces and neighboring
+/// SF-like Bay barrage benchmark: dense tall/medium mapped Bay buildings round two plots left empty for
+/// towers (`sim_scenarios::streaming_bench_spec`), 48 overlapping r=40 rockets fired at 4/s sweeping foot faces and neighboring
 /// buildings with Desktop sector cache budget (64). Measures sync (`main`) vs queued (`SupportJob`) at
 /// both 60 Hz (`dt = 1/60`) and stressed 25 Hz (`dt = 1/25`, matching headless WebGPU frame gaps) with
 /// an exact per-phase `advance()` split (gather, solve, revalidate, take, other).

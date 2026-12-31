@@ -2,10 +2,13 @@
 // node engine/perf/damage-latency.mjs analyze raw.json --json
 // node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8
 // node engine/perf/damage-latency.mjs analyze raw.json --transitions
+// node engine/perf/damage-latency.mjs analyze raw.json --causes
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
+import { formatCauses, groupAnomalies } from './causes.ts'
 import { stats } from './tape-lib.mjs'
 import { watchFrames, withSF } from './readiness.mjs'
 
@@ -24,6 +27,8 @@ const MAX_SUPPORT_TRANSITIONS = 24
 const HEAD_SUPPORT_TRANSITIONS = 12
 const TAIL_SUPPORT_TRANSITIONS = MAX_SUPPORT_TRANSITIONS - HEAD_SUPPORT_TRANSITIONS
 const MAX_ASLEEP_EVENTS = 32
+// Records of the core's ring of causes a run keeps. The rest are counted as dropped.
+const MAX_CAUSAL_ANOMALIES = 20_000
 const DEFAULT_TOP = 10
 const STEP_STATS_LABELS = [
   ['supportJobs', 'jobs'],
@@ -234,6 +239,13 @@ function buildRecoveryBreakdown(lastImpactMs, postSamples) {
   }
 }
 
+// What opened the queues, grouped. Undefined for a run without --causes, null for one whose core has no ring.
+function buildCausalBreakdown({ causalAnomalies, causalAnomaliesDropped }) {
+  if (!Array.isArray(causalAnomalies)) return causalAnomalies === null ? null : undefined
+  const whole = causalAnomalies.filter(row => ANOMALY_RECORD_FIELDS.every(field => count(row?.[field])))
+  return groupAnomalies(whole, count(causalAnomaliesDropped) ? causalAnomaliesDropped : 0)
+}
+
 // All timestamps in the raw file are ms on the page performance clock.
 // Absence of a prediction is normal. A missing confirmation, worker clock
 // or post-impact queue sample can never produce a clean bill of health.
@@ -316,13 +328,15 @@ export function analyzeDamageRun(raw, budgets = {}) {
   if (unresolvedAtEnd === null) missing.push('no worker sample after the last impact')
   if (unresolvedAtEnd) failures.push('support or simulation backlog unresolved at end')
   if (recoveryMs > recoveryLimit) failures.push('recovery exceeds ' + recoveryLimit + ' ms')
+  const causalBreakdown = buildCausalBreakdown(raw)
   const asleepEvents = raw.asleepUnsupported ?? []
   const asleepCount = Math.max(raw.asleepUnsupportedCount ?? 0, asleepEvents.length)
   return { verdict: raw.errors?.length ? 'INCOMPLETE' : failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
     reasons: [...new Set([...failures, ...missing])], presentationSource,
     impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd, recoveryBreakdown,
     ...(work.size ? { reactionWorkMs: Object.fromEntries([...work].map(([phase, list]) => [phase, summary(list)])) } : {}),
-    ...(asleepCount > 0 ? { asleepUnsupported: { count: asleepCount, events: asleepEvents.slice(0, MAX_ASLEEP_EVENTS) } } : {}) }
+    ...(asleepCount > 0 ? { asleepUnsupported: { count: asleepCount, events: asleepEvents.slice(0, MAX_ASLEEP_EVENTS) } } : {}),
+    ...(causalBreakdown !== undefined ? { causalBreakdown } : {}) }
 }
 
 // The page init script installs this module ahead of the original worker.
@@ -334,7 +348,7 @@ function workerProbe(url, fields) {
   // One survey can defer an impact for several turns. Count the whole
   // wait from the command's first arrival to its eventual reaction.
   const arrived = new Map()
-  let started, core
+  let started, core, ring
   self.addEventListener('message', ({ data }) => {
     if (data?.type !== 'paged') return
     started = performance.now()
@@ -348,9 +362,29 @@ function workerProbe(url, fields) {
   const descriptor = Object.getOwnPropertyDescriptor(proto, 'exports')
   Object.defineProperty(proto, 'exports', { ...descriptor, get() {
     const exports = descriptor.get.call(this)
-    if (exports.bodies_step_stats) core = exports
+    if (exports.bodies_step_stats) {
+      core = exports
+      if (fields.anomalies && ring !== core) watchCauses()
+    }
     return exports
   } })
+  // --causes: the core's opt-in ring (page/anomalies.ts), read out and emptied with every message, so that it never
+  // fills. A core built before it had one is left alone, and says nothing.
+  function watchCauses() {
+    ring?.bodies_anomalies_enable(0)
+    ring = core.bodies_anomalies_enable ? core : undefined
+    ring?.bodies_anomalies_enable(1)
+  }
+  function takeCauses() {
+    const rows = [], n = ring.bodies_anomalies_count(), dropped = ring.bodies_anomalies_dropped()
+    if (n) {
+      const width = fields.anomalies.length
+      const words = new Uint32Array(ring.memory.buffer, ring.bodies_anomalies_ptr() >>> 0, n * width)
+      for (let i = 0; i < n; i++) rows.push(Object.fromEntries(fields.anomalies.map((name, k) => [name, words[i * width + k]])))
+      ring.bodies_anomalies_clear()
+    }
+    return { rows, dropped }
+  }
   const post = self.postMessage
   self.postMessage = function (message, ...rest) {
     if (message.reactions?.length) {
@@ -376,12 +410,17 @@ function workerProbe(url, fields) {
         if (stepStats) message.perfStepStats = stepStats
       }
     }
+    if (ring && message && typeof message === 'object') {
+      const causes = takeCauses()
+      // An empty answer to a step still says that the ring is there.
+      if (causes.rows.length || message.step) message.perfCauses = causes
+    }
     return post.call(this, message, ...rest)
   }
 }
 
-function installDamage(probe, fields, maxAsleepEvents) {
-  let active = false, debt, shock
+function installDamage(probe, fields, maxAsleepEvents, maxCauses) {
+  let active = false, debt, shock, causes = null, causesDropped = 0
   const impacts = [], samples = [], asleepUnsupported = [], intents = new Map()
   let asleepUnsupportedCount = 0
   const now = () => performance.now()
@@ -413,6 +452,12 @@ function installDamage(probe, fields, maxAsleepEvents) {
             if (Array.isArray(rooms)) row.rooms = rooms.length
             if (patch?.length != null) row.patchLen = patch.length
           }
+        }
+        if (data.perfCauses) {
+          causes ??= []
+          const kept = data.perfCauses.rows.slice(0, maxCauses - causes.length)
+          causes.push(...kept)
+          causesDropped += data.perfCauses.dropped + data.perfCauses.rows.length - kept.length
         }
         // The mover repeats this at most twice a second for as long as a body floats.
         if (data.asleepUnsupported?.count > 0) {
@@ -455,7 +500,9 @@ function installDamage(probe, fields, maxAsleepEvents) {
     }
   }
 
-  globalThis.__damage = { impacts, samples, asleepUnsupported, get asleepUnsupportedCount() { return asleepUnsupportedCount }, begin() {
+  globalThis.__damage = { impacts, samples, asleepUnsupported, get asleepUnsupportedCount() { return asleepUnsupportedCount },
+    // Null when no worker's core had a ring to read.
+    get causalAnomalies() { return causes }, get causalAnomaliesDropped() { return causesDropped }, begin() {
     const { world, me } = globalThis.engine
     const pages = world.paged, edit = world.edit, asked = me.asked
     if (!pages) throw Error('damage latency requires the paged world')
@@ -517,19 +564,20 @@ function stepStatIndex(name) {
   return index
 }
 
-export function damageInitScript() {
+export function damageInitScript({ causes = false } = {}) {
   const fields = {
     length: STEP_STATS_FIELDS.length,
     support: stepStatIndex('supportLeft'),
     forced: stepStatIndex('forcedJobs'),
     causal: CAUSAL_STEP_STATS.map(name => [name, stepStatIndex(name)]),
+    ...(causes ? { anomalies: ANOMALY_RECORD_FIELDS } : {}),
   }
-  return '(' + watchFrames + ')(); (' + installDamage + ')(' + workerProbe + ',' + JSON.stringify(fields) + ',' + MAX_ASLEEP_EVENTS + ')'
+  return '(' + watchFrames + ')(); (' + installDamage + ')(' + workerProbe + ',' + JSON.stringify(fields) + ',' + MAX_ASLEEP_EVENTS + ',' + MAX_CAUSAL_ANOMALIES + ')'
 }
 
-async function run({ scene = 'drive', dist, recovery = '30' }) {
+async function run({ scene = 'drive', dist, recovery = '30', causes = false }) {
   if (!Number.isFinite(+recovery) || +recovery <= 0) throw Error('--recovery must be positive')
-  return withSF({ scene, dist, init: { content: damageInitScript() } }, async ({ page, drive, fire, errors }) => {
+  return withSF({ scene, dist, init: { content: damageInitScript({ causes }) } }, async ({ page, drive, fire, errors }) => {
     await page.evaluate(() => globalThis.__damage.begin())
     await fire()
     const route = scene === 'drive' ? await drive(30) : null
@@ -543,11 +591,12 @@ async function run({ scene = 'drive', dist, recovery = '30' }) {
       if (error.name !== 'TimeoutError') throw error
       errors.push('volley or recovery observation timed out')
     })
-    const raw = await page.evaluate(() => {
+    const raw = await page.evaluate(causes => {
       const { fired, blasts, inFlight, alerts } = globalThis.__stopDemolition()
-      const { impacts, samples, asleepUnsupported, asleepUnsupportedCount } = globalThis.__damage
-      return { demolition: { fired, blasts, inFlight, alerts }, impacts, samples, asleepUnsupported, asleepUnsupportedCount }
-    })
+      const { impacts, samples, asleepUnsupported, asleepUnsupportedCount, causalAnomalies, causalAnomaliesDropped } = globalThis.__damage
+      return { demolition: { fired, blasts, inFlight, alerts }, impacts, samples, asleepUnsupported, asleepUnsupportedCount,
+        ...(causes ? { causalAnomalies, causalAnomaliesDropped } : {}) }
+    }, causes)
     return { ...raw, scene, route, errors, presentationSource: 'post-submit-rAF' }
   })
 }
@@ -621,10 +670,18 @@ function formatTransitionsTable(rb) {
   return lines
 }
 
+function formatCausesTable(breakdown) {
+  if (breakdown) return ['', ...formatCauses(breakdown)]
+  return ['', breakdown === null
+    ? 'No causes: the core this run measured has no ring of causes (bodies_anomalies_*). Build it again and repeat the run.'
+    : 'No causes in this raw file: record it with `damage run --causes`.']
+}
+
 // The terminal view of a report. --json and --report keep every field.
 // `impacts` adds the table of the `top` slowest rows in `r.impactRows`.
 // `transitions` adds the post-impact `supportDepth` transitions table.
-export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, transitions = false } = {}) {
+// `causes` adds the Pareto table of what opened the queues.
+export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, transitions = false, causes = false } = {}) {
   const ms = n => Number.isFinite(n) ? Number(n.toFixed(1)) + ' ms' : 'n/a'
   const drain = n => n == null ? 'not drained' : ms(n)
   const latency = (name, m, limit) => `  ${name.padEnd(10)} ${m.count
@@ -655,6 +712,7 @@ export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, tran
     ...r.reasons.map(reason => '  - ' + reason),
     ...(impacts ? formatImpactTable(r.impactRows ?? [], top, r.impacts) : []),
     ...(transitions ? formatTransitionsTable(r.recoveryBreakdown) : []),
+    ...(causes ? formatCausesTable(r.causalBreakdown) : []),
   ].join('\n')
 }
 
@@ -664,8 +722,8 @@ async function save(path, value, indent) {
 }
 
 const usage = `node engine/perf/damage-latency.mjs <command> [--json]
-  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json] [--impacts [--top 10]] [--transitions]
-  analyze raw.json [--report report.json] [--impacts [--top 10]] [--transitions]
+  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
+  analyze raw.json [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
 --out saves the raw events and --report the analyzed report, so one run can
 save both. run --out raw.json --json > analysis.json does the same by redirect.
 --impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
@@ -674,6 +732,10 @@ adds them to the JSON as impactRows. A hit that was never confirmed comes first.
 terminal (including bodies, burning and that single step/action's sparse
 StepStats when recorded; --json and --report already include
 recoveryBreakdown.supportTransitions).
+--causes makes run switch on the core's ring of causes, and prints what opened the
+support and wide queues, forced a flush or slept unsupported, by event, cause and
+material, the most frequent first (causalBreakdown in the JSON). It covers the
+whole run from the first shot. analyze needs a raw file recorded with it.
 Hops: post (hit to worker post), qWait (wait for the worker), wTurn (worker
 turn), ret (reply to the page), apply (page applies it), toSub (to the canvas
 submit), raf (to the next animation frame).
@@ -686,7 +748,7 @@ async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
     dist: str, out: str, report: str, scene: str, recovery: str, top: str,
-    impacts: { type: 'boolean' }, transitions: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    impacts: { type: 'boolean' }, transitions: { type: 'boolean' }, causes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   const [command, path] = args
@@ -717,7 +779,7 @@ async function main() {
   if (opts.impacts) report.impactRows = worstImpacts(buildImpactRows(raw), top)
   if (opts.report) await save(opts.report, report, 2)
   if (opts.json) console.log(JSON.stringify(report))
-  else console.log(formatDamageReport(report, { impacts: opts.impacts, top, transitions: opts.transitions }))
+  else console.log(formatDamageReport(report, { impacts: opts.impacts, top, transitions: opts.transitions, causes: opts.causes }))
   process.exitCode = report.verdict === 'PASS' ? 0 : report.verdict === 'FAIL' ? 1 : 2
 }
 

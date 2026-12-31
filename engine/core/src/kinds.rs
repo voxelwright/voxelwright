@@ -22,6 +22,15 @@ pub const LAMP: u8 = 15;
 /// One more than the last material.
 pub const MATERIALS: u8 = 16;
 
+/// What a material is called in the offline reports, `none` for 0 (`perf/sim-lab.test.ts` holds it to `rules/blows.ts`).
+#[cfg(any(test, feature = "offline-tools"))]
+pub const fn material_name(material: u32) -> &'static str {
+    const NAMES: [&str; MATERIALS as usize] = [
+        "none", "earth", "rock", "grass", "sand", "water", "asphalt", "concrete", "brick", "plaster", "wood", "glass", "steel", "leaves", "roofing", "lamp",
+    ];
+    if material < MATERIALS as u32 { NAMES[material as usize] } else { "unnamed" }
+}
+
 /// Colour 0 is the material's own. 1 to 15 run from white to black.
 pub const OWN: u8 = 0;
 pub const WHITE: u8 = 1;

@@ -82,6 +82,8 @@ const ALL_CHECKS = [
   ['perf-damage-unit', 'node', ['perf/damage-latency.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-audio-unit', 'node', ['perf/audio-track.test.mjs', '--unit'], false, here, { noCore: true }],
   ['perf-readiness-unit', 'node', ['perf/readiness.test.mjs', '--unit'], false, here, { noCore: true }],
+  ['perf-sim-lab-unit', 'node', ['perf/sim-lab.test.ts', '--unit'], false, here, { noCore: true }],
+  ['perf-sim-gate-unit', 'node', ['perf/sim-gate.test.ts', '--unit'], false, here, { noCore: true }],
   ['phase6-restir-march', 'node', ['--test', '../games/voxels-world/test/unit/1875-phase6-restir-march.test.mjs'], false, here, { noCore: true }],
   ['far-jitter-handoff', 'node', ['--test', '../games/voxels-world/test/unit/far-jitter-handoff.test.mjs'], false, here, { noCore: true }],
   ['play-gate-crash', 'node', ['--test', '../games/voxels-world/test/unit/play-gate-crash.mjs'], false, here, { noCore: true }],
