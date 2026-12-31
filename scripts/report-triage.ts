@@ -296,6 +296,28 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+function safeStr(v: unknown): string {
+  return typeof v === 'string' ? v : ''
+}
+
+function safeNum(v: unknown, fallback = 0): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v)
+    if (Number.isFinite(n)) return n
+  }
+  return fallback
+}
+
+function safeOptionalNum(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v)
+    if (Number.isFinite(n)) return n
+  }
+  return null
+}
+
 function matchWord<Word extends string>(words: readonly Word[], raw: unknown): Word | undefined {
   if (typeof raw !== 'string') return undefined
   const s = raw.trim().toLowerCase()
@@ -383,12 +405,12 @@ function normalizeIsoDate(raw: string, fallback = DEFAULT_ACTIVE_SINCE) {
   return new Date(ms).toISOString()
 }
 
-function escapeFence(text: string) {
-  return String(text ?? '').replace(/```/g, '\\`\\`\\`').replace(/<<<|>>>/g, ' ')
+function escapeFence(text: unknown) {
+  return safeStr(text).replace(/```/g, '\\`\\`\\`').replace(/<<<|>>>/g, ' ')
 }
 
 function stableHash(input: string, len = 10) {
-  return createHash('sha256').update(String(input)).digest('hex').slice(0, len)
+  return createHash('sha256').update(safeStr(input)).digest('hex').slice(0, len)
 }
 
 function allowlistKind(raw: unknown): TriageAnomaly['kind'] {
@@ -416,8 +438,8 @@ function allowlistTile(raw: unknown) {
 }
 
 /** Scans untrusted player/classifier/anomaly text (including raw kind/severity/tile/graphics) for prompt-injection markers. */
-export function detectPromptInjection(rawText: string) {
-  const text = String(rawText ?? '')
+export function detectPromptInjection(rawText: unknown) {
+  const text = safeStr(rawText)
   if (!text) return { flagged: false, reasons: [] }
   const reasons: string[] = []
   for (const [re, tag] of INJECTION_PATTERNS) {
@@ -472,7 +494,7 @@ export function parseReportRow(row: ReportRow, target: Target = 'prod'): TriageR
   const rawInjection = detectPromptInjection(collectRawUntrustedStrings(row, context))
 
   const rawAnomalies: StoredAnomaly[] = Array.isArray(context?.anomalies)
-    ? context.anomalies.filter((a) => a && typeof a === 'object')
+    ? context.anomalies.filter((a) => a && typeof a === 'object' && !Array.isArray(a))
     : []
   const anomalies = rawAnomalies.map((a) => ({
     ...a,
@@ -480,10 +502,10 @@ export function parseReportRow(row: ReportRow, target: Target = 'prod'): TriageR
     severity: allowlistSeverity(a.severity),
   }))
 
-  const client = context?.client && typeof context.client === 'object'
+  const client = isRecord(context?.client)
     ? {
       ...context.client,
-      ...(context.client.settings && typeof context.client.settings === 'object'
+      ...(isRecord(context.client.settings)
         ? {
           settings: {
             ...context.client.settings,
@@ -494,48 +516,51 @@ export function parseReportRow(row: ReportRow, target: Target = 'prod'): TriageR
     }
     : null
 
-  const cell =
-    row.cell_x !== null && row.cell_x !== undefined &&
-    row.cell_y !== null && row.cell_y !== undefined &&
-    row.cell_z !== null && row.cell_z !== undefined
-      ? [Number(row.cell_x), Number(row.cell_y), Number(row.cell_z)]
-      : null
+  const cellX = safeOptionalNum(row.cell_x)
+  const cellY = safeOptionalNum(row.cell_y)
+  const cellZ = safeOptionalNum(row.cell_z)
+  const cell = cellX !== null && cellY !== null && cellZ !== null ? [cellX, cellY, cellZ] : null
+  const safeId = typeof row.id === 'string'
+    ? row.id
+    : typeof row.id === 'number' && Number.isFinite(row.id)
+      ? String(row.id)
+      : ''
 
   return {
     target: target === 'dev' ? 'dev' : 'prod',
-    id: String(row.id),
-    created_at: String(row.created_at || ''),
-    city_id: String(row.city_id || 'sf'),
-    grid_cell: String(row.grid_cell || 'global'),
-    category: String(row.category || 'other'),
-    message: sanitizeUntrustedText(row.message || '', 600),
+    id: safeId,
+    created_at: safeStr(row.created_at),
+    city_id: safeStr(row.city_id) || 'sf',
+    grid_cell: safeStr(row.grid_cell) || 'global',
+    category: safeStr(row.category) || 'other',
+    message: sanitizeUntrustedText(safeStr(row.message), 600),
     cell,
-    lat: typeof row.lat === 'number' ? row.lat : null,
-    lon: typeof row.lon === 'number' ? row.lon : null,
+    lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : null,
+    lon: typeof row.lon === 'number' && Number.isFinite(row.lon) ? row.lon : null,
     tile: allowlistTile(row.tile),
-    street: sanitizeUntrustedText(row.street || '', 100) || null,
-    release_sha: sanitizeUntrustedText(row.release_sha || context?.release || '', 64) || null,
-    build: sanitizeUntrustedText(row.build || context?.build || '', 48) || null,
-    commit: sanitizeUntrustedText(context?.commit || '', 16) || null,
-    sessionId: sanitizeUntrustedText(context?.sessionId || '', 64) || null,
-    bucket: String(row.bucket || 'other'),
-    pipeline_system: String(row.pipeline_system || 'other'),
-    canonical_issue: sanitizeUntrustedText(row.canonical_issue || '', 120) || '',
+    street: sanitizeUntrustedText(safeStr(row.street), 100) || null,
+    release_sha: sanitizeUntrustedText(safeStr(row.release_sha) || safeStr(context?.release), 64) || null,
+    build: sanitizeUntrustedText(safeStr(row.build) || safeStr(context?.build), 48) || null,
+    commit: sanitizeUntrustedText(safeStr(context?.commit), 16) || null,
+    sessionId: sanitizeUntrustedText(safeStr(context?.sessionId), 64) || null,
+    bucket: safeStr(row.bucket) || 'other',
+    pipeline_system: safeStr(row.pipeline_system) || 'other',
+    canonical_issue: sanitizeUntrustedText(safeStr(row.canonical_issue), 120) || '',
     severity: allowlistSeverity(row.severity || 'low'),
-    r2_shot_key: row.r2_shot_key || null,
-    r2_trace_key: row.r2_trace_key || null,
-    shot_bytes: Number(row.shot_bytes || 0),
-    trace_bytes: Number(row.trace_bytes || 0),
-    hotspot_status: String(row.hotspot_status || 'open'),
-    hotspot_resolved_at: row.hotspot_resolved_at ? String(row.hotspot_resolved_at) : null,
-    github_issue_number: row.github_issue_number !== undefined && row.github_issue_number !== null ? Number(row.github_issue_number) : null,
+    r2_shot_key: typeof row.r2_shot_key === 'string' && row.r2_shot_key ? row.r2_shot_key : null,
+    r2_trace_key: typeof row.r2_trace_key === 'string' && row.r2_trace_key ? row.r2_trace_key : null,
+    shot_bytes: safeNum(row.shot_bytes, 0),
+    trace_bytes: safeNum(row.trace_bytes, 0),
+    hotspot_status: safeStr(row.hotspot_status) || 'open',
+    hotspot_resolved_at: typeof row.hotspot_resolved_at === 'string' && row.hotspot_resolved_at ? row.hotspot_resolved_at : null,
+    github_issue_number: safeOptionalNum(row.github_issue_number),
     // Server-verified flags written exclusively by the Worker (never trusted from raw client payload).
     ownerVerified: context?.ownerVerified === true,
     urgent: context?.urgent === true,
     injectionReasons: rawInjection.reasons,
     anomalies,
-    previousCrash: context?.previousCrash ?? null,
-    summary: context?.summary ?? null,
+    previousCrash: isRecord(context?.previousCrash) ? context.previousCrash : null,
+    summary: isRecord(context?.summary) ? context.summary : null,
     client,
     pick: context?.pick ?? null,
   }
@@ -593,7 +618,7 @@ function classifySingleReport(r: TriageReport): ReportClass {
       hasPerf = true
       signals.push('anomaly:pool_exhausted')
     } else if (kind === 'memory_pressure' && sev === 'high') {
-      const rawReason = String(a.detail?.reason || '').trim().toLowerCase()
+      const rawReason = safeStr(a.detail?.reason).trim().toLowerCase()
       const safeReason = KNOWN_MEMORY_REASONS.has(rawReason) ? rawReason : 'high'
       if (isPerfReport || safeReason === 'sustained_growth' || safeReason === 'oom') {
         hasPerf = true
@@ -603,7 +628,7 @@ function classifySingleReport(r: TriageReport): ReportClass {
       hasPerf = true
       signals.push('anomaly:low_frame_rate')
     } else if (kind === 'frame_stall' && isPerfReport) {
-      const gap = Number(a.detail?.gpuIntervalMs ?? a.detail?.gapMs ?? a.detail?.frameMs ?? 0)
+      const gap = finiteNum(a.detail?.gpuIntervalMs) ?? finiteNum(a.detail?.gapMs) ?? finiteNum(a.detail?.frameMs) ?? 0
       if (sev === 'high' || gap >= 150) {
         hasPerf = true
         signals.push('anomaly:frame_stall_severe')
@@ -720,9 +745,9 @@ function specificFaultSignature(report: TriageReport) {
   if (!best || bestRank < 1) return null
 
   const kind = best.kind
-  const d: AnomalyDetail = best.detail || {}
+  const d: AnomalyDetail = isRecord(best.detail) ? best.detail : {}
   if (kind === 'runtime_error' || kind === 'gpu_fault' || kind === 'device_lost') {
-    const norm = String(d.message || best.summary || '')
+    const norm = (safeStr(d.message) || safeStr(best.summary))
       .toLowerCase()
       .replace(/^(?:frame error|uncaught(?:\s+\w*error)?|unhandled(?:\s+promise)?\s+rejection|typeerror|referenceerror|rangeerror)\s*:\s*/i, '')
       .replace(/\d+/g, '#')
@@ -731,21 +756,22 @@ function specificFaultSignature(report: TriageReport) {
     return `anomaly:${kind}:${norm ? stableHash(norm, 8) : 'global'}`
   }
   if (kind === 'worker_lost') {
-    const which = String(d.which || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'unknown'
-    const cause = String(d.cause || 'lost').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'lost'
+    const which = (safeStr(d.which) || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'unknown'
+    const cause = (safeStr(d.cause) || 'lost').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'lost'
     return `anomaly:worker_lost:${which}:${cause}`
   }
   if (kind === 'unclean_exit') {
-    const mode = String(report.previousCrash?.mode || d.breadcrumb?.mode || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'unknown'
-    const buildSlug = String(report.commit || report.build || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'unknown'
+    const crumbMode = isRecord(d.breadcrumb) ? safeStr(d.breadcrumb.mode) : ''
+    const mode = (safeStr(report.previousCrash?.mode) || crumbMode || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'unknown'
+    const buildSlug = (safeStr(report.commit) || safeStr(report.build) || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 16) || 'unknown'
     return `anomaly:unclean_exit:${report.target}:${report.city_id}:${buildSlug}:${mode}`
   }
   if (kind === 'input_lockup') {
-    const reason = String(d.reason || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 20) || 'unknown'
+    const reason = (safeStr(d.reason) || 'unknown').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 20) || 'unknown'
     return `anomaly:input_lockup:${reason}`
   }
   if (kind === 'memory_pressure') {
-    const reason = String(d.reason || 'critical').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 20) || 'critical'
+    const reason = (safeStr(d.reason) || 'critical').replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 20) || 'critical'
     return `anomaly:memory_pressure:${reason}`
   }
   return `anomaly:${kind}:${report.city_id}:${report.grid_cell}`
@@ -1680,10 +1706,31 @@ export function buildSanitizedTraceSummary(trace: SentTrace | null): SanitizedTr
     if (count > prev) anomaliesByKind[ak] = count
   }
 
-  const anomalies: SanitizedTraceAnomaly[] = [...grouped.values()]
+  const MAX_SUMMARY_ANOMALIES = 10
+  const rankedAnomalies: SanitizedTraceAnomaly[] = [...grouped.values()]
     .map(({ best, occurrences }) => (occurrences > 1 ? { ...best, occurrences } : best))
     .sort(compareAnomalies)
-    .slice(0, 10)
+
+  let anomalies: SanitizedTraceAnomaly[]
+  if (rankedAnomalies.length <= MAX_SUMMARY_ANOMALIES) {
+    anomalies = rankedAnomalies
+  } else {
+    // Reserve 1 slot per distinct critical/high known kind so one noisy kind cannot crowd out other critical/high kinds.
+    const pickedIndices = new Set<number>()
+    const reservedKinds = new Set<TriageKind>()
+    for (let i = 0; i < rankedAnomalies.length && pickedIndices.size < MAX_SUMMARY_ANOMALIES; i++) {
+      const a = rankedAnomalies[i]
+      if (a.kind === 'unknown') continue
+      if (a.severity !== 'critical' && a.severity !== 'high') continue
+      if (reservedKinds.has(a.kind)) continue
+      reservedKinds.add(a.kind)
+      pickedIndices.add(i)
+    }
+    for (let i = 0; i < rankedAnomalies.length && pickedIndices.size < MAX_SUMMARY_ANOMALIES; i++) {
+      pickedIndices.add(i)
+    }
+    anomalies = [...pickedIndices].sort((a, b) => a - b).map((i) => rankedAnomalies[i])
+  }
 
   // Sanitized previousCrash (real CrashBreadcrumb fields only: behindLoader, hidden, at, lost, memory).
   const pcRaw = isRecord(trace.previousCrash) ? trace.previousCrash : uncleanExitCrumb
@@ -1747,6 +1794,31 @@ export function buildSanitizedTraceSummary(trace: SentTrace | null): SanitizedTr
   }
 }
 
+function isTraceSummaryStale(summaryPath: string | null | undefined): boolean {
+  if (!summaryPath || !existsSync(summaryPath)) return true
+  try {
+    const cached: unknown = JSON.parse(readFileSync(summaryPath, 'utf8'))
+    return !isRecord(cached) || cached.version !== 3
+  } catch {
+    return true
+  }
+}
+
+function rebuildTraceSummaryIfStale(tracePath: string, summaryPath: string): string | null {
+  if (!isTraceSummaryStale(summaryPath)) return summaryPath
+  try {
+    const parsedTrace = JSON.parse(readFileSync(tracePath, 'utf8'))
+    const rebuilt = buildSanitizedTraceSummary(parsedTrace)
+    if (rebuilt) {
+      writeFileSync(summaryPath, JSON.stringify(rebuilt, null, 2) + '\n')
+      return summaryPath
+    }
+  } catch {
+    // Keep raw trace for replay.mjs even if summary rebuild fails.
+  }
+  return existsSync(summaryPath) ? summaryPath : null
+}
+
 /** Downloads D1 blobs one kind at a time with bounded gzip expansion, per-report error isolation, and bounded retries (N8). */
 export function syncReportBlobs(target: Target, dbId: string, report: TriageReport, stateDir: string, { exec = execFileSync, prevAttempts = 0 }: RunOptions & { prevAttempts?: number } = {}): ReportBlobs {
   const dir = join(stateDir, 'blobs', target, report.id)
@@ -1778,27 +1850,7 @@ export function syncReportBlobs(target: Target, dbId: string, report: TriageRepo
 
   // Auto-rebuild missing or pre-v3 cached summaries from the local trace without re-fetching D1.
   if (result.tracePath) {
-    let needsRebuild = !result.traceSummaryPath
-    if (!needsRebuild && result.traceSummaryPath) {
-      try {
-        const cached: unknown = JSON.parse(readFileSync(result.traceSummaryPath, 'utf8'))
-        if (!isRecord(cached) || cached.version !== 3) needsRebuild = true
-      } catch {
-        needsRebuild = true
-      }
-    }
-    if (needsRebuild) {
-      try {
-        const parsedTrace = JSON.parse(readFileSync(result.tracePath, 'utf8'))
-        const rebuilt = buildSanitizedTraceSummary(parsedTrace)
-        if (rebuilt) {
-          writeFileSync(cachedSummary, JSON.stringify(rebuilt, null, 2) + '\n')
-          result.traceSummaryPath = cachedSummary
-        }
-      } catch {
-        // Keep raw trace for replay.mjs even if summary rebuild fails.
-      }
-    }
+    result.traceSummaryPath = rebuildTraceSummaryIfStale(result.tracePath, cachedSummary)
   }
 
   const kindsToFetch: ('shot' | 'trace')[] = []
@@ -1906,8 +1958,8 @@ function queryPagedReportsForTarget(target: Target, dbId: string, sinceIso: stri
       collected.push(parseReportRow(row, target))
     }
     const last = rows[rows.length - 1]
-    curTs = String(last.created_at || curTs)
-    curId = String(last.id || curId)
+    curTs = safeStr(last.created_at) || curTs
+    curId = safeStr(last.id) || curId
     if (rows.length < pageSize) break
   }
 
@@ -2265,8 +2317,10 @@ function classifyRoutingAnomaly(
   out: Pick<TraceSummaryRoutingSignals, 'hasForegroundFrameStall' | 'hasMemoryPressureOrOomExit' | 'hasPhysicsOrDemoAnomaly' | 'hasForegroundLowFps'>,
 ) {
   if (kind === 'unknown') return
-  if ((kind === 'frame_stall' || kind === 'paged_stall') && !behindLoader) {
+  if (kind === 'frame_stall' && !behindLoader) {
     out.hasForegroundFrameStall = true
+  } else if (kind === 'paged_stall' && !behindLoader) {
+    out.hasPhysicsOrDemoAnomaly = true
   } else if (kind === 'memory_pressure' && (!behindLoader || severity === 'critical' || severity === 'high')) {
     out.hasMemoryPressureOrOomExit = true
   } else if (kind === 'pool_exhausted' && !behindLoader) {
@@ -2414,8 +2468,9 @@ export function recommendPerfLabCommands(cluster: ReportCluster): RecommendedPer
     push('Profile memory peaks & leaks (phone budget)', 'npm --prefix engine run -s perf -- mem run --profile phone --route tower --dist <dist>')
   }
   if (hasPhysicsOrDemo) {
-    push('Run native CPU demolition & sleep loop', 'node engine/perf/sim-lab.ts --scenario all')
-    push('Measure demolition impact latency & support transitions', 'npm --prefix engine run -s perf -- damage run --scene drive --dist <dist> --impacts --transitions')
+    push('Run native CPU demolition & sleep loop with cause attribution', 'npm --prefix engine run -s perf -- sim-lab --scenario all --causes')
+    push('Run CPU-only simulation gate (<15 s once built)', 'npm --prefix engine run -s perf -- sim-gate --causes')
+    push('Measure demolition impact latency, transitions & causes', 'npm --prefix engine run -s perf -- damage run --scene drive --dist <dist> --impacts --transitions --causes')
   }
   if (hasLowFpsOrGpu) {
     push('Benchmark GPU pass breakdown', 'npm --prefix engine run -s perf -- frame bench --view clay-wide --pass march-shade --passes')
@@ -2477,6 +2532,8 @@ export function formatHardenedClusterBrief(cluster: ReportCluster) {
   const singleTarget = (cluster.targets?.length ?? 0) === 1
 
   const structuredSamples = reports.slice(0, 8).map((r) => {
+    const fpsP50 = posNum(r.summary?.fpsP50)
+    const worstGapMs = posNum(r.summary?.worstGapMs)
     const bits = [
       `${singleTarget ? r.id : `${r.target}:${r.id}`} (${r.created_at})`,
       r.ownerVerified ? 'owner=yes' : null,
@@ -2484,8 +2541,8 @@ export function formatHardenedClusterBrief(cluster: ReportCluster) {
       !singleCommit && r.commit ? `commit=${r.commit}` : null,
       r.cell ? `cell=[${r.cell.join(',')}]` : null,
       r.tile ? `tile=${r.tile}` : null,
-      r.summary?.fpsP50 ? `fpsP50=${r.summary.fpsP50}` : null,
-      r.summary?.worstGapMs ? `worstGapMs=${r.summary.worstGapMs}` : null,
+      fpsP50 !== undefined ? `fpsP50=${fpsP50}` : null,
+      worstGapMs !== undefined ? `worstGapMs=${worstGapMs}` : null,
       r.client?.settings?.graphics ? `gfx=${r.client.settings.graphics}` : null,
       r.anomalies?.length ? `anomalies=${r.anomalies.map((a) => `${allowlistKind(a.kind)}(${allowlistSeverity(a.severity)})`).slice(0, 5).join(',')}` : null,
     ].filter((v): v is string => Boolean(v))
@@ -2647,6 +2704,11 @@ export function runIngest({
                 exec,
                 prevAttempts: prevBlobs?.blobAttempts || 0,
               })
+            } else if (prevBlobs.tracePath && existsSync(prevBlobs.tracePath)) {
+              const summaryPath = prevBlobs.traceSummaryPath || join(prevBlobs.dir, `${rep.id}.trace-summary.json`)
+              if (isTraceSummaryStale(summaryPath)) {
+                prevBlobs.traceSummaryPath = rebuildTraceSummaryIfStale(prevBlobs.tracePath, summaryPath)
+              }
             }
           }
         }

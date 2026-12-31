@@ -32,7 +32,7 @@ Run Perf Lab subcommands via `npm --prefix engine run -s perf -- <subcommand>` (
 | Stutter / hitch (`frame_stall`) | `node engine/test/play-gate.mjs --trace <dir>` then `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` |
 | Compile hitch / `cold_draw` / late compiles | `node engine/perf/readiness.mjs run --dist <dist>` |
 | OOM / `memory_pressure` / `unclean_exit` | `node engine/perf/mem-ledger.mjs run --profile phone --route tower --dist <dist>` |
-| Demolition / physics lag / `asleep_unsupported` | `node engine/perf/sim-lab.ts --scenario all`, `bodies_anomalies_*` (`engine/page/anomalies.ts`), and `node engine/perf/damage-latency.mjs run --scene drive --dist <dist> --impacts --transitions` |
+| Demolition / physics lag / `asleep_unsupported` / `paged_stall` | `npm --prefix engine run -s perf -- sim-lab --scenario all --causes`, `npm --prefix engine run -s perf -- sim-gate`, and `npm --prefix engine run -s perf -- damage run --scene drive --dist <dist> --impacts --transitions --causes` (backed by `bodies_anomalies_*` in `engine/page/anomalies.ts`) |
 | GPU / shader slowness (`low_frame_rate`) | `node engine/perf/frame-lab.mjs bench --view clay-wide --pass march-shade --passes` and `node engine/perf/shader-isa.mjs --pass marchShade` |
 | Proving a perf fix (paired A/B) | `ab run --preset <preset> --base <base-dist> --cand <cand-dist> --pairs 3 --verbose` |
 

@@ -62,3 +62,17 @@ test('a table of options is read however its type is given', () => {
     assert.deepEqual(options('scripts/any.ts', source).map(([name]) => name), ['kept'], typed)
   }
 })
+
+test('resolves engine/perf/cli.mjs subcommand flags against the target Perf Lab script', () => {
+  const content = [
+    '`npm --prefix engine run -s perf -- sim-lab --causes`',
+    '`npm --prefix engine run -s perf -- damage run --scene drive --impacts --transitions --causes`',
+    '`node engine/perf/cli.mjs sim-lab --scenario all --causes`',
+    '`npm --prefix engine run -s perf -- sim-lab --not-a-flag`',
+    '`node engine/perf/cli.mjs sim-lab --bogus-flag`',
+  ].join('\n')
+  assert.deepEqual(mentions('README.md', content), [
+    'README.md:4: unknown --not-a-flag in engine/perf/sim-lab.ts',
+    'README.md:5: unknown --bogus-flag in engine/perf/sim-lab.ts',
+  ])
+})

@@ -891,6 +891,51 @@ test('without --causes, or on a core that has no ring, the probe asks for nothin
   const reply = old.post({ step: true })
   assert.deepEqual([reply.step, 'perfCauses' in reply], [true, false])
   assert.equal(old.page.__damage.causalAnomalies, null)
+
+  // Partial bodies_anomalies_* exports must be rejected cleanly by watchCauses().
+  let partialEnabled = 0
+  const partial = await probed({ causes: true }, {
+    memory: { buffer: new ArrayBuffer(64) },
+    bodies_step_stats: () => 0,
+    bodies_anomalies_enable() { partialEnabled++ },
+  })
+  partial.begin()
+  const partialReply = partial.post({ step: true })
+  assert.equal(partialEnabled, 0)
+  assert.ok(!('perfCauses' in partialReply))
+
+  // bodies_anomalies_ptr() must be evaluated before reading ring.memory.buffer (survives memory.grow()), and ptr === 0 must be guarded.
+  const grownBuf = new ArrayBuffer(4096)
+  const at = 256
+  new Uint32Array(grownBuf, at, 6).set([ANOMALY_EVENTS.FORCED_FLUSH, ANOMALY_CAUSES.BLAST, 7, 8, 512, 3])
+  let count = 1, returnZeroPtr = false, cleared = 0
+  const growingCore = {
+    memory: { buffer: new ArrayBuffer(64) },
+    bodies_step_stats: () => 0,
+    bodies_anomalies_enable() {},
+    bodies_anomalies_count: () => count,
+    bodies_anomalies_dropped: () => 0,
+    bodies_anomalies_ptr() {
+      if (returnZeroPtr) return 0
+      this.memory.buffer = grownBuf
+      return at
+    },
+    bodies_anomalies_clear() { cleared++; count = 0 },
+  }
+  const growProbe = await probed({ causes: true }, growingCore)
+  growProbe.begin()
+  growProbe.post({ step: true })
+  assert.deepEqual(structuredClone(growProbe.page.__damage.causalAnomalies), [
+    { eventKind: ANOMALY_EVENTS.FORCED_FLUSH, causeTag: ANOMALY_CAUSES.BLAST, bodyId: 7, materialKind: 8, boxCells: 512, tick: 3 },
+  ])
+  assert.equal(cleared, 1)
+
+  count = 2
+  returnZeroPtr = true
+  growProbe.post({ step: true })
+  assert.equal(growProbe.page.__damage.causalAnomalies.length, 1, 'ptr === 0 must not read offset 0')
+  assert.equal(growProbe.page.__damage.causalAnomaliesDropped, 2, 'ptr === 0 while n > 0 accounts n as dropped')
+  assert.equal(cleared, 2, 'ptr === 0 still clears the ring')
 })
 
 const told = (event, cause, materialKind, boxCells, tick = 1, bodyId = 0) =>

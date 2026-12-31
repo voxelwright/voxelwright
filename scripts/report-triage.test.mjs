@@ -1082,13 +1082,14 @@ test('Reporting v3: formatHardenedClusterBrief routes symptom-matched Perf Lab c
     assert.match(stallBrief, /play-gate\.mjs/)
     assert.match(stallBrief, /perf -- autopsy/)
     assert.match(stallBrief, /perf -- readiness run/)
-    assert.match(stallBrief, /engine\/perf\/sim-lab\.ts --scenario all/)
-    assert.match(stallBrief, /perf -- damage run --scene drive --dist <dist> --impacts --transitions/)
+    assert.match(stallBrief, /perf -- sim-lab --scenario all --causes/)
+    assert.match(stallBrief, /perf -- sim-gate --causes/)
+    assert.match(stallBrief, /perf -- damage run --scene drive --dist <dist> --impacts --transitions --causes/)
     assert.match(stallBrief, /perf -- frame bench --view clay-wide --pass march-shade --passes/)
     assert.match(stallBrief, /perf -- isa --pass marchShade/)
     assert.match(stallBrief, /perf -- ab run --preset <preset>/)
 
-    // 4. Memory pressure -> routes mem + ab (NOT isa/frame/sim-lab)
+    // 4. Memory pressure -> routes mem + ab (NOT isa/frame/sim-lab/sim-gate)
     const memCluster = clusterActiveReports([
       makeRow({
         id: 'fb-mem',
@@ -1103,9 +1104,10 @@ test('Reporting v3: formatHardenedClusterBrief routes symptom-matched Perf Lab c
     assert.match(memBrief, /perf -- mem run --profile phone --route tower --dist <dist>/)
     assert.match(memBrief, /perf -- ab run/)
     assert.doesNotMatch(memBrief, /perf -- isa/)
-    assert.doesNotMatch(memBrief, /sim-lab\.ts/)
+    assert.doesNotMatch(memBrief, /perf -- sim-lab/)
+    assert.doesNotMatch(memBrief, /perf -- sim-gate/)
 
-    // 5. asleep_unsupported -> routes sim-lab + damage
+    // 5. asleep_unsupported -> routes sim-lab --causes + sim-gate --causes + damage --causes
     const sleepCluster = clusterActiveReports([
       makeRow({
         id: 'fb-sleep',
@@ -1117,10 +1119,180 @@ test('Reporting v3: formatHardenedClusterBrief routes symptom-matched Perf Lab c
       }),
     ]).clusters[0]
     const sleepBrief = formatHardenedClusterBrief(sleepCluster)
-    assert.match(sleepBrief, /node engine\/perf\/sim-lab\.ts --scenario all/)
-    assert.match(sleepBrief, /perf -- damage run --scene drive --dist <dist> --impacts --transitions/)
+    assert.match(sleepBrief, /perf -- sim-lab --scenario all --causes/)
+    assert.match(sleepBrief, /perf -- sim-gate --causes/)
+    assert.match(sleepBrief, /perf -- damage run --scene drive --dist <dist> --impacts --transitions --causes/)
     assert.doesNotMatch(sleepBrief, /perf -- isa/)
+
+    // 6. paged_stall -> routes sim-lab --causes + sim-gate --causes + damage --causes (NOT solely frame_stall/autopsy)
+    const pagedCluster = clusterActiveReports([
+      makeRow({
+        id: 'fb-paged',
+        category: 'bug',
+        pipeline_system: 'streaming',
+        context_json: JSON.stringify({
+          anomalies: [{ kind: 'paged_stall', severity: 'high', behindLoader: false, detail: { kind: 'stalled', recovered: 2 } }],
+        }),
+      }),
+    ]).clusters[0]
+    const pagedBrief = formatHardenedClusterBrief(pagedCluster)
+    assert.match(pagedBrief, /perf -- sim-lab --scenario all --causes/)
+    assert.match(pagedBrief, /perf -- sim-gate --causes/)
+    assert.match(pagedBrief, /perf -- damage run --scene drive --dist <dist> --impacts --transitions --causes/)
+    assert.doesNotMatch(pagedBrief, /perf -- autopsy/)
+    assert.doesNotMatch(pagedBrief, /perf -- isa/)
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('Reporting v3 hardening: hostile { toString: 1, valueOf: 1 } anomaly fields cannot crash runIngest and preserve valid reports', () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'vw-triage-dos-'))
+  try {
+    const hostileObj = { toString: 1, valueOf: 1 }
+    const rows = [
+      {
+        id: 'fb-hostile-rt',
+        created_at: '2026-12-30T01:00:00.000Z',
+        city_id: 'sf', grid_cell: '2100_2600', category: 'perf', message: 'crafted runtime_error',
+        bucket: 'bug_glitch', pipeline_system: 'march_rendering', severity: 'critical',
+        hotspot_status: 'open', hotspot_resolved_at: null, github_issue_number: null,
+        context_json: JSON.stringify({
+          previousCrash: { mode: hostileObj },
+          summary: { fpsP50: hostileObj, worstGapMs: hostileObj },
+          anomalies: [
+            { kind: 'runtime_error', severity: 'critical', summary: hostileObj, detail: { message: hostileObj } },
+            { kind: 'worker_lost', severity: 'high', detail: { which: hostileObj, cause: hostileObj } },
+            { kind: 'unclean_exit', severity: 'critical', detail: { breadcrumb: { mode: hostileObj } } },
+            { kind: 'input_lockup', severity: 'high', detail: { reason: hostileObj } },
+            { kind: 'memory_pressure', severity: 'high', detail: { reason: hostileObj } },
+            { kind: 'frame_stall', severity: 'high', detail: { gapMs: hostileObj } },
+          ],
+        }),
+      },
+      {
+        id: 'fb-valid',
+        created_at: '2026-12-30T01:01:00.000Z',
+        city_id: 'sf', grid_cell: '2200_2700', category: 'bug', message: 'real crash',
+        bucket: 'bug_glitch', pipeline_system: 'march_rendering', severity: 'critical',
+        hotspot_status: 'open', hotspot_resolved_at: null, github_issue_number: null,
+        context_json: JSON.stringify({
+          anomalies: [{ kind: 'device_lost', severity: 'critical', detail: { message: 'lost gpu' } }],
+        }),
+      },
+    ]
+
+    const fakeExec = (_cmd, args) => {
+      const { sql } = JSON.parse(args[args.indexOf('--body') + 1])
+      if (sql.includes('FROM feedback_reports r')) {
+        return JSON.stringify([{ success: true, results: rows }])
+      }
+      return JSON.stringify([{ success: true, results: [] }])
+    }
+
+    const res = runIngest({ targets: ['prod'], downloadBlobs: false, reconcile: false, stateDir, exec: fakeExec })
+    assert.equal(res.targetErrors, undefined, 'hostile report must never throw and trip targetErrors')
+    assert.equal(res.actionableClusters.length, 2)
+    assert.ok(res.actionableClusters.some((c) => c.reportIds.includes('fb-valid')), 'valid report must be preserved')
+    assert.ok(res.actionableClusters.some((c) => c.reportIds.includes('fb-hostile-rt')), 'hostile report must be safely clustered')
+    for (const c of res.actionableClusters) {
+      const brief = formatHardenedClusterBrief(c)
+      assert.ok(brief.includes(c.clusterId))
+    }
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true })
+  }
+})
+
+test('Reporting v3 hardening: runIngest auto-rebuilds stale cached v2 trace summaries to v3 without refetching D1 blobs', () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'vw-triage-ingest-v2-'))
+  try {
+    const row = {
+      id: 'fb-cached-v2',
+      created_at: '2026-12-30T02:00:00.000Z',
+      city_id: 'sf', grid_cell: '2100_2600', category: 'perf', message: 'stutter',
+      bucket: 'bug_glitch', pipeline_system: 'march_rendering', severity: 'high',
+      r2_trace_key: 'd1:trace/fb-cached-v2',
+      hotspot_status: 'open', hotspot_resolved_at: null, github_issue_number: null,
+      context_json: JSON.stringify({ anomalies: [{ kind: 'frame_stall', severity: 'high', detail: { gapMs: 250 } }] }),
+    }
+    const rawTrace = {
+      keyframes: [{ mode: 'riding', pose: [1, 2, 3], perf: { gpuMs: 13.5, scale: 0.9, maxBodies: 0, bodies: 18 } }],
+      anomalies: [{ kind: 'frame_stall', severity: 'high', behindLoader: false, t: 1000, detail: { gapMs: 250, culprit: 'frame draw', laps: { draw: 210 } } }],
+    }
+    const traceHex = Buffer.from(JSON.stringify(rawTrace), 'utf8').toString('hex')
+    let blobFetches = 0
+
+    const fakeExec = (_cmd, args) => {
+      const { sql, params } = JSON.parse(args[args.indexOf('--body') + 1])
+      if (sql.includes('FROM feedback_reports r')) {
+        const since = params[0]
+        return JSON.stringify([{ success: true, results: row.created_at >= since ? [row] : [] }])
+      }
+      if (sql.includes('FROM feedback_blobs')) {
+        blobFetches++
+        return JSON.stringify([{ success: true, results: [{ kind: 'trace', content_type: 'application/json', content_encoding: null, hex: traceHex }] }])
+      }
+      return JSON.stringify([{ success: true, results: [] }])
+    }
+
+    // First ingest downloads the trace blob and builds summary.
+    const r1 = runIngest({ targets: ['prod'], downloadBlobs: true, reconcile: false, stateDir, exec: fakeExec })
+    assert.equal(blobFetches, 1)
+    const summaryPath = r1.actionableClusters[0].reports[0].blobs.traceSummaryPath
+    assert.ok(summaryPath && existsSync(summaryPath))
+
+    // Simulate a pre-existing v2 summary left on disk from an older report-triage run.
+    writeFileSync(summaryPath, JSON.stringify({ version: 2, anomalies: [] }) + '\n')
+    assert.equal(JSON.parse(readFileSync(summaryPath, 'utf8')).version, 2)
+
+    // Second ingest sees the cached report with version !== 3 and upgrades it to v3 WITHOUT refetching D1 blobs.
+    const r2 = runIngest({ targets: ['prod'], downloadBlobs: true, reconcile: false, stateDir, exec: fakeExec })
+    assert.equal(blobFetches, 1, 'must NOT refetch D1 blobs when upgrading a cached v2 summary')
+    const upgradedPath = r2.actionableClusters[0].reports[0].blobs.traceSummaryPath
+    const upgraded = JSON.parse(readFileSync(upgradedPath, 'utf8'))
+    assert.equal(upgraded.version, 3)
+    assert.equal(upgraded.perf.maxBodies, 18)
+    assert.equal(upgraded.anomalies[0].detail.culpritKind, 'draw')
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true })
+  }
+})
+
+test('Reporting v3 hardening: per-kind diversity cap prevents 30 distinct runtime_errors from crowding out paged_stall and memory_pressure', () => {
+  const anomalies = [
+    ...Array.from({ length: 30 }, (_, i) => ({
+      kind: 'runtime_error',
+      severity: 'critical',
+      behindLoader: false,
+      t: 100 + i * 10,
+      detail: { message: `TypeError: distinct failure alpha_${String.fromCharCode(65 + (i % 26))}_${i > 25 ? 'extra' : 'base'}` },
+    })),
+    {
+      kind: 'paged_stall',
+      severity: 'high',
+      behindLoader: false,
+      t: 500,
+      detail: { kind: 'stalled', recovered: 2 },
+    },
+    {
+      kind: 'memory_pressure',
+      severity: 'high',
+      behindLoader: false,
+      t: 600,
+      detail: { reason: 'wasm_gpu_budget', usedMb: 1180, budgetMb: 1200 },
+    },
+  ]
+
+  const summary = buildSanitizedTraceSummary({ anomalies })
+  assert.ok(summary)
+  assert.equal(summary.anomalies.length, 10)
+  const kinds = new Set(summary.anomalies.map((a) => a.kind))
+  assert.ok(kinds.has('runtime_error'), 'runtime_error must be present')
+  assert.ok(kinds.has('paged_stall'), 'paged_stall must survive in top 10 despite 30 distinct runtime_errors')
+  assert.ok(kinds.has('memory_pressure'), 'memory_pressure must survive in top 10 despite 30 distinct runtime_errors')
+  assert.equal(summary.anomalies.filter((a) => a.kind === 'runtime_error').length, 8)
+  assert.equal(summary.anomaliesByKind.runtime_error, 30)
+  assert.equal(summary.anomaliesByKind.paged_stall, 1)
+  assert.equal(summary.anomaliesByKind.memory_pressure, 1)
 })

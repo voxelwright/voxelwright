@@ -161,8 +161,17 @@ export function mentions(page: string, content: string, fs = workingTree, ignore
           script = 'services/master/src/config.rs'
         }
         if (script && inside(script) && fs.file(script) && part.includes('--')) {
-          const flags = options(script, fs.read(script), fs)
           const argv = (npm || /^cargo run\b/.test(part.trim())) && part.includes(' -- ') ? part.slice(part.indexOf(' -- ') + 4) : part
+          if (script === 'engine/perf/cli.mjs') {
+            const subArgv = argv.replace(/^[\s\S]*?\bcli\.mjs['"]?\s+/, '')
+            const sub = subArgv.trim().match(/^([\w-]+)(?:\s|$)/)?.[1]
+            if (sub && sub !== 'help') {
+              const subMatch = fs.read(script).match(new RegExp(`name:\\s*'${sub}'[\\s\\S]{0,160}?script:\\s*'([^']+)'`))
+              const subScript = subMatch ? join(dirname(script), subMatch[1]) : undefined
+              if (subScript && inside(subScript) && fs.file(subScript)) script = subScript
+            }
+          }
+          const flags = options(script, fs.read(script), fs)
           for (const [, flag] of argv.matchAll(/(?:^|[\s\[])--([\w-]+)/g)) {
             if (npm && argv === part && flag === 'prefix') continue
             if (!flags.some(([name]) => name === flag)) fail('--' + flag, `unknown --${flag} in ${script}`)
