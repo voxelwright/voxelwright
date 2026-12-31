@@ -761,14 +761,15 @@ check('5. every active Track C knob is wired in engine/page/main/ and contactSha
     'main/frame-scratch.ts',
     'main/frame-gpu-times.ts',
     'main/tier2.ts',
-  ].map((f) => readPage(f)).join('\n')
+  ].map((f) => readPage(f)).join('\n').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
 
   assert.deepEqual([...RETIRED_TRACK_C_KNOBS], ['heroSurface'], 'heroSurface is the only retired Track C knob')
   for (const knob of RETIRED_TRACK_C_KNOBS) assert.ok(TRACK_C_KNOB_NAMES.includes(knob), `retired knob ${knob} is still in TRACK_C_KNOB_NAMES`)
   const activeKnobs = TRACK_C_KNOB_NAMES.filter((knob) => !RETIRED_TRACK_C_KNOBS.has(knob))
   assert.equal(activeKnobs.length, 11, '11 Track C knobs are active')
   for (const knob of activeKnobs) {
-    assert.ok(mainFiles.includes(`.${knob}`), `Track C knob .${knob} is actively consumed in engine/page/main/`)
+    // The whole name: `.upperWindows` is the window renderer, not the `upperWindow` knob.
+    assert.match(mainFiles, new RegExp(`\\.${knob}\\b`), `Track C knob .${knob} is actively consumed in engine/page/main/`)
   }
 
   const bootSrc = readPage('main/boot.ts')

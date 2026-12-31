@@ -940,6 +940,26 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
   const wgslSrc = readFileSync(new URL('../../../engine/page/march-shade-wgsl.ts', import.meta.url), 'utf8')
   const marchSrc = readSource(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
 
+  /** Source without its comments, so a check cannot be met by a line that is only commented out. */
+  const bare = (text) => text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
+  const calls = (text, fn) => (text.match(new RegExp(`\\b${fn}\\s*\\(`, 'g')) ?? []).length
+  /** The arms of the one if / else-if / else chain that starts at `at`: each condition ('' for the else) and its block. */
+  const armsAt = (code, at) => {
+    const arms = []
+    for (let i = at, more = at >= 0; more;) {
+      const open = code.indexOf('{', i)
+      if (open < 0) return []
+      let end = open, depth = 0
+      do { depth += code[end] === '{' ? 1 : code[end] === '}' ? -1 : 0; end++ } while (depth > 0 && end < code.length)
+      const when = code.slice(i, open).replace(/\s+/g, ' ').trim()
+      arms.push({ when: /^if \((.*)\)$/.exec(when)?.[1] ?? when, body: code.slice(open + 1, end - 1) })
+      const next = /^\s*else\b/.exec(code.slice(end))
+      more = when !== '' && next !== null
+      i = end + (next?.[0].length ?? 0)
+    }
+    return arms
+  }
+
   // The visibility pass as it is compiled (#1880): the walk through the world is inlined at every call, and what its loop
   // keeps from step to step takes registers in all of it. Called twice (the second in the fine cells' retries) and with
   // 60 scalars kept, it spilled 788 times on an Intel Gen12 and took 49.5 ms of a 924 x 520 frame; once and with 28, 11.8.
@@ -978,6 +998,7 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
   const rayKept = { beamMarch: ['rdS'], march: ['q0', 'k'], reflMarch: ['q0', 'k'], shadeMarch: ['rdS'] }
   const lvHolders = [
     ...marchLoopFns
+      .map(([name, body]) => [name, bare(body)])
       .filter(([name, body]) => /\bvar\s+lv\s*:\s*Level\b/.test(body)
         || !['lvScale', ...rayKept[name]].every((kept) => new RegExp(`\\bvar\\s+${kept}\\b`).test(body)))
       .map(([name]) => name),
@@ -1027,36 +1048,48 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
 
   // The podium's code is asked for by the variant (march/pipelines.ts), so the variant, its key and its constants are read
   // as the page makes them: never under water or in a readback, and off unless the page boots the podium or a draw asks.
+  // With sun maps and without: a podium boot has none (`st.maps = !st.podiumBoot`).
   const { shadeVariant, shadeKeyOf, shadeConstants } = await import('../../../engine/page/march/pipelines.ts')
-  const podiumOf = (podiumBoot, request) => {
-    const st = { format: 'rgba16float', maps: true, podiumBoot }
+  const podiumOf = (podiumBoot, maps, request) => {
+    const st = { format: 'rgba16float', maps, podiumBoot }
     const s = shadeVariant(st, request)
     const mask = Number(/:(\d+):tc/.exec(shadeKeyOf(s))?.[1] ?? 0)
     return `${s.useStudioPodium} ${mask & 32768} ${shadeConstants(st, s).USE_STUDIO_PODIUM}`
   }
   const podiumOff = 'false 0 0', podiumOn = 'true 32768 1'
-  const podiumWrong = [
-    ['SF', podiumOf(false, {}), podiumOff],
-    ['SF at night', podiumOf(false, { night: true, mirrors: true }), podiumOff],
-    ['podium boot', podiumOf(true, {}), podiumOn],
-    ['asked by the draw', podiumOf(false, { useStudioPodium: true }), podiumOn],
-    ['under water', podiumOf(true, { useStudioPodium: true, isUnder: true }), podiumOff],
-    ['readback', podiumOf(true, { useStudioPodium: true, readback: true }), podiumOff],
-  ].filter(([, got, want]) => got !== want).map(([name, got]) => `${name}: ${got}`)
-  const sfPipelinesSrc = readFileSync(new URL('../places/sf/main/pipelines.ts', import.meta.url), 'utf8')
-  const sfMainSrc = readFileSync(new URL('../places/sf/main.ts', import.meta.url), 'utf8')
+  const podiumWrong = [true, false].flatMap((maps) => [
+    ['SF', podiumOf(false, maps, {}), podiumOff],
+    ['SF at night', podiumOf(false, maps, { night: true, mirrors: true }), podiumOff],
+    ['podium boot', podiumOf(true, maps, {}), podiumOn],
+    ['asked by the draw', podiumOf(false, maps, { useStudioPodium: true }), podiumOn],
+    ['refused by the draw', podiumOf(true, maps, { useStudioPodium: false }), podiumOff],
+    ['under water', podiumOf(true, maps, { useStudioPodium: true, isUnder: true }), podiumOff],
+    ['readback', podiumOf(true, maps, { useStudioPodium: true, readback: true }), podiumOff],
+  ].filter(([, got, want]) => got !== want).map(([name, got]) => `${name}${maps ? '' : ' without sun maps'}: ${got}`))
+  // The frame's own request passes on what it worked out, and nothing else.
+  const marchCode = bare(marchSrc)
+  const drawCode = bare(readFileSync(new URL('../../../engine/page/march/draw.ts', import.meta.url), 'utf8'))
+  const drawRequest = /\bconst request = shadeVariant\(st, \{([^{}]*)\}\)/.exec(drawCode)?.[1] ?? ''
+  const podiumAsked = calls(drawCode, 'shadeVariant') === 1
+    && (drawRequest.match(/\buseStudioPodium\b/g) ?? []).length === 1
+    && /\buseStudioPodium: wantStudioPodium,/.test(drawRequest)
+    && /\breadback: isReadback, isUnder: wantUnder,/.test(drawRequest)
+    && /\bconst wantStudioPodium = !isReadback && !wantUnder && Boolean\(st\.podiumBoot \|\| extra\?\.podiumActive \|\| st\.tubeLights\.active \|\| st\.knobs\.active\)\n/.test(drawCode)
+  const sfPipelinesSrc = bare(readFileSync(new URL('../places/sf/main/pipelines.ts', import.meta.url), 'utf8'))
+  const sfMainSrc = bare(readFileSync(new URL('../places/sf/main.ts', import.meta.url), 'utf8'))
   check(
     podiumWrong.length === 0
-    && /override USE_STUDIO_PODIUM: bool = false;/.test(shadeSrc)
-    && /const surface = !isUnder && !readback\n/.test(marchSrc)
-    && /useStudioPodium: surface && !!\(r\.useStudioPodium \?\? st\.podiumBoot\),/.test(marchSrc)
-    && /\(s\.useStudioPodium \? 32768 : 0\)/.test(marchSrc)
-    && /USE_STUDIO_PODIUM: \+s\.useStudioPodium,/.test(marchSrc)
-    && /const wantStudioPodium = !isReadback && !wantUnder && Boolean\(/.test(marchSrc)
-    && /st\.podiumBoot = Boolean\(options\?\.podium\)/.test(marchSrc)
+    && podiumAsked
+    && /override USE_STUDIO_PODIUM: bool = false;/.test(bare(shadeSrc))
+    && /const surface = !isUnder && !readback\n/.test(marchCode)
+    && /useStudioPodium: surface && !!\(r\.useStudioPodium \?\? st\.podiumBoot\),/.test(marchCode)
+    && /\(s\.useStudioPodium \? 32768 : 0\)/.test(marchCode)
+    && /USE_STUDIO_PODIUM: \+s\.useStudioPodium,/.test(marchCode)
+    && /\bst\.maps = !st\.podiumBoot\n/.test(marchCode)
+    && /st\.podiumBoot = Boolean\(options\?\.podium\)/.test(marchCode)
     && /\bpodium: getPodiumActive\(\),/.test(sfPipelinesSrc)
     && /\bpodiumActive: stageWorkbench && /.test(sfMainSrc),
-    `march.ts & march-shade.ts gate studio podium/workbench/tube-light shading behind USE_STUDIO_PODIUM override (0 in SF) (wrong: ${podiumWrong.join(', ') || 'none'})`,
+    `march.ts & march-shade.ts gate studio podium/workbench/tube-light shading behind USE_STUDIO_PODIUM override (0 in SF) (wrong: ${podiumWrong.join(', ') || 'none'}; the draw asks as it should: ${podiumAsked})`,
   )
 
   const litPrimaryBody = shadeSrc.slice(shadeSrc.indexOf('fn litPrimary('), shadeSrc.indexOf('fn litPane('))
@@ -1078,14 +1111,15 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
 
   // One site, or the two that SHARED_UPSAMPLE picks between when the shader is compiled (#2646): solved before the AO, or
   // after it. sampleHalfBilateral() solves the weights again for one texture, so it may not come back here either.
-  const litCode = litPrimaryBody.replace(/\/\/[^\n]*/g, '')
-  const halfBilateralCount = (litCode.match(/\bcomputeHalfBilateral\(/g) ?? []).length
-  const halfBilateralOnce = !/\bsampleHalfBilateral\(/.test(litCode) && (halfBilateralCount === 1 || (
+  const litCode = bare(litPrimaryBody)
+  const halfBilateralCount = calls(litCode, 'computeHalfBilateral')
+  const halfBilateralOnce = calls(litCode, 'sampleHalfBilateral') === 0 && (halfBilateralCount === 1 || (
     halfBilateralCount === 2
-    && /^(?:const|override) SHARED_UPSAMPLE: bool = (?:true|false);/m.test(shadeSrc)
+    && /^(?:const|override) SHARED_UPSAMPLE: bool = (?:true|false);/m.test(bare(shadeSrc))
+    && (litCode.match(/\b(?:let|var)\s+halfEarly\b/g) ?? []).length === 1
     && /\blet halfEarly = SHARED_UPSAMPLE && \(wantGi \|\| wantRestir\);/.test(litCode)
-    && /\bif \(halfEarly\) \{\s*hb = computeHalfBilateral\([^;{}]*\);\s*\}/.test(litCode)
-    && /\bif \(!SHARED_UPSAMPLE\) \{\s*hb = computeHalfBilateral\([^;{}]*\);\s*\}/.test(litCode)
+    && /\bif \(halfEarly\) \{\s*hb = computeHalfBilateral\s*\([^;{}]*\);\s*\}/.test(litCode)
+    && /\bif \(!SHARED_UPSAMPLE\) \{\s*hb = computeHalfBilateral\s*\([^;{}]*\);\s*\}/.test(litCode)
   ))
   const rainSkyInFs = (fsBody.match(/\brainSkyVisibility\(/g) ?? []).length
   check(
@@ -1096,11 +1130,16 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
     `half-res bilateral weights share GTAO vis0Tex planes and are solved at most once in a compiled shader (${halfBilateralCount} sites, exclusive: ${halfBilateralOnce}), rainSkyVisibility is unified in litPrimary (fs count=${rainSkyInFs}), and wetNight avoids eager select(sky(...))`,
   )
 
-  // The surveyed city's chain of base colours (march-shade/surface.ts): paint() is called once, in the last else, and the
-  // road has an arm of its own before it.
-  const colourChain = /\bif \(onWall && roadMeta > 0\.0 && !FAST_SHADE\) \{[\s\S]*?\n  \}(?=` : `)/.exec(litCode)?.[0] ?? ''
-  const paintSkipped = (colourChain.match(/\bpaint\(/g) ?? []).length === 1
-    && /\} else if \(HAS_ROAD && stuff == 6u && [^{}]*!FAST_SHADE\) \{[^{}]*\balbedo = [\s\S]*\} else \{\s*albedo = paint\([^{}]*\}$/.test(colourChain)
+  // The surveyed city's chain of base colours (march-shade/surface.ts), walked arm by arm: a wall and a road each have an
+  // arm of their own, and paint() is called only in the else that ends the same chain. (The other call in litPrimary is the
+  // world's without surveyed walls.)
+  const arms = armsAt(litCode, litCode.search(/(?<!else )\bif \(onWall && roadMeta > 0\.0 && !FAST_SHADE\)/))
+  const paintSkipped = arms.length > 2
+    && arms[0].when === 'onWall && roadMeta > 0.0 && !FAST_SHADE'
+    && arms.slice(1, -1).some(({ when, body }) => /^HAS_ROAD && stuff == 6u && .*!FAST_SHADE$/.test(when) && /\balbedo = /.test(body))
+    && arms.at(-1).when === '' && /^\s*albedo = paint\s*\(/.test(arms.at(-1).body)
+    && arms.every(({ body }, i) => calls(body, 'paint') === (i === arms.length - 1 ? 1 : 0))
+    && calls(litCode, 'paint') === 2
   check(
     /if \(direct > 0\.0\)/.test(marchSrc.slice(marchSrc.indexOf('fn shadePbrAo('), marchSrc.indexOf('fn shadePbr(')))
     && paintSkipped
