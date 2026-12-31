@@ -9,6 +9,7 @@ import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
 import { firstFinding, reopen, roadMarks, sampleLabel, shownAt, tickAfter } from './motion/playback-page.ts'
 import { hash, replay } from './motion/replay.mjs'
+import { diagnoseTurn } from './motion/turn-diagnosis.ts'
 import { save } from '../../scripts/motion-lab.ts'
 
 const clerk = 'npc-s06-bodega-clerk'
@@ -111,6 +112,37 @@ const fuzz = replay({ scenario: 'fuzz', seed: 1430 })
 assert.equal(fuzz.trace.frames.length, 1800)
 assert.ok(Object.keys(fuzz.trace.transitions).length > 5)
 assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
+
+// Which way round a half turn goes (#2962). In the recorded miss the player goes the other way at 60 Hz only. Doctor has
+// nothing to say of that frame: neither way is wrong to look at. What is wrong is that the rounding of the angle chose it.
+const symptoms = d => d.findings.map(f => f.symptom)
+for (const [fps, frame, way] of [[30, 51, 'anticlockwise'], [60, 102, 'clockwise'], [120, 204, 'anticlockwise']]) {
+  const miss = diagnoseTurn({ fps }), { turn, sameStick, runs: [run] } = miss
+  assert.equal(hash(run.palettes), hash(replay({ fps, scenario: 'reverse' }).palettes), 'the same run as motion_replay records')
+  assert.ok(!diagnose(run.trace).findings.some(f => f.frame === frame), 'Doctor does not see the choice')
+  assert.deepEqual([turn.frame, turn.way, turn.furtherDegrees, turn.stoodOn], [frame, way, 0, 'leftFoot'])
+  // The three rates agree once the same stick direction is written the other way.
+  assert.equal(sameStick.way, 'anticlockwise')
+  assert.deepEqual(symptoms(miss), fps === 60 ? ['rounding chose the way'] : [],
+    'If locomotion now settles an exact half turn by the shoe alone, #2962 is fixed: expect no finding, and one way at every rate')
+
+  const clerkTurn = diagnoseTurn({ rig: clerk, fps })
+  assert.deepEqual([clerkTurn.turn.way, symptoms(clerkTurn)], ['anticlockwise', []])
+  // Short of a half turn there is a shorter way, and the shoe may still pick the longer one. That is a choice, not a fault.
+  const near = [2.9, -2.9, 2.7, -2.7].map(yaw => diagnoseTurn({ fps, segments: [[0.5, 0], [1.2, 1], [0.6, 1, yaw]] }))
+  assert.deepEqual(near.flatMap(symptoms), [])
+  assert.deepEqual(near.map(d => Math.sign(d.turn.furtherDegrees)), [fps === 60 ? -1 : 1, -1, -1, -1])
+
+  // The other two ways to be wrong, put into the body that is clean: a way that hangs on the last bit of the angle, and a
+  // body that is round without the frames between.
+  const tied = diagnoseTurn({ rig: clerk, fps }, { draw({ inst, p, t }) {
+    if (Math.round(t * fps) === frame && p.yaw > Math.PI) { inst.facing *= -1; inst.pivotWay *= -1 }
+  } })
+  assert.deepEqual(symptoms(tied), ['rounding chose the way'])
+  const jumped = diagnoseTurn({ rig: clerk, fps }, { draw({ inst, t }) { if (Math.round(t * fps) === frame + 1) inst.facing -= 0.3 } })
+  assert.deepEqual(jumped.findings.map(f => [f.symptom, f.frame]), [['facing jumped', frame + 1]])
+}
+console.log('motion-lab: the half turn that rounding decides at 60 Hz, near-half and clerk controls, a tie and a jump put in')
 
 const mcp = createMcpHandler({ listExtensionTools: () => [] })
 const list = (await mcp.listTools()).filter(t => t.name.startsWith('motion_'))

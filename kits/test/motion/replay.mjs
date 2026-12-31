@@ -16,17 +16,19 @@ const held = (inst) => [0, 1].filter((k) => Number.isFinite(inst.pivotAge) && !N
 const TOUCHES = 0.15
 const gaits = ['idle', 'stroll', 'briskWalk', 'walk', 'run', 'sprint']
 
+const walk = 0.32
+/** Each fixed scenario's keys, as [seconds, strength, yaw]. */
+export const segmentsOf = {
+  stride: [[0.5, 0], [1.6, walk], [0.9, 0]],
+  stroll: [[0.5, 0], [2.5, 0.2], [0.9, 0]],
+  reverse: [[0.5, 0], [1.2, 1], [1.2, 1, Math.PI], [0.9, 0]],
+  wall: [[2, 1, -Math.PI / 9]],
+  late: [[3, walk]],
+}
+
 function* script(scenario, fps, seed, own) {
   if (scenario === 'fuzz') return yield* interruptions(fps, seed)
-  const walk = 0.32
-  const segments = own ? { [scenario]: own } : {
-    stride: [[0.5, 0], [1.6, walk], [0.9, 0]],
-    stroll: [[0.5, 0], [2.5, 0.2], [0.9, 0]],
-    reverse: [[0.5, 0], [1.2, 1], [1.2, 1, Math.PI], [0.9, 0]],
-    wall: [[2, 1, -Math.PI / 9]],
-    late: [[3, walk]],
-  }
-  for (const [seconds, strength, yaw = 0] of segments[scenario]) {
+  for (const [seconds, strength, yaw = 0] of own ?? segmentsOf[scenario]) {
     for (let i = 0; i < Math.round(seconds * fps); i++) {
       const late = scenario === 'late' && (i === fps / 2 || (i >= fps && (i + 1) % (fps / 10) !== 0))
       yield { strength, yaw, late }
