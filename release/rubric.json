@@ -247,6 +247,7 @@
         "kits/characters/avatar-ctrl.ts"
       ],
       "subchecks": [
+        { "id": "chars-power-forms", "text": "Identify each preset by silhouette at street distance and inspect its finish up close. Watch a quick, distinctive transformation in stride and midair from both players' cameras. Rapid switches preserve contacts and end on the right model (#2984).", "done": false },
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance, crowd count, hit state, or ragdoll (no voxel fallback or voxel internals; mesh LODs/culling with crowd height & phase variety) (#1097)", "done": false },
         { "id": "chars-facets", "text": "Player and crowd match the day and night concepts in facial and hair detail, garment folds, natural posture and distinct statures beside vehicles and doors (#1065, #1423)", "done": false },
         { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and distinct skin, hair and matte-satin cloth in sun and night lighting (#1066, #1423) + flat-road shoe height (#1078)", "done": false },
@@ -324,6 +325,7 @@
       ],
       "watchedPaths": [
         "engine/page/input.ts",
+        "engine/page/actions.ts",
         "engine/page/gamepad.ts",
         "engine/page/keys.ts",
         "engine/page/drive-touch.ts",
@@ -339,6 +341,7 @@
         "engine/page/hw-ui/dom.ts"
       ],
       "subchecks": [
+        { "id": "ux-loadout-swap", "text": "Quick-swap and select a favorite while moving on keyboard, controller and touch. Test cancellation, held actions and a rapid return to the last loadout without losing control or firing an unintended action (#2983).", "done": false },
         { "id": "ux-kb-mouse", "text": "Keyboard + mouse controls, glyphs & pointer-lock recovery verified", "done": false },
         { "id": "ux-gamepad", "text": "[owner-device] Gamepad controls & glyphs verified on handheld/controller (browser gamepad check verified by agents on knz-omarchy)", "ownerOnly": true, "done": false },
         { "id": "ux-touch", "text": "[owner-device] Touch HUD & driving/on-foot controls verified on physical iPhone (phone viewport verified by agents on knz-omarchy)", "ownerOnly": true, "done": false },
