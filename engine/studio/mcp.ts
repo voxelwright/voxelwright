@@ -18,7 +18,7 @@ import { callMotion, motionTools } from './motion.ts'
 import { callPerf, perfTools } from './perf.ts'
 import { shaderTools, type shaderRequests } from './shader.ts'
 import type { createStudioBridge } from './bridge.ts'
-import type { CommandResult, GameParams, GameSessionHub, SpawnOptions } from './game-hub.ts'
+import type { CaptureDiff, CommandResult, GameParams, GameSessionHub, SpawnOptions } from './game-hub.ts'
 
 /** One tool as `tools/list` offers it. The agent's program reads the schema; a server here does not check a call against it. */
 export interface McpTool {
@@ -499,11 +499,10 @@ export function createMcpHandler(hub: GameSessionHub, { agentId = 'mcp', shaders
           case 'bufferCapture':
             return jsonContent(await hub.bufferCapture(args.sessionId))
           case 'bufferDiff': {
-            const { baseline, candidate, baselinePath, candidatePath, mode, limits } = args
+            const { baseline, candidate, baselinePath, candidatePath, mode, limits } = args as CaptureDiff
             if ((!baseline && !baselinePath) || (!candidate && !candidatePath)) {
               return errorResult('bufferDiff requires baseline and candidate captures (inline or via baselinePath/candidatePath).')
             }
-            // @ts-expect-error: the hub also takes one object with all of these, which its signature leaves out.
             return jsonContent(hub.diffBufferCaptures({ baseline, candidate, baselinePath, candidatePath, mode, limits }))
           }
           default:

@@ -280,8 +280,7 @@ export async function createStudioBridge({
     ...(idleMs !== undefined ? { idleMs } : {}),
   })
   const shaders = shaderRequests()
-  // mcp.ts is still JavaScript, and its `= {}` default leaves `shaders` out of the type read from it.
-  const mcp = createMcpHandler(hub, { shaders } as object)
+  const mcp = createMcpHandler(hub, { shaders })
   const uiSockets = new Set<import('./ws-server.ts').StudioWebSocket>() // StudioWebSocket instances from in-game Studio UI (/studio/ws/t3)
   const uiSubs = new Map<import('./ws-server.ts').StudioWebSocket, Map<unknown, () => void>>() // each socket's subscriptions
 

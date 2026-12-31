@@ -559,6 +559,19 @@ export interface SessionRecord {
   readyResolvers: ((record: SessionRecord) => void)[]
 }
 
+interface DiffOptions {
+  mode?: BufferDelta['mode']
+  limits?: Partial<Record<Signal, Partial<Limits>>>
+}
+
+/** One comparison asked for as a whole: each capture inline or as the path of its file. */
+export interface CaptureDiff extends DiffOptions {
+  baseline?: BufferCapture
+  candidate?: BufferCapture
+  baselinePath?: string
+  candidatePath?: string
+}
+
 type HeadlessRecord = SessionRecord & { headless: Headless; diagnostics: ErrorLists & { counts: ErrorCounts } }
 
 export interface SessionSummary {
@@ -691,7 +704,7 @@ export class GameSessionHub {
   }
 
   /** Compare optional QA captures (inline objects or JSON file paths) without opening a game session. */
-  diffBufferCaptures(baselineOrOpts: string, candidate: string | undefined, options: { mode?: BufferDelta["mode"]; limits?: Partial<Record<Signal, Partial<Limits>>> } | undefined) {
+  diffBufferCaptures(baselineOrOpts: string | BufferCapture | CaptureDiff, candidate?: string | BufferCapture, options?: DiffOptions) {
     if (
       candidate === undefined &&
       options === undefined &&
@@ -707,7 +720,7 @@ export class GameSessionHub {
       }
       return diffBufferCaptures(baseCap, candCap, { mode, limits })
     }
-    const baseCap = typeof baselineOrOpts === 'string' ? loadBufferCaptureFile(baselineOrOpts, 'baselinePath') : baselineOrOpts
+    const baseCap = typeof baselineOrOpts === 'string' ? loadBufferCaptureFile(baselineOrOpts, 'baselinePath') : baselineOrOpts as BufferCapture // the whole request went the way above
     const candCap = typeof candidate === 'string' ? loadBufferCaptureFile(candidate, 'candidatePath') : candidate
     if (!baseCap || !candCap) {
       throw new TypeError('bufferDiff requires baseline and candidate captures (inline or via baselinePath/candidatePath).')
