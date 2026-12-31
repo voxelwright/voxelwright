@@ -82,7 +82,7 @@ import {
   type NearMissPlan,
   type PivotPlan,
 } from './banner-fleet.ts'
-import type { Target } from '../probe/gpu.ts'
+import type { Pass, Passes } from './plugins.ts'
 
 export interface Board {
   id: string
@@ -566,7 +566,7 @@ export interface Needs {
   file: SignsFile
   device: GPUDevice
   format: GPUTextureFormat
-  passes: { add(name: string, draw: (encoder: GPUCommandEncoder, to: Target, view: View, time: number) => void): void }
+  passes: Pick<Passes, 'add'>
   pieces: Pieces
   /** Puts an edit in the world and tells whoever moves things. */
   lay(edit: Edit): void
@@ -2127,7 +2127,7 @@ export async function boards(o: Needs): Promise<Boards> {
 
   let lastEyeX = NaN, lastEyeY = NaN, lastEyeZ = NaN, lastFwdX = NaN, lastFwdY = NaN, lastFwdZ = NaN
   // Register the render pass only after every board binding (`stood`, `where`, `keep`, `seen`) is initialized (#255).
-  o.passes.add('signs', (encoder, to, view, time) => {
+  const drawScreens: Pass = (encoder, to, view, time) => {
     // Past where the far model's faces take over, a board's cells are not drawn: nor is its screen.
     const reach = o.reach()
     const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
@@ -2164,8 +2164,8 @@ export async function boards(o: Needs): Promise<Boards> {
     if (dark) told[7] = -1
     o.letters?.(told)
     drawn.draw(encoder, to, view, time, o.day(), o.dull(), o.faced())
-    glow.draw(encoder, to, view, o.faced())
-  })
+  }
+  o.passes.add('signs', (encoder, to, view) => glow.draw(encoder, to, view, o.faced()), { world: drawScreens })
 
   return {
     records,

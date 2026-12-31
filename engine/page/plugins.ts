@@ -27,25 +27,30 @@ export interface Plugins {
 }
 
 /**
- * A door for a page plugin to draw with (#264; on the page it is `engine.draws`): a pass of its own in every frame, after the world, its people,
- * crumbs and smoke are drawn and before the wand's marker. `draw` is given the frame's commands, what is being
- * drawn to (its colour and its depth, to read what is in front) and the view. A plugin adds its pass when its
- * module is made and removes it on `close`. A pass that throws is taken out and said: the frame goes on.
+ * A page plugin registers a named pass with `engine.draws` (#264) and removes it on `close`.
+ * The ordinary callback draws after the world and smoke, before the wand's marker. A plugin can also
+ * supply geometry for the world phase. Both callbacks share the same lifetime and failure handling.
  */
 export type Pass = (encoder: GPUCommandEncoder, to: Target, view: View, time: number) => void
 export interface Passes {
-  add(name: string, draw: Pass): void
+  /** Optional depth-writing geometry can run before effects, leaving the ordinary draw late. */
+  add(name: string, draw: Pass, options?: { world: Pass }): void
   remove(name: string): void
-  /** Once a frame, from the page's own loop. */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number): void
+  /** Call once per frame, or split into world then late. Without a phase both run together in registration order. */
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, phase?: 'world' | 'late'): void
   readonly names: string[]
 }
 export function passes(): Passes {
-  const all = new Map<string, Pass>()
+  const all = new Map<string, { draw: Pass; world?: Pass }>()
   return {
-    add(name, draw) { all.set(name, draw) },
+    add(name, draw, options) { all.set(name, { draw, world: options?.world }) },
     remove(name) { all.delete(name) },
-    draw(encoder, to, view, time) { for (const [name, draw] of all) try { draw(encoder, to, view, time) } catch (e) { all.delete(name); console.warn(`the pass "${name}" failed and was taken out: ${e}`) } },
+    draw(encoder, to, view, time, phase) {
+      for (const [name, { draw, world }] of all) try {
+        if (phase !== 'late') world?.(encoder, to, view, time)
+        if (phase !== 'world') draw(encoder, to, view, time)
+      } catch (e) { all.delete(name); console.warn(`the pass "${name}" failed and was taken out: ${e}`) }
+    },
     get names() { return [...all.keys()] },
   }
 }
