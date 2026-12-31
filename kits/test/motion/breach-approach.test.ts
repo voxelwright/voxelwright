@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { placeRunner, sprint } from './breach-approach.ts'
+import { approachPassed, placeRunner, sprint } from './breach-approach.ts'
 import { lookup, report, storefront, type Approach, type Step, type Volume } from './breach-approach-report.ts'
 
 // The two-cell panel steps one cell inward at z=1. z=2 has just a sill.
@@ -35,6 +35,8 @@ test('both directions accept a stepped panel only with a full return', () => {
     const { setup, run, before, after } = trial(sign)
     const result = report(setup, run, before, after, 0)
     assert.equal(result.trip, true)
+    assert.equal(result.sprint, true)
+    assert.ok(approachPassed(result, true))
     assert.deepEqual(result.forward?.removed, [0, sign])
     assert.deepEqual(result.back?.removed, [2 * sign, sign])
     assert.equal(result.insideMs, 800)
@@ -47,6 +49,7 @@ test('a doorway on either leg disqualifies a fast trip even with a solid sill', 
   for (const [enter, exit] of [[2, 0], [0, 2], [2, 2]]) {
     const result = report(setup, { ...run, steps: leg(enter, exit) }, before, after, 0)
     assert.equal(result.trip, false)
+    assert.equal(result.sprint, false)
     assert.equal(result.forward?.outcome, enter ? 'doorway' : 'cleared')
     assert.equal(result.back?.outcome, exit ? 'doorway' : 'cleared')
   }
@@ -64,6 +67,82 @@ test('a partial return band still disqualifies a completed run', () => {
   assert.equal(result.trip, false)
 })
 
+test('both complete zones must hold 4 m/s, including the outer edges', () => {
+  for (const sign of [-1, 1]) {
+    const { setup, run, before, after } = trial(sign)
+    const score = () => report(setup, run, before, after, 0)
+    run.steps[2].at![0] -= 2 * sign // exactly one metre outside
+    run.steps[5].at![0] += 2 * sign // exactly one metre inside
+    run.steps[6].speed = 0 // beyond the zone
+    run.steps[2].speed = run.steps[5].speed = 40
+    run.steps[13].speed = -40
+    const fast = score()
+    assert.ok(fast.trip)
+    assert.ok(fast.sprint)
+    assert.equal(fast.entry?.belowWalkMs, 0)
+    assert.equal(fast.entry?.recoveryMs, null)
+    for (const i of [2, 5, 13]) {
+      run.steps[i].speed = i === 13 ? -39.99 : 39.99
+      const slow = score()
+      assert.ok(slow.trip)
+      assert.equal(slow.sprint, false)
+      run.steps[i].speed = i === 13 ? -40 : 40
+    }
+  }
+})
+
+test('starting the recording inside the zone leaves a valid crossing short of a sprint', () => {
+  const { setup, run, before, after } = trial()
+  const steps = run.steps.slice(2)
+  const result = report(setup, { ...run, steps, start: run.steps[1].at!, startTick: 324,
+    fireMs: 310, fireTick: 336, blastMs: 350, reverse: 6 }, before, after, 0)
+  assert.ok(result.trip)
+  assert.equal(result.entry?.coversZone, false)
+  assert.equal(result.sprint, false)
+})
+
+test('stall on return lasts through the last sample despite a fast display', () => {
+  for (const sign of [-1, 1]) {
+    const { setup, run, before, after } = trial(sign)
+    run.start[2] = -2
+    run.steps[10].groundedFeet = 0
+    run.steps[11].speed = -10 // exactly 1 m/s
+    run.steps[12].speed = -1.5
+    run.steps[13].speed = -1.5
+    run.steps[13].ms += 900
+    const result = report(setup, run, before, after, 0)
+    assert.ok(result.trip)
+    assert.equal(result.sprint, false)
+    assert.equal(result.exit?.minMps, 0.15)
+    assert.equal(result.exit?.belowWalkMs, 200)
+    assert.equal(result.exit?.recoveryMs, null)
+    assert.equal(result.exit?.peakLateralM, 0.3)
+    assert.equal(result.exit?.groundedSamples, 4)
+    assert.equal(result.exit?.samples, 5)
+    assert.ok(approachPassed(result))
+    assert.equal(approachPassed(result, true), false)
+  }
+})
+
+test('recovery can follow the zone but cannot borrow a sample from the next leg', () => {
+  for (const sign of [-1, 1]) {
+    const { setup, run, before, after } = trial(sign)
+    for (const step of run.steps.slice(4)) step.ms += 900
+    run.steps[3].speed = 32
+    run.steps[4].speed = 0
+    run.steps[5].speed = 9
+    run.steps[6].speed = 40 // beyond the inside edge
+    const result = report(setup, run, before, after, 0)
+    assert.ok(result.trip)
+    assert.equal(result.sprint, false)
+    assert.equal(result.entry?.belowWalkMs, 200)
+    assert.equal(result.entry?.recoveryMs, 300)
+    run.steps[6].speed = run.steps[7].speed = 20
+    run.steps[8].speed = 70
+    assert.equal(report(setup, run, before, after, 0).entry?.recoveryMs, null)
+  }
+})
+
 test('a genuine round trip can still show a stop, even when the display hides it', () => {
   for (const sign of [-1, 1]) {
     const { setup, run, before, after } = trial(sign)
@@ -78,6 +157,9 @@ test('a genuine round trip can still show a stop, even when the display hides it
     assert.equal(result.entry?.firstBelowWalk?.ms, 400)
     assert.equal(result.entry?.slowest.displayed, 65)
     assert.equal(result.exit?.minMps, -0.05)
+    assert.equal(result.exit?.recoveryMs, 100)
+    run.steps[10].speed = 65 // fast but moving the wrong way on exit
+    assert.equal(report(setup, run, before, after, 0).exit?.minMps, -6.5)
     assert.equal(result.exit?.firstBelowWalk?.ms, 1100)
   }
 })
@@ -95,7 +177,9 @@ test('missing solver replies, truncated volumes and later obstructions cannot pa
   assert.equal(report(setup, run, before, { ...after, rows: after.rows.slice(0, 13) }, 0).back?.outcome, 'missing')
   const sparse = run.steps.slice()
   delete sparse[4]
-  assert.equal(report(setup, { ...run, steps: sparse }, before, after, 0).trip, false)
+  const missing = report(setup, { ...run, steps: sparse }, before, after, 0)
+  assert.equal(missing.trip, false)
+  assert.equal(missing.sprint, false)
   run.steps[1].at = null
   assert.equal(report(setup, run, before, after, 0).forward?.outcome, 'missing')
   assert.equal(report(setup, run, before, after, 0).trip, false)
@@ -114,6 +198,8 @@ test('removing an entire crossing cannot hide a stall, even after adjusting the 
   const complete = report(setup, full, before, after, 0)
   assert.ok(complete.trip)
   assert.equal(complete.entry?.minMps, 0)
+  assert.equal(complete.entry?.belowWalkMs, 1000 / 60)
+  assert.equal(complete.entry?.recoveryMs, 1000 / 60)
   // Re-numbering a gap cannot explain a 12-cell jump in two substeps.
   const relabelled = steps.toSpliced(157, 34).map((s, i) => ({ ...s, tickBefore: 300 + 2 * i }))
   assert.equal(report(setup, { ...full, steps: relabelled, endTick: 822, reverse: 179 }, before, after, 0).trip, false)
@@ -121,7 +207,9 @@ test('removing an entire crossing cannot hide a stall, even after adjusting the 
     const cut = { ...full, steps: steps.toSpliced(first, count), reverse: first < 213 ? 213 - count : 213 }
     const result = report(setup, cut, before, after, 0)
     assert.equal(result.trip, false)
+    assert.equal(result.sprint, false)
     assert.equal((first < 213 ? result.forward : result.back)?.outcome, 'missing')
+    assert.equal(result.entry?.recoveryMs, null)
   }
 })
 

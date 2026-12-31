@@ -9,7 +9,9 @@ node engine/heavy.ts submit gpu --alone -- node kits/test/motion/breach-approach
 
 The default approach starts 187 cells from ground-floor shot 12 in `demolitionShots('shops')`. Choose index 0–4, 10–14, 20–24, 30–34 or 40–44. Use `--offset=-3` to move the whole approach three cells along negative world z. Other defaults are `--pitch=-0.035` radians, `--distance 187` and `--fire 20` cells of forward travel. Ten cells equal one metre. The local page runs at 13:00 with rain, street traffic and people off.
 
-The runner holds sprint and forward, uses the rocket once while moving and switches to sprint and back after reaching two metres beyond the original far face. Allow eight seconds to enter and another five to get one metre outside. A confirmed trip requires at least 6 m/s forward on the last solver reply before firing. That reply must match the substep counter at input and be at most 100 ms old. The command exits zero only for a confirmed round trip. Keep incomplete runs for diagnosis.
+The runner holds sprint and forward, uses the rocket once while moving and switches to sprint and back after reaching two metres beyond the original far face. Allow eight seconds to enter and another five to get one metre outside. A confirmed trip requires at least 6 m/s forward on the last solver reply before firing. That reply must match the substep counter at input and be at most 100 ms old.
+
+By default the command exits zero for a confirmed round trip (`trip`), even if the runner stalls. Add `--require-sprint` to require `sprint` too. Both verdicts are always recorded. A sprint requires a valid trip and at least 4 m/s in the requested direction at every sampled point in both crossing zones. Keep incomplete runs for diagnosis.
 
 ## Reading a run
 
@@ -26,7 +28,15 @@ The pace probe counts completed 120 Hz substeps. Each `tickBefore` must match th
 
 The band spans the first solid run near the target on the offset line at the rounded strike height, plus two cells each side for facade steps. Inspect the band if another wall or furniture is close. Each leg must cross previously solid torso material that is air in the later volume. Existing doorways and incomplete returns fail. Foot probes are separate from the torso verdict.
 
-Check `entry` and `exit` even on a successful trip. Within a metre on each side of the wall, they show the lowest speed along the heading in the requested direction and the first samples below 4 and 1 m/s. Backing up reverses the sign of the motor speed. No samples gives a null passage. Hits include the other body's original low corner and cell count in `born` when seen. A contact at a slowdown is a lead to investigate.
+## Reading entry and exit
+
+The zone includes the wall and one metre on either side, including both endpoints. Each leg's first and last solver replies must span that zone (`coversZone`) for a sprint. No in-zone samples gives a null passage. The motor reports speed along the runner's heading. Use its sign directly on entry and negate it on exit, regardless of world x direction. Negative `minMps` means motion against the requested direction. Raw replies retain their original signs.
+
+- `firstBelowRun` and `firstBelowWalk` are the first in-zone replies below 4 and 1 m/s respectively. `belowWalkMs` totals the completed substeps of all in-zone replies below 1 m/s, including reversals.
+- `recoveryMs` measures from the end of the first reply below 4 m/s in the zone to the first later reply at or above 4 m/s on that leg, even beyond the zone. It stays null if there was no drop or no observed recovery before the leg ended.
+- `peakLateralM` is the largest absolute z departure in the zone from the runner's actual starting z in `run.json`. `groundedSamples` counts grounded replies out of `samples` in that zone.
+
+Both durations use the 120 Hz solver clock and are null for discontinuous evidence. Each batch is scored at its endpoint. A reply can hide a shorter dip or straddle a boundary. Page delays add no time. Hits include the other body's original low corner and cell count in `born` when seen. A contact at a slowdown is a lead to investigate.
 
 The later sample is taken **after travel** and may include settlement. It cannot identify the exact obstruction at arrival, establish full body clearance or measure rendering performance. This command records no film.
 
