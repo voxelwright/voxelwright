@@ -163,15 +163,9 @@ function assertSnippetChars(width) {
   if (!Number.isInteger(width) || width < least || width > most) throw new Error(`snippetChars should be a whole number from ${least} to ${most}, not ${width}`)
 }
 
-/**
- * Extracts a compact single-line snippet of `width` characters at V8 0-based `(line, col)` from a JS bundle inside `distDir`.
- * V8 gives where a function starts, so a quarter of it is before `col` and the rest, the function's own body, after.
- * Refuses path traversal outside `distDir`, ignores non-JS/Wasm/missing files cleanly, and returns null if unavailable.
- * Throws when `width` is not a whole number in `SNIPPET_CHARS_RANGE`.
- */
-export function resolveBundleSnippet(distDir, url, line, col, cache = null, width = DEFAULT_SNIPPET_CHARS) {
-  assertSnippetChars(width)
-  if (!distDir || typeof distDir !== 'string' || !url || typeof url !== 'string') return null
+// The dist-relative script path for a snippet, before any filesystem checks.
+export function bundleScriptPath(url, line) {
+  if (!url || typeof url !== 'string') return null
   if (!Number.isInteger(line) || line < 0) return null
   if (url.includes('\0')) return null
 
@@ -192,6 +186,20 @@ export function resolveBundleSnippet(distDir, url, line, col, cache = null, widt
   if (decoded.includes('\0') || decoded.split(/[/\\]/).includes('..')) return null
   const rel = decoded.replace(/^[/\\]+/, '')
   if (!rel || !/\.(?:m?js|cjs)$/i.test(rel)) return null
+  return rel
+}
+
+/**
+ * Extracts a compact single-line snippet of `width` characters at V8 0-based `(line, col)` from a JS bundle inside `distDir`.
+ * V8 gives where a function starts, so a quarter of it is before `col` and the rest, the function's own body, after.
+ * Refuses path traversal outside `distDir`, ignores non-JS/Wasm/missing files cleanly, and returns null if unavailable.
+ * Throws when `width` is not a whole number in `SNIPPET_CHARS_RANGE`.
+ */
+export function resolveBundleSnippet(distDir, url, line, col, cache = null, width = DEFAULT_SNIPPET_CHARS) {
+  assertSnippetChars(width)
+  if (!distDir || typeof distDir !== 'string') return null
+  const rel = bundleScriptPath(url, line)
+  if (!rel) return null
 
   const root = resolve(distDir)
   const target = resolve(root, rel)

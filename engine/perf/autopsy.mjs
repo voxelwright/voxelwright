@@ -25,7 +25,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertProfile, assertReport, autopsy, drillProfile, resolveBundleSnippet, sayAutopsy, SNIPPET_CHARS_RANGE, summarizeProfile } from './autopsy-lib.mjs'
+import { assertProfile, assertReport, autopsy, bundleScriptPath, drillProfile, resolveBundleSnippet, sayAutopsy, SNIPPET_CHARS_RANGE, summarizeProfile } from './autopsy-lib.mjs'
 import { loadSymbols, readFlags, verifyAgainstProfile, verifySymbols, WASM_FRAME, withVerified } from './wasm-symbols.mjs'
 
 export { assertReport, autopsy, drillProfile, resolveBundleSnippet, sayAutopsy, summarizeProfile }
@@ -119,6 +119,8 @@ export function runAutopsy({ input, symbols = null, wasm = null, dist = null, pr
         report.warnings.push(`--dist ${dist} resolved 0 JS ${hasJsCulprit ? 'culprit ' : ''}snippets (pass the dist root containing assets/, not a subdirectory like assets/)`)
       }
     }
+  } else if (run.profile.nodes.some(({ callFrame }) => bundleScriptPath(callFrame.url, callFrame.lineNumber)?.startsWith('assets/'))) {
+    report.warnings.push('minified JS bundle frames found: pass --dist <dist-sf> for source snippets')
   }
   if (!symbols && run.profile.nodes.some((n) => WASM_FRAME.test(n.callFrame.functionName))) report.warnings.push('wasm functions are shown by number: pass --symbols <symbols.json|unstripped.wasm>')
   else if (named.proof && !named.proof.bodies) report.warnings.push('the names fit where the profile puts each function, but the function bodies were not compared: pass --wasm <stripped.wasm>, or extract the names with --verify')

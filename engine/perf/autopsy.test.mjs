@@ -475,6 +475,38 @@ test('a snippet shows the body after the function\'s start, and --snippet-chars 
   assert.equal(refused.status, 1); assert.equal(refused.stdout, ''); assert.match(refused.stderr, /^autopsy: --snippet-chars should be/)
 })
 
+test('autopsy suggests --dist once for bundled JS in the report and CLI, alongside --symbols', () => {
+  const trace = join(dir, 'dist-hint.trace'), { profile, ticks, marks } = wasmSpikes()
+  mkdirSync(trace)
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks, marks }))
+  const hint = 'minified JS bundle frames found: pass --dist <dist-sf> for source snippets'
+  const caller = profile.nodes.find((n) => n.callFrame.functionName === 'walkers').callFrame
+  for (const url of ['https://example.test/assets/chunks/main-deadbeef.js?v=1', 'assets/c-chunk-deadbeef.js']) {
+    caller.url = url
+    writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(profile))
+    const report = runAutopsy({ input: trace })
+    assert.deepEqual(report.warnings.filter((w) => w.includes('--dist')), [hint])
+    assert.match(report.warnings.join(), /pass --symbols/)
+  }
+  const cli = run('autopsy.mjs', trace, '--onsets')
+  assert.equal(cli.status, 0, cli.stderr)
+  assert.match(cli.stdout, /assets\/c-chunk-deadbeef\.js:10:1/)
+  assert.ok(cli.stdout.includes(`warning: ${hint}`), cli.stdout)
+})
+
+test('autopsy omits the --dist hint for dev scripts and non-JS assets', () => {
+  const trace = join(dir, 'dev.trace'), { profile, ticks, marks } = wasmSpikes()
+  mkdirSync(trace)
+  for (const { callFrame } of profile.nodes) {
+    if (callFrame.functionName === 'march') callFrame.url = SRC + 'page/foo.js'
+    if (callFrame.functionName === 'walkers') callFrame.url = 'app.js?next=/assets/main-deadbeef.js'
+    if (callFrame.url.endsWith('.wasm')) callFrame.url = '/assets/core-deadbeef.wasm'
+  }
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks, marks }))
+  writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(profile))
+  assert.doesNotMatch(runAutopsy({ input: trace, inclusive: true }).warnings.join(), /--dist/)
+})
+
 test('autopsy --dist attributes minified JS culprits and renders snippets in sayAutopsy', () => {
   const distDir = join(dir, 'dist-run')
   mkdirSync(join(distDir, 'assets'), { recursive: true })
@@ -524,10 +556,12 @@ test('autopsy --dist attributes minified JS culprits and renders snippets in say
   assert.equal(cliJson.status, 0, cliJson.stderr)
   const parsed = assertReport(JSON.parse(cliJson.stdout))
   assert.ok(parsed.diagnosis.culprits[0].snippet.includes('▸Wr'))
+  assert.doesNotMatch(parsed.warnings.join(), /pass --dist/)
   const cliText = run('autopsy.mjs', trace, '--dist', distDir)
   assert.equal(cliText.status, 0, cliText.stderr)
   assert.equal(cliText.stderr, '')
   assert.match(cliText.stdout, /function ▸Wr\(\)/)
+  assert.doesNotMatch(cliText.stdout, /pass --dist/)
 
   // Passing the wrong subdirectory (e.g. dist/assets instead of dist) warns on stderr and in report.warnings.
   const wrongSubdir = join(distDir, 'assets')
