@@ -75,6 +75,11 @@ function draw(p: Person, t: number, skip = false, ahead: Person[] = []) {
   return { m, joints, patches, anchor }
 }
 
+const sample: ShoeContacts = {
+  known: false, sun: true, grounded: true, x: 0, y: NaN, z: 0, offMap: false,
+  left: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 }, right: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 },
+}
+
 for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]) {
   assert.ok(mesh)
   await chars.loadBuffer(mesh.name, file('sf/characters/' + mesh.name + '.chr'))
@@ -196,16 +201,13 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   const failures: string[] = []
   // At slower presentation rates a running pose can clear the road by
   // 16 cm. Lift a copy of the displayed palette's root over the same grade.
-  const sample: ShoeContacts = {
-    known: false, sun: true, x: 0, y: NaN, z: 0, offMap: false,
-    left: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 }, right: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 },
-  }
   for (const lift of [1.6, 2.2]) {
     const model = standing.m.slice()
     model[13] += lift
     sampleShoeContacts(sample, cacheSupportSkin(mesh), standing.joints, 0, model, standing.anchor, last.footGround)
     const strength = Math.max(sample.left.ambient, sample.right.ambient)
     if (lift === 1.6 && !(strength > 0 && strength < 0.4)) failures.push('weak shade between high running steps')
+    assert.ok(Number.isNaN(sample.y), 'a distant fading shoe cannot extend the body projection')
     if (lift === 2.2) assert.equal(strength, 0, 'far above the receiver')
   }
 
@@ -346,3 +348,54 @@ for (const mesh of [player, roster.find(a => a.name === 'npc-s06-bodega-clerk')]
   if (shaded !== 120) failures.push('grounded upper floor')
   assert.deepEqual(failures, [])
 }
+
+// Clay Street. The suspended body trails changes in road height while the
+// displayed legs fit the current grade. Reproduce the measured ±12 cm lag
+// in both directions at a normal jog, including starts and releases.
+const messenger = roster.find(a => a.name === 'resident-09-bike-messenger')
+assert.ok(messenger)
+assert.equal(messenger.jointNodes.length, 34)
+await chars.loadBuffer(messenger.name, file('sf/characters/' + messenger.name + '.chr'))
+await chars.setPlayerAvatar(messenger.name)
+for (let i = 0; i < 2 * takes + 2; i++) chars.beginFrame([0, 0, 0], 0)
+march.day = march.direct = 1
+// 37 cells/s × 16/60 s × 12.067% reproduces 1.19 cells of vertical lag.
+const lag = 16, heights: number[] = []
+let above = 0, below = 0, strips = 0
+const jogOptions = { asset: messenger, carry: true, slope: -0.12067, observe({ p, t }) {
+  assert.equal(p.aloft, false)
+  heights.push(p.at[1])
+  const at: Person['at'] = [p.at[0], heights[Math.max(0, heights.length - 1 - lag)], p.at[2]]
+  const { m, anchor, joints, patches } = draw({ ...p, seed: 16, at }, t)
+  assert.ok(Number.isFinite(chars.playerTreads()), 'messenger wears the motion set')
+  const x = anchor[0] + m[12], z = anchor[2] + m[14], y = p.footGround(x, z)
+  const delta = anchor[1] + m[13] - y
+  if (delta > 1 && !above) {
+    // Keep this exact palette and interrupt just the receiving road.
+    const project = (ground: NonNullable<Person['footGround']>) => {
+      sampleShoeContacts(sample, cacheSupportSkin(messenger), joints, 0, m, anchor, ground)
+      return sample.y
+    }
+    sample.grounded = false
+    assert.ok(Number.isNaN(project(p.footGround)), 'airborne runner keeps the one-cell limit')
+    sample.grounded = true
+    for (const rise of [1, -10, NaN]) {
+      const cut = project((a, b) => p.footGround(a, b) + (a > x + 1 ? rise : 0))
+      assert.ok(Number.isNaN(cut), 'no extra projection across a step, cliff or hole')
+    }
+    assert.ok(Number.isNaN(project((a, b, ref = 0) => a > x + 1 ? ref : p.footGround(a, b))), 'missing deck')
+  }
+  if (delta > 1) above++
+  if (delta < -1) below++
+  const tails = patches.filter(q => q.reach > 0)
+  assert.ok(tails.length <= 1)
+  for (const q of tails) {
+    assert.ok(!q.ambient && Math.hypot(q.x - x, q.z - z) < 0.001 && Math.abs(q.y - y - 0.08) < 0.001)
+    strips++
+  }
+} }
+const jog = street(60, jogOptions)
+for (let i = 0; i < 420; i++) jog(i < 120 || i >= 246 && i < 366 ? 1 : 0, i < 246 ? 0 : Math.PI)
+console.log('messenger daylight', { frames: heights.length, above, below, strips })
+assert.ok(above && below, 'exercise both signs of grounded root lag')
+assert.equal(strips, heights.length, 'one body strip on every grounded road draw')

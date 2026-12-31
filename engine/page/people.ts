@@ -280,7 +280,7 @@ export interface ShoeContact { x: number; y: number; z: number; radius: number; 
 export interface ShoeContacts {
   known: boolean; left: ShoeContact; right: ShoeContact
   /** The displayed body's projection for direct light and floors outside the terrain sampler's range. */
-  sun: boolean; x: number; y: number; z: number; offMap: boolean
+  sun: boolean; grounded: boolean; x: number; y: number; z: number; offMap: boolean
 }
 
 export interface Person {
@@ -2359,7 +2359,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   }
   const packed = new Float32Array(MOST * EACH), shade = new Float32Array(1024 * 8)
   const contacts: ShoeContacts = {
-    known: false, sun: false, x: 0, y: NaN, z: 0, offMap: false,
+    known: false, sun: false, grounded: false, x: 0, y: NaN, z: 0, offMap: false,
     left: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 }, right: { x: 0, y: 0, z: 0, radius: 0, ambient: 0 },
   }
   const bodyShade: ShoeContact = { x: 0, y: 0, z: 0, radius: 2.6, ambient: 0.5 }
@@ -2611,6 +2611,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           !p.climbing && !p.vaulting && !p.gettingUp && !p.canopy && p.jet === undefined ? contacts : null
         if (shoes) {
           shoes.known = Boolean(p.aloft)
+          shoes.grounded = p.aloft === false
           shoes.sun = reach > 0 && march.day > 0 && march.direct > 0
           shoes.offMap = false
           shoes.y = NaN
