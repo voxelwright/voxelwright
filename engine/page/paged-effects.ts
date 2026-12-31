@@ -61,7 +61,9 @@ export interface Reaction {
   lamps?: PlacedLamp[]
   far: FarEdit[]
   impact?: PreparedImpact
-  work?: { prepare: number; mutation: number; effects: number }
+  /** Milliseconds. priorTurns ends at the turn that prepared the impact.
+   * retry covers any failed attempts and page waits after preparation. */
+  work?: { priorTurns: number; beforeImpact: number; survey: number; prepare: number; retry: number; mutation: number; effects: number; pack: number }
 }
 
 export class PagedEffects {

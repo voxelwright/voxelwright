@@ -369,3 +369,11 @@ test('simultaneous compositor threads share a summary role without crossing slic
   assert.equal(summary.gpuStalls, 0)
   assert.partialDeepStrictEqual(paths[0].overlapMs, { Compositor: 9 })
 })
+
+test('impact work starts after earlier turns, dependencies and survey, with retries after preparation', async () => {
+  const work = { priorTurns: 1, beforeImpact: 0.5, survey: 0.25, prepare: 1, retry: 1.5, mutation: 1, effects: 0.5 }
+  const { events } = await capture('--damage', save('retried.json', { impacts: [{ ...hit, work }] }))
+  assert.deepEqual(events.filter(e => e.cat === 'work').map(e => [e.name, e.ts, e.dur]), [
+    ['prepare', 22750, 1000], ['mutation', 25250, 1000], ['effects', 26250, 500],
+  ])
+})

@@ -140,12 +140,16 @@ export function promote(queue: Command[]) {
   }
   const depBoxes: Box[] = [conflictBox(cmd)]
   const readBoxes: Box[] = [footprint(cmd)]
+  const inputs: Seed[] = []
   const pulled = new Set<number>([at])
   let start = at
   for (let i = at - 1; i >= 0; i--) {
     const prev = queue[i]
     if (prev.type === 'seed') {
-      if (!prev.level && readBoxes.some(b => touches(prev, b))) pulled.add(i)
+      if (!prev.level && readBoxes.some(b => touches(prev, b))) {
+        inputs.push(prev)
+        pulled.add(i)
+      }
       start = i
       continue
     }
@@ -164,7 +168,8 @@ export function promote(queue: Command[]) {
     if (prev.type !== 'edit' && prev.type !== 'rubbleStamp') break
     if (!bulk(prev)) break
     const pb = conflictBox(prev)
-    if (depBoxes.some(b => overlaps(b, pb))) {
+    // A pulled snapshot must stay behind writes that read the old sector.
+    if (depBoxes.some(b => overlaps(b, pb)) || inputs.some(seed => touches(seed, pb))) {
       pulled.add(i)
       depBoxes.push(pb)
       readBoxes.push(footprint(prev))
@@ -202,8 +207,8 @@ const join = (a: Box, b: Box): Box => [Math.min(a[0], b[0]), Math.min(a[1], b[1]
 // sector it burns in ten times a second for as long as it burns. Folded, the
 // longer the queue the more each commit does, so it cannot run away (#2443).
 // A write stays behind anything skipped that shares its cells, and behind
-// every write that is not debris. Seeds and drops it may pass: the overlay
-// puts every write back onto a later seed.
+// every write that is not debris. A partial brick inherits its untouched
+// neighbours from the snapshot in force at that point in the queue.
 export function fold(queue: Command[], at: number): Write[] {
   const head = queue[at]
   if (head.type !== 'edit' || !bulk(head)) return []
@@ -228,7 +233,12 @@ export function fold(queue: Command[], at: number): Write[] {
       }
       skipped.push(box)
     } else if (cmd.type === 'rubbleStamp') skipped.push(cmd.box)
-    else if (cmd.type !== 'seed' && cmd.type !== 'drop') break
+    else if (cmd.type === 'seed' || cmd.type === 'drop') {
+      if (!cmd.level) {
+        const x = cmd.x * 64, y = cmd.y * 64, z = cmd.z * 64
+        skipped.push([x, y, z, x + 64, y + 64, z + 64])
+      }
+    } else break
     queue[put++] = cmd
   }
   if (taken.length) queue.splice(put, i - put)
