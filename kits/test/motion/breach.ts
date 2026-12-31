@@ -6,7 +6,7 @@ import type { CoreSubset } from '../../../engine/page/core-abi.d.ts'
 import { coreBuildOf } from '../../../engine/page/core-meta.ts'
 import { BODY } from '../../../engine/page/person.ts'
 import type { Keyframe, ReplayEdit } from '../../../engine/page/recorder.ts'
-import { read } from '../../../engine/page/told.ts'
+import { read, type Born } from '../../../engine/page/told.ts'
 import { MATERIALS } from '../../../engine/rules/blows.ts'
 import { file } from './cast.mjs'
 import { course, FLOOR, START } from './course.mjs'
@@ -19,34 +19,56 @@ type Sample = Pick<Keyframe, 't' | 'mode' | 'input'> & {
   foot: NonNullable<Keyframe['foot']>
 }
 
+type Vec3 = [number, number, number]
+type Impact = {
+  step: number; t: number; at: Vec3; otherId: number; material: string
+  took: number; pushZ: number; speedBefore: number; speedAfter: number; speedLost: number
+  runner: { id: number; size: Vec3; center: Vec3; rot: [number, number, number, number]; groundedFeet: number }
+  candidateCell: { at: Vec3; material: string } | null
+}
+type Fragment = Pick<Born, 'cells' | 'low'> & { bornStep: number; forward: number | null; lastWorldStep: number | null }
+export type SolverStep = { step: number; speed: number; hits: { otherId: number; closing: number; fragment: Fragment | null }[] }
+
 // Read the same answer course.step just delivered, before another call replaces
 // it. LIVE is forward speed at the solver, whereas foot.speed eases into a stop.
-function impactProbe(core: CoreSubset<'living_last' | 'bodies_words' | 'bodies_said' | 'world_stops' | 'world_kind'>) {
+function impactProbe(core: CoreSubset<'living_last' | 'bodies_words' | 'bodies_said' | 'world_stops' | 'world_kind' | 'bodies_last_steps'>) {
   const id = core.living_last()
-  let previous: number | null = null
-  return (step: number, t: number) => {
-    const told = read(new Uint32Array(core.memory.buffer, core.bodies_words(), core.bodies_said()))
+  const solverSteps: SolverStep[] = []
+  const pieces = new Map<number, { info: Fragment; step: number; z: number }>()
+  const answer = (words: number) => read(new Uint32Array(core.memory.buffer, core.bodies_words(), words))
+  function births(step: number, born: Born[]) {
+    for (const { id, cells, low } of born) {
+      pieces.set(id, { info: { cells, low, bornStep: step, forward: null, lastWorldStep: null }, step: -1, z: 0 })
+    }
+  }
+  function sample(step: number, t: number) {
+    const told = answer(core.bodies_said())
     const live = told.live.find(l => l.id === id)
     assert.ok(live, 'runner missing from solver answer')
-    const speedBefore = previous, speedAfter = live.speed
-    previous = speedAfter
-    if (speedBefore === null) return null // prime at the pre-blast sample
+    const speedBefore = solverSteps.at(-1)?.speed, speedAfter = live.speed
+    const hits: SolverStep['hits'] = []
+    solverSteps.push({ step, speed: speedAfter, hits })
+    if (speedBefore === undefined) return null // prime at the pre-blast sample
 
     // STRUCK retains the hardest hits, ordered by impulse, not substep.
     // This sprint goes down -Z. Either side of a contact can be the runner.
+    let strongest: Impact | null = null
     for (const hit of told.struck) {
       if (hit.a !== id && hit.b !== id) continue
       const isA = hit.a === id
       const took = hit.took[isA ? 0 : 1], pushZ = isA ? hit.way[2] : -hit.way[2]
       if (took <= 0 || pushZ <= 0) continue
+      const otherId = isA ? hit.b : hit.a // 0 is the standing world
+      const piece = pieces.get(otherId)
+      hits.push({ otherId, closing: hit.speed, fragment: piece ? { ...piece.info, forward: piece.step === step - 1 ? piece.info.forward : null } : null })
+      if (strongest) continue
       const runner = told.moves.find(m => m.id === id)
       assert.ok(runner)
-      const otherId = isA ? hit.b : hit.a // 0 is the standing world
       const kind = (isA ? hit.kindB : hit.kindA) & 15
       // The contact point is reported, the exact world voxel is not. Probe
       // just the cell containing that point at the end of the step.
       const cell = hit.at.map(Math.floor) as [number, number, number]
-      return {
+      strongest = {
         step, t, at: hit.at, otherId,
         material: kind ? MATERIALS[kind] : 'unknown',
         took, pushZ, speedBefore, speedAfter, speedLost: speedBefore - speedAfter,
@@ -54,8 +76,28 @@ function impactProbe(core: CoreSubset<'living_last' | 'bodies_words' | 'bodies_s
         candidateCell: otherId === 0 && core.world_stops(...cell) ? { at: cell, material: MATERIALS[core.world_kind(...cell) & 15] } : null,
       }
     }
-    return null
+    // Only earlier answers can establish pre-contact motion. Within one
+    // answer we don't know whether a floor impact preceded the runner's.
+    for (const hit of told.struck) {
+      const piece = pieces.get(hit.a)
+      if (piece && !hit.b) piece.info.lastWorldStep = step
+    }
+    for (const { id } of told.gone) pieces.delete(id)
+    for (const id of told.broke) pieces.delete(id)
+    births(step, told.born)
+    // MOVES uses whole solver steps (bodies::STEP), unlike DRAWN which
+    // interpolates with the remainder of the render frame.
+    const dt = core.bodies_last_steps() / 120
+    for (const { id, pos } of told.moves) {
+      const piece = pieces.get(id)
+      if (!piece) continue
+      piece.info.forward = dt > 0 && piece.step === step - 1 ? (piece.z - pos[2]) / dt : null
+      piece.step = step
+      piece.z = pos[2]
+    }
+    return strongest
   }
+  return { solverSteps, sample, blast: (step: number, words: number) => births(step, answer(words).born) }
 }
 
 // Times are simulation ms. Sample the end of each controller step. At
@@ -75,7 +117,7 @@ export function breachApproach(shot: Shot, fps: 30 | 60 | 120) {
   const held = ['KeyW', 'ShiftLeft']
   const keyframes: Sample[] = []
   const probe = impactProbe(scene.core)
-  let firstImpact: ReturnType<typeof probe> = null
+  let firstImpact: Impact | null = null
   // Follow the runner past the debris too. At 2.5 s they can still be
   // moving through the bricks, even when the opening is passable.
   const seconds = shot === 'brick' ? 4 : 2.5
@@ -85,7 +127,10 @@ export function breachApproach(shot: Shot, fps: 30 | 60 | 120) {
     assert.ok(feet)
     const { x, y, z, yaw, pitch } = scene.pose
     const t = Math.round(step * 1000 / fps)
-    if (step >= fps) firstImpact ??= probe(step, t)
+    if (step >= fps) {
+      const impact = probe.sample(step, t)
+      firstImpact ??= impact
+    }
     keyframes.push({
       step, t, mode: 'foot', pose: [x, y, z, yaw, pitch],
       input: { held, stick: [0, 0] },
@@ -93,13 +138,13 @@ export function breachApproach(shot: Shot, fps: 30 | 60 | 120) {
     })
     if (step === fps) {
       assert.ok(scene.core.world_kind(...at), 'strike must hit the wall')
-      scene.core.bodies_blast(...at, edit.radius, -1, 0)
+      probe.blast(step, scene.core.bodies_blast(...at, edit.radius, -1, 0))
       assert.equal(scene.core.world_kind(...at), 0, 'strike must clear the impact cell')
     }
   }
   return {
     scenario: 'breach-approach', shot, fps, seed: 1, wall, clock: 'simulation-ms',
-    keyframes, edits: [edit], events: [], firstImpact,
+    keyframes, edits: [edit], events: [], firstImpact, solverSteps: probe.solverSteps,
   }
 }
 

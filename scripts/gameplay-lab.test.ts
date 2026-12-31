@@ -521,7 +521,7 @@ describe('gameplay-lab offline CLI and analysis (#2961)', () => {
 
 // Match the course producer. At 1 s the controller samples step 60, then
 // the blast runs, then step 61 runs. No renderer supplies a field of view.
-function courseTrace(): RecorderReport {
+function courseTrace(length = 150): RecorderReport {
   return {
     scenario: 'breach-approach', clock: 'simulation-ms', shot: 'glass', fps: 60, seed: 1,
     meta: { build: '42b7fac', dirty: false, coreBuild: {
@@ -530,7 +530,7 @@ function courseTrace(): RecorderReport {
     wall: { material: 'glass', nearZ: 3940, farZ: 3937 },
     edits: [{ t: 1000, op: 'strike', at: [700, 523, 3939], radius: 12, spark: false }],
     events: [],
-    keyframes: Array.from({ length: 150 }, (_, i) => ({
+    keyframes: Array.from({ length }, (_, i) => ({
       t: Math.round((i + 1) * 1000 / 60), step: i + 1, mode: 'foot',
       pose: [70, 53, 406 - i / 10, 0, 0],
       input: { held: ['KeyW', 'ShiftLeft'], stick: [0, 0] },
@@ -580,6 +580,49 @@ it('reports the sampled crossing, end speed and missing ticks without inferring 
   missing.keyframes = missing.keyframes!.filter(k => k.step !== 61)
   assert.ok(inspectTrace(missing).missingFields.includes('per_tick_inputs'))
   assert.equal(compareTraces(missing, missing).verdict, 'incomplete_data')
+})
+
+it('accepts the complete four-second brick run and detects a missing tail', () => {
+  const brick = { ...courseTrace(240), shot: 'brick' }
+  assert.equal(compareTraces(brick, brick).verdict, 'identical')
+  assert.equal(compareTraces(brick, { ...brick, keyframes: brick.keyframes!.slice(0, -1) }).verdict, 'incomplete_data')
+  assert.equal(compareTraces(courseTrace(240), courseTrace(240)).verdict, 'incomplete_data')
+})
+
+it('separates the first fragment, the largest loss and the two speeds at the far face', () => {
+  const base = blockedCourse()
+  Object.assign(base.firstImpact!, { otherId: 63, material: 'brick', candidateCell: null, speedAfter: 50, speedLost: 20, took: 20 })
+  base.solverSteps = Array.from({ length: 91 }, (_, i) => ({
+    step: 60 + i, speed: i < 58 ? 70 : i === 58 ? 50 : 10,
+    hits: i === 58 ? [{ otherId: 63, closing: 72, fragment: { bornStep: 60, low: [699, 514, 3937], cells: 35, forward: -2, lastWorldStep: 90 } }] : [],
+  }))
+  const result = inspectTrace(base).approach?.solver
+  assert.equal(result?.firstHit?.fragment?.cells, 35)
+  assert.equal(result?.firstHit?.fragment?.forwardMps, -0.2)
+  assert.equal(result?.firstHit?.closingMps, 7.2)
+  assert.equal(result?.largestLoss?.step, 119)
+  assert.equal(result?.largestLoss?.speedLostMps, 4)
+  assert.deepEqual(result?.largestLoss?.hits, [])
+  assert.equal(result?.crossing?.speedMps, 1)
+  assert.equal(result?.crossing?.displayMps, 6)
+  const different = clone(base)
+  different.solverSteps![59].speed = 20
+  assert.equal(compareTraces(base, different).firstDivergence?.keyframeIndex, 118)
+  const legacy = { ...base, solverSteps: undefined }
+  assert.equal(inspectTrace(legacy).approach?.solver, null)
+  assert.equal(compareTraces(base, legacy).verdict, 'incomplete_data')
+  for (const broken of [base.solverSteps.slice(1), base.solverSteps.slice(0, -1), base.solverSteps.toReversed()]) {
+    const bad = { ...base, solverSteps: broken }
+    assert.equal(compareTraces(bad, bad).verdict, 'incomplete_data')
+    assert.equal(inspectTrace(bad).approach?.solver, null)
+  }
+  for (const broken of [{ bornStep: 119 }, { lastWorldStep: 118 }, { cells: -3 }, { forward: 'PRIVATE_TEXT' }]) {
+    const bad = clone(base)
+    Object.assign(bad.solverSteps![58].hits[0].fragment!, broken)
+    const result = compareTraces(bad, bad)
+    assert.equal(result.verdict, 'incomplete_data')
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_TEXT/)
+  }
 })
 
 it('never reports a match on timestamps alone or invents a sample from an absent timestamp', () => {

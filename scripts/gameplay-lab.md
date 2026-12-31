@@ -22,12 +22,16 @@ runs=$(mktemp -d)
 node kits/test/motion/breach.ts glass 60 > "$runs/a.json"
 node kits/test/motion/breach.ts glass 60 > "$runs/b.json"
 node kits/test/motion/breach.ts offset 60 > "$runs/offset.json"
+node kits/test/motion/breach.ts brick 60 > "$runs/brick.json"
+node scripts/gameplay-lab.ts "$runs/brick.json" --text
 node scripts/gameplay-lab.ts "$runs/a.json" "$runs/b.json" --text
 node scripts/gameplay-lab.ts "$runs/a.json" "$runs/offset.json" --text
 node scripts/gameplay-lab.ts "$runs/a.json" --t-ms 2033 --before-ms 50 --after-ms 50
 ```
 
-The course applies a direct voxel blast after the controller sample at 1,000 ms. At 60 Hz the next sample is at 1,017 ms. The runner moves toward decreasing Z. The lab reports the first sampled foot position beyond the far plane and the final speed in metres per second. The runner can still be partly inside the opening. `contactTimeMs` stays null. This course cannot tell us when the wall first became passable, whether a live rocket would hit it, or how the action looked.
+The course applies a direct voxel blast after the controller sample at 1,000 ms. At 60 Hz the next sample is at 1,017 ms. The runner moves toward decreasing Z. Glass and offset captures last 2.5 seconds. Brick captures last four seconds. The runner can still be partly inside the opening at the first sampled foot position beyond the far plane. `contactTimeMs` stays null. This course cannot tell us when the wall first became passable, whether a live rocket would hit it, or how the action looked.
+
+Inspect `approach.solver` in the JSON. Match the first opposing body to the IDs at the largest drop in speed. A negative fragment speed means it travelled toward the start in the interval before contact. A previous world hit can be a bounce. Check `crossing.speedMps` beside `crossing.displayMps` to see how much the display smoothed the slowdown. Two new captures compare all recorded solver steps. Comparing with a capture that lacks this history reports incomplete data.
 
 ## Read a comparison
 

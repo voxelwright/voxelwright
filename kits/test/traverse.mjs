@@ -39,6 +39,8 @@ for (const fps of [30, 60, 120]) {
   const impact = miss.firstImpact
   assert.ok(impact, 'the solver reports an opposing impact for the blocked sprint')
   assert.equal(hit.firstImpact, null, 'no opposing impact through the opening')
+  assert.ok(hit.solverSteps.every(row => !row.hits.length && row.speed > 60), 'clear glass preserves solver speed')
+  assert.equal(miss.solverSteps[impact.step - fps].hits[0].fragment, null, 'the standing wall has no fragment')
   assert.equal(impact.otherId, 0, 'standing world')
   assert.equal(impact.material, 'glass')
   assert.ok(impact.at[2] >= miss.wall.farZ && impact.at[2] < miss.wall.nearZ)
@@ -52,6 +54,15 @@ for (const fps of [30, 60, 120]) {
   // A direct blast one cell into the brick wall (#2965). Debris can slow
   // the runner, but holding forward alone should take them through the gap.
   const brick = breachApproach('brick', fps)
+  assert.equal(brick.solverSteps.length, fps * 3 + 1, 'include the pre-blast sample and the full approach')
+  assert.ok(brick.solverSteps.every((s, i) => s.step === fps + i && Number.isFinite(s.speed)))
+  const debris = brick.solverSteps.flatMap(s => s.hits).filter(h => h.otherId)
+  assert.equal(brick.solverSteps.find(s => s.hits.length)?.step, brick.firstImpact?.step)
+  // Check the evidence when a brick gets in the way. A clean sprint is valid too.
+  if (debris.length) {
+    assert.ok(debris.some(h => h.fragment?.bornStep >= fps && h.fragment.cells > 0), 'trace loose bricks to their birth')
+    assert.ok(debris.every(h => !h.fragment || h.fragment.forward === null || Number.isFinite(h.fragment.forward)))
+  }
   assert.deepEqual(brick.keyframes.slice(0, fps), hit.keyframes.slice(0, fps))
   const through = brick.keyframes.findIndex(f => f.foot.at[2] < brick.wall.farZ - 20)
   assert.ok(through >= 0, `brick at ${fps} Hz: reach 2 m beyond the wall within 4 seconds`)
