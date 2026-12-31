@@ -1,18 +1,16 @@
-// Opt-in live SF storefront run (#2964). See breach-approach.md.
+// Opt-in live SF storefront run or offline replay (#2964, #2965). See breach-approach.md.
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Browser, Page } from 'playwright'
-import { inspectDistCore } from '../../../engine/perf/dist-guard.mjs'
-import { plain } from '../../../engine/player/serve.ts'
-import { demolitionShots, prepareDemolition } from '../../../engine/test/demolition-sites.mjs'
-import { CHROME, launchChrome, turn } from '../../../engine/test/kit.mjs'
-import { bootFailure } from '../../../engine/test/play-census.mjs'
-import { buildPlayGateUrl } from '../../../engine/test/play-verdict.mjs'
+import { MATERIALS } from '../../../engine/rules/blows.ts'
 import { report, storefront, type Approach, type Step, type Volume } from './breach-approach-report.ts'
 
 async function prepare(page: Page, url: string, setup: Approach & { yaw: number; pitch: number; query: string }) {
+  const { prepareDemolition } = await import('../../../engine/test/demolition-sites.mjs')
+  const { bootFailure } = await import('../../../engine/test/play-census.mjs')
+  const { buildPlayGateUrl } = await import('../../../engine/test/play-verdict.mjs')
   await page.goto(buildPlayGateUrl(url, { stand: true, hour: '13', query: setup.query }).href)
   await page.waitForFunction(() => document.documentElement.dataset.failed === '1' ||
     (globalThis.engine?.seen?.whole > 0 && engine.pipelines?.loaderDismissed !== false &&
@@ -33,6 +31,8 @@ async function prepare(page: Page, url: string, setup: Approach & { yaw: number;
 }
 
 type Runner = { id: number; comY: number }
+type Contact = { other: number; material: number; born?: { cells: number } | null }
+type Reply = Step & { hits?: Contact[] }
 
 // Catch the same FIGURE answer person.ts uses. Its f32 centre of mass
 // can differ from half the box height even for the default solid figure.
@@ -88,7 +88,7 @@ export async function sprint({ id, comY, sign, fireAfter, walls }: Runner & { si
   const tick = () => (engine.pace as { structural(): { moverStepsTotal: number } }).structural().moverStepsTotal
   const startTick = tick()
   const pageMs = performance.now(), elapsed = () => performance.now() - pageMs
-  const steps: Step[] = [], heard = me.heard
+  const steps: Reply[] = [], heard = me.heard
   const pieces = new Map<number, { cells: number; low: number[] }>()
   me.heard = function (answer, told) {
     const climbing = me.climbing
@@ -161,15 +161,98 @@ export function approachPassed(result: ReturnType<typeof report>, requireSprint 
   return requireSprint ? result.sprint : result.trip
 }
 
-if (import.meta.main) {
-  const { values } = parseArgs({ options: {
+function replay(dir: string) {
+  function read(file: string) {
+    const text = readFileSync(join(dir, file), 'utf8')
+    try {
+      const value = JSON.parse(text)
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    } catch {}
+    throw Error('Expected a JSON object in ' + file)
+  }
+  const point = (v: unknown): v is Approach['start'] => Array.isArray(v) && v.length === 3 &&
+    v.every(n => Number.isFinite(n) && Math.abs(n) < 2 ** 31)
+  const cell = (v: unknown) => point(v) && v.every(Number.isInteger)
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0
+  const setup: Approach = read('setup.json')
+  if (!cell(setup.target) || !cell(setup.start) || ![1, -1].includes(setup.sign)) throw Error('Invalid setup.json')
+  const run: Parameters<typeof report>[1] & { pageErrors: number } = read('run.json')
+  if (!count(run.pageErrors)) throw Error('Expected a nonnegative pageErrors count in run.json')
+  // Let report locate missing replies, counter gaps and rejected feet, including in older captures.
+  if (!point(run.start) || !Array.isArray(run.steps) || !Array.isArray(run.strikes) ||
+      !run.strikes.every(s => cell(s?.at)) || !count(run.fired) || !count(run.blasts) ||
+      typeof run.launched !== 'boolean' || typeof run.lostInput !== 'boolean' ||
+      ![run.fireMs, run.blastMs].every(ms => ms === null || Number.isFinite(ms) && ms >= 0) ||
+      run.reverse !== null && (!count(run.reverse) || !run.reverse || run.reverse > run.steps.length))
+    throw Error('Invalid run.json')
+  const validHit = (h: Contact) => count(h?.other) && count(h.material) && h.material < MATERIALS.length &&
+    (h.born == null || count(h.born.cells))
+  const steps: Reply[] = run.steps
+  for (const [i, reply] of steps.entries()) {
+    if (!reply) continue
+    if (!Number.isFinite(reply.ms) || reply.at !== null && !point(reply.at) ||
+        reply.hits !== undefined && (!Array.isArray(reply.hits) || !reply.hits.every(validHit)))
+      throw Error('Invalid run.json reply ' + i)
+  }
+  // Match freeze's entire window, even off the track. Base-32 g would mean solid air.
+  function volume(file: string) {
+    const { low, size, rows }: Volume = read(file)
+    const [x, y] = setup.target, z = setup.start[2]
+    if (!cell(low) || low[0] !== x - 14 || low[1] !== y - 17 || low[2] !== z - 22 ||
+        !cell(size) || size[0] !== 29 || size[1] !== 35 || size[2] !== 45 ||
+        !Array.isArray(rows) || rows.length !== 35 * 45 ||
+        !rows.every(row => typeof row === 'string' && /^[0-9a-fh-v]{29}$/.test(row)))
+      throw Error('Invalid or misaligned volume in ' + file)
+    return { low, size, rows }
+  }
+  return report(setup, run, volume('before.json'), volume('after.json'), run.pageErrors)
+}
+
+function finish(dir: string, result: ReturnType<typeof report>, requireSprint = false) {
+  // Don't round a near miss up to the sprint threshold.
+  const mps = (n: number) => n < 4 && n.toFixed(2) === '4.00' ? '<4.00' : n.toFixed(2)
+  console.log(dir, result.trip ? 'round trip.' : 'trip fail, ' + result.reasons.join(', ') + '.', result.limit)
+  if (result.firstGap) console.log('firstGap', JSON.stringify(result.firstGap))
+  console.log('sprint', result.sprint ? 'pass' : 'fail')
+  for (const name of ['entry', 'exit'] as const) {
+    const passage = result[name], band = name === 'entry' ? result.forward : result.back
+    if (!band) continue
+    const removed = band.original.layers.filter(l => band.removed.includes(l.layer))
+      .map(l => l.layer + ' ' + MATERIALS[l.torso!.material!])
+    const pace = passage ? `minimum ${mps(passage.minMps)} m/s, grounded ${passage.groundedSamples}/${passage.samples}, ` +
+      `peak lateral drift ${passage.peakLateralM.toFixed(3)} m${passage.coversZone ? '' : ', incomplete zone'}` : 'no zone samples'
+    console.log(name, pace, '|', band.outcome, '| removed', removed.join(', ') || 'none')
+    const first: Reply | null | undefined = passage?.firstBelowRun
+    if (!first || first.speed === null) continue
+    const speed = first.speed * (name === 'entry' ? 1 : -1) / 10
+    const contacts = first.hits?.map(h => (h.other ? 'body ' + h.other : 'world') + ' ' + MATERIALS[h.material] +
+      (h.born ? ' (' + h.born.cells + ' cells)' : ''))
+    console.log(name, 'first below 4 m/s at', first.ms.toFixed(1), `ms (tickBefore ${first.tickBefore}),`,
+      mps(speed), 'm/s, grounded feet', first.groundedFeet, '| contacts', contacts?.join(', ') || 'none recorded')
+  }
+  if (!approachPassed(result, requireSprint)) process.exitCode = 1
+}
+
+async function main() {
+  const { values, tokens } = parseArgs({ tokens: true, options: {
+    replay: { type: 'string', multiple: true },
     'require-sprint': { type: 'boolean' },
     dist: { type: 'string' }, core: { type: 'string' }, out: { type: 'string' }, name: { type: 'string' },
     index: { type: 'string', default: '12' }, offset: { type: 'string', default: '0' },
     pitch: { type: 'string', default: '-0.035' }, distance: { type: 'string', default: '187' }, fire: { type: 'string', default: '20' },
   } })
+  if (values.replay) {
+    const [dir] = values.replay
+    if (!dir || values.replay.length !== 1 || tokens.some(t => t.kind === 'option' && t.name !== 'replay' && t.name !== 'require-sprint'))
+      throw Error('Expected --replay DIR [--require-sprint] without live options')
+    return finish(dir, replay(dir), values['require-sprint'])
+  }
   if (!values.dist || !values.out || !values.name || !/^[a-z0-9-]+$/.test(values.name) || !/^[a-f0-9]{64}$/.test(values.core ?? ''))
     throw Error('Expected --dist DIR --core SHA256 --out DIR --name RUN')
+  const { demolitionShots } = await import('../../../engine/test/demolition-sites.mjs')
+  const { inspectDistCore } = await import('../../../engine/perf/dist-guard.mjs')
+  const { plain } = await import('../../../engine/player/serve.ts')
+  const { CHROME, launchChrome, turn } = await import('../../../engine/test/kit.mjs')
   const index = Number(values.index), offset = Number(values.offset), pitch = Number(values.pitch)
   const distance = Number(values.distance), fireAfter = Number(values.fire)
   const shot = demolitionShots('shops')[index]
@@ -218,17 +301,15 @@ if (import.meta.main) {
     save('after', after)
     const result = report(setup, run, before, after, pageErrors)
     save('report', result)
-    console.log(out, result.trip ? 'round trip' : result.reasons, result.limit)
-    if (result.firstGap) console.log('firstGap', JSON.stringify(result.firstGap))
-    console.log('sprint', result.sprint ? 'pass' : 'fail')
-    for (const name of ['entry', 'exit'] as const) {
-      const passage = result[name]
-      if (passage) console.log(name, 'minimum', passage.minMps.toFixed(2), 'm/s')
-    }
-    if (!approachPassed(result, values['require-sprint'])) process.exitCode = 1
+    finish(out, result, values['require-sprint'])
   } finally {
     await browser?.close().catch(() => {})
     site?.stop()
     giveBack()
   }
 }
+
+if (import.meta.main) await main().catch(error => {
+  console.error(error.message)
+  process.exitCode = 1
+})

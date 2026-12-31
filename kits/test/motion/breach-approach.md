@@ -1,4 +1,18 @@
-# Live SF storefront capture
+# SF storefront capture and replay
+
+## Replay a saved approach
+
+Point the CLI at one run directory. In both modes a confirmed round trip exits zero, even after a stall. With `--require-sprint` only a sprint exits zero. Failed checks and invalid inputs exit one.
+
+```sh
+node kits/test/motion/breach-approach.ts --replay "$OUT/breach-approach/centre-01" --require-sprint
+```
+
+Replay reads only `setup.json`, `run.json` (including the required `pageErrors` count), `before.json` and `after.json`. It checks both complete 29 × 35 × 45 windows against the setup and recomputes the verdict without reading or writing `report.json`. It needs no browser, build or GPU turn. Live options are rejected.
+
+Both modes print the trip and sprint results, failure reasons, first movement gap if any, original torso layers removed, grounded replies and peak lateral drift. Each slow leg shows the first in-zone reply below 4 m/s and any contacts recorded on that reply. These contacts can be incomplete and do not establish cause.
+
+## Capture live
 
 Use a local built SF folder and the expected **full SHA-256 of its release browser core**. Set `DIST`, `CORE` and a private output directory `OUT` outside the checkout. From the repository root, submit one run with a fresh name.
 
@@ -9,9 +23,11 @@ node engine/heavy.ts submit gpu --alone -- node kits/test/motion/breach-approach
 
 The default approach starts 187 cells from ground-floor shot 12 in `demolitionShots('shops')`. Choose index 0–4, 10–14, 20–24, 30–34 or 40–44. Use `--offset=-3` to move the whole approach three cells along negative world z. Other defaults are `--pitch=-0.035` radians, `--distance 187` and `--fire 20` cells of forward travel. Ten cells equal one metre. The local page runs at 13:00 with rain, street traffic and people off.
 
+For a dry comparison, repeat the capture under fresh names with `--pitch=-0.035 --distance 187 --fire 20 --require-sprint` on each run. Compare the light panel at `--index 41 --offset=-8` with the steel shop at `--index 12 --offset=0`. Use `--index 41 --offset=-9` to check sensitivity to a 10 cm shift. Launch timing and the sampled path can vary. No line guarantees a sprint.
+
 The runner holds sprint and forward, uses the rocket once while moving and switches to sprint and back after reaching two metres beyond the original far face. Allow eight seconds to enter and another five to get one metre outside. A confirmed trip requires at least 6 m/s forward on the last solver reply before firing. That reply must match the substep counter at input and be at most 100 ms old.
 
-By default the command exits zero for a confirmed round trip (`trip`), even if the runner stalls. Add `--require-sprint` to require `sprint` too. Both verdicts are always recorded. A sprint requires a valid trip and at least 4 m/s in the requested direction at every sampled point in both crossing zones. Keep incomplete runs for diagnosis.
+Live capture records both verdicts. A sprint requires a valid trip and at least 4 m/s in the requested direction at every sampled point in both crossing zones. Keep incomplete runs for diagnosis.
 
 ## Reading a run
 
