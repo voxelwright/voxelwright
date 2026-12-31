@@ -140,7 +140,7 @@ test('publish.sh uploads the pinned city and no other, in the world or behind th
   for (const name of ['migrate.ts', 'blog-db.ts', 'landing-check.ts']) writeFileSync(join(c.deploy, name), '')
   // No network and no Cloudflare: each command only says what it was asked, and every address answers 200.
   const stub = (name, body) => { c.put(`bin/${name}`, `#!/bin/bash\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755) }
-  stub('npx', 'echo "(100%) commit"'); stub('flock', 'shift; "$@"'); stub('sleep', '')
+  stub('npx', 'printf "Version(s):  (100%%) id\\n  Message:  commit\\n"'); stub('flock', 'shift; "$@"'); stub('sleep', '')
   stub('curl', 'while (( $# )); do case $1 in -o) o=$2 ;; -D) : > "$2" ;; esac; shift; done; [[ $o == /dev/null ]] || cp dist-world-dev/current.json "$o"; echo 200')
   const publish = (target) => {
     rmSync(log, { force: true })

@@ -62,11 +62,16 @@ publish() (
   deployed=true
   # Cloudflare can be a few seconds late to know a good upload (#3124): ask again. Each try judges only its own answer
   # (tee empties the file first), chained with && because `set -e` is off inside `if`.
+  # The commit must be the Message of the version listed at (100%), inside its own block: after a rollback, the
+  # deployment's own Message names the commit that is no longer served.
+  local serving='
+    /^(Version\(s\):)?[ \t]*\([0-9.]+%\)/ { full = index($0, "(100%)") }
+    full && NF == 2 && $1 == "Message:" && $2 == sha { found = 1 }
+    END { exit !found }'
   local try wait=${PUBLISH_CONFIRM_WAIT_SECONDS:-3}
   for try in 1 2 3 4 5 6 7 8 9 10; do
     if npx wrangler deployments status --name "$worker" | tee "status.$worker.txt" &&
-      grep -Fq "(100%)" "status.$worker.txt" &&
-      grep -Fq "$GITHUB_SHA" "status.$worker.txt"; then
+      awk -v sha="$GITHUB_SHA" "$serving" "status.$worker.txt"; then
       break
     fi
     (( try < 10 )) || exit 1

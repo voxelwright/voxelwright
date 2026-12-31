@@ -12,8 +12,23 @@ const commit = 'c0ffee'.repeat(6) + 'c0ff', previous = '0ddba11'.repeat(5) + '0d
 
 /** One answer of `wrangler deployments status`: what it prints and how it exits. */
 type Answer = { text: string, code?: number }
-const live = (sha: string): Answer => ({ text: `Message:     ${sha}\nVersion(s):  (100%) 11111111\n` })
-const split: Answer = { text: `Message:     ${commit}\nVersion(s):  (50%) 11111111\n             (50%) 22222222\n` }
+type Version = [percent: number, message: string]
+/** The layout wrangler 4.163.0 prints: the deployment's own Message, then each version with its share and its Message. */
+const status = (message: string, ...versions: Version[]): Answer => ({
+  text: `Created:     2026-12-31T22:37:41.220Z
+Author:      someone@example.com
+Source:      Unknown (deployment)
+Message:     ${message}
+` + versions.map(([percent, own], i) => `${i ? '            ' : 'Version(s): '} (${percent}%) 26afa6fa-2ed5-4c4d-9402-1a2df8eb676${i}
+                 Created:  2026-12-31T22:37:40.703Z
+                     Tag:  -
+                 Message:  ${own}
+`).join(''),
+})
+const live = (sha: string) => status(sha, [100, sha])
+const split = status(commit, [50, previous], [50, commit])
+/** After a rollback: the deployment's Message names the failed commit, the traffic is on the version before it. */
+const rolledAway = status(`live check failed for ${commit}`, [100, previous])
 const unknown: Answer = { text: 'The requested Worker version could not be found [code: 100146]\n', code: 1 }
 
 /** Run publish.sh with these answers in turn; the last one repeats. */
@@ -101,6 +116,22 @@ test('split traffic never confirms', (t) => {
 
 test('100% in one answer and the commit in another do not confirm', (t) => {
   rolledBack(publish(t, [live(previous), split]))
+})
+
+test('a rollback of this very commit does not confirm the version before it', (t) => {
+  rolledBack(publish(t, [rolledAway]))
+})
+
+test('the same rollback shown once, then the upload, keeps the release', (t) => {
+  kept(publish(t, [rolledAway, live(commit)]))
+})
+
+test('the commit on a 0% version does not confirm, listed last', (t) => {
+  rolledBack(publish(t, [status(commit, [100, previous], [0, commit])]))
+})
+
+test('the commit on a 0% version does not confirm, listed first', (t) => {
+  rolledBack(publish(t, [status(commit, [0, commit], [100, previous])]))
 })
 
 test('the wait between tries is 3 seconds unless the environment says otherwise', (t) => {
