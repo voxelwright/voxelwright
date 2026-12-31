@@ -13,7 +13,7 @@ import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
 import { course } from './motion/course.mjs'
-import { shoeVertices, skinnedMiddle } from './motion/skin.mjs'
+import { lowest, shoeVertices, skinnedMiddle } from './motion/skin.mjs'
 import { street } from './motion/street.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
@@ -125,6 +125,8 @@ assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
 
 const fitted = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
 
+const shoes = shoeVertices(fitted, limbRigFor(fitted))
+
 // Clay's lowered sidearm used to replace the whole braking step with Idle as the
 // graph dropped out of its run, with about 20 cm still to travel (#3041).
 const sidearm = { model: WEAPON_MESHES.sixSeven, anim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }
@@ -140,6 +142,13 @@ for (const fps of [30, 60, 120]) {
     assert.ok(inst.matched, `${fps} Hz frame ${i}, ${pace.toFixed(1)} cells/s switched to ${pose.activeClipName}`)
     assert.ok(inst.upperLowCarry && inst.carryWeight === 1, 'keep the lowered grip')
     assert.ok(Math.abs(inst.facing) < 0.15, 'brake straight ahead')
+    // On the level pad, a runner who has stopped can shift weight, but at
+    // least one sole must stay on the road (1.5 cm for tread and skinning).
+    if (pace < 1) {
+      const m = inst.outModel
+      const sole = Math.min(...shoes.map(v => lowest(fitted, inst.currJoints, v).y * m[5] + m[13]))
+      assert.ok(sole <= 0.15, `${fps} Hz frame ${i}, both shoes at least ${(sole * 10).toFixed(1)} cm up at rest`)
+    }
     if (!crossed && pace <= RUN_ENTER_PACE) {
       assert.ok(pace > 10 && pose.activeClipName.startsWith('motion:stop-'), 'still taking the braking step')
       crossed = true
@@ -168,7 +177,6 @@ for (const [slot, action] of [
 // Release Shift+W after two seconds. Once the runner has braked, changing takes mid-step must
 // not throw a shoe across the road (#2962). A 30 cm shuffle in 0.3 s peaks near 1.5 m/s,
 // with room here for the lift and the recorded weight shift. Measure the skin in world space.
-const shoes = shoeVertices(fitted, limbRigFor(fitted))
 for (const fps of [30, 60, 120]) {
   const c = course({ asset: fitted, fps })
   let last, fastest = 0, changes = 0

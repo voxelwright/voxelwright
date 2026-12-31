@@ -2257,7 +2257,10 @@ function holdShoes(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
       shoe.byX = shoe.x - TOE_AT[0]; shoe.byZ = shoe.z - TOE_AT[2]
       const far = Math.hypot(shoe.byX, shoe.byZ)
       // (Left further behind than a leg can give, as the body turns off it, it is picked up and put down again: held on to, it was dragged.)
-      if (far > HELD_MOST) { shoe.step = 1e-6; shoe.quick = true; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ }
+      // At rest this foot is supporting the other one’s step. Even a quick catch waits for it to land.
+      if (far > HELD_MOST && !(stands && inst.shoes[1 - k].step)) {
+        shoe.step = 1e-6; shoe.quick = true; shoe.fromX = shoe.byX; shoe.fromZ = shoe.byZ
+      }
     } else { shoe.on = false; shoe.step = 0; shoe.quick = false; const kept = Math.exp(-dt / LETS_GO); shoe.byX *= kept; shoe.byZ *= kept }
     if (Math.hypot(shoe.byX, shoe.byZ) < 0.02 && !lift) continue
     const f = leg[2] * 16 + 12, h = leg[0] * 16 + 12, x = (c * shoe.byX + s * shoe.byZ) / scale, z = (c * shoe.byZ - s * shoe.byX) / scale
