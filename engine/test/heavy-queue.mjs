@@ -4,7 +4,7 @@
 //   node test/heavy-queue.mjs
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -179,12 +179,40 @@ try {
     check(!('sharedCount' in s.cpu), 'CPU jobs are not')
     const lost = summarizeQueueStats([job('x', 'gpu', 0, 50), job('x', 'gpu', 0, 60)], [], { now: 100 })
     check(lost.timeline.gpuSharedMs === 0 && lost.gpu.sharedCount === 0 && lost.timeline.gpuBusyMs === 60, 'a job logged twice does not share the card with itself')
+    const agree = (jobs, on, o) => { const s = summarizeQueueStats(jobs, on, o); return `${s.gpu.sharedCount}/${s.gpu.completed} ${s.timeline.gpuSharedMs} ms, ${s.gpu.runningNow} running` }
+    is(agree([job('x', 'gpu', 100, 200)], [ticket('x', 'running', 100)], { now: 250 }), '0/1 0 ms, 0 running', 'nor does one that has both a log line and a ticket')
+    const redone = [job('x', 'gpu', 100, 200), job('x', 'gpu', 100, 140), job('y', 'gpu', 150, 250)]
+    is(agree(redone, [], { now: 300 }), '0/2 0 ms, 0 running', 'a log line that a later one replaces counts nowhere')
+    is(beside(findJobOverlaps(redone[2], redone)), '0 |  | ', 'and its peer is told the same')
+    is(agree([job(undefined, 'gpu', 100, 200), job(undefined, 'gpu', 150, 250)], [{ cls: 'gpu', state: 'running', submitted: 0, started: 240 }], { now: 300 }), '2/2 60 ms, 1 running', 'records with no id are jobs of their own')
+    is(agree([job('p', 'gpu', 0, 10), job('q', 'gpu', 10, 20), job('r', 'gpu', 20, 30)], [], { now: 30 }), '0/3 0 ms, 0 running', 'jobs that only touch do not share the card')
+    const skewed = job('skewed', 'gpu', 40, 100, { slices: [{ started: 0, ended: 60 }, { started: 30, ended: 50 }] })
+    is(beside(findJobOverlaps(skewed, [job('b', 'gpu', 0, 100)])), '100 | b:100 | ', 'slices that overlap count once, for a peer as for all')
+    is(agree([skewed], [], { now: 100 }), '0/1 0 ms, 0 running', 'and are not two jobs')
+
     let seed = 3004
     const n = (max) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return Math.floor(seed / 2 ** 31 * max) }
     const many = Array.from({ length: 300 }, (_, i) => { const at = n(20_000); return job(`j${n(280)}`, i % 3 ? 'gpu' : 'cpu', at, at + n(120)) })
     const on = [ticket('on1', 'running', 19_900), ticket('on2', 'waiting', 100)], all = summarizeQueueStats(many, on, { now: 20_000, sinceMs: 15_000 })
-    const byHand = many.filter((e) => e.cls === 'gpu' && e.ended >= 5000 && e.ended <= 20_000 && findJobOverlaps(e, many, on, 20_000).sameClass.length).length
+    const byHand = [...new Map(many.map((e) => [e.id, e])).values()].filter((e) => e.cls === 'gpu' && e.ended >= 5000 && e.ended <= 20_000 && findJobOverlaps(e, many, on, 20_000).sameClass.length).length
     check(all.gpu.sharedCount === byHand && byHand > 20 && byHand < all.gpu.completed, `the count is that of findJobOverlaps, job by job (${all.gpu.sharedCount} and ${byHand} of ${all.gpu.completed})`)
+    let wrong = 0, some = 0, none = 0
+    for (let i = 0; i < 300; i++) {
+      // Short times, so that many jobs touch or start at once, some of them logged twice, in slices or still with a ticket.
+      const span = () => { const at = n(60); return [at, at + n(12)] }
+      const jobs = Array.from({ length: 1 + n(14) }, () => { const [from, to] = span(), [a, b] = span(); return job(`j${n(12)}`, n(4) ? 'gpu' : 'cpu', from, to, n(4) ? {} : { slices: [{ started: a, ended: b }] }) })
+      const live = Array.from({ length: n(4) }, () => ticket(`j${n(16)}`, n(3) ? 'running' : 'waiting', n(70)))
+      const latest = [...new Map(jobs.map((e) => [e.id, e])).values()].filter((e) => e.cls === 'gpu')
+      const want = latest.filter((e) => findJobOverlaps(e, jobs, live, 80).sameClass.length).length
+      if (summarizeQueueStats(jobs, live, { now: 80 }).gpu.sharedCount !== want) wrong++
+      some += want; none += latest.length - want
+    }
+    check(wrong === 0 && some > 200 && none > 200, `also with ties, slices, tickets and jobs logged twice, in 300 queues (${some} shared, ${none} not; ${wrong} wrong)`)
+    // One job after another is the worst case for a look at every pair (over a second). The best of three, as the machine may be busy.
+    const long = Array.from({ length: 10_000 }, (_, i) => job(`l${i}`, 'gpu', i * 10, i * 10 + (i % 100 ? 10 : 15)))
+    const took = Math.min(...[1, 2, 3].map(() => { const from = performance.now(); summarizeQueueStats(long, [], { now: 100_010 }); return performance.now() - from }))
+    const history = summarizeQueueStats(long, [], { now: 100_010 })
+    check(took < 200 && history.gpu.sharedCount === 200 && history.timeline.gpuSharedMs === 500, `a history of 10,000 GPU jobs is summed up at once (${took.toFixed(0)} ms, ${history.gpu.sharedCount} shared)`)
   }
 
   // ── overlap, wait and stats say it, from a queue written by hand, and change nothing in it ──
@@ -239,6 +267,38 @@ try {
     check(json.gpu.sharedCount === 11 && json.gpu.completed === 12 && json.timeline.gpuSharedMs >= 97_000 && json.timeline.gpuSharedMs < 150_000, `stats --json has the shared time and count (${json.gpu.sharedCount}/${json.gpu.completed}, ${json.timeline.gpuSharedMs} ms)`)
     check(/\nGPU queue .*\n.*\n {5}shared (9\d|1[01]\d) s \(11\/12 GPU jobs\)\n/.test(text), `and stats a line for them (${text.split('\n').find((l) => l.includes('shared'))?.trim()})`)
     check(files() === before, 'none of them changed the log or took a dead ticket away')
+
+    // A job that ends loses its ticket and is then logged. Here a peer does so while `wait` reads the tickets: its
+    // ticket is a pipe, which opens for writing only once `wait` reads it.
+    {
+      const ticket = join(dir, 'tickets', 'ending.json')
+      appendFileSync(logFile, `${JSON.stringify(job('raced', 'gpu', 500, 600))}\n`)
+      spawnSync('mkfifo', [ticket])
+      const waiting = spawn(process.execPath, [HEAVY, 'wait', 'raced'], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+      let said = '', pipe = null
+      waiting.stdout.on('data', (d) => { said += d })
+      const over = new Promise((done) => waiting.once('close', done))
+      for (const until = Date.now() + 20_000; pipe === null && Date.now() < until && waiting.exitCode === null;) {
+        try { pipe = openSync(ticket, constants.O_WRONLY | constants.O_NONBLOCK) } catch { await sleep(10) }
+      }
+      rmSync(ticket)
+      appendFileSync(logFile, `${JSON.stringify(job('ending', 'gpu', 550, 650))}\n`)
+      if (pipe !== null) closeSync(pipe)
+      else waiting.kill()
+      await over
+      check(pipe !== null && said.includes('note: overlapped 1 GPU job(s) (50 s shared): ending (50 s)'), `wait does not miss a peer that ends as it looks (${said.trim().split('\n').at(-1)})`)
+    }
+
+    // Old lines without a kind, and a job that asked for the card to itself (another queue's rules let one in beside it).
+    appendFileSync(logFile, [job('own', 'gpu', 700, 750, { exclusive: true }), job('', 'gpu', 740, 760, { id: 'old', kind: undefined })].map((e) => `${JSON.stringify(e)}\n`).join(''))
+    check(wait('own').lines[1] === 'heavy: note: overlapped 1 GPU job(s) (10 s shared): old (10 s)', 'a job that was [exclusive] already is not told to be')
+    const old = heavy(env, ['overlap', 'old']).out, own = heavy(env, ['overlap', 'own']).out
+    check(old.startsWith('GPU job old  gpu  (completed)') && /10 s {2}gpu {2}old/.test(own) && !/undefined/.test(old + own), 'a job logged without a kind goes by its class')
+
+    const now = fresh(); homes.push(now.home)
+    mkdirSync(join(now.home, '.village', 'heavy', 'tickets'), { recursive: true })
+    for (const id of ['live', 'live2']) cpSync(join(dir, 'tickets', `${id}.json`), join(now.home, '.village', 'heavy', 'tickets', `${id}.json`))
+    check(/\n {5}shared \d+ s\n/.test(heavy(now.env, ['stats']).out), 'with no GPU job completed the shared time stands without a count')
     const idle = fresh(); homes.push(idle.home)
     check(!heavy(idle.env, ['stats']).out.includes('shared'), 'with no GPU jobs there is no such line')
   }
