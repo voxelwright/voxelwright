@@ -1,7 +1,10 @@
 // Check every existing food and grocery doorway against the released SF tiles.
 // npm --prefix engine run sf -- --only sf-storefronts --dist <built SF directory>
 // npm --prefix engine run sf -- --only sf-storefronts --style-c --dist <built SF directory>
+// On the shared host, submit this script directly as a CPU job so it can yield between tiles.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { cpuScan } from '../../../engine/heavy.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../places/sf/delivery.ts'
@@ -51,7 +54,8 @@ const surveyRules = releaseRules ?? placeRulesBin()
 const rules = manifest.houses ? Buffer.from(withHouses(surveyRules, readFileSync(join(dirname(manifestPath), manifest.houses.path)))) : surveyRules
 if (!hasRules) console.log(`no bay/rules.bin in ${dist}: loading the repository's WRL1 rules`)
 const level = manifest.levels.find(level => level.level === 0)
-const module = new WebAssembly.Module(readFileSync(resolve(here, arg('wasm', 'page/core.wasm'))))
+const wasm = readFileSync(resolve(here, arg('wasm', 'page/core.wasm')))
+const module = new WebAssembly.Module(wasm)
 const stores = payload.shops.filter(s => hasStoreInterior(s.c)).map(s => rawShopToMeta(s, payload))
 assert.ok(stores.length, 'SF storefront catalog is empty')
 const tileOf = value => Math.floor(value * 10 / level.size)
@@ -619,8 +623,27 @@ function acrossOpening(core, fit) {
   return parts
 }
 
+// A tile owns its core, including all edits by earlier shops in that tile. Resume only
+// between tiles, against the same pinned inputs, and apply every citywide gate once.
+const digest = createHash('sha256').update(readFileSync(import.meta.filename)).update(wasm).update(rules)
+  .update(JSON.stringify([release, manifest, styleC, stores]))
+for (const [, bytes] of overlays) digest.update(bytes)
+const scan = cpuScan(digest.digest('hex'))
 const covered = []
+let checked = 0, completed = 0
+if (scan?.resume) {
+  const saved = scan.resume
+  assert.ok(Number.isInteger(saved.completed) && saved.completed > 0 && saved.completed < tiles.size, 'invalid storefront checkpoint')
+  completed = saved.completed
+  checked = saved.checked
+  walked = saved.walked
+  missing.push(...saved.missing)
+  covered.push(...saved.covered)
+  console.log(`Resuming after ${completed} tiles (${checked} storefronts)`)
+}
+let index = 0
 for (const [key, group] of tiles) {
+  if (index++ < completed) continue
   const { core, neighbors } = loadNeighborhood(key)
   for (const store of group) {
     const fit = fitWalkInFootprint(store, core, neighbors)
@@ -640,7 +663,10 @@ for (const [key, group] of tiles) {
     if (approachRegressions.has(store.name)) crossThreshold(core, fit, store)
     core.world_forget()
   }
+  checked += group.length
+  if (index < tiles.size) scan?.yieldIfNeeded({ completed: index, checked, walked, missing, covered })
 }
+assert.equal(checked, stores.length, 'incomplete storefront scan')
 // (Some pins stand in an arcade, at a party wall, at the point of a corner house or before a strip of a lot too narrow for
 // any room, or before a house with a half floor low over all of it. A room there would cut the building next door or a storey.
 // The generated city has 87 of these in 6,998, 1.24 %.)

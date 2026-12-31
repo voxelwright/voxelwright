@@ -404,6 +404,65 @@ try {
     check(s.after.start >= s.solo.end, 'GPU job behind --exclusive waited until solo finished')
   }
 
+  // A CPU scan may step aside between records. The benchmark must run in the gap, with the
+  // same ticket still waitable, and resume must neither repeat nor omit a record.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const file = join(home, 'scan.txt'), ready = join(home, 'ready')
+    const scan = `
+      import * as heavy from ${JSON.stringify(HEAVY)}
+      import { appendFileSync, existsSync } from 'node:fs'
+      import { setTimeout as sleep } from 'node:timers/promises'
+      const progress = heavy.cpuScan('pinned-input')
+      const mark = name => appendFileSync(${JSON.stringify(file)}, name+' start '+Date.now()+'\\n')
+      if (!progress?.resume) {
+        mark('first')
+        const end = Date.now() + 10000
+        while (!existsSync(${JSON.stringify(ready)}) && Date.now() < end) await sleep(20)
+        progress.yieldIfNeeded({ next: 1 })
+      } else if (progress.resume.next !== 1) throw Error('bad scan position')
+      mark('second')
+    `
+    const job = submit(env, ['cpu', '--', process.execPath, '--input-type=module', '-e', scan])
+    await begun(file, 'first')
+    submit(env, ['gpu', '--alone', ...marker(file, 'timed', 400)])
+    writeFileSync(ready, 'go')
+    const entries = await logged(home, 2), s = spans(file)
+    const entry = entries.find(e => e.id === job.id)
+    check(s.first.start < s.timed.start && s.timed.end <= s.second.start, 'timed job between CPU scan slices')
+    check(entry?.code === 0 && entry.attempts === 2 && entries.length === 2 && readFileSync(file, 'utf8').trim().split('\n').length === 4, 'one completion covers both slices with no repeat')
+    check(entry.waitMs >= 400 && entry.waitMs + entry.runMs === entry.ended - entry.submitted, 'time spent yielding is waiting, not running')
+    const failed = submit(env, ['cpu', '--', process.execPath, '-e', 'process.exit(76)'])
+    check((await logged(home, 3)).find(e => e.id === failed.id)?.code === 76, 'a bare exit code cannot resume a failed command')
+  }
+
+  // Changing inputs between slices is an error. A lone exit code, a wrapper or an
+  // exclusive run cannot cause a command to be replayed.
+  {
+    const { home, env } = fresh(); homes.push(home)
+    const file = join(home, 'changed.txt')
+    const scan = `
+      import { cpuScan } from ${JSON.stringify(HEAVY)}
+      import { appendFileSync, existsSync } from 'node:fs'
+      import { setTimeout as sleep } from 'node:timers/promises'
+      const file = ${JSON.stringify(file)}
+      const progress = cpuScan(existsSync(file) ? 'new' : 'old')
+      appendFileSync(file, 'first start '+Date.now()+'\\n')
+      const end = Date.now() + 10000
+      while (Date.now() < end) { progress.yieldIfNeeded(1); await sleep(20) }
+    `
+    const changed = submit(env, ['cpu', '--', process.execPath, '--input-type=module', '-e', scan])
+    await begun(file, 'first')
+    submit(env, ['gpu', '--alone', ...marker(file, 'timed', 100)])
+    const entry = (await logged(home, 2)).find(e => e.id === changed.id)
+    check(entry?.code === 1 && entry.attempts === 2 && readFileSync(changed.log, 'utf8').includes('inputs changed'), 'changed input fails closed on resume')
+    const probe = `import { cpuScan } from ${JSON.stringify(HEAVY)}; if (cpuScan('test')) process.exit(1)`
+    const args = [process.execPath, '--input-type=module', '-e', probe]
+    const wrapped = ['sh', '-c', '"$@"; exit $?', 'wrapper', ...args]
+    check(heavy(env, ['cpu', '--', ...wrapped]).code === 0, 'a child inside a shell wrapper cannot yield its parent')
+    check(heavy(env, ['cpu', '--exclusive', '--', ...args]).code === 0, 'exclusive CPU scans do not yield')
+  }
+
   // ── A timed job and one before it in line that has not begun: the one before goes first, or both would start at once ──
   {
     const job = (id, cls, state, more) => ({ id, cls, state, submitted: 0, ...more }), cfg = { overlap: true, gpuSlots: 3, cpuSlots: 2 }
