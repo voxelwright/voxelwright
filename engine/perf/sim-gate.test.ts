@@ -213,6 +213,7 @@ test('an answer that is not one never passes', () => {
     `test result: ok. ${RUST_FILTERS.length - 1} passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.00s`,
   ].join('\n')))
   assert.equal(ignoredOnly.status, 'FAIL')
+  assert.match(ignoredOnly.summary, /no passing test matches/)
   assert.ok(ignoredOnly.summary.includes(RUST_FILTERS[0]))
   assert.equal(judgeJsCheck(said('', 1, 'SyntaxError')).status, 'ERROR')
   assert.equal(judgeJsCheck(said('# pass 0\n')).status, 'FAIL')

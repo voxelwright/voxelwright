@@ -163,7 +163,8 @@ export function mentions(page: string, content: string, fs = workingTree, ignore
         if (script && inside(script) && fs.file(script) && part.includes('--')) {
           const argv = (npm || /^cargo run\b/.test(part.trim())) && part.includes(' -- ') ? part.slice(part.indexOf(' -- ') + 4) : part
           if (script === 'engine/perf/cli.mjs') {
-            const sub = argv.trim().match(/^([\w-]+)(?:\s|$)/)?.[1]
+            const subArgv = argv.replace(/^[\s\S]*?\bcli\.mjs['"]?\s+/, '')
+            const sub = subArgv.trim().match(/^([\w-]+)(?:\s|$)/)?.[1]
             if (sub && sub !== 'help') {
               const subMatch = fs.read(script).match(new RegExp(`name:\\s*'${sub}'[\\s\\S]{0,160}?script:\\s*'([^']+)'`))
               const subScript = subMatch ? join(dirname(script), subMatch[1]) : undefined

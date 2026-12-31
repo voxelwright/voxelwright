@@ -382,13 +382,16 @@ function workerProbe(url, fields) {
     ring?.bodies_anomalies_enable(1)
   }
   function takeCauses() {
-    const rows = [], n = ring.bodies_anomalies_count(), dropped = ring.bodies_anomalies_dropped()
+    const rows = [], n = ring.bodies_anomalies_count()
+    let dropped = ring.bodies_anomalies_dropped()
     if (n) {
       const ptr = ring.bodies_anomalies_ptr() >>> 0
       if (ptr) {
         const width = fields.anomalies.length
         const words = new Uint32Array(ring.memory.buffer, ptr, n * width)
         for (let i = 0; i < n; i++) rows.push(Object.fromEntries(fields.anomalies.map((name, k) => [name, words[i * width + k]])))
+      } else {
+        dropped += n
       }
       ring.bodies_anomalies_clear()
     }
@@ -422,7 +425,7 @@ function workerProbe(url, fields) {
     if (ring && message && typeof message === 'object') {
       const causes = takeCauses()
       // An empty answer to a step still says that the ring is there.
-      if (causes.rows.length || message.step) message.perfCauses = causes
+      if (causes.rows.length || causes.dropped || message.step) message.perfCauses = causes
     }
     return post.call(this, message, ...rest)
   }

@@ -930,10 +930,11 @@ test('without --causes, or on a core that has no ring, the probe asks for nothin
   ])
   assert.equal(cleared, 1)
 
-  count = 1
+  count = 2
   returnZeroPtr = true
   growProbe.post({ step: true })
   assert.equal(growProbe.page.__damage.causalAnomalies.length, 1, 'ptr === 0 must not read offset 0')
+  assert.equal(growProbe.page.__damage.causalAnomaliesDropped, 2, 'ptr === 0 while n > 0 accounts n as dropped')
   assert.equal(cleared, 2, 'ptr === 0 still clears the ring')
 })
 
