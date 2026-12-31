@@ -519,9 +519,27 @@ mod tests {
         b.blast(centre, 8, None, false);
         let wall: Vec<_> = (0..100).map(|i| b.ground.kind(X - 1, Y - 10 + i / 10, Z + i % 10)).collect();
         assert!(wall.iter().filter(|&&k| k == WALL).count() < 50);
-        assert!(wall.iter().any(|&k| rubble(k)), "freshly deposited rubble cannot hold the sign");
         assert!(f.unsupported(&mut b.ground));
         assert!(b.fittings_pending());
+        b.advance(STEP);
+        assert_eq!(fallen(), vec![f.id]);
+    }
+
+    #[test]
+    fn loose_bricks_cannot_hold_a_sign_in_the_cut() {
+        // The first pile now clears flying bricks. Put rubble into the
+        // anchor explicitly so this check does not depend on where it spills.
+        registry::clear();
+        let mut b = Bodies::new();
+        let f = fitting(Sort::Blade, Proxy::None, Y);
+        install(&mut b, &f);
+        assert!(!f.unsupported(&mut b.ground));
+        b.change((0..51).map(|i| {
+            let x = X - 5 + i % 10;
+            Run { x0: x, x1: x + 1, y: Y - 10 + i / 10, z: Z - 1, kind: WALL | crate::kinds::RUBBLE }
+        }).collect());
+        assert!(rubble(b.ground.kind(X - 5, Y - 5, Z - 1)));
+        assert_eq!(f.anchor_cells(&mut b.ground), [49, 51, 0]);
         b.advance(STEP);
         assert_eq!(fallen(), vec![f.id]);
     }

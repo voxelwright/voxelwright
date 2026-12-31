@@ -58,6 +58,30 @@ fn downhill([x, y, z]: [i32; 3], direction: &mut usize, mut full: impl FnMut([i3
     None
 }
 
+/// A pour needs the heights already filled in each column. One index per
+/// column and one link per brick avoid allocating a Vec for every column.
+struct HeapColumns {
+    heads: Vec<usize>,
+    heights: Vec<(i32, usize)>,
+}
+
+impl HeapColumns {
+    fn add(&mut self, column: usize, y: i32) {
+        let next = self.heads[column];
+        self.heads[column] = self.heights.len();
+        self.heights.push((y, next));
+    }
+
+    fn in_column(&self, column: usize) -> impl Iterator<Item = i32> + '_ {
+        let mut i = self.heads[column];
+        std::iter::from_fn(move || {
+            let &(y, next) = self.heights.get(i)?;
+            i = next;
+            Some(y)
+        })
+    }
+}
+
 enum DropCell {
     Blocked,
     Occupied,
@@ -86,20 +110,11 @@ fn blast_drop(at: [i32; 3], probes: &mut usize, limit: usize, mut check: impl Fn
             for (d, stopped) in blocked.iter_mut().enumerate() {
                 if *stopped { continue; }
                 let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][start ^ d];
-                let mut p = [at[0] + dx * distance, y, at[2] + dz * distance];
+                let p = [at[0] + dx * distance, y, at[2] + dz * distance];
                 match inspect(p) {
                     DropCell::Blocked => *stopped = true,
                     DropCell::Occupied => (),
-                    DropCell::Clear => {
-                        // Spread the spill over the next 0–7 cells instead of
-                        // piling every loose brick on the same edge.
-                        for _ in 0..((toss >> 2) & 7) {
-                            let next = [p[0] + dx, y, p[2] + dz];
-                            if !matches!(inspect(next), DropCell::Clear) { break; }
-                            p = next;
-                        }
-                        return Some(p);
-                    }
+                    DropCell::Clear => return Some(p),
                 }
             }
             if blocked.iter().all(|&b| b) { break; }
@@ -316,7 +331,10 @@ impl Bodies {
             [opts[0].2, opts[1].2, opts[2].2, opts[3].2]
         };
         if use_grid {
-            let mut cols: Vec<Vec<(i32, Kind)>> = vec![Vec::new(); gw * gd];
+            let mut cols = HeapColumns {
+                heads: vec![usize::MAX; gw * gd],
+                heights: Vec::with_capacity(loose.len()),
+            };
             let mut col_body: Vec<u16> = if body_boxes.is_empty() { Vec::new() } else { vec![0u16; gw * gd] };
             let mut multi_col: Map<usize, Vec<u16>> = Map::default();
             let (gx1, gz1) = (gx0 + gw as i32, gz0 + gd as i32);
@@ -346,12 +364,12 @@ impl Bodies {
             }
             let in_grid = |x: i32, z: i32| x >= gx0 && x < gx1 && z >= gz0 && z < gz1;
             let ground = &mut self.ground;
-            let col_has = |cols: &[Vec<(i32, Kind)>], x: i32, y: i32, z: i32| -> bool {
+            let col_has = |cols: &HeapColumns, x: i32, y: i32, z: i32| -> bool {
                 if !in_grid(x, z) {
                     return true;
                 }
                 let ci = (x - gx0) as usize + gw * (z - gz0) as usize;
-                cols[ci].iter().any(|&(py, _)| py == y)
+                cols.in_column(ci).any(|py| py == y)
             };
             let body_at = |c: [i32; 3]| -> Option<usize> {
                 if col_body.is_empty() || !in_grid(c[0], c[2]) {
@@ -394,7 +412,7 @@ impl Bodies {
                     })
                 }
             };
-            let full = |cols: &[Vec<(i32, Kind)>], ground: &mut Ground, c: [i32; 3]| -> bool {
+            let full = |cols: &HeapColumns, ground: &mut Ground, c: [i32; 3]| -> bool {
                 col_has(cols, c[0], c[1], c[2]) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
             };
             let mut buried_col: Vec<i32> = Vec::new();
@@ -487,11 +505,18 @@ impl Bodies {
                 }
                 let floor = c[1] - FALLS;
                 let mut slide = 0usize;
-                let mut direction = (hash3(at[0], at[1], at[2], 77) & 3) as usize;
+                // Keep rolling away from the obstruction once a deflected grain lands.
+                let mut direction = if !released.is_empty() && c[0] != at[0] {
+                    usize::from(c[0] < at[0])
+                } else if !released.is_empty() && c[2] != at[2] {
+                    2 + usize::from(c[2] < at[2])
+                } else {
+                    (hash3(at[0], at[1], at[2], 77) & 3) as usize
+                };
                 let mut deflections = 0u8;
                 loop {
                     let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
-                    let col_max_below = cols[ci].iter().map(|&(py, _)| py).filter(|&py| py < c[1]).max();
+                    let col_max_below = cols.in_column(ci).filter(|&py| py < c[1]).max();
                     let mut stop_y = col_max_below.map_or(floor, |py| (py + 1).max(floor));
                     if let Some(by) = body_top_below(c[0], c[1], c[2]) {
                         stop_y = stop_y.max(by);
@@ -550,7 +575,7 @@ impl Bodies {
                         kind
                     };
                 let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
-                cols[ci].push((c[1], out_kind));
+                cols.add(ci, c[1]);
                 cells.push((c, out_kind));
                 if carry { landed.push((at, c)); }
             }
