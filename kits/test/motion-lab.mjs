@@ -4,13 +4,17 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, statSync } from 'node:fs'
 import { createMcpHandler } from '../../engine/studio/mcp.ts'
+import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
+import { WEAPONS } from '../combat/combat-tools.ts'
 import { file, player, roster } from './motion/cast.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
+import { RUN_ENTER_PACE } from '../characters/character-graph.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
+import { motionWear } from '../characters/motion-wear.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
 import { course } from './motion/course.mjs'
-import { shoeVertices, skinnedMiddle } from './motion/skin.mjs'
+import { lowest, shoeVertices, skinnedMiddle } from './motion/skin.mjs'
 import { street } from './motion/street.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
@@ -120,12 +124,148 @@ assert.equal(fuzz.trace.frames.length, 1800)
 assert.ok(Object.keys(fuzz.trace.transitions).length > 5)
 assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
 
-const fitted = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
+const motions = file('sf/characters/player.mot'), set = parseMotionSet(motions)
+const fitted = wearMotion(player, set, sampleClipPose)
+const shopkeeper = { asset: roster.find(a => a.name === clerk) }
+const wear = motionWear(async () => motions)
+wear.step(shopkeeper, player)
+await Promise.resolve()
+// One frame to start fitting, one per take to borrow and one per take to index, then finish.
+for (let i = 0; i < 2 * set.takes.length + 2; i++) wear.step(shopkeeper, player)
+assert.equal(wear.error, null)
+assert.ok(shopkeeper.asset.motion, 'the clerk wears the same takes on a different rig')
+
+const shoes = shoeVertices(fitted, limbRigFor(fitted))
+
+// Clay's lowered sidearm used to replace the whole braking step with Idle as the
+// graph dropped out of its run, with about 20 cm still to travel (#3041).
+const sidearm = { model: WEAPON_MESHES.sixSeven, anim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }
+for (const asset of [fitted, shopkeeper.asset]) for (const fps of [30, 60, 120]) {
+  const c = course({ asset, fps }), soles = shoeVertices(asset, limbRigFor(asset))
+  c.me.weapon = sidearm
+  c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
+  let crossed = false
+  for (let i = 0; i < 4 * fps; i++) {
+    const { inst, p, pose } = c.step(i < 2 * fps ? ['KeyW', 'ShiftLeft'] : [])
+    if (i < 2 * fps) continue
+    const pace = p.footMotion.measured
+    assert.ok(inst.matched, `${asset.name} at ${fps} Hz frame ${i}, ${pace.toFixed(1)} cells/s switched to ${pose.activeClipName}`)
+    assert.ok(inst.upperLowCarry && inst.carryWeight === 1, 'keep the lowered grip')
+    assert.ok(Math.abs(inst.facing) < 0.15, 'brake straight ahead')
+    // On the level pad, a runner who has stopped can shift weight, but at
+    // least one sole must stay on the road (1.5 cm for tread and skinning).
+    if (pace < 1) {
+      const m = inst.outModel
+      const sole = Math.min(...soles.map(v => lowest(asset, inst.currJoints, v).y * m[5] + m[13]))
+      assert.ok(sole <= 0.15, `${asset.name} at ${fps} Hz frame ${i}, both shoes at least ${(sole * 10).toFixed(1)} cm up at rest`)
+    }
+    if (!crossed && pace <= RUN_ENTER_PACE) {
+      assert.ok(pace > 10 && pose.activeClipName.startsWith('motion:stop-'), 'still taking the braking step')
+      crossed = true
+    }
+  }
+  assert.ok(crossed && asset.clips[c.inst.activeClip].name.startsWith('motion:idle'), 'settle into a recorded idle')
+  assert.ok(c.me.handR?.[4] > 0.65, 'barrel hangs down at rest')
+}
+
+// On Clay's 15% descent the last planted leg could run out of reach. Read
+// both skinned soles above the slope, including a different release phase.
+for (const fps of [30, 60, 120]) for (const seconds of [2, 2.1]) {
+  const step = street(fps, { asset: fitted, slope: -0.15, carry: true })
+  const release = Math.round(seconds * fps)
+  let atRest = 0
+  for (let i = 0; i < release + 2 * fps; i++) {
+    const { speed, soles } = step(i < release ? 1 : 0)
+    if (i < release || speed >= 1) continue
+    const contact = Math.min(...soles)
+    assert.ok(Math.abs(contact) <= 0.15, `downhill at ${fps} Hz frame ${i}, nearest sole ${(contact * 10).toFixed(2)} cm above road`)
+    atRest++
+  }
+  assert.ok(atRest >= fps, 'held the stop for at least a second')
+}
+
+// Restart on a steeper descent. At 60 Hz one pause cuts to a new take
+// immediately, the other keeps braking for three frames before the cut.
+// Limit the rise or fall over the road to 90 cm/s for the first 100 ms.
+for (const fps of [30, 60, 120]) for (const pause of [0.68, 0.84]) {
+  const slope = -0.22, c = course({ asset: fitted, fps, slope })
+  c.me.weapon = sidearm
+  c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
+  const release = Math.round(2.2 * fps), resume = release + Math.round(pause * fps)
+  const hips = limbRigFor(fitted).hips
+  let lastHeight, atRest = 0
+  for (let i = 0; i < resume + 0.1 * fps; i++) {
+    const { inst, p } = c.step(i < release || i >= resume ? ['KeyW', 'ShiftLeft'] : [])
+    const m = inst.outModel
+    const height = m[13] + m[5] * inst.worldMats[16 * hips + 13] + slope * m[14]
+    if (i >= release && i < resume && p.footMotion.measured < 1) {
+      const road = (x, z) => (-slope * (m[14] + m[2] * x + m[10] * z) - m[13]) / m[5]
+      const contact = Math.min(...shoes.map(v => lowest(fitted, inst.currJoints, v, road).y)) * m[5]
+      assert.ok(Math.abs(contact) <= 0.15, `sprint stop at ${fps} Hz frame ${i}, nearest sole ${(contact * 10).toFixed(2)} cm above road`)
+      atRest++
+    }
+    if (fps === 60 && i === resume - 1) assert.ok(inst.settleDrop > 0.3, 'restart from hips lowered by over 3 cm')
+    if (i >= resume) {
+      assert.ok(p.footMotion.requested > 0 && inst.matched, 'resume the matched sprint immediately')
+      const delta = (height - lastHeight) * 10
+      assert.ok(Math.abs(delta) <= 90 / fps, `downhill restart at ${fps} Hz after ${pause}s, frame +${i - resume}, hips moved ${delta.toFixed(2)} cm`)
+    }
+    lastHeight = height
+  }
+  assert.ok(atRest >= 0.1 * fps, 'sampled the stopped sprint before restarting')
+}
+
+// A kerb just inside the road probe breaks the shared plane for three
+// frames. Also lose contact for one frame inside the airborne grace period.
+for (const event of ['kerb', 'aloft', 'missing']) {
+  const slope = -0.22, hips = limbRigFor(fitted).hips
+  const start = 178, end = start + (event === 'kerb' ? 3 : 1)
+  let frame = 0, lastHeight, lastDrop
+  const c = course({ asset: fitted, slope, beforePose(p) {
+    if (frame < start || frame >= end) return
+    if (event === 'aloft') p.aloft = true
+    else if (event === 'missing') p.footGround = undefined
+    else {
+      const road = p.footGround
+      p.footGround = (x, z) => road(x, z) + (x > p.at[0] + 2.75 ? 1 : 0)
+    }
+  } })
+  c.me.weapon = sidearm
+  c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
+  for (; frame <= end + 2; frame++) {
+    const { inst } = c.step(frame < 132 ? ['KeyW', 'ShiftLeft'] : [])
+    const m = inst.outModel
+    const height = m[13] + m[5] * inst.worldMats[16 * hips + 13] + slope * m[14]
+    if (frame === start - 1) assert.ok(inst.settleDrop > 0.4, 'interrupt a drop of over 4 cm')
+    if (frame >= start) {
+      const delta = (height - lastHeight) * 10
+      assert.ok(Math.abs(delta) <= 1.5, `${event} frame ${frame}, hips moved ${delta.toFixed(2)} cm`)
+      if (frame < end) assert.ok(inst.settleDrop < lastDrop, 'release while support is missing')
+    }
+    lastHeight = height
+    lastDrop = inst.settleDrop
+  }
+}
+
+// Full-body weapon actions still take priority when standing. Lowering the
+// weapon should return to the motion set without waiting for a new stride.
+const armed = course({ asset: fitted })
+for (const [slot, action] of [
+  ['pistolAim2h', { ads: true }],
+  ['pistolFire67', { fireAge: 0.05, fireSeq: 1 }],
+  ['pistolDraw', { transition: { kind: 'pistolDraw', t: 0.2, duration: 0.6 } }],
+]) {
+  armed.me.weapon = { ...sidearm, anim: { ...sidearm.anim, ...action } }
+  armed.step()
+  assert.ok(!armed.inst.matched && armed.inst.activeClip === fitted.clipAliases[slot], slot)
+  armed.me.weapon = sidearm
+  armed.step()
+  assert.ok(armed.inst.matched && armed.inst.upperLowCarry, `lower after ${slot}`)
+}
 
 // Release Shift+W after two seconds. Once the runner has braked, changing takes mid-step must
 // not throw a shoe across the road (#2962). A 30 cm shuffle in 0.3 s peaks near 1.5 m/s,
 // with room here for the lift and the recorded weight shift. Measure the skin in world space.
-const shoes = shoeVertices(fitted, limbRigFor(fitted))
 for (const fps of [30, 60, 120]) {
   const c = course({ asset: fitted, fps })
   let last, fastest = 0, changes = 0
