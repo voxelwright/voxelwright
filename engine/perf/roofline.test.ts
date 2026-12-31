@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { classifyGpuPassLabel, GPU_PASS_KEYS } from '../page/gpu-frame-cost.ts'
 import {
-  bandwidthFloor, canonicalPass, catalogReport, collectEvidence, evaluateRoofline, formatScorecard, GPU_PROFILES,
+  bandwidthFloor, canonicalPass, catalogReport, collectEvidence, evaluateRoofline, formatScorecard, GPU_PROFILES, hiZBytes,
   PASS_ROOFLINE_CATALOG, runRoofline, TARGET_BUDGETS, type ProfileName, type RooflineReport, type Settings, type TargetName,
 } from './roofline.ts'
 
@@ -107,7 +107,7 @@ test('the catalog is consistent with itself', () => {
   assert.equal(new Set(PASS_ROOFLINE_CATALOG.map(e => e.name)).size, PASS_ROOFLINE_CATALOG.length)
   for (const e of PASS_ROOFLINE_CATALOG) {
     near(e.bytesPerPixel.total, e.bytesPerPixel.read + e.bytesPerPixel.write)
-    assert.ok(e.bytesPerPixel.total > 0 || e.fixedBytes > 0, e.name)
+    assert.ok(e.bytesPerPixel.total > 0 || e.fixedBytes !== 0, e.name)
     assert.match(e.bytesPerPixel.breakdown, /^read .+; write /)
     assert.ok(e.maxRegisters <= (e.tier === 'simple' ? 64 : 128), e.name)
     if (e.hotFullscreen) assert.equal(e.maxLocalMemBytes, 0, e.name)
@@ -504,6 +504,38 @@ test('GTAO: a full-res depth pyramid and quarter-count AO stages', () => {
   const gtaoFloor = bandwidthFloor(catalog('gtao'), 3384, 1289, 1008)
   near(gtaoFloor.trafficBytes, bytes, 1)
   near(gtaoFloor.bandwidthFloorMs, 0.174514, 1e-6)
+})
+
+test('far: the Hi-Z pyramid is a capped power of two, not half the screen', () => {
+  // 512x256 with 10 mips, and 256x256 with 9.
+  assert.equal(hiZBytes(3384, 1289), 699052)
+  assert.equal(hiZBytes(1920, 1080), 699052)
+  assert.equal(hiZBytes(780, 1688), 349524)
+  const far = bandwidthFloor(catalog('far'), 3384, 1289, 1008)
+  assert.equal(far.trafficBytes, 3384 * 1289 * 28 + 699052)
+  near(far.bandwidthFloorMs, 0.12186, 1e-5)
+  assert.equal(catalogReport({ profile: 'phone', target: 'phone-60' }).passes.find(p => p.name === 'far')?.fixedBytes, 349524)
+})
+
+test('a list of a frame without the pass does not make one stage of it complete', () => {
+  const prepare = { frame: frame(['taa-prepare']), ...variant('c', timing('taa-prepare', 0.1)) }
+  for (const frames of [[prepare, frame(['march-shade'])], [frame(['march-shade']), prepare]]) {
+    const report = score({ frames })
+    assert.equal(pass(report, 'taa').status, 'PARTIAL')
+    assert.equal(report.ok, false)
+  }
+  assert.equal(cli('--frame', save(prepare), '--frame', save(frame(['march-shade'])), '--strict').status, 1)
+})
+
+test('a slower complete time does not hide a partial one of another capture', () => {
+  const complete = { frame: frame(['taa-prepare', 'taa-accumulate']), ...variant('c', timing('taa-prepare', 0.2), timing('taa-accumulate', 0.2)) }
+  const partial = census({ 'compute taa-prepare': 0.1, 'compute taa-accumulate': null })
+  const report = score({ frames: [complete], census: partial }), taa = pass(report, 'taa')
+  near(taa.actualMs, 0.4)
+  assert.equal(taa.status, 'PARTIAL')
+  assert.match(report.findings.map(f => f.message).join(), /not compute taa-accumulate.*input-0/)
+  assert.equal(cli('--frame', save(complete), '--census', save(partial), '--strict').status, 1)
+  assert.equal(cli('--frame', save(complete), '--strict').status, 0)
 })
 
 test('an exact tie is within budget, and 1 ns more is not', () => {

@@ -10,6 +10,7 @@ import { basename, dirname } from 'node:path'
 import { parseArgs } from 'node:util'
 import { pairedStats } from './frame-lab-lib.mjs'
 import { GPU_PASS_KEYS, type GpuPassKey } from '../page/gpu-frame-cost.ts'
+import { computeHiZDims } from '../page/hiz-cull.ts'
 
 // ── Hardware, targets and texture formats ────────────────────────────────────
 
@@ -52,6 +53,14 @@ function occupancyAt(registers: number) {
   return Number((warps / 12 * 100).toFixed(1))
 }
 
+type FixedBytes = number | ((width: number, height: number) => number)
+
+/** All mips of the r32float Hi-Z pyramid. Its size is a power of two, capped by hiz-cull.ts. */
+export function hiZBytes(viewWidth: number, viewHeight: number) {
+  const { width, height, mipCount } = computeHiZDims(viewWidth, viewHeight)
+  return sum(Array.from({ length: mipCount }, (_, mip) => Math.max(1, width >> mip) * Math.max(1, height >> mip) * BYTES_PER_TEXEL.r32float))
+}
+
 interface PassSpec {
   name: string
   tier: keyof typeof TIERS
@@ -66,8 +75,8 @@ interface PassSpec {
   resScale: number
   read?: readonly Traffic[]
   write?: readonly Traffic[]
-  /** Memory traffic a frame that does not follow the screen's size. */
-  fixed?: { bytes: number, what: string }
+  /** Memory traffic a frame that is not so many bytes a pixel. A function where it still depends on the screen. */
+  fixed?: { bytes: FixedBytes, what: string }
   /** ultrawide-82, 1080p-120, phone-60. A 0 means that frame does not run the pass. */
   ms: readonly [number, number, number]
   maxRegisters?: number
@@ -186,7 +195,8 @@ export const PASS_ROOFLINE_CATALOG: readonly CatalogEntry[] = [
   }),
   entry({
     name: 'far', tier: 'complex', bucket: 'overlays', aliases: ['hiz'], resScale: 1, stages: [['far']],
-    read: [...scene, tex('depth32float', 'depth for the Hi-Z')], write: [...scene, tex('r32float', 'Hi-Z mips from half res', 1 / 3)],
+    read: [...scene, tex('depth32float', 'depth for the Hi-Z')], write: scene,
+    fixed: { bytes: hiZBytes, what: 'r32float Hi-Z mips written, at most 512x256' },
     ms: [0.70, 0.50, 0.80],
   }),
   entry({
@@ -396,7 +406,7 @@ function readFrames(inputs: Input[], into: Evidence) {
   for (const { pass, timing } of timed) {
     const seen = new Set(timing.labels.map(kebabLabel))
     const untimed = [...inFrame].filter(label => canonicalPass(label) === pass && !seen.has(label))
-    push(into.timings, pass, { ...timing, untimed, partial: untimed.length > 0 || (!inFrame.size && !covers(pass, seen)) })
+    push(into.timings, pass, { ...timing, untimed, partial: untimed.length > 0 || !covers(pass, seen) })
   }
 }
 /** Says which file, or which pass, an error is about. */
@@ -606,9 +616,10 @@ function resolveSettings(s: Settings) {
 
 export function bandwidthFloor(pass: Pick<CatalogEntry, 'resScale' | 'fixedBytes'> & { bytesPerPixel: { total: number } }, width: number, height: number, bandwidthGBs: number) {
   const effectivePixels = width * height * pass.resScale
-  const trafficBytes = effectivePixels * pass.bytesPerPixel.total + pass.fixedBytes
+  const fixedBytes = typeof pass.fixedBytes === 'number' ? pass.fixedBytes : pass.fixedBytes(width, height)
+  const trafficBytes = effectivePixels * pass.bytesPerPixel.total + fixedBytes
   const bandwidthFloorMs = trafficBytes / finite(bandwidthGBs * 1e9, 'the memory bandwidth') * 1000
-  return { effectivePixels, trafficBytes, bandwidthFloorMs: finite(bandwidthFloorMs, 'the bandwidth floor') }
+  return { effectivePixels, fixedBytes, trafficBytes, bandwidthFloorMs: finite(bandwidthFloorMs, 'the bandwidth floor') }
 }
 
 export type Violation = 'governor' | 'frame-budget' | 'budget' | 'local-memory' | 'registers' | 'occupancy' | 'binary-size' | 'partial'
@@ -665,8 +676,9 @@ export function evaluateRoofline(settings: Settings, evidence: Evidence) {
       report('FAIL', 'budget', budgetMs ? `${round(actualMs, 3)} ms, ${round(overMs, 3)} over its ${round(budgetMs, 3)} ms`
         : `${round(actualMs, 3)} ms, and the ${settings.target} frame has no time for this pass`)
     }
-    if (timing?.partial) {
-      report('PARTIAL', 'partial', `only ${timing.labels.join(', ') || 'nothing'} timed${timing.untimed.length ? `, not ${timing.untimed.join(', ')}` : ''}: the pass takes longer than ${round(timing.ms, 3)} ms`)
+    // Each capture is its own scene: a complete time in one does not say what the pass took in another.
+    for (const t of timings.filter(t => t.partial)) {
+      report('PARTIAL', 'partial', `only ${t.labels.join(', ') || 'nothing'} timed${t.untimed.length ? `, not ${t.untimed.join(', ')}` : ''}: the pass takes longer than ${round(t.ms, 3)} ms (${basename(t.capture.source)})`)
     }
     if (isa?.unread.length) report('PARTIAL', 'partial', `no shader statistics for ${isa.unread.join(', ')}`)
     const [limits] = members
