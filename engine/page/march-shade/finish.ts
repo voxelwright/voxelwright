@@ -3,6 +3,7 @@ import { LIT_PANE_SURFACE } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
+import { SHADE_TILE_BUCKETS, SHADE_TILE_SIZE } from './tile-lists.ts'
 import type { World } from '../world.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
@@ -214,11 +215,11 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
   return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
 }
 
-// Disjoint 16x16 tiled horizontal-span vertex entry point (WS1 slices S7a/S7b, #2646): expands one 6-vertex quad
+// Disjoint 16x16 tiled horizontal-span vertex entry point (WS1 slices S7a/S7b, #2646, #2855): expands one 6-vertex quad
 // per scanline-ordered span from \`shadeTileLists[bucket * bucketStride + iid]\` matching WebGPU's top-left viewport.
 @vertex fn vsTile(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4f {
-  let bucketStride = arrayLength(&shadeTileLists) / 5u;
-  let bucket = select(CLASS, CLASS_ALL, CLASS >= 5u);
+  let bucketStride = arrayLength(&shadeTileLists) / ${SHADE_TILE_BUCKETS}u;
+  let bucket = select(TILE_BUCKET, CLASS_ALL, TILE_BUCKET >= ${SHADE_TILE_BUCKETS}u);
   let idx = bucket * bucketStride + iid;
   var outPos = vec4f(2.0, 2.0, 0.5, 1.0);
   if (bucketStride > 0u && idx < arrayLength(&shadeTileLists) && g.res.x > 0.0 && g.res.y > 0.0) {
@@ -226,10 +227,10 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
     let tx0 = packed & 1023u;
     let spanLen = ((packed >> 10u) & 1023u) + 1u;
     let ty = packed >> 20u;
-    let x0 = f32(tx0 * 16u);
-    let x1 = min(f32((tx0 + spanLen) * 16u), g.res.x);
-    let y0 = f32(ty * 16u);
-    let y1 = min(y0 + 16.0, g.res.y);
+    let x0 = f32(tx0 * ${SHADE_TILE_SIZE}u);
+    let x1 = min(f32((tx0 + spanLen) * ${SHADE_TILE_SIZE}u), g.res.x);
+    let y0 = f32(ty * ${SHADE_TILE_SIZE}u);
+    let y1 = min(y0 + ${SHADE_TILE_SIZE}.0, g.res.y);
     if (x1 > x0 && y1 > y0) {
       let ndcX0 = (x0 / g.res.x) * 2.0 - 1.0;
       let ndcX1 = (x1 / g.res.x) * 2.0 - 1.0;
@@ -352,7 +353,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
   // Fast pure-sky early exit (zero material/lighting/reflection work; folds volumetric clouds inline behind USE_VOL_CLOUDS, #1182).
-  if (CLASS == CLASS_SKY || (CLASS == CLASS_ALL && !hasPane && hit.t < 0.0)) {
+  // Also handles sky pixels inside sky+solid mixed tiles (buckets 2..5, CLASS_CHECK_DISCARD=false) so rooflines and tree crowns escape the monolith (#2855).
+  if (CLASS == CLASS_SKY || ((!CLASS_CHECK_DISCARD || CLASS == CLASS_ALL) && !hasPane && hit.t < 0.0)) {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
     if (USE_VOL_CLOUDS && shadeExtra.atmoInfo.y > 0.5) {
@@ -470,7 +472,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (across1 > 4.0) {
         let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
         for (var i = 0; i < 4; i++) {
-          let d = array<vec2i, 4>(vec2i(1,0), vec2i(-1,0), vec2i(0,1), vec2i(0,-1))[i];
+          let d = select(vec2i(0, select(-1, 1, i == 2)), vec2i(select(-1, 1, i == 0), 0), i < 2);
           let neighbour = px + d * stepPx;
           if (!onScreenPane(neighbour, vec2i(g.res))) { continue; }
           let other = textureLoad(vis1Tex, neighbour, 0);
@@ -526,11 +528,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     } else {
       let p = g.eye + rd * hit.t;
       let rawStuff = hit.kind & 15u;
-      let seawallWater = HAS_CLEAR && rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
+      let seawallWater = HAS_WATER && rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
       let stuff = select(rawStuff, 7u, seawallWater);
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
-      let glass = HAS_CLEAR && windowGlass(hit.kind) && MIRRORS;
+      let glass = HAS_GLASS && windowGlass(hit.kind) && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
@@ -548,7 +550,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       if (glassStock(hit.kind)) { mirror = 0.0; }
       // What of the light a mirror throws back, by colour: all alike but on coated glass.
       var throws = vec3f(1.0);
-      let isWater = HAS_CLEAR && !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
+      let isWater = HAS_WATER && !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
       var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n, 0.0, 0.0, 0.0, 0.0);
       var wetFilmW = 0.0;
       // Style C night on wet streets. Zero by day or with the style off.

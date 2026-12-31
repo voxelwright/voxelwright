@@ -592,7 +592,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
         ))
         || (windowGlass(kind) && face != 0u && face != 3u && face != 4u)
       );
-      if (isDeck || isNearL0) {
+      if (isDeck || isNearL0 || (windowGlass(kind) && level <= 1u)) {
         nearAsk = 1u; nearCell = cell; nearLevel = level; nearKind = kind; nearFace = face; nearT = t;
       } else if (FAR_WALLS && (g.flags & 16u) == 0u && bridgeMayBe(cell, level, kind, face)) {
         let c = vec3u(cell - g.level[level].cells);

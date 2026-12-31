@@ -34,9 +34,10 @@ const { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, REFL_PARAMS_BYTES, SHADOWS, MIRRO
 const { CLASS_ALL, CLASS_CLEAR, CLASS_GROUND, CLASS_SKY, CLASS_SOFT, CLASS_WALL, SHADE_CLASS_OF_STUFF, shadeClassOf } = await import('../page/march-shade/shade-class.ts')
 const {
   SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_RESET, SHADE_TILE_ARGS_STRIDE_U32, SHADE_TILE_BUCKETS,
-  SHADE_TILE_BUCKET_WGSL, SHADE_TILE_DRAW_VERTICES, SHADE_TILE_LISTS_OFF, SHADE_TILE_MAX_COLS,
-  SHADE_TILE_SIZE, SHADE_TILE_SPAN_MAX_ROWS, classifyShadeTiles16, coalesceShadeTileSpans,
-  packShadeTileSpan, shadeTileBucketOfMask, shadeTileGrid, tileListsAsked, unpackShadeTileSpan,
+  SHADE_TILE_BUCKET_SURVEYED, SHADE_TILE_BUCKET_WGSL, SHADE_TILE_DRAW_VERTICES, SHADE_TILE_LISTS_OFF,
+  SHADE_TILE_MAX_COLS, SHADE_TILE_SIZE, SHADE_TILE_SPAN_MAX_ROWS, TILE_CLASS_SURVEYED,
+  classifyShadeTiles16, coalesceShadeTileSpans, packShadeTileSpan, shadeTileBucketOfMask,
+  shadeTileClassOf, shadeTileGrid, tileListsAsked, unpackShadeTileSpan,
 } = await import('../page/march-shade/tile-lists.ts')
 const { marcher } = await import('../page/march.ts')
 
@@ -102,22 +103,28 @@ test('naga validates cs_surface WGSL across day/night, f32/f16, with/without til
   }
 })
 
-test('5-bucket disjoint mask classifier maps every non-empty 5-bit mask uniquely and matches WGSL', () => {
-  for (let bits = 1; bits < 32; bits++) {
-    const mask = bits << 1 // bits 1..5 for classes 1..5
+test('6-bucket disjoint mask classifier maps every non-empty 6-bit mask uniquely and matches WGSL', () => {
+  const WALL_SURV = (1 << CLASS_WALL) | (1 << TILE_CLASS_SURVEYED)
+  for (let bits = 1; bits < 64; bits++) {
+    const mask = bits << 1 // bits 1..6 for classes 1..6 (sky, ground, wall, soft, clear, surveyed)
     const bucket = shadeTileBucketOfMask(mask)
     assert.ok(bucket >= 0 && bucket < SHADE_TILE_BUCKETS, `mask ${mask} -> bucket ${bucket}`)
+    const solid = mask & ~(1 << CLASS_SKY)
     if (mask === (1 << CLASS_SKY)) assert.equal(bucket, CLASS_SKY)
-    else if (mask === (1 << CLASS_GROUND)) assert.equal(bucket, CLASS_GROUND)
-    else if (mask === (1 << CLASS_WALL)) assert.equal(bucket, CLASS_WALL)
-    else if (mask === (1 << CLASS_SOFT)) assert.equal(bucket, CLASS_SOFT)
+    else if (solid === (1 << CLASS_GROUND)) assert.equal(bucket, CLASS_GROUND)
+    else if (solid === (1 << TILE_CLASS_SURVEYED)) assert.equal(bucket, SHADE_TILE_BUCKET_SURVEYED)
+    else if (solid !== 0 && (solid & ~WALL_SURV) === 0) assert.equal(bucket, CLASS_WALL)
+    else if (solid === (1 << CLASS_SOFT)) assert.equal(bucket, CLASS_SOFT)
     else assert.equal(bucket, CLASS_ALL, `mask 0b${mask.toString(2)} (clear or mixed) must go to fallback 0`)
   }
   assert.equal(shadeTileBucketOfMask(1 << CLASS_CLEAR), CLASS_ALL, 'pure clear tile goes to fallback 0')
-  assert.equal(shadeTileBucketOfMask((1 << CLASS_SKY) | (1 << CLASS_WALL)), CLASS_ALL, 'mixed sky+wall goes to fallback 0')
+  assert.equal(shadeTileBucketOfMask((1 << CLASS_SKY) | (1 << CLASS_WALL)), CLASS_WALL, 'sky+wall tile routes to wall bucket')
+  assert.equal(shadeTileBucketOfMask((1 << CLASS_SKY) | (1 << TILE_CLASS_SURVEYED)), SHADE_TILE_BUCKET_SURVEYED, 'sky+surveyed tile routes to surveyed bucket')
+  assert.equal(shadeTileBucketOfMask((1 << CLASS_WALL) | (1 << TILE_CLASS_SURVEYED)), CLASS_WALL, 'wall+surveyed tile routes to wall bucket')
   assert.equal(shadeTileBucketOfMask((1 << CLASS_GROUND) | (1 << CLASS_SOFT)), CLASS_ALL, 'mixed ground+soft goes to fallback 0')
 
   // Single-exit WGSL helpers and horizontal-span pack/unpack round-trip (10-bit tx0, 10-bit spanLen-1, 12-bit ty).
+  assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'shadeTileClassOf').match(/\breturn\b/g)?.length, 1)
   assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'shadeTileBucketOfMask').match(/\breturn\b/g)?.length, 1)
   assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'packShadeTileSpan').match(/\breturn\b/g)?.length, 1)
   for (const [tx0, spanLen, ty] of [[0, 1, 0], [1, 1, 0], [0, 212, 80], [211, 1, 80], [0, 1024, 255], [1023, 1, 4095]]) {
@@ -130,9 +137,9 @@ test('classifyShadeTiles16 partitions every tile disjointly, handles partial/odd
   const [ultraX, ultraY] = shadeTileGrid(3384, 1289)
   assert.deepEqual([ultraX, ultraY], [212, 81])
   assert.equal(ultraX * ultraY, 17_172)
-  assert.equal(ultraX * ultraY * SHADE_TILE_BUCKETS * 4, 343_440) // ~345 KB total across 5 buckets
-  assert.equal(SHADE_TILE_ARGS_BYTES, 80)
-  assert.equal(SHADE_TILE_ARGS_RESET.length, 20)
+  assert.equal(ultraX * ultraY * SHADE_TILE_BUCKETS * 4, 412_128) // ~412 KB total across 6 buckets
+  assert.equal(SHADE_TILE_ARGS_BYTES, 96)
+  assert.equal(SHADE_TILE_ARGS_RESET.length, 24)
   for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
     assert.deepEqual(
       Array.from(SHADE_TILE_ARGS_RESET.subarray(b * 4, b * 4 + 4)),
@@ -141,8 +148,8 @@ test('classifyShadeTiles16 partitions every tile disjointly, handles partial/odd
   }
 
   // Construct a 6x2 tile grid with odd partial right & bottom edges: 81x17 pixels (6 x 2 = 12 tiles).
-  // Row 0 tiles: [pure sky, pure ground, pure wall, pure soft, pure clear(water), mixed(wall + 1 ground px at sub(1,1))]
-  // Row 1 tiles (height 1 px): [pure sky, pure clear(glass), pure wall w/ pane, mixed(sky+soft), pure ground, pure soft]
+  // Row 0 tiles: [pure sky, pure ground, pure wall, pure soft, single-hit water -> wall, mixed(wall + 1 ground px at sub(1,1)) -> fallback]
+  // Row 1 tiles (height 1 px): [pure sky, pure surveyed wall -> surveyed, wall w/ pane -> fallback(mirrors=true)/wall(mirrors=false), sky+soft -> soft, pure ground, pure soft]
   const W = 81, H = 17
   const vis0W = new Uint32Array(W * H)
   const vis1 = new Float32Array(W * H * 4)
@@ -161,8 +168,8 @@ test('classifyShadeTiles16 partitions every tile disjointly, handles partial/odd
   const GROUND = packSurf(6) // asphalt
   const WALL = packSurf(8) // brick
   const SOFT = packSurf(3) // grass
-  const WATER = packSurf(5) // water (clear)
-  const GLASS = packSurf(11) // glass (clear)
+  const WATER = packSurf(5) // single-hit water -> wall (HAS_WATER)
+  const SURVEYED = (packSurf(9, { face: 1 }) | 0x20000000) >>> 0 // upright surveyed plaster -> surveyed (bucket 5)
   const WALL_PANE = packSurf(8, { pane: true }) // brick behind a glass pane
 
   fillTile(0, 0, SKY, -1)
@@ -174,10 +181,10 @@ test('classifyShadeTiles16 partitions every tile disjointly, handles partial/odd
   setPx(80, 15, GROUND) // single ground pixel in bottom-right of partial edge tile -> mixed!
 
   fillTile(0, 1, SKY, -1)
-  fillTile(1, 1, GLASS)
-  fillTile(2, 1, WALL_PANE, 12, 4) // pane hit -> clear when mirrors=true, wall when mirrors=false
+  fillTile(1, 1, SURVEYED)
+  fillTile(2, 1, WALL_PANE, 12, 4) // pane hit -> clear (fallback 0) when mirrors=true, wall when mirrors=false
   fillTile(3, 1, SKY, -1)
-  setPx(3 * 16 + 1, 16, SOFT) // mixed sky + soft on 1-px tall bottom edge tile!
+  setPx(3 * 16 + 1, 16, SOFT) // sky + soft on 1-px tall bottom edge tile -> soft bucket (4)!
   fillTile(4, 1, GROUND)
   fillTile(5, 1, SOFT) // 1x1 corner tile at (80, 16)!
 
@@ -185,14 +192,15 @@ test('classifyShadeTiles16 partitions every tile disjointly, handles partial/odd
   assert.deepEqual(got.grid, [6, 2])
   assert.equal(got.maxTiles, 12)
   // Expected tile counts with mirrors=true:
-  // fallback(0): (4,0)+(5,0) [1 coalesced span of len 2], (1,1)+(2,1)+(3,1) [1 coalesced span of len 3] => 5 tiles, 2 spans
+  // fallback(0): (5,0), (2,1) => 2 tiles, 2 spans
   // sky(1):      (0,0), (0,1) => 2 tiles, 2 spans
   // ground(2):   (1,0), (4,1) => 2 tiles, 2 spans
-  // wall(3):     (2,0) => 1 tile, 1 span
-  // soft(4):     (3,0), (5,1) => 2 tiles, 2 spans
-  assert.deepEqual(got.tileCounts, [5, 2, 2, 1, 2])
-  assert.deepEqual(got.counts, [2, 2, 2, 1, 2], 'contiguous same-bucket tiles coalesce into horizontal spans')
-  assert.equal(got.totalSpans, 9)
+  // wall(3):     (2,0), (4,0) => 2 tiles, 2 spans
+  // soft(4):     (3,0), (3,1), (5,1) => 3 tiles, 3 spans
+  // surveyed(5): (1,1) => 1 tile, 1 span
+  assert.deepEqual(got.tileCounts, [2, 2, 2, 2, 3, 1])
+  assert.deepEqual(got.counts, [2, 2, 2, 2, 3, 1])
+  assert.equal(got.totalSpans, 12)
   assert.equal(got.tileCounts.reduce((a, b) => a + b, 0), 12, 'sum(tileCounts) == numTiles')
 
   // Verify DrawIndirectParameters, strict scanline order, and exact disjoint tile coverage across coalesced spans.
@@ -220,10 +228,10 @@ test('classifyShadeTiles16 partitions every tile disjointly, handles partial/odd
   }
   assert.equal(seen.size, 12, 'every in-bounds tile is covered by exactly one span in one bucket')
 
-  // With mirrors=false, tile (2,1) (brick behind pane) is pure wall instead of clear, splitting row 1 fallback into 2 spans!
+  // With mirrors=false, tile (2,1) (brick behind pane) is pure wall instead of fallback 0!
   const noMirrors = classifyShadeTiles16(vis0W, vis1, W, H, false)
-  assert.deepEqual(noMirrors.tileCounts, [4, 2, 2, 2, 2])
-  assert.deepEqual(noMirrors.counts, [3, 2, 2, 2, 2])
+  assert.deepEqual(noMirrors.tileCounts, [1, 2, 2, 3, 3, 1])
+  assert.deepEqual(noMirrors.counts, [1, 2, 2, 3, 3, 1])
   assert.equal(noMirrors.tileCounts.reduce((a, b) => a + b, 0), 12)
 
   // Every odd/edge dimension from 1x1 up to 33x33 coalesces a uniform wall frame into exactly `tilesY` full-width spans!
@@ -249,7 +257,8 @@ test('cs_refl_classify Bayer-loop reuse + early-out matches full 256-pixel scan 
   const popcount = (x) => { let n = 0; for (let v = x >>> 0; v; v &= v - 1) n++; return n }
   let seed = 0x51a7e123
   const nextU32 = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed }
-  const palette = [0, packSurf(6), packSurf(7), packSurf(8), packSurf(9), packSurf(12), packSurf(1), packSurf(3), packSurf(13), packSurf(5), packSurf(11), packSurf(8, { pane: true })]
+  const WALL_SURV = (1 << CLASS_WALL) | (1 << TILE_CLASS_SURVEYED)
+  const palette = [0, packSurf(6), packSurf(7), packSurf(8), packSurf(9), (packSurf(9, { face: 1 }) | 0x20000000) >>> 0, packSurf(12), packSurf(1), packSurf(3), packSurf(13), packSurf(5), packSurf(11), packSurf(8, { pane: true })]
 
   for (let trial = 0; trial < 500; trial++) {
     const w = trial < 100 ? (1 + (nextU32() % 16)) : 16
@@ -288,7 +297,7 @@ test('cs_refl_classify Bayer-loop reuse + early-out matches full 256-pixel scan 
               const p = vis0W[ry * w + rx]
               const hit = ((p >>> 23) & 1) !== 0
               const pane = mirrors && ((p >>> 24) & 1) !== 0
-              localClassMask |= 1 << shadeClassOf(p, hit ? 1 : -1, pane)
+              localClassMask |= 1 << shadeTileClassOf(p, hit ? 1 : -1, pane)
             }
             if (sub === 0) haveSub0 = true
             // Simulate arbitrary early reflection break in the Bayer loop.
@@ -300,9 +309,12 @@ test('cs_refl_classify Bayer-loop reuse + early-out matches full 256-pixel scan 
           const p = vis0W[(hy * 2) * w + (hx * 2)]
           const hit = ((p >>> 23) & 1) !== 0
           const pane = mirrors && ((p >>> 24) & 1) !== 0
-          localClassMask |= 1 << shadeClassOf(p, hit ? 1 : -1, pane)
+          localClassMask |= 1 << shadeTileClassOf(p, hit ? 1 : -1, pane)
         }
-        if (loadedSubs !== 15 && (localClassMask & (1 << CLASS_CLEAR)) === 0 && popcount(localClassMask) <= 1) {
+        const initSolid = localClassMask & ~(1 << CLASS_SKY)
+        const canBePure = (localClassMask & (1 << CLASS_CLEAR)) === 0
+          && (popcount(initSolid) <= 1 || (initSolid & ~WALL_SURV) === 0)
+        if (loadedSubs !== 15 && canBePure) {
           for (let sub = 0; sub < 4; sub++) {
             if ((loadedSubs & (1 << sub)) !== 0) continue
             const rx = hx * 2 + bayer[sub][0], ry = hy * 2 + bayer[sub][1]
@@ -310,8 +322,9 @@ test('cs_refl_classify Bayer-loop reuse + early-out matches full 256-pixel scan 
               const p = vis0W[ry * w + rx]
               const hit = ((p >>> 23) & 1) !== 0
               const pane = mirrors && ((p >>> 24) & 1) !== 0
-              localClassMask |= 1 << shadeClassOf(p, hit ? 1 : -1, pane)
-              if ((localClassMask & (1 << CLASS_CLEAR)) !== 0 || popcount(localClassMask) > 1) break
+              localClassMask |= 1 << shadeTileClassOf(p, hit ? 1 : -1, pane)
+              const curSolid = localClassMask & ~(1 << CLASS_SKY)
+              if ((localClassMask & (1 << CLASS_CLEAR)) !== 0 || (popcount(curSolid) > 1 && (curSolid & ~WALL_SURV) !== 0)) break
             }
           }
         }
@@ -332,7 +345,7 @@ test('WGSL structure keeps barriers uniform, respects storage limits, and leaves
   assert.equal((spansFn.match(/workgroupBarrier\(\)/g) ?? []).length, 2, '2 uniform workgroup barriers in cs_shade_tile_spans')
   assert.equal((spansFn.match(/\breturn\b/g) ?? []).length, 0, 'cs_shade_tile_spans has zero early returns before barriers')
   assert.match(classifyFn, /@builtin\(workgroup_id\)\s+wid:\s*vec3u/)
-  assert.match(classifyFn, /shadeClassOf\(/)
+  assert.match(classifyFn, /shadeTileClassOf\(/)
   assert.match(classifyFn, /shadeTileBucketOfMask\(/)
   assert.match(classifyFn, /atomicOr\(&wgTileMask, localClassMask\)/)
   assert.match(classifyFn, /tileGridRW\[gridIdx\]\s*=/)
@@ -458,7 +471,7 @@ test('cs_refl_classify defers vis1Tex loads behind v0.w pre-check and cs_shade_t
   assert.ok(spansWgBytes > 0 && spansWgBytes <= 16_384, `cs_shade_tile_spans shared memory ${spansWgBytes} B exceeds 16,384 B WebGPU limit`)
   assert.ok(classifyWgBytes > 0 && classifyWgBytes <= 16_384, `cs_refl_classify shared memory ${classifyWgBytes} B exceeds 16,384 B WebGPU limit`)
   assert.ok(moduleWgBytes <= 16_384, `module total workgroup memory ${moduleWgBytes} B exceeds 16,384 B WebGPU limit`)
-  assert.equal(spansWgBytes, (1280 + 2560) * 4, 'wgSpanRows (5,120 B) + wgRowSpans (10,240 B) == 15,360 B')
+  assert.equal(spansWgBytes, (1536 + 2304) * 4, 'wgSpanRows (6,144 B) + wgRowSpans (9,216 B) == 15,360 B')
 
   // Verify every workgroupBarrier() in cs_shade_tile_spans and cs_refl_classify executes at top-level depth 1 (uniform control flow).
   for (const [name, fnBody, expectedBarriers] of [
@@ -629,11 +642,11 @@ test('deferred vis1Tex pre-check + OOB alias skip and wgRowSpans fast/overflow p
   }
 
   // 4. CPU parity mirror of cs_shade_tile_spans wgRowSpans cache (fast path + overflow fallback) across row counts.
-  const SHADE_TILE_SPAN_CACHE = 2560
+  const SHADE_TILE_SPAN_CACHE = 2304
   const runSpansKernelCpu = (tileGrid, cols, rows) => {
     const stride = cols * rows
     const wgRowSpans = new Uint32Array(SHADE_TILE_SPAN_CACHE)
-    const rowCounts = Array.from({ length: 5 }, () => new Uint32Array(rows))
+    const rowCounts = Array.from({ length: SHADE_TILE_BUCKETS }, () => new Uint32Array(rows))
     const rowTotals = new Uint32Array(rows)
     const rawRowCap = Math.floor(SHADE_TILE_SPAN_CACHE / rows)
     const rowCap = (rawRowCap & 1) === 0 && rawRowCap > 1 ? rawRowCap - 1 : rawRowCap
@@ -643,10 +656,10 @@ test('deferred vis1Tex pre-check + OOB alias skip and wgRowSpans fast/overflow p
     for (let lidx = 0; lidx < rows; lidx++) {
       const cacheBase = lidx * rowCap
       const rowBase = lidx * cols
-      let curB = tileGrid[rowBase] < 5 ? tileGrid[rowBase] : 0
+      let curB = tileGrid[rowBase] < SHADE_TILE_BUCKETS ? tileGrid[rowBase] : 0
       let tx0 = 0, rowTotal = 0
       for (let tx = 1; tx <= cols; tx++) {
-        const nextB = tx < cols ? (tileGrid[rowBase + tx] < 5 ? tileGrid[rowBase + tx] : 0) : 5
+        const nextB = tx < cols ? (tileGrid[rowBase + tx] < SHADE_TILE_BUCKETS ? tileGrid[rowBase + tx] : 0) : SHADE_TILE_BUCKETS
         if (nextB !== curB) {
           const spanLen = tx - tx0
           if (rowTotal < rowCap) wgRowSpans[cacheBase + rowTotal] = ((tx0 & 1023) | (((spanLen - 1) & 1023) << 10) | (curB << 20)) >>> 0
@@ -658,15 +671,15 @@ test('deferred vis1Tex pre-check + OOB alias skip and wgRowSpans fast/overflow p
       }
       rowTotals[lidx] = rowTotal
     }
-    const counts = [0, 0, 0, 0, 0]
-    for (let b = 0; b < 5; b++) {
+    const counts = Array.from({ length: SHADE_TILE_BUCKETS }, () => 0)
+    for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
       let sum = 0
       for (let r = 0; r < rows; r++) { const cnt = rowCounts[b][r]; rowCounts[b][r] = sum; sum += cnt }
       counts[b] = sum
     }
-    const lists = new Uint32Array(5 * stride)
+    const lists = new Uint32Array(SHADE_TILE_BUCKETS * stride)
     for (let lidx = 0; lidx < rows; lidx++) {
-      const off = [0, 1, 2, 3, 4].map((b) => rowCounts[b][lidx])
+      const off = Array.from({ length: SHADE_TILE_BUCKETS }, (_, b) => rowCounts[b][lidx])
       if (rowTotals[lidx] <= rowCap) {
         cachedRows++
         const cacheBase = lidx * rowCap
@@ -680,10 +693,10 @@ test('deferred vis1Tex pre-check + OOB alias skip and wgRowSpans fast/overflow p
       } else {
         overflowRows++
         const rowBase = lidx * cols
-        let curB = tileGrid[rowBase] < 5 ? tileGrid[rowBase] : 0
+        let curB = tileGrid[rowBase] < SHADE_TILE_BUCKETS ? tileGrid[rowBase] : 0
         let tx0 = 0
         for (let tx = 1; tx <= cols; tx++) {
-          const nextB = tx < cols ? (tileGrid[rowBase + tx] < 5 ? tileGrid[rowBase + tx] : 0) : 5
+          const nextB = tx < cols ? (tileGrid[rowBase + tx] < SHADE_TILE_BUCKETS ? tileGrid[rowBase + tx] : 0) : SHADE_TILE_BUCKETS
           if (nextB !== curB) {
             lists[curB * stride + off[curB]++] = packShadeTileSpan(tx0, tx - tx0, lidx)
             curB = nextB
@@ -700,7 +713,7 @@ test('deferred vis1Tex pre-check + OOB alias skip and wgRowSpans fast/overflow p
     for (let r = 0; r < rows; r++) {
       for (let x = 0; x < cols; x++) {
         // Mix sparse sky/wall runs (cached path) and alternating checkerboard rows (overflow fallback!).
-        grid[r * cols + x] = (r % 7 === 0) ? ((x & 1) ? CLASS_SKY : CLASS_WALL) : Math.min(4, Math.floor((x * 5) / cols))
+        grid[r * cols + x] = (r % 7 === 0) ? ((x & 1) ? CLASS_SKY : CLASS_WALL) : Math.min(SHADE_TILE_BUCKETS - 1, Math.floor((x * SHADE_TILE_BUCKETS) / cols))
       }
     }
     const exp = coalesceShadeTileSpans(grid, cols, rows)
@@ -893,21 +906,21 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
     }
   }
 
-  // First draw at 64x64 -> 4x4 tiles (maxTiles=16: 320 B lists + 64 B grid).
+  // First draw at 64x64 -> 4x4 tiles (maxTiles=16: 384 B lists + 64 B grid).
   const f1 = drawAt([64, 64])
   assert.equal(m.tileLists, true)
   assert.equal(m.tileListsRan, true)
   assert.ok(m.tileListsBuf && m.tileGridBuf && m.tileArgsBuf)
-  assert.equal(m.tileListsBuf.size, 16 * 5 * 4)
+  assert.equal(m.tileListsBuf.size, 16 * SHADE_TILE_BUCKETS * 4)
   assert.equal(m.tileGridBuf.size, 16 * 4)
-  assert.equal(m.tileArgsBuf.size, 80)
+  assert.equal(m.tileArgsBuf.size, SHADE_TILE_ARGS_BYTES)
   assert.ok((m.tileArgsBuf.usage & GPUBufferUsage.INDIRECT) !== 0, 'tileArgsBuf has INDIRECT usage for S7b')
   assert.ok((m.tileArgsBuf.usage & GPUBufferUsage.STORAGE) !== 0)
   assert.ok((m.tileListsBuf.usage & GPUBufferUsage.STORAGE) !== 0)
   assert.ok((m.tileGridBuf.usage & GPUBufferUsage.STORAGE) !== 0)
   assert.equal(m.tileMaxTiles, 16)
   assert.deepEqual(m.tileGrid, [4, 4])
-  assert.ok(f1.tileReset && f1.tileReset.size === 80 && f1.tileReset.src.label === 'march-shade-tile-args-reset')
+  assert.ok(f1.tileReset && f1.tileReset.size === SHADE_TILE_ARGS_BYTES && f1.tileReset.src.label === 'march-shade-tile-args-reset')
   assert.deepEqual(Array.from(new Uint32Array(m.tileArgsBuf.raw)), Array.from(SHADE_TILE_ARGS_RESET))
   assert.deepEqual(Array.from(f1.params.slice(12, 16)), [4, 4, 16, 3], 'tilesX, tilesY, maxTiles, emit|mirrors')
   assert.deepEqual(f1.surface.size, [4, 4, 1], '8x8 half-res workgroups == 16x16 full-res tiles')
@@ -919,12 +932,12 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
   assert.equal(f1.surface.groups[1].entries.find((e) => e.binding === 29).resource.buffer, m.tileListsBuf)
   assert.equal(f1.surface.groups[1].entries.find((e) => e.binding === 30).resource.buffer, m.tileGridBuf)
 
-  // Readback helper reads 5 buckets + tileCounts + vertexCounts=6 cleanly.
+  // Readback helper reads 6 buckets + tileCounts + vertexCounts=6 cleanly.
   const stats = await m.readShadeTileStats()
   assert.deepEqual(stats, {
-    counts: [0, 0, 0, 0, 0],
-    tileCounts: [16, 0, 0, 0, 0],
-    vertexCounts: [6, 6, 6, 6, 6],
+    counts: [0, 0, 0, 0, 0, 0],
+    tileCounts: [16, 0, 0, 0, 0, 0],
+    vertexCounts: [6, 6, 6, 6, 6, 6],
     totalSpans: 0,
     totalTiles: 16,
     grid: [4, 4],
@@ -955,9 +968,9 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
   assert.equal(drawAt([64, 64]).tileReset, undefined)
   assert.equal(m.tileListsRan, false)
   m.tileLists = true
-  assert.equal(drawAt([64, 64]).tileReset.size, 80)
+  assert.equal(drawAt([64, 64]).tileReset.size, SHADE_TILE_ARGS_BYTES)
 
-  // Resize up to Ultra 3384x1289: old tileListsBuf & tileGridBuf destroyed, new buffers exact (343,440 B + 68,688 B).
+  // Resize up to Ultra 3384x1289: old tileListsBuf & tileGridBuf destroyed, new buffers exact (412,128 B + 68,688 B).
   const smallListBuf = m.tileListsBuf
   const smallGridBuf = m.tileGridBuf
   const ultra = drawAt([3384, 1289])
@@ -965,7 +978,7 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
   assert.equal(smallGridBuf.destroyCount, 1, 'old tileGridBuf destroyed on resize')
   assert.notEqual(m.tileListsBuf, smallListBuf)
   assert.equal(m.tileMaxTiles, 212 * 81)
-  assert.equal(m.tileListsBuf.size, 212 * 81 * 5 * 4)
+  assert.equal(m.tileListsBuf.size, 212 * 81 * SHADE_TILE_BUCKETS * 4)
   assert.equal(m.tileGridBuf.size, 212 * 81 * 4)
   assert.deepEqual(m.tileGrid, [212, 81])
   assert.deepEqual(ultra.surface.size, [212, 81, 1])
@@ -1026,7 +1039,7 @@ test('tileLists: false avoids allocating screen-sized tileListsBuf, and min/phon
   m.draw(stub.device.createCommandEncoder(), makeTarget(stub.device, [320, 180]), sampleView, SHADOWS | MIRRORS, 2)
   assert.equal(m.tileListsRan, true)
   assert.equal(m.tileMaxTiles, 20 * 12)
-  assert.equal(m.tileListsBuf.size, 20 * 12 * 5 * 4)
+  assert.equal(m.tileListsBuf.size, 20 * 12 * SHADE_TILE_BUCKETS * 4)
   m.destroy()
 
   // Phone / min tier allocates zero tile-list/args buffers (only the 4-byte dummy storage buffer shared by shadeBind0).

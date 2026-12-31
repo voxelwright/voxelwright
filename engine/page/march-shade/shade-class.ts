@@ -98,8 +98,15 @@ export const SHADE_CLASS_GATES = {
 const isAnyOf = (classes: readonly number[]) => classes.map((c) => `CLASS == CLASS_${SHADE_CLASS_NAMES[c]!.toUpperCase()}`).join(' || ')
 
 /** Needs SHADE_CLASS_WGSL and the `CLASS` and `CLASS_EXACT` lines of march-shade.ts. */
-export const SHADE_CLASS_GATES_WGSL = Object.entries(SHADE_CLASS_GATES).map(([name, { keeps, reached }]) =>
-  `override ${name}: bool = ${isAnyOf([CLASS_ALL, ...keeps])}${reached.length ? ` || (CLASS_EXACT && (${isAnyOf(reached)}))` : ''};`).join('\n')
+export const SHADE_CLASS_GATES_WGSL = [
+  ...Object.entries(SHADE_CLASS_GATES).map(([name, { keeps, reached }]) =>
+    `override ${name}: bool = ${isAnyOf([CLASS_ALL, ...keeps])}${reached.length ? ` || (CLASS_EXACT && (${isAnyOf(reached)}))` : ''};`),
+  // Single-hit opaque/coated window glass (`stuff == 11u`, `!hasPane`), water (`stuff == 5u`, `!hasPane`), and
+  // surveyed-wall cladding (`stuff == 7u/10u`) decoupled from multi-pane `HAS_CLEAR` and road/soft gates (#2855).
+  `override HAS_GLASS: bool = HAS_CLEAR;`,
+  `override HAS_WATER: bool = HAS_CLEAR;`,
+  `override HAS_SURVEYED: bool = CLASS == CLASS_ALL || (CLASS_EXACT && CLASS == CLASS_CLEAR);`,
+].join('\n')
 
 /**
  * What a class pipeline adds to the shade's `constants`: every class is made from the one shader module. Nothing for the
@@ -111,16 +118,18 @@ export function shadeClassConstants(cls: number): Record<string, number> {
 }
 
 /**
- * Fragment specialization constants for a disjoint 16x16 tiled class bucket (`0..4`, WS1 slice S7a, #2646):
- * bucket `0` draws mixed/clear tiles with the monolith (`CLASS = 0`), while pure buckets `1..4` compile with
- * `CLASS_EXACT = true` (pixel-exact parity with the monolith) and `CLASS_CHECK_DISCARD = false` (skipping redundant
- * per-pixel `discard` on already-classified pure tiles so Early-Z stays intact).
+ * Fragment specialization constants for a disjoint 16x16 tiled class bucket (`0..5`, WS1 slice S7a, #2646, #2855):
+ * - bucket `0`: mixed/multi-pane monolith (`CLASS = 0`),
+ * - buckets `1, 2, 4`: pure sky / ground / soft with `CLASS_EXACT = 1`, `CLASS_CHECK_DISCARD = 0`,
+ * - bucket `3`: wall, `wall + surveyed`, single-hit glass, or single-hit water (`CLASS = CLASS_WALL`, `HAS_GLASS = 1`, `HAS_SURVEYED = 1`, `HAS_WATER = 1`),
+ * - bucket `5`: pure surveyed walls (`TILE_SURVEYED = 1` -> compile-time `onWall = true`, `HAS_GLASS = 1`, `HAS_SURVEYED = 1`, `HAS_TRAILS = 0`, `HAS_PUDDLES = 0`).
  */
 export function shadeTiledClassConstants(bucket: number): Record<string, number> {
-  if (!Number.isInteger(bucket) || bucket < 0 || bucket >= 5) {
+  if (!Number.isInteger(bucket) || bucket < 0 || bucket >= 6) {
     throw new RangeError(`${bucket} is no tiled shading bucket`)
   }
-  return bucket === CLASS_ALL
-    ? { CLASS: CLASS_ALL, CLASS_EXACT: 0, CLASS_CHECK_DISCARD: 0 }
-    : { CLASS: bucket, CLASS_EXACT: 1, CLASS_CHECK_DISCARD: 0 }
+  if (bucket === CLASS_ALL) return { CLASS: CLASS_ALL, CLASS_EXACT: 0, CLASS_CHECK_DISCARD: 0 }
+  if (bucket === CLASS_WALL) return { CLASS: CLASS_WALL, CLASS_EXACT: 1, CLASS_CHECK_DISCARD: 0, HAS_GLASS: 1, HAS_SURVEYED: 1, HAS_WATER: 1 }
+  if (bucket === 5) return { CLASS: CLASS_WALL, CLASS_EXACT: 1, CLASS_CHECK_DISCARD: 0, TILE_SURVEYED: 1, HAS_GLASS: 1, HAS_SURVEYED: 1, HAS_TRAILS: 0, HAS_PUDDLES: 0 }
+  return { CLASS: bucket, CLASS_EXACT: 1, CLASS_CHECK_DISCARD: 0 }
 }

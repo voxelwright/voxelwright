@@ -625,22 +625,22 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       await st.tileArgsReadBuf.mapAsync(GPUMapMode.READ, 0, SHADE_TILE_ARGS_BYTES)
       const words = new Uint32Array(st.tileArgsReadBuf.getMappedRange(0, SHADE_TILE_ARGS_BYTES).slice(0))
       st.tileArgsReadBuf.unmap()
-      const tileCounts: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+      const tileCounts: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
       if (gridBytes > 0 && st.tileGridReadBuf) {
         await st.tileGridReadBuf.mapAsync(GPUMapMode.READ, 0, gridBytes)
         const gridWords = new Uint32Array(st.tileGridReadBuf.getMappedRange(0, gridBytes).slice(0))
         st.tileGridReadBuf.unmap()
         for (let i = 0; i < totalTiles; i++) {
           const b = gridWords[i]!
-          tileCounts[b < 5 ? b : 0]++
+          tileCounts[b < 6 ? b : 0]++
         }
       }
-      const counts = [words[1], words[5], words[9], words[13], words[17]] as const
-      const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4]
+      const counts = [words[1], words[5], words[9], words[13], words[17], words[21]] as const
+      const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4] + counts[5]
       return {
         counts,
         tileCounts,
-        vertexCounts: [words[0], words[4], words[8], words[12], words[16]] as const,
+        vertexCounts: [words[0], words[4], words[8], words[12], words[16], words[20]] as const,
         totalSpans,
         totalTiles,
         grid,
