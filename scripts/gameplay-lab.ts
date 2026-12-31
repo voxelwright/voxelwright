@@ -6,6 +6,8 @@
 //   node scripts/gameplay-lab.ts <baseline.json> <candidate.json> [options]
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
+import type { breachApproach } from '../kits/test/motion/breach.ts'
+import { MATERIALS } from '../engine/rules/blows.ts'
 import { TRACKED_KEYS } from '../engine/page/recorder/shared.ts'
 import { WEAPON_CLASS } from '../engine/page/weapon-roster.ts'
 import { KNOWN_ANOMALY_KINDS, KNOWN_SEVERITIES } from './report-triage.ts'
@@ -40,6 +42,7 @@ export type RecorderReport = Partial<Omit<SessionTrace, 'meta' | 'summary' | 'ke
   clock?: string
   scenario?: string
   shot?: string
+  firstImpact?: ReturnType<typeof breachApproach>['firstImpact']
   fps?: number
   seed?: number
   wall?: { material: string; nearZ: number; farZ: number }
@@ -330,16 +333,48 @@ function bracket(frames: Sample[], anchor: number | null, course: boolean, befor
   }
 }
 
+// The solver reports the strongest few impacts per answer. Keep the end of
+// the reporting step separate from both the blast and exact time of contact.
+function opposingHit(hit: RecorderReport['firstImpact'], frames: Sample[], strike: Edit | null) {
+  if (hit === undefined) return { status: 'unavailable' as const, firstImpact: null }
+  if (hit === null) return { status: 'none_reported' as const, firstImpact: null }
+  const invalid = { status: 'invalid' as const, firstImpact: null }
+  const { step, t, otherId, material, speedBefore, speedAfter, speedLost, took, pushZ, runner } = hit
+  if (!Number.isSafeInteger(step) || step <= 0) return invalid
+  const frame = frames[step - 1]
+  const at = asVec3(hit.at), size = asVec3(runner?.size), center = asVec3(runner?.center), rot = rotation(runner?.rot)
+  if (!strike || !frame || frame.step !== step || frame.tMs !== t || t <= strike.tMs ||
+      !at || !size || size.some(n => n <= 0) || !center || !rot || !MATERIALS.includes(material) ||
+      !Number.isSafeInteger(otherId) || otherId < 0 || !Number.isSafeInteger(runner.id) || runner.id <= 0 || otherId === runner.id ||
+      !Number.isSafeInteger(runner.groundedFeet) || runner.groundedFeet < 0 ||
+      ![speedBefore, speedAfter, speedLost, took, pushZ].every(isFiniteNum) || took <= 0 || pushZ <= 0 || pushZ > 1.00001 ||
+      Math.abs(speedBefore - speedAfter - speedLost) > 1e-6) return invalid
+  const cell = hit.candidateCell
+  let candidateCell: typeof cell = null
+  if (cell != null) {
+    const point = asVec3(cell.at)
+    if (!point || !equal(point, at.map(Math.floor)) || !MATERIALS.includes(cell.material)) return invalid
+    candidateCell = { at: point, material: cell.material }
+  }
+  return { status: 'reported' as const, firstImpact: {
+    step, stepEndMs: t, keyframeIndex: frame.keyframeIndex, at, otherId, material, candidateCell,
+    runner: { size, center, rot, groundedFeet: runner.groundedFeet },
+    speedBeforeMps: speedBefore / 10, speedAfterMps: speedAfter / 10, speedLostMps: speedLost / 10,
+    tookMps: took / 10, pushZ,
+  } }
+}
+
 function inspectCourse(report: RecorderReport, frames: Sample[], strike: Edit | null) {
   const near = numeric(report.wall?.nearZ), far = numeric(report.wall?.farZ)
   const shot = report.shot === 'glass' || report.shot === 'brick' || report.shot === 'offset' ? report.shot : null
   const fps = report.fps === 30 || report.fps === 60 || report.fps === 120 ? report.fps : null
   const final = frames.at(-1)?.foot
+  const { status: impactStatus, firstImpact } = opposingHit(report.firstImpact, frames, strike)
   // This course runs down -Z. A foot sample beyond the far plane proves
   // progress, without asserting time of contact or full body clearance.
   const firstPast = far === null || !strike ? null : frames.find(k => k.tMs > strike.tMs && k.foot && k.foot.at[2] < far)
   return {
-    shot, fps, nearZ: near, farZ: far, material: safeToken(report.wall?.material, 16),
+    shot, fps, impactStatus, firstImpact, nearZ: near, farZ: far, material: safeToken(report.wall?.material, 16),
     firstPastFarFaceMs: firstPast?.tMs ?? null, firstPastFarFaceIndex: firstPast?.keyframeIndex ?? null,
     finalSpeedMps: final?.speed == null ? null : round3(final.speed / 10),
     finalBeyondFarFaceM: final && far !== null ? round3((far - final.at[2]) / 10) : null,
@@ -429,7 +464,8 @@ function analyse(report: RecorderReport, options: InspectOptions) {
     k.step !== i + 1 || k.tMs !== Math.round((i + 1) * 1000 / fps) || k.input.missing || !k.input.stick)) missing('per_tick_inputs')
   if (course && (!fps || !approach.shot || approach.farZ === null || approach.nearZ === null || !approach.material)) missing('course')
   if (course && frames.some(k => k.foot?.speed == null)) missing('keyframes.foot')
-  missing('contact_events')
+  if (!approach || approach.impactStatus === 'unavailable') missing('contact_events')
+  if (approach?.impactStatus === 'invalid') missing('course.invalid_impact')
 
   const windowStartMs = anchorTMs === null ? null : anchorTMs - (options.beforeMs ?? DEFAULT_BEFORE_MS)
   const windowEndMs = anchorTMs === null ? null : anchorTMs + (options.afterMs ?? DEFAULT_AFTER_MS)
@@ -471,7 +507,7 @@ function analyse(report: RecorderReport, options: InspectOptions) {
     },
   }
   const incomplete = missingFields.some(f => f.startsWith('truncated.') || f.startsWith('bracket.') ||
-    ['edits', 'edits.event_only', 'course.strike', 'keyframes', 'keyframes.t', 'keyframes.pose', 'keyframes.input', 'keyframes.input.stick', 'keyframes.mode', 'strike', 'strike.geometry'].includes(f) ||
+    ['edits', 'edits.event_only', 'course.strike', 'course.invalid_impact', 'keyframes', 'keyframes.t', 'keyframes.pose', 'keyframes.input', 'keyframes.input.stick', 'keyframes.mode', 'strike', 'strike.geometry'].includes(f) ||
     (course && ['course', 'seed', 'keyframes.foot', 'per_tick_inputs'].includes(f)))
   return { summary, frames, strikes, deduped, clock, incomplete, window: { keyframes, edits, events, anomalies, omittedEvents: nearby.length - events.length } }
 }
@@ -596,8 +632,20 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
   const differences: (Difference & { kind: string; detail: string })[] = []
   const setup: string[] = (['seed', 'scenario', 'frame', 'localRealm'] as const)
     .filter(k => baseline.provenance[k] !== candidate.provenance[k])
+  let impactUnavailable = false
   if (baseline.approach && candidate.approach) {
     for (const k of ['material', 'nearZ', 'farZ', 'fps'] as const) if (baseline.approach[k] !== candidate.approach[k]) setup.push(k)
+    const left = baseline.approach, right = candidate.approach
+    impactUnavailable = (left.impactStatus === 'unavailable') !== (right.impactStatus === 'unavailable')
+    const x = left.firstImpact, y = right.firstImpact
+    const first = x && y ? (x.stepEndMs <= y.stepEndMs ? x : y) : x ?? y
+    if (first && !impactUnavailable && left.impactStatus !== 'invalid' && right.impactStatus !== 'invalid' && !equal(x, y)) {
+      differences.push({
+        kind: 'impact', keyframeIndex: first.keyframeIndex,
+        baselineTMs: x?.stepEndMs ?? null, candidateTMs: y?.stepEndMs ?? null,
+        detail: `First opposing impact differs at step ${first.step} (step end ${first.stepEndMs} ms)`,
+      })
+    }
   }
   if (setup.length) differences.push({ kind: 'setup', baselineTMs: 0, candidateTMs: 0, detail: `Different starting conditions (${setup.join(', ')})` })
   const strike = shiftedStrikes[0]
@@ -619,7 +667,7 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
   const rank = (d: typeof differences[number]) => (d.kind === 'strike' || d.kind === 'edit') && baseline.approach ? 1 : 0
   const firstDivergence = differences.sort((x, y) => firstTime(x) - firstTime(y) || rank(x) - rank(y)).at(0) ?? null
   return {
-    ...result, verdict: a.incomplete || b.incomplete ? 'incomplete_data' : firstDivergence ? 'diverged' : 'identical',
+    ...result, verdict: a.incomplete || b.incomplete || impactUnavailable ? 'incomplete_data' : firstDivergence ? 'diverged' : 'identical',
     strikeComparison: {
       baselineStrikeCount: a.strikes.length, candidateStrikeCount: b.strikes.length, shiftedStrikes,
       anchorOffsetMs: t0 !== null && t1 !== null ? round3(t1 - t0) : null,
@@ -630,7 +678,11 @@ export function compareTraces(baselineReport: RecorderReport, candidateReport: R
 }
 
 function describeApproach(r: ReturnType<typeof inspectCourse>) {
-  return `${r.shot} @ ${r.fps} Hz · first foot past far face=${r.firstPastFarFaceMs == null ? 'unobserved' : r.firstPastFarFaceMs + 'ms'} · final speed=${r.finalSpeedMps ?? '?'}m/s`
+  const hit = r.firstImpact
+  const impact = hit
+    ? `${hit.otherId === 0 ? 'standing ' + hit.material : hit.material + ' body ' + hit.otherId} at step ${hit.step} (ends ${hit.stepEndMs}ms), forward speed ${round3(hit.speedBeforeMps)} → ${round3(hit.speedAfterMps)}m/s`
+    : r.impactStatus.replaceAll('_', ' ')
+  return `${r.shot} @ ${r.fps} Hz · first foot past far face=${r.firstPastFarFaceMs == null ? 'unobserved' : r.firstPastFarFaceMs + 'ms'} · final speed=${r.finalSpeedMps ?? '?'}m/s · first opposing hit=${impact}`
 }
 
 function formatTextInspect(res: ReturnType<typeof inspectTrace>) {
@@ -640,7 +692,7 @@ function formatTextInspect(res: ReturnType<typeof inspectTrace>) {
     `  keyframes=${res.counts.keyframes} strikes=${res.counts.dedupedStrikes} median=${c.medianGapMs ?? '?'}ms max=${c.maxGapMs ?? '?'}ms`,
     `  anchor=${res.timeOrigin.anchorTMs ?? '?'}ms before=${b.before?.tMs ?? '?'}ms after=${b.after?.tMs ?? '?'}ms gap=${b.unobservedGapMs ?? '?'}ms role=${b.caseRole} contactTimeMs=null`,
     ...res.approach ? ['  ' + describeApproach(res.approach)] : [],
-    ...res.warnings, `  missing ${res.missingFields.join(', ')}`, '  ' + res.rerun.command,
+    ...res.warnings, ...(res.missingFields.length ? ['  missing ' + res.missingFields.join(', ')] : []), '  ' + res.rerun.command,
   ].join('\n')
 }
 

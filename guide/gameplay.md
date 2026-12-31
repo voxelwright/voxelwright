@@ -405,7 +405,7 @@ Build the core with `npm --prefix engine run core`. From the repository root, co
 runs=$(mktemp -d)
 for shot in glass offset brick; do
   node kits/test/motion/breach.ts "$shot" 60 > "$runs/$shot.json"
-  node -p 'require(process.argv[1]).firstImpact' "$runs/$shot.json"
+  node scripts/gameplay-lab.ts "$runs/$shot.json" --text
 done
 node scripts/gameplay-lab.ts "$runs/glass.json" "$runs/offset.json" --text
 ```
@@ -416,6 +416,8 @@ In each capture, `firstImpact` marks the first controller step after the blast w
 
 - `otherId` is zero for the standing world or the ID of the body hit. The solver supplies the contact point `at` and `material`. The course records `candidateCell` only if `world_stops` finds a solid at that point at step end. The solver does not expose the exact voxel.
 - `runner` gives the controller box size, centre, rotation and grounded foot count at step end. `speedLost` compares forward speeds across the whole step. `took` measures the individual hit along its push direction, whose Z component is `pushZ`. The displayed foot speed can lag behind.
+
+Gameplay Lab prints the first opposing hit beside the crossing and final speed. Inspect `approach.firstImpact` in its JSON for the keyframe index and the new speeds in metres per second. To inspect the surrounding frames, use `--t-ms` with `stepEndMs`. An older capture without the probe has unknown impact evidence. Comparing one with a newer run reports incomplete data.
 
 Positions and sizes use 10 cm cells, speeds use cells per second and the camera uses metres. This injected blast has no projectile flight, rendered frames or audio. Neither the cleared cell nor a foot crossing establishes full body clearance or what the opening looks like in the street.
 
