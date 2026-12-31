@@ -1,0 +1,100 @@
+// World cells. Read only the shoe prefix of cacheSupportSkin, after the renderer
+// has finished the current palette. No previous pose, clip flags or IK targets.
+import type { Person, ShoeContact, ShoeContacts } from '../../engine/page/people.ts'
+
+type Ground = NonNullable<Person['footGround']>
+
+// A missing deck or unloaded column can echo the reference height. At that
+// exact height check that the surface stays put when the reference moves.
+function surface(ground: Ground, x: number, z: number, ref: number): number {
+  const y = ground(x, z, ref)
+  return y === ref && ground(x, z, ref + 0.25) === ref + 0.25 ? NaN : y
+}
+
+// Octagon enclosing the round, including oblique kerbs. A flat decal cannot
+// follow a riser, even when its centre and the shoe are both on the pavement.
+const RIM = [1, 0, 0.7071, 0.7071, 0, 1, -0.7071, 0.7071, -1, 0, -0.7071, -0.7071, 0, -1, 0.7071, -0.7071]
+function fits(ground: Ground, ref: number, x: number, y: number, z: number, gx: number, gz: number, radius: number): boolean {
+  for (let i = 0; i < RIM.length; i += 2) {
+    const dx = RIM[i] * radius * 1.09, dz = RIM[i+1] * radius * 1.09
+    const rise = surface(ground, x + dx, z + dz, ref) - y
+    if (!(Math.abs(rise - gx*dx - gz*dz) <= 0.18)) return false
+  }
+  return true
+}
+
+// Reused across synchronous claims. A rig with extra toe joints can have
+// more samples than the usual hundred across the two shoes.
+let points = new Float64Array(128 * 4)
+function contact(out: ShoeContact, ground: Ground, ref: number, count: number, side: number): void {
+  out.radius = 0
+  let cx = 0, cz = 0, n = 0
+  for (let i = 0; i < count; i += 4) if (points[i] === side) {
+    cx += points[i+1]; cz += points[i+3]; n++
+  }
+  if (!n) return
+  cx /= n; cz /= n
+  // Rank samples in the local grade. At a sharp step or missing sample,
+  // start with the lowest point in world Y and check its actual support.
+  let gx = (ground(cx + 1, cz, ref) - ground(cx - 1, cz, ref)) / 2
+  let gz = (ground(cx, cz + 1, ref) - ground(cx, cz - 1, ref)) / 2
+  const slope = Math.hypot(gx, gz)
+  if (!(slope <= 0.45)) gx = gz = 0
+  let low = Infinity, at = -1
+  for (let i = 0; i < count; i += 4) if (points[i] === side) {
+    const h = points[i+2] - gx*(points[i+1] - cx) - gz*(points[i+3] - cz)
+    if (h < low) { low = h; at = i }
+  }
+  if (at < 0) return
+  const floor = surface(ground, points[at+1], points[at+3], ref)
+  const gap = points[at+2] - floor
+  // Allow 1.5 cm of clearance. Reject deep intersections at a riser.
+  if (!(gap >= -0.2 && gap <= 0.15)) return
+  // Blend the lowest 2 cm to avoid jumping between extremal vertices.
+  // Narrow the band as the shoe rolls onto its last touching edge.
+  const band = 0.2 - 0.5 * Math.max(0, gap)
+  let x = 0, z = 0, sum = 0
+  for (let i = 0; i < count; i += 4) if (points[i] === side) {
+    const h = points[i+2] - gx*(points[i+1] - cx) - gz*(points[i+3] - cz)
+    const w = Math.max(0, 1 - (h - low) / band) ** 2
+    x += w * points[i+1]; z += w * points[i+3]; sum += w
+  }
+  x /= sum; z /= sum
+  const y = surface(ground, x, z, ref)
+  if (!(Math.abs(y - floor - gx*(x - points[at+1]) - gz*(z - points[at+3])) <= 0.18)) return
+  // Limit the change in ground height under the horizontal quad to 2 cm
+  // on a grade. Pull the edge in as the foot lifts or approaches a gap.
+  let radius = Math.min(1.4 - 3 * Math.max(0, gap), 0.2 / Math.hypot(gx, gz))
+  if (!fits(ground, ref, x, y, z, gx, gz, radius)) {
+    radius *= 0.5
+    if (!fits(ground, ref, x, y, z, gx, gz, radius)) return
+  }
+  out.x = x; out.y = y; out.z = z; out.radius = radius
+}
+
+export function sampleShoeContacts(out: ShoeContacts, samples: Float32Array, joints: Float32Array, base: number,
+  model: Float32Array, anchor: readonly number[], ground: Ground): void {
+  let count = 0
+  for (let i = 0; i < samples.length && samples[i] >= 3; i += 12) {
+    if (count === points.length) {
+      const larger = new Float64Array(count * 2)
+      larger.set(points); points = larger
+    }
+    const a = samples[i+1], b = samples[i+2], c = samples[i+3], fixed = samples[i+4] < 0
+    let x = fixed ? a : 0, y = fixed ? b : 0, z = fixed ? c : 0
+    if (!fixed) for (let k = i+4; k < i+12; k += 2) {
+      const j = base + samples[k], w = samples[k+1]
+      if (!w) continue
+      x += w * (joints[j]*a + joints[j+4]*b + joints[j+8]*c + joints[j+12])
+      y += w * (joints[j+1]*a + joints[j+5]*b + joints[j+9]*c + joints[j+13])
+      z += w * (joints[j+2]*a + joints[j+6]*b + joints[j+10]*c + joints[j+14])
+    }
+    points[count++] = samples[i]
+    for (let k = 0; k < 3; k++) points[count++] = anchor[k] + model[12+k] + model[k]*x + model[4+k]*y + model[8+k]*z
+  }
+  if (!count) return
+  out.known = true
+  const ref = anchor[1] + model[13]
+  contact(out.left, ground, ref, count, 3)
+  contact(out.right, ground, ref, count, 4)
+}

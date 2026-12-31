@@ -261,6 +261,10 @@ export interface PersonCarEntryAnim {
   readonly seatBlend?: number
 }
 
+/** World cells. A zero radius means this shoe has no supported contact this draw. */
+export interface ShoeContact { x: number; y: number; z: number; radius: number }
+export interface ShoeContacts { known: boolean; left: ShoeContact; right: ShoeContact }
+
 export interface Person {
   /** How far they are gone into passive mode, 0 to 1 (ghost-look.ts): they and what is in their hand are drawn see-through. */
   ghost?: number
@@ -383,6 +387,8 @@ export interface Person {
   carEntry?: PersonCarEntryAnim
   /** How far what it stands on has carried it so far, a car's roof say (decks.ts, #2498): its own going is what is left. */
   carried?: Readonly<Carried>
+  /** Scratch output borrowed only during the local character claim, when the fallback shadow is needed. */
+  shoeContacts?: ShoeContacts
   /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */
   footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** Optional explicit ground elevation (world cells) under the left and right feet (#1078). */
@@ -2330,6 +2336,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     return lit.group
   }
   const packed = new Float32Array(MOST * EACH), shade = new Float32Array(1024 * 8)
+  const contacts: ShoeContacts = {
+    known: false, left: { x: 0, y: 0, z: 0, radius: 0 }, right: { x: 0, y: 0, z: 0, radius: 0 },
+  }
   const boxPersonData = new Uint32Array(MOST)
   const personPrevData = new Float32Array(MAX_PEOPLE_TEMPORAL * 8)
   const boxPrevData = new Float32Array(MOST * BOX_PREV_FLOATS)
@@ -2572,7 +2581,17 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         // at all, shadow, name and all: never as the voxel figure (#1097).
         const hadFootGround = p.footGround !== undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = self.footGround
+        // Ghosts do not cast into the dynamic map. Keep their existing exception.
+        const decal = lies < 1024 && off < 1500 && (!skipGroundDecal || ((p.ghost ?? 0) > 0.5 && !p.aloft && !p.inCar))
+        const shoes = p.own && chars && decal && !p.frame && !p.ragdollPose && !p.down && !p.inCar && !p.carEntry &&
+          !p.climbing && !p.vaulting && !p.gettingUp && !p.canopy && p.jet === undefined ? contacts : null
+        if (shoes) {
+          shoes.known = Boolean(p.aloft)
+          shoes.left.radius = shoes.right.radius = 0
+          if (!p.aloft) p.shoeContacts = shoes
+        }
         const placed = chars ? chars.claim(p, off) : 'figure'
+        if (shoes) p.shoeContacts = undefined
         if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }
         const claimedBySkinned = placed === 'skinned'
@@ -2673,8 +2692,31 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             board[o + 8] = (sx + (SLOT[0] - w.wide) / 2) / W; board[o + 9] = (sy + SLOT[1] - w.tall) / H; board[o + 10] = (sx + (SLOT[0] + w.wide) / 2) / W; board[o + 11] = (sy + SLOT[1]) / H
           }
         }
-        // (A ghost casts nothing into the sun's map: this is all the shadow it has, and only where it stands on something: in the air or at a wheel there is no ground at its feet.)
-        if ((!skipGroundDecal || ((p.ghost ?? 0) > 0.5 && !p.aloft && !p.inCar)) && lies < 1024 && off < 1500) {
+        if (claimedBySkinned && shoes?.known) {
+          // The stronger contact owns the one possible sun strip and the last
+          // slot if the buffer is full. Don't double-darken close-set shoes.
+          const first = shoes.left.radius >= shoes.right.radius ? shoes.left : shoes.right
+          const second = first === shoes.left ? shoes.right : shoes.left
+          if (second.radius) {
+            const apart = Math.hypot(first.x - second.x, first.z - second.z)
+            if (apart <= first.radius * 0.65) second.radius = 0
+            else {
+              first.radius = Math.min(first.radius, apart * 0.72)
+              second.radius = Math.min(second.radius, apart * 0.72)
+            }
+          }
+          for (let i = 0; i < 2 && lies < 1024; i++) {
+            const q = i ? second : first
+            if (!q.radius) break
+            const o = lies++ * 8
+            // shadowVs lifts the quad by 0.12. Keep 0.08 cell of depth bias.
+            shade[o] = q.x - anchor[0]; shade[o+1] = q.y - anchor[1] - 0.04; shade[o+2] = q.z - anchor[2]
+            shade[o+3] = q.radius
+            shade[o+4] = sun[0] || sun[2] ? -sun[0] / flat : 1; shade[o+5] = -sun[2] / flat
+            shade[o+6] = i === 0 && march.day > 0 && march.direct > 0 ? reach : 0
+            shade[o+7] = p.ghost ?? 0
+          }
+        } else if (decal) {
           const o = lies++ * 8, lying = p.down ?? 0
           shade[o] = at[0] - anchor[0]; shade[o + 1] = at[1] - anchor[1]; shade[o + 2] = at[2] - anchor[2]; shade[o + 3] = (p.umbrella ? 5 : 2.6) + lying * 2
           shade[o + 4] = -sun[0] / flat; shade[o + 5] = -sun[2] / flat; shade[o + 6] = reach * (1 - lying * 0.8); shade[o + 7] = p.ghost ?? 0

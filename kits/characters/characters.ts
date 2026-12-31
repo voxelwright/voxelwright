@@ -51,6 +51,7 @@ import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
 import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
 import { takesOf } from './character-takes.ts'
+import { sampleShoeContacts } from './shoe-contacts.ts'
 import { motionWear } from './motion-wear.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
@@ -2313,6 +2314,9 @@ export function createCharacterRenderer(
       if (model.followers) {
         poseFollowers(model.followers, currJointData, jointCursor * 16)
         poseFollowers(model.followers, prevJointData, jointCursor * 16)
+      }
+      if (p.own && p.shoeContacts && p.footGround) {
+        sampleShoeContacts(p.shoeContacts, cacheSupportSkin(model.asset), currJointData, jointCursor * 16, inst.model, anchorScratch, p.footGround)
       }
       jointCursor += jCount
 
