@@ -78,7 +78,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | `look-dev` | `capture --out <dir>`, `compare --out <file>`, `reference --out <file>` | `capture`: `<dir>/manifest.json` and a picture per shot, such as `<dir>/clay-noon.png`; `compare`: the JSON report; `reference`: the contact sheet | Static for `capture`; live overlay with `--overlay`; offline for the rest |
 | `shader-audit` | `--out <file>` | `<file>`, JSON, or Markdown with `--md` | Offline: this checkout's shaders |
 | `mobile-telemetry` | `--out <file>` | `<file>`, the `--json` payload | Offline: saved reports |
-| `shader-lint` | `--out <file>` | `<file>`, JSON, or Markdown with `--md` | Offline: this checkout's shaders, or the file you name |
+| `shader-lint` | `--out <file>` | `<file>`, JSON; Markdown with `--md` when its name ends in `.md` | Offline: this checkout's shaders, or the file you name |
 | `roofline` | `--out <file>` | `<file>`: `.json` as JSON, `.md` as Markdown, any other as printed | Offline: saved reports |
 | `shader-qa` | `run --out <dir>`, `analyze --out <file>` | `run`: `<dir>/report.json` (`<dir>/report.md` with `--md`) and the captures, in `shader-qa-out` without the flag; `analyze`: the report | Static for `run`; live overlay with `--overlay`; offline for `analyze` |
 

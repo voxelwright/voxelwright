@@ -112,6 +112,9 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
   assert.deepEqual(listed('engine/perf/frame-debug.ts'), lab('frame-debug-unit', 'frame-unit'))
   assert.deepEqual(listed('engine/perf/sass-analyze.ts'), lab('sass-analyze-unit', 'isa-unit', 'shader-audit-unit', 'shader-lint-unit', 'mcp'))
   assert.deepEqual(listed('engine/perf/shader-qa.test.ts'), lab('shader-qa-unit'))
+  // mobile-telemetry.ts imports it. The other scripts still select nothing.
+  assert.deepEqual(listed('scripts/report-triage.ts'), lab('mobile-telemetry-unit'))
+  assert.deepEqual([...covering(['scripts/docs.ts']).names], [])
   for (const file of ['engine/page/shader-hotswap.ts', 'engine/page/shader-hotswap-classify.ts', 'engine/serve/shader-hotswap.ts']) {
     assert.deepEqual(listed(file), [...lab('shader-hotswap-unit'), 'studio'].sort(), file)
   }

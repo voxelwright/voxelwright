@@ -21,7 +21,7 @@ import {
 } from './ceilings-lib.mjs'
 import { buildFrameLabAblateArgs, fuseFiles, parseCliArgs, scanCeilings, validateOutDir } from './ceilings.mjs'
 import { formatHelp, resolveChildCwd, runCli, SUBCOMMANDS } from './cli.mjs'
-import { ENGINE_PASSES } from './shader-isa.mjs'
+import { ENGINE_PASSES, inspectFromFrame } from './shader-isa.mjs'
 import { SYMBOLS_FORMAT, SYMBOLS_VERSION } from './wasm-symbols.mjs'
 import { MARK_NAME } from '../test/play-trace.mjs'
 
@@ -1135,9 +1135,34 @@ await test('a heavy shader of any engine pass points back at that pass and pipel
   assert.equal(next(heavy('gi', 'gi-trace')), 'node engine/perf/cli.mjs isa --pass gi --pipeline gi-trace --json')
   assert.equal(next(heavy('far', 'far cull draws')), "node engine/perf/cli.mjs isa --pass far --pipeline 'far cull draws' --json")
   assert.equal(next(heavy('shader', 'main', '/tmp/a.wgsl')), 'node engine/perf/cli.mjs isa --pass all --json')
+  assert.equal(next(heavy('glow', "it's $(x)")), "node engine/perf/cli.mjs isa --pass glow --pipeline 'it'\\''s $(x)' --json")
   const help = spawnSync(process.execPath, [CEILINGS_CLI, '--help'], { encoding: 'utf8' }).stdout
   assert.ok(help.includes(ENGINE_PASSES.join(', ')), help)
   await assert.rejects(scanCeilings({ isa: true, isaPass: 'water' }), /unknown --isa-pass "water"; expected one of: all, .*pagedCascadeMips/)
+})
+
+await test('a heavy shader of a --from-frame report points back at its capture, never at a pass called frame (#2883)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-ceilings frame-'))
+  try {
+    // A real report of the real tool: only the driver's part is faked.
+    const file = join(dir, 'frame.json')
+    const code = '@compute @workgroup_size(1) fn main() {}'
+    const pipe = (label) => ({ label, shaders: [label], entries: ['main'], constants: {}, stages: [{ stage: 'compute', entryPoint: 'main', code, constants: {} }] })
+    const heavy = { registers: 200, localMemoryBytes: 64, estimatedOccupancyPct: 12.5 }
+    const inspectWgsl = async () => ({ primary: heavy, executables: [heavy] })
+    for (const labels of [['march-shade'], ['march-shade', "far (it's cull)"]]) {
+      writeFileSync(file, JSON.stringify({ passes: labels.map((label) => ({ label, dispatches: 1, draws: 0, pipelines: [pipe(label)] })) }))
+      const isa = JSON.parse(JSON.stringify(await inspectFromFrame(file, { inspectWgsl })))
+      const commands = fuseCeilings({ isa }).opportunities.map((o) => o.nextCommand).sort()
+      assert.deepEqual(commands, labels.map((label) =>
+        `node engine/perf/cli.mjs isa --from-frame '${file}' --pipeline ${label === 'march-shade' ? label : "'far (it'\\''s cull)'"} --json`).sort())
+    }
+    // Without its capture there is nothing to point at, and `--pass frame` would be refused.
+    const bare = { pass: 'frame', label: 'march-shade', source: 'frame/march-shade', stage: 'compute', entryPoint: 'main', primary: heavy }
+    assert.equal(fuseCeilings({ isa: bare }).opportunities[0].nextCommand, 'node engine/perf/cli.mjs isa --pass all --json')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 await test('extractIsa ranks all live marchVis entries with per-entry nextCommand and moves fallback cs_vis to skippedOrLowValue', () => {

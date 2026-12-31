@@ -67,6 +67,7 @@ export const RULES = [
   [/^games\/voxels-world\//, 'Voxels.World runtime, catalog, biomes, and Place manifests (#1508, #1509)', ['types', 'place-boot', 'second-place']],
   [/^tools\/sculpted-cars\/.*understructure.*\.json$/, 'sculpted-car mechanical under-structure manifest (#2188)', ['vehicle-damage-understructure']],
   [/^tools\/sculpted-cars\/marconi_3\//, 'Marconi 3 wheel arches, badge, lighting and driving position (#2332)', ['marconi-3']],
+  [/^scripts\/report-triage\.ts$/, 'the report triage, whose lists and trace summary the phone telemetry reads (#2883)', ['types', 'perf-mobile-telemetry-unit']],
   [/^(?!engine\/)/, 'outside the engine', []],
   [/^engine\/test\/(kit|all|changed|sf-suite)\.mjs$/, "the checks' own kit", EVERY],
   [/^engine\/test\/plugkit\.mjs$/, "the plugins' checks' kit (plugins/*/check.ts, which plugged runs)", ['plugkit', 'plugins', 'plugged']],
