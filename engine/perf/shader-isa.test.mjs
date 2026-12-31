@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  applyWgslReplacements,
   diffIsa,
   emitResult,
   ensureBinary,
@@ -16,12 +17,15 @@ import {
   extractEnginePassShaders,
   findNaga,
   formatDiff,
+  formatMatrixReport,
   formatReport,
   inspectEnginePass,
+  inspectMatrix,
   inspectVxShader,
   inspectWgsl,
   listDeclaredOverrides,
   listDevices,
+  loadMatrixFile,
   MARCH_SHADE_VARIANTS,
   MARCH_VIS_ENTRIES,
   MARCH_VIS_LIVE_ENTRIES,
@@ -30,8 +34,11 @@ import {
   materializeOverrides,
   normalizeExecutable,
   parseCli,
+  parseOverrideAssignment,
+  parseReplaceAssignment,
   parseVkShaderIsaOutput,
   reflectSpirv,
+  validateMatrix,
   wrapVxShaderWgsl,
 } from './shader-isa.mjs'
 
@@ -484,6 +491,511 @@ await test('wrapVxShaderWgsl wraps arbitrary .vxshader IR for fragment and compu
   const comp = wrapVxShaderWgsl(ir, '// lib', 'compute')
   assert.match(comp, /@compute @workgroup_size\(64\)/)
   assert.match(comp, /vx_out\[gid\.x\] = acc;/)
+})
+
+await test('parseCli supports repeatable --const/--override, --replace (split on first =), and --matrix with exitCode 2 validation', () => {
+  const parsed = parseCli([
+    '--pass', 'marchShade',
+    '--pipeline', 'day',
+    '--override', 'CLASS=1',
+    '--const', 'CLASS_EXACT=true',
+    '--const=USE_GI=0',
+    '--override=GLASS_THROUGH=1.5',
+    '--const', 'CLASS=3',
+    '--replace', 'const A: u32 = 0u;=const A: u32 = 32u;',
+    '--replace=foo()=bar(x = 1)',
+    '--replace', 'REMOVE_ME=',
+    '--replace', '-1.0=-2.0',
+    '--matrix', 'variants.json',
+    '--json',
+  ])
+  assert.deepEqual(parsed.overrides, {
+    CLASS: 3,
+    CLASS_EXACT: true,
+    USE_GI: 0,
+    GLASS_THROUGH: 1.5,
+  })
+  assert.deepEqual(parsed.replace, [
+    ['const A: u32 ', ' 0u;=const A: u32 = 32u;'],
+    ['foo()', 'bar(x = 1)'],
+    ['REMOVE_ME', ''],
+    ['-1.0', '-2.0'],
+  ])
+  assert.equal(parsed.matrix, 'variants.json')
+  assert.equal(parsed.json, true)
+
+  assert.equal(parseCli(['--wgsl', 'a.wgsl', '--matrix=dir/m=1.json']).matrix, 'dir/m=1.json')
+  assert.deepEqual(parseOverrideAssignment('FOO=-4.25', '--const'), ['FOO', -4.25])
+  assert.deepEqual(parseOverrideAssignment('FLAG=false', '--const'), ['FLAG', false])
+  assert.deepEqual(parseReplaceAssignment('a=b=c'), ['a', 'b=c'])
+
+  const expectUsageError = (fn, pattern) => {
+    assert.throws(fn, (err) => {
+      assert.equal(err.exitCode, 2, `expected exitCode 2, got ${err.exitCode} for: ${err.message}`)
+      assert.match(err.message, pattern)
+      return true
+    })
+  }
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--const']), /Missing argument for --const/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--const', 'NOEQUALS']), /Invalid --const/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--const', '=1']), /Invalid --const/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--const', 'BAD-NAME=1']), /Invalid --const name/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--const', 'FOO=']), /Invalid --const value/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--const', 'FOO=abc']), /Invalid --const value/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--override', 'FOO=NaN']), /Invalid --override value/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--replace']), /Missing argument for --replace/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--replace', 'NOEQUALS']), /Invalid --replace/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--replace', '=new']), /Invalid --replace/)
+  expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', '--replace', 'same=same']), /Unchanged --replace/)
+  for (const bad of [['--matrix'], ['--matrix='], ['--matrix', ''], ['--matrix', '--json']]) {
+    expectUsageError(() => parseCli(['--wgsl', 'a.wgsl', ...bad]), /Missing file path for --matrix/)
+  }
+
+  const helpText = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout
+  assert.match(helpText, /--const <NAME=VALUE>/)
+  assert.match(helpText, /--replace <old=new>/)
+  assert.match(helpText, /--matrix <variants\.json>/)
+})
+
+await test('applyWgslReplacements performs literal global edits and fails fast with exitCode 2 on missing/invalid edits', () => {
+  const src = 'const SHADE_CUT: u32 = 0u;\nlet a = paint(p) + paint(p);'
+  assert.equal(
+    applyWgslReplacements(src, [
+      ['const SHADE_CUT: u32 = 0u;', 'const SHADE_CUT: u32 = 32u;'],
+      ['paint(p)', '$&'],
+    ]),
+    'const SHADE_CUT: u32 = 32u;\nlet a = $& + $&;',
+  )
+  assert.equal(applyWgslReplacements('abc', [['b', '']]), 'ac')
+
+  const expectCode2 = (fn, pattern) => {
+    assert.throws(fn, (err) => {
+      assert.equal(err.exitCode, 2)
+      assert.match(err.message, pattern)
+      return true
+    })
+  }
+  expectCode2(() => applyWgslReplacements(src, [['MISSING_TEXT', 'x']]), /Missing WGSL text: MISSING_TEXT/)
+  expectCode2(() => applyWgslReplacements(src, [['', 'x']]), /Expected \[nonempty WGSL, replacement\]/)
+  expectCode2(() => applyWgslReplacements(src, [['paint(p)', 'paint(p)']]), /Unchanged WGSL replacement/)
+  expectCode2(() => applyWgslReplacements(src, [['paint(p)']]), /Expected \[nonempty WGSL, replacement\]/)
+
+  // inspectWgsl must fail fast BEFORE checking naga or vk-shader-isa binary paths.
+  expectCode2(
+    () => inspectWgsl(src, {
+      isFile: false,
+      replace: [['MISSING_TEXT', 'x']],
+      nagaPath: '/nonexistent/naga',
+      binaryPath: '/nonexistent/vk-shader-isa',
+    }),
+    /Missing WGSL text: MISSING_TEXT/,
+  )
+})
+
+await test('CLI --override/--const layer on top of engine pass defaults without mutating cached specs', async () => {
+  const baseDay = await extractEnginePassShaders('marchShade', { pipeline: 'day' })
+  const layeredDay = await extractEnginePassShaders('marchShade', {
+    pipeline: 'day',
+    overrides: { CLASS: 2, CLASS_EXACT: true, USE_GI: 1, USE_VOL_CLOUDS: 0 },
+  })
+  assert.equal(layeredDay.length, 1)
+  assert.equal(layeredDay[0].overrides.CLASS, 2)
+  assert.equal(layeredDay[0].overrides.CLASS_EXACT, true)
+  assert.equal(layeredDay[0].overrides.USE_GI, 1)
+  assert.equal(layeredDay[0].overrides.USE_VOL_CLOUDS, 0)
+  // Unspecified pass defaults are preserved.
+  assert.equal(layeredDay[0].overrides.USE_BRICK_SURFACE, baseDay[0].overrides.USE_BRICK_SURFACE)
+  assert.equal(layeredDay[0].overrides.MIRRORS, baseDay[0].overrides.MIRRORS)
+  // Re-extracting defaults confirms zero mutation of cached/base specs.
+  const baseDayAfter = await extractEnginePassShaders('marchShade', { pipeline: 'day' })
+  assert.deepEqual(baseDayAfter[0].overrides, baseDay[0].overrides)
+  assert.equal(baseDayAfter[0].overrides.USE_VOL_CLOUDS, 1)
+
+  const baseWalls = await extractEnginePassShaders('marchVis', { entryPoint: 'cs_vis_walls' })
+  const layeredWalls = await extractEnginePassShaders('marchVis', {
+    entryPoint: 'cs_vis_walls',
+    overrides: { FAR_PASS: 0 },
+  })
+  assert.equal(layeredWalls[0].overrides.FAR_PASS, 0)
+  const baseWallsAfter = await extractEnginePassShaders('marchVis', { entryPoint: 'cs_vis_walls' })
+  assert.deepEqual(baseWallsAfter[0].overrides, baseWalls[0].overrides)
+  assert.equal(baseWallsAfter[0].overrides.FAR_PASS, 1)
+
+  // inspectEnginePass forwards layered overrides + replace cleanly to injected compiler without touching Vulkan.
+  const seen = []
+  const mockReport = await inspectEnginePass('marchShade', {
+    pipeline: 'day',
+    overrides: { CLASS: 4, USE_GI: 1 },
+    replace: [['override CLASS: u32 = 0u;', 'override CLASS: u32 = 0u; // edited']],
+    inspectWgsl: (wgsl, callOpts) => {
+      seen.push({ wgsl, callOpts })
+      return {
+        source: callOpts.sourceLabel,
+        device: 'Mock RTX 4090',
+        vendorId: 0x10de,
+        driver: 'Mock 1.0',
+        stage: callOpts.stage,
+        entryPoint: callOpts.entryPoint,
+        reflectedBindings: 40,
+        primary: normalizeExecutable({ registers: 96, localMemoryBytes: 0, binarySizeBytes: 16384 }, 0x10de),
+        executables: [normalizeExecutable({ registers: 96, localMemoryBytes: 0, binarySizeBytes: 16384 }, 0x10de)],
+        timingMs: { nagaMs: 5, vulkanMs: 10, totalMs: 15 },
+      }
+    },
+  })
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].callOpts.overrides.CLASS, 4)
+  assert.equal(seen[0].callOpts.overrides.USE_GI, 1)
+  assert.equal(seen[0].callOpts.overrides.USE_VOL_CLOUDS, 1)
+  assert.equal(mockReport.overrides.CLASS, 4)
+  assert.equal(mockReport.primary.registers, 96)
+})
+
+await test('validateMatrix & loadMatrixFile reject malformed matrices upfront with exitCode 2', async () => {
+  const validInput = [
+    { name: 'base' },
+    { name: 'c1', constants: { CLASS: 1, CLASS_EXACT: true } },
+    { name: 'cut', overrides: { USE_GI: 1 }, replace: [['old', 'new']] },
+  ]
+  const snapshot = JSON.stringify(validInput)
+  const normalized = validateMatrix(validInput)
+  assert.equal(normalized.length, 3)
+  assert.equal(JSON.stringify(validInput), snapshot, 'validateMatrix must not mutate caller input')
+
+  const expectCode2 = (fn, pattern) => {
+    assert.throws(fn, (err) => {
+      assert.equal(err.exitCode, 2, `expected exitCode 2, got ${err.exitCode}: ${err.message}`)
+      assert.match(err.message, pattern)
+      return true
+    })
+  }
+  expectCode2(() => validateMatrix(null), /non-empty array/)
+  expectCode2(() => validateMatrix({}), /non-empty array/)
+  expectCode2(() => validateMatrix([]), /non-empty array/)
+  expectCode2(() => validateMatrix([null]), /must be an object/)
+  expectCode2(() => validateMatrix([{}]), /missing a non-empty string 'name'/)
+  expectCode2(() => validateMatrix([{ name: '   ' }]), /missing a non-empty string 'name'/)
+  expectCode2(() => validateMatrix([{ name: 'a' }, { name: 'a' }]), /duplicate variant name 'a'/)
+  expectCode2(() => validateMatrix([{ name: 'a', constant: { X: 1 } }]), /unknown field 'constant'/)
+  expectCode2(() => validateMatrix([{ name: 'a', constants: [] }]), /must be an object/)
+  expectCode2(() => validateMatrix([{ name: 'a', constants: { X: '1' } }]), /invalid value for 'X'/)
+  expectCode2(() => validateMatrix([{ name: 'a', constants: { X: NaN } }]), /invalid value for 'X'/)
+  expectCode2(() => validateMatrix([{ name: 'a', overrides: { X: Infinity } }]), /invalid value for 'X'/)
+  expectCode2(() => validateMatrix([{ name: 'a', overrides: { 'bad-key': 1 } }]), /invalid override name/)
+  expectCode2(() => validateMatrix([{ name: 'a', replace: 'old=new' }]), /must be an array/)
+  expectCode2(() => validateMatrix([{ name: 'a', replace: [['', 'new']] }]), /nonemptyString/)
+  expectCode2(() => validateMatrix([{ name: 'a', replace: [['same', 'same']] }]), /identical old and new/)
+  expectCode2(() => validateMatrix([{ name: 'a', replace: [['only-one']] }]), /nonemptyString/)
+  expectCode2(() => validateMatrix([{ name: 'a', wgsl: '' }]), /non-empty string/)
+
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-matrix-load-'))
+  try {
+    await assert.rejects(() => loadMatrixFile(join(dir, 'missing.json')), (e) => e.exitCode === 2 && /not found/.test(e.message))
+    await assert.rejects(() => loadMatrixFile(dir), (e) => e.exitCode === 2 && /got a directory/.test(e.message))
+    const badJson = join(dir, 'bad.json')
+    writeFileSync(badJson, '{not-json')
+    await assert.rejects(() => loadMatrixFile(badJson), (e) => e.exitCode === 2 && /Invalid JSON/.test(e.message))
+    const goodJson = join(dir, 'good.json')
+    writeFileSync(goodJson, JSON.stringify(validInput))
+    const loaded = await loadMatrixFile(goodJson)
+    assert.deepEqual(loaded.map((v) => v.name), ['base', 'c1', 'cut'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('inspectMatrix offline: layers overrides/replaces, computes deltas, formats summary table, and fails fast before Vulkan', async () => {
+  const sampleWgsl = [
+    'override CLASS: u32 = 0u;',
+    'override USE_GI: bool = false;',
+    'override GAIN: f32 = 1.0;',
+    'const SHADE_CUT: u32 = 0u;',
+    'fn shade() -> f32 { return GAIN + f32(CLASS) + f32(SHADE_CUT); }',
+  ].join('\n')
+
+  const makeMockInspector = (statsByName, vendorId = 0x10de) => {
+    const calls = []
+    const fn = (wgsl, callOpts) => {
+      calls.push({ wgsl, callOpts })
+      const key = Object.keys(statsByName).find((k) => callOpts.sourceLabel.endsWith(':' + k))
+      const st = statsByName[key]
+      const exec = normalizeExecutable({
+        name: callOpts.entryPoint ?? 'fs',
+        stages: callOpts.stage ?? 'fragment',
+        subgroupSize: vendorId === 0x10de ? 32 : 16,
+        registers: st.registers,
+        localMemoryBytes: st.localMemoryBytes,
+        spillCount: st.spillCount ?? null,
+        binarySizeBytes: st.binarySizeBytes,
+        instructionCount: st.instructionCount ?? null,
+        statistics: st.statistics ?? {},
+      }, vendorId)
+      return {
+        source: callOpts.sourceLabel,
+        device: vendorId === 0x10de ? 'NVIDIA GeForce RTX 4090' : 'Intel Mesa',
+        vendorId,
+        driver: vendorId === 0x10de ? 'NVIDIA 620.85.02' : 'Intel Mesa',
+        stage: callOpts.stage ?? 'fragment',
+        entryPoint: callOpts.entryPoint ?? 'fs',
+        reflectedBindings: 12,
+        primary: exec,
+        executables: [exec],
+        timingMs: { nagaMs: 4.5, vulkanMs: 11.5, totalMs: 16.0 },
+      }
+    }
+    return { fn, calls }
+  }
+
+  // 1. Single WGSL target with CLI --const + --replace layered under matrix constants/overrides/replace.
+  const mock1 = makeMockInspector({
+    base: { registers: 128, localMemoryBytes: 512, binarySizeBytes: 65536 },
+    'class-1': { registers: 96, localMemoryBytes: 0, binarySizeBytes: 32768 },
+    'cut-32': { registers: 112, localMemoryBytes: 64, binarySizeBytes: 49152 },
+  })
+  const report1 = await inspectMatrix(
+    { wgsl: sampleWgsl },
+    [
+      { name: 'base' },
+      { name: 'class-1', constants: { CLASS: 1, USE_GI: true }, overrides: { GAIN: 2.5 } },
+      { name: 'cut-32', constants: { CLASS: 2 }, replace: [['const SHADE_CUT: u32 = 0u;', 'const SHADE_CUT: u32 = 32u;']] },
+    ],
+    {
+      isFile: false,
+      stage: 'fragment',
+      entryPoint: 'fs',
+      overrides: { GAIN: 1.5, USE_GI: false },
+      replace: [['f32(CLASS)', 'f32(CLASS + 1u)']],
+      inspectWgsl: mock1.fn,
+    },
+  )
+
+  assert.equal(report1.mode, 'matrix')
+  assert.equal(report1.baseline, 'base')
+  assert.equal(report1.variants.length, 3)
+  assert.equal(mock1.calls.length, 3)
+
+  // Verify materialized WGSL and override precedence for every variant.
+  assert.match(mock1.calls[0].wgsl, /const GAIN: f32 = 1\.5;/)
+  assert.match(mock1.calls[0].wgsl, /f32\(CLASS \+ 1u\)/)
+  assert.match(mock1.calls[1].wgsl, /const CLASS: u32 = 1u;/)
+  assert.match(mock1.calls[1].wgsl, /const USE_GI: bool = true;/)
+  assert.match(mock1.calls[1].wgsl, /const GAIN: f32 = 2\.5;/)
+  assert.match(mock1.calls[2].wgsl, /const SHADE_CUT: u32 = 32u;/)
+  assert.match(mock1.calls[2].wgsl, /f32\(CLASS \+ 1u\)/)
+  assert.equal(report1.variants[0].isBaseline, true)
+  assert.equal(report1.variants[0].deltas, null)
+  assert.equal(report1.variants[0].binarySizeKB, 64)
+  assert.equal(report1.variants[0].estimatedOccupancyPct, 33.3)
+  assert.equal(report1.variants[1].deltas.verdict, 'improved')
+  assert.equal(report1.variants[1].deltas.registers, -32)
+  assert.equal(report1.variants[1].deltas.localMemoryBytes, -512)
+  assert.equal(report1.variants[1].deltas.instructionCount, -2048)
+  assert.equal(report1.variants[1].deltas.binarySizeBytes, -32768)
+  assert.equal(report1.variants[1].deltas.binarySizeKB, -32)
+  assert.equal(report1.variants[1].deltas.estimatedOccupancyPct, 8.4)
+
+  const table = formatReport(report1)
+  assert.equal(table, formatMatrixReport(report1))
+  assert.match(table, /ISA matrix \(<inline-wgsl>\) on NVIDIA GeForce RTX 4090/)
+  assert.match(table, /Baseline: base/)
+  assert.match(table, /Variant\s+Regs\s+dRegs\s+LocalMem\s+dLocalMem\s+Instr\s+dInstr\s+BinSize\s+dBinSize\s+Occ<=\s+dOcc/)
+  assert.match(table, /base\s+128\s+-\s+512B\s+-\s+~4096 \(est\)\s+-\s+64\.0 KB\s+-\s+33\.3%\s+-/)
+  assert.match(table, /class-1\s+96\s+-32\s+0B\s+-512B\s+~2048 \(est\)\s+-2048\s+32\.0 KB\s+-32\.0 KB\s+41\.7%\s+\+8\.4%/)
+
+  // Verify --out compatibility via emitResult.
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-matrix-out-'))
+  try {
+    const outPath = join(dir, 'matrix.json')
+    const stdoutText = emitResult(report1, table, { out: outPath })
+    assert.equal(stdoutText, table + '\n')
+    assert.deepEqual(JSON.parse(readFileSync(outPath, 'utf8')), report1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  // 2. Real engine pass (marchShade single pipeline + multi-pipeline expansion) with mocked inspectWgsl.
+  const mockShadeSingle = makeMockInspector({
+    base: { registers: 168, localMemoryBytes: 512, binarySizeBytes: 131072 },
+    'c1-exact': { registers: 128, localMemoryBytes: 128, binarySizeBytes: 98304 },
+  })
+  const shadeSingle = await inspectMatrix(
+    { pass: 'marchShade', pipeline: 'day' },
+    [
+      { name: 'base' },
+      { name: 'c1-exact', constants: { CLASS: 1, CLASS_EXACT: true, USE_GI: 1 } },
+    ],
+    { inspectWgsl: mockShadeSingle.fn },
+  )
+  assert.equal(shadeSingle.variants.length, 2)
+  assert.deepEqual(shadeSingle.variants.map((v) => v.name), ['base', 'c1-exact'])
+  assert.equal(shadeSingle.variants[1].overrides.USE_VOL_CLOUDS, 1)
+  assert.equal(shadeSingle.variants[1].overrides.CLASS, 1)
+  assert.equal(shadeSingle.variants[1].overrides.CLASS_EXACT, true)
+  assert.equal(shadeSingle.variants[1].overrides.USE_GI, 1)
+
+  const mockShadeMulti = makeMockInspector({
+    base: { registers: 168, localMemoryBytes: 512, binarySizeBytes: 131072 },
+    'split-refl': { registers: 144, localMemoryBytes: 256, binarySizeBytes: 114688 },
+  })
+  const shadeMulti = await inspectMatrix(
+    { pass: 'marchShade' },
+    [
+      { name: 'base' },
+      { name: 'split-refl', constants: { SPLIT_REFL: 1 } },
+    ],
+    { inspectWgsl: mockShadeMulti.fn },
+  )
+  assert.equal(shadeMulti.variants.length, 6)
+  assert.deepEqual(shadeMulti.variants.map((v) => v.name), [
+    'marchShade:day:base',
+    'marchShade:day:split-refl',
+    'marchShade:night:base',
+    'marchShade:night:split-refl',
+    'marchShade:live-sun:base',
+    'marchShade:live-sun:split-refl',
+  ])
+  assert.equal(shadeMulti.variants[2].isBaseline, true)
+  assert.equal(shadeMulti.variants[2].deltas, null)
+  assert.equal(shadeMulti.variants[3].baselineName, 'marchShade:night:base')
+  assert.equal(shadeMulti.variants[3].deltas.registers, -24)
+  assert.match(formatReport(shadeMulti), /Baseline: first variant per pipeline \(base\)/)
+
+  // 3. .vxshader target with --matrix (real blur.vxshader, mocked inspectWgsl).
+  const mockVx = makeMockInspector({
+    base: { registers: 32, localMemoryBytes: 0, binarySizeBytes: 2048 },
+    edited: { registers: 24, localMemoryBytes: 0, binarySizeBytes: 1536 },
+  })
+  const vxReport = await inspectMatrix(
+    { vxshader: join(ENGINE_ROOT, 'shader', 'examples', 'blur.vxshader') },
+    [
+      { name: 'base' },
+      { name: 'edited', replace: [['fn fs_vx', 'fn fs_vx /* matrix */']] },
+    ],
+    { inspectWgsl: mockVx.fn },
+  )
+  assert.equal(vxReport.variants.length, 2)
+  assert.equal(vxReport.variants[0].vxShader.name, 'blur')
+  assert.match(mockVx.calls[1].wgsl, /fn fs_vx \/\* matrix \*\//)
+
+  // 4. Intel Mesa spills column renders when spillCount is present.
+  const mockIntel = makeMockInspector({
+    base: { registers: 48, localMemoryBytes: 8192, spillCount: 120, binarySizeBytes: 16384, instructionCount: 900 },
+    opt: { registers: 32, localMemoryBytes: 2048, spillCount: 20, binarySizeBytes: 12288, instructionCount: 650 },
+  }, 0x8086)
+  const intelReport = await inspectMatrix(
+    { wgsl: sampleWgsl },
+    [{ name: 'base' }, { name: 'opt', constants: { CLASS: 1 } }],
+    { isFile: false, inspectWgsl: mockIntel.fn },
+  )
+  const intelTable = formatReport(intelReport)
+  assert.match(intelTable, /Spills\s+dSpills/)
+  assert.match(intelTable, /120\s+-/)
+  assert.match(intelTable, /20\s+-100/)
+
+  // 5. Fail-fast preflight: variant #2 bad replace or undeclared override rejects with exitCode 2 BEFORE inspecting variant #1!
+  let calledOnFail = 0
+  const spyInspector = () => { calledOnFail++; throw new Error('must not be called') }
+  await assert.rejects(
+    () => inspectMatrix(
+      { wgsl: sampleWgsl },
+      [
+        { name: 'ok-first', constants: { CLASS: 1 } },
+        { name: 'bad-replace', replace: [['NOT_IN_WGSL', 'x']] },
+      ],
+      { isFile: false, inspectWgsl: spyInspector },
+    ),
+    (err) => err.exitCode === 2 && /Variant 'bad-replace': Missing WGSL text: NOT_IN_WGSL/.test(err.message),
+  )
+  assert.equal(calledOnFail, 0, 'preflight must fail before inspecting any variant')
+
+  await assert.rejects(
+    () => inspectMatrix(
+      { wgsl: sampleWgsl },
+      [
+        { name: 'ok-first', constants: { CLASS: 1 } },
+        { name: 'bad-override', constants: { UNDECLARED_KEY: 1 } },
+      ],
+      { isFile: false, inspectWgsl: spyInspector },
+    ),
+    (err) => err.exitCode === 2 && /Variant 'bad-override': Undeclared WGSL override\(s\): UNDECLARED_KEY/.test(err.message),
+  )
+  assert.equal(calledOnFail, 0)
+
+  await assert.rejects(
+    () => inspectMatrix({ pass: 'all' }, [{ name: 'base' }], { inspectWgsl: spyInspector }),
+    (err) => err.exitCode === 2 && /cannot be combined with --pass all/.test(err.message),
+  )
+})
+
+await test('CLI exits with code 2 on bad --const/--replace/--matrix inputs before touching Vulkan or naga', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-isa-cli-offline-'))
+  try {
+    const wgslPath = join(dir, 'sample.wgsl')
+    writeFileSync(wgslPath, 'override FOO: u32 = 0u;\nfn main() -> u32 { return FOO; }\n')
+
+    const run = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 15_000 })
+
+    // Invalid --const / --replace syntax.
+    let res = run(['--wgsl', wgslPath, '--const', 'FOO=notanumber'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Invalid --const value/)
+
+    res = run(['--wgsl', wgslPath, '--replace', 'no-equals'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Invalid --replace/)
+
+    res = run(['--wgsl', wgslPath, '--replace', '=new'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Invalid --replace/)
+
+    // Missing <old> text fails fast on both --wgsl and --pass without touching Vulkan.
+    res = run(['--wgsl', wgslPath, '--replace', 'MISSING_SNIPPET=x'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Missing WGSL text: MISSING_SNIPPET/)
+
+    res = run(['--pass', 'marchShade', '--pipeline', 'day', '--replace', 'MISSING_SNIPPET=x'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Missing WGSL text: MISSING_SNIPPET/)
+
+    // Undeclared --const fails fast with exit 2.
+    res = run(['--wgsl', wgslPath, '--const', 'NO_SUCH_OVERRIDE=1'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /Undeclared WGSL override\(s\): NO_SUCH_OVERRIDE/)
+
+    // Malformed --matrix files fail fast with exit 2.
+    const cases = [
+      ['empty.json', '[]', /non-empty array/],
+      ['obj.json', '{}', /non-empty array/],
+      ['dup.json', JSON.stringify([{ name: 'a' }, { name: 'a' }]), /duplicate variant name/],
+      ['bad-val.json', JSON.stringify([{ name: 'a', constants: { FOO: 'bad' } }]), /invalid value for 'FOO'/],
+      ['bad-rep.json', JSON.stringify([{ name: 'a', replace: [['', 'x']] }]), /nonemptyString/],
+      ['preflight-fail.json', JSON.stringify([{ name: 'ok', constants: { FOO: 1 } }, { name: 'bad', replace: [['MISSING', 'x']] }]), /Variant 'bad': Missing WGSL text: MISSING/],
+    ]
+    for (const [file, content, pattern] of cases) {
+      const p = join(dir, file)
+      writeFileSync(p, content)
+      res = run(['--wgsl', wgslPath, '--matrix', p])
+      assert.equal(res.status, 2, `${file} exited ${res.status}: ${res.stderr}`)
+      assert.match(res.stderr, pattern)
+    }
+
+    // Disallowed mode combinations fail fast with exit 2 (never touching Vulkan/devices).
+    const okMatrix = join(dir, 'ok.json')
+    writeFileSync(okMatrix, JSON.stringify([{ name: 'base' }]))
+    res = run(['--list-devices', '--matrix', okMatrix])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--matrix can only be combined with/)
+
+    res = run(['--pass', 'all', '--matrix', okMatrix])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /cannot be combined with --pass all/)
+
+    res = run(['--spv', 'dummy.spv', '--replace', 'a=b'])
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /--replace cannot be combined with/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 // ── Live Vulkan / RTX 4090 hardware tests ────────────────────────────────────
