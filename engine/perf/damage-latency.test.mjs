@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { ANOMALY_CAUSES, ANOMALY_EVENTS, ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
-import { analyzeDamageRun, buildImpactRows, damageInitScript, formatDamageReport, worstImpacts } from './damage-latency.mjs'
+import { analyzeDamageRun, analyzeImpactTimelines, buildImpactRows, correlateImpactTimelines, damageInitScript, formatDamageReport, parseImpactFilter, parseTimelineTrace, worstImpacts } from './damage-latency.mjs'
 
 const impact = (t, confirmed = 40, first) => ({
   impactMs: t, workerPostMs: t + 2, workerStartMs: t + 3, workerDoneMs: t + 8, replyMs: t + 10,
@@ -993,4 +993,289 @@ test('--causes prints the Pareto table, and says when there is nothing to print 
   assert.equal(cli('analyze', file, '--causes').stdout, text + '\n')
   assert.deepEqual(JSON.parse(cli('analyze', file, '--json').stdout).causalBreakdown, report.causalBreakdown)
   assert.match(cli('--help').stdout, /--causes/)
+})
+
+test('correlateImpactTimelines aligns originUs clock, resolves thread metadata, filters windows and intents', () => {
+  const originUs = 10_000_000 // 10000 ms
+  const raw = run([
+    { ...submitted(10_100, 25), intent: 10, work: { prepare: 0.4, mutation: 3.1 }, rooms: 1, patchLen: 400 },
+    { ...submitted(10_200, 60), intent: 20, work: { prepare: 0.2, mutation: 4.5 }, rooms: 0, patchLen: 1200 },
+    { ...impact(10_400), intent: 30, confirmedPresentedMs: undefined, appliedMs: 10_415 },
+    { impactMs: 10_600, intent: 40, workerPostMs: 10_602, workerStartMs: 10_603, workerDoneMs: 10_608, replyMs: 10_610 },
+  ], [sample(11_000)])
+
+  const timeline = {
+    metadata: { originUs },
+    traceEvents: [
+      { pid: 1, tid: 1, ts: 0, ph: 'M', cat: '__metadata', name: 'process_name', args: { name: 'Voxelwright' } },
+      { pid: 1, tid: 1, ts: 0, ph: 'M', cat: '__metadata', name: 'thread_name', args: { name: 'Main' } },
+      { pid: 1, tid: 2, ts: 0, ph: 'M', cat: '__metadata', name: 'thread_name', args: { name: 'MoverWorker' } },
+      { pid: 1, tid: 3, ts: 0, ph: 'M', cat: '__metadata', name: 'thread_name', args: { name: 'PagedWorker' } },
+      // Untimed anomaly pinned to ts=0 AND census mean (cat==='mean', no timed flag) must be excluded
+      { pid: 1, tid: 2, ts: 0, ph: 'i', cat: 'bodies::anomalies', name: 'FAR_ENQUEUED / BLAST', args: { timed: false, tick: 99 } },
+      { pid: 1, tid: 1, ts: 0, ph: 'i', cat: 'mean', name: 'census mean', args: { meanMs: 12.4 } },
+      // Too early for intent 20 (ends at 10194 ms, before windowStart 10195 ms)
+      { pid: 1, tid: 2, ts: 180_000, dur: 14_000, ph: 'X', cat: 'mover', name: 'before window', args: {} },
+      // Starts before windowStart (10190 ms) but overlaps window (ends at 10212 ms)
+      { pid: 1, tid: 2, ts: 190_000, dur: 22_000, ph: 'X', cat: 'mover', name: 'step round trip', args: { supportDepth: 2, stepStats: { supportJobs: 1, farLeft: 4 }, emptyObj: {} } },
+      // Inside intent 20 window on PagedWorker + unnamed tid 9 fallback
+      { pid: 1, tid: 3, ts: 203_000, dur: 5_000, ph: 'X', cat: 'stage', name: 'workerTurn', args: { impact: 1 } },
+      { pid: 1, tid: 9, ts: 220_000, ph: 'i', cat: 'custom', name: 'marker', args: { note: 'hi' } },
+      // After intent 20 window (starts at 10261 ms > 10260 ms)
+      { pid: 1, tid: 1, ts: 261_000, dur: 2_000, ph: 'X', cat: 'stage', name: 'after window', args: {} },
+      // Inside intent 30 fallback window [10395, 10415] (uses appliedMs because confirmedPresentedMs is missing)
+      { pid: 1, tid: 3, ts: 410_000, dur: 3_000, ph: 'X', cat: 'stage', name: 'unconfirmed turn', args: {} },
+      // Inside intent 40 fallback window [10595, 10608] (uses workerDoneMs)
+      { pid: 1, tid: 3, ts: 605_000, dur: 2_000, ph: 'X', cat: 'stage', name: 'done turn', args: {} },
+    ],
+  }
+
+  // 1. Default worst-first ordering puts unconfirmed impacts first, then slowest confirmed
+  const top2 = correlateImpactTimelines(raw, timeline, { top: 2 })
+  assert.equal(top2.length, 2)
+  assert.deepEqual(top2.map(x => x.intent), [30, 40])
+  assert.equal(top2[0].windowStartMs, 10395)
+  assert.equal(top2[0].windowEndMs, 10415)
+  assert.equal(top2[0].events.length, 1)
+  assert.equal(top2[0].events[0].name, 'unconfirmed turn')
+  assert.equal(top2[1].windowEndMs, 10608)
+  assert.equal(top2[1].events[0].name, 'done turn')
+
+  // 2. --impact intent filtering preserves requested order, resolves threads & compact args, checks boundary pad
+  const byIntent = correlateImpactTimelines(raw, timeline, { impacts: [20, 10], windowPadMs: 5 })
+  assert.deepEqual(byIntent.map(x => x.intent), [20, 10])
+  const imp20 = byIntent[0]
+  assert.equal(imp20.idx, 1)
+  assert.equal(imp20.impactMs, 10200)
+  assert.equal(imp20.windowStartMs, 10195)
+  assert.equal(imp20.windowEndMs, 10260)
+  assert.equal(imp20.confirmedMs, 60)
+  assert.equal(imp20.stages.wTurn, 5)
+  assert.equal(imp20.eventCount, 3)
+  assert.deepEqual(imp20.events.map(e => [e.relStartMs, e.durMs, e.thread, e.name]), [
+    [-10, 22, 'MoverWorker', 'step round trip'],
+    [3, 5, 'PagedWorker', 'workerTurn'],
+    [20, 0, 'Voxelwright:9', 'marker'],
+  ])
+  assert.equal(imp20.events[0].args, 'supportDepth=2 stepStats={supportJobs=1 farLeft=4}')
+  assert.equal(byIntent[1].eventCount, 0)
+
+  // Expanding windowPadMs includes 'before window' (ends at 10194 -> needs pad >= 6)
+  const wider = correlateImpactTimelines(raw, timeline, { impacts: [20], windowPadMs: 6 })
+  assert.equal(wider[0].eventCount, 4)
+  assert.equal(wider[0].events[0].name, 'before window')
+
+  // Multi-process trace qualifies thread names with process name
+  const multiProc = correlateImpactTimelines(
+    run([submitted(100, 20)]),
+    {
+      metadata: { originUs: 0 },
+      traceEvents: [
+        { pid: 1, tid: 1, ts: 0, ph: 'M', name: 'process_name', args: { name: 'Renderer' } },
+        { pid: 2, tid: 1, ts: 0, ph: 'M', name: 'process_name', args: { name: 'GPU' } },
+        { pid: 1, tid: 1, ts: 0, ph: 'M', name: 'thread_name', args: { name: 'Main' } },
+        { pid: 2, tid: 1, ts: 0, ph: 'M', name: 'thread_name', args: { name: 'CrGpuMain' } },
+        { pid: 1, tid: 1, ts: 100_000, dur: 1_000, ph: 'X', cat: 'blink', name: 'raf' },
+        { pid: 2, tid: 1, ts: 102_000, dur: 2_000, ph: 'X', cat: 'gpu', name: 'submit' },
+      ],
+    },
+    { top: 1 },
+  )
+  assert.deepEqual(multiProc[0].events.map(e => e.thread), ['Renderer/Main', 'GPU/CrGpuMain'])
+
+  // Helpers reject malformed inputs clearly, including missing metadata or missing metadata.originUs
+  assert.deepEqual(parseImpactFilter(['12, 15', '12', '7']), [12, 15, 7])
+  for (const bad of ['', '1,,2', '-5', 'abc', '1.5']) {
+    assert.throws(() => parseImpactFilter([bad]), /--impact must be a non-negative integer/)
+  }
+  assert.throws(() => parseTimelineTrace(null), /traceEvents/)
+  assert.throws(() => parseTimelineTrace({}), /traceEvents/)
+  assert.throws(() => parseTimelineTrace({ traceEvents: [] }), /metadata\.originUs/)
+  assert.throws(() => parseTimelineTrace({ traceEvents: [], metadata: {} }), /metadata\.originUs/)
+  assert.throws(() => parseTimelineTrace({ traceEvents: [], metadata: { originUs: 'bad' } }), /metadata\.originUs/)
+  // Explicit originUs === 0 is accepted
+  assert.equal(parseTimelineTrace({ traceEvents: [], metadata: { originUs: 0 } }).originUs, 0)
+
+  // cat==='mean' at ts=0 (no timed:false flag) is excluded even when impact is right at originUs/1000
+  const meanExcluded = correlateImpactTimelines(
+    run([submitted(1000, 20)]),
+    {
+      metadata: { originUs: 1_000_000 },
+      traceEvents: [
+        { pid: 1, tid: 1, ts: 0, ph: 'i', cat: 'mean', name: 'frame mean', args: { ms: 8.2 } },
+        { pid: 1, tid: 2, ts: 0, ph: 'i', cat: 'bodies::anomalies', name: 'UNTIMED', args: { tick: 1 } },
+        { pid: 1, tid: 1, ts: 1_000, dur: 2_000, ph: 'X', cat: 'stage', name: 'real event', args: {} },
+      ],
+    },
+    { top: 1, windowPadMs: 5 },
+  )
+  assert.deepEqual(meanExcluded[0].events.map(e => e.name), ['real event'])
+
+  // Edge guard: confirmedPresentedMs < impactMs falls back to next valid timestamp >= impactMs (appliedMs)
+  const invertedConfirmed = correlateImpactTimelines(
+    run([{ ...impact(1000), intent: 55, confirmedPresentedMs: 990, appliedMs: 1018 }]),
+    {
+      metadata: { originUs: 1_000_000 },
+      traceEvents: [
+        { pid: 1, tid: 1, ts: 10_000, dur: 2_000, ph: 'X', cat: 'stage', name: 'during apply', args: {} },
+      ],
+    },
+    { top: 1 },
+  )
+  assert.equal(invertedConfirmed[0].windowEndMs, 1018)
+  assert.deepEqual(invertedConfirmed[0].events.map(e => e.name), ['during apply'])
+
+  // Cross-run mismatch warning: timeline impact markers >1 ms away from all raw impacts emit a warning
+  const mismatched = analyzeImpactTimelines(
+    run([{ ...submitted(5000, 20), intent: 1 }]),
+    {
+      metadata: { originUs: 1_000_000 },
+      traceEvents: [
+        { pid: 1, tid: 1, ts: 100_000, ph: 'i', cat: 'impact', name: 'impact', args: { impact: 0 } },
+      ],
+    },
+    { top: 1 },
+  )
+  assert.equal(mismatched.warnings.length, 1)
+  assert.match(mismatched.warnings[0], /do not align within 1 ms/)
+
+  // Aligned impact marker (within 1 ms) produces zero cross-run warnings
+  const aligned = analyzeImpactTimelines(
+    run([{ ...submitted(5000, 20), intent: 1 }]),
+    {
+      metadata: { originUs: 4_999_500 },
+      traceEvents: [
+        { pid: 1, tid: 1, ts: 0, ph: 'i', cat: 'impact', name: 'impact', args: { impact: 0 } },
+      ],
+    },
+    { top: 1 },
+  )
+  assert.deepEqual(aligned.warnings, [])
+
+  // Unknown --impact intent ID warns clearly instead of silently dropping it
+  const unknownIntent = analyzeImpactTimelines(
+    run([{ ...submitted(5000, 20), intent: 1 }]),
+    { metadata: { originUs: 5_000_000 }, traceEvents: [] },
+    { impacts: [1, 9999] },
+  )
+  assert.equal(unknownIntent.impactTimelines.length, 1)
+  assert.equal(unknownIntent.warnings.length, 1)
+  assert.match(unknownIntent.warnings[0], /Unknown --impact intent ID.*9999/)
+})
+
+test('formatDamageReport and CLI analyze --timeline render stage deltas, cap events at 25 unless --all-events, and validate errors', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'damage-timeline-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const rawData = run(
+    Array.from({ length: 7 }, (_, i) => ({
+      ...submitted(1000 + i * 200, 30 + i * 5),
+      intent: 100 + i,
+      work: { prepare: 0.3, mutation: 2.5 + i * 0.5 },
+      rooms: i,
+      patchLen: 500 + i * 100,
+    })),
+    [sample(3000)],
+  )
+  // Attach 30 overlapping events to the worst impact (idx 6, intent 106, impactMs 2200, confirmed 2260)
+  const traceEvents = [
+    { pid: 1, tid: 1, ts: 0, ph: 'M', name: 'thread_name', args: { name: 'Main' } },
+    { pid: 1, tid: 2, ts: 0, ph: 'M', name: 'thread_name', args: { name: 'MoverWorker' } },
+    ...Array.from({ length: 30 }, (_, k) => ({
+      pid: 1,
+      tid: k % 2 === 0 ? 1 : 2,
+      ts: (2200 - 1000 + k) * 1000,
+      dur: 500,
+      ph: 'X',
+      cat: 'stage',
+      name: `ev-${k}`,
+      args: { seq: k },
+    })),
+  ]
+  const timelineData = { metadata: { originUs: 1_000_000 }, traceEvents }
+  const rawFile = join(dir, 'raw.json')
+  const timelineFile = join(dir, 'timeline.json')
+  const badJsonFile = join(dir, 'broken.json')
+  const badShapeFile = join(dir, 'wrong-shape.json')
+  const noOriginFile = join(dir, 'no-origin.json')
+  const mismatchTimelineFile = join(dir, 'mismatch-timeline.json')
+  const outReport = join(dir, 'report.json')
+  await writeFile(rawFile, JSON.stringify(rawData))
+  await writeFile(timelineFile, JSON.stringify(timelineData))
+  await writeFile(badJsonFile, '{not valid json')
+  await writeFile(badShapeFile, JSON.stringify({ metadata: { originUs: 0 } }))
+  await writeFile(noOriginFile, JSON.stringify({ metadata: {}, traceEvents: [] }))
+  await writeFile(mismatchTimelineFile, JSON.stringify({
+    metadata: { originUs: 90_000_000 },
+    traceEvents: [{ pid: 1, tid: 1, ts: 0, ph: 'i', cat: 'impact', name: 'impact', args: { impact: 0 } }],
+  }))
+
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), ...args], { encoding: 'utf8' })
+
+  // Default top 5 when --timeline is set without --top, and events capped at 25 with clear omission note
+  const defRes = cli('analyze', rawFile, '--timeline', timelineFile)
+  assert.equal(defRes.status, 1, defRes.stderr) // FAIL verdict because max/p95 > 50 ms
+  assert.match(defRes.stdout, /Impact timeline windows \(5 impacts\)/)
+  assert.match(defRes.stdout, /Impact #6 \(intent 106, t=2\.200s, total=60\.0 ms, window=\[-5\.0, \+60\.0\] ms, 30 events\)/)
+  assert.match(defRes.stdout, /stages: post=2\.0 qWait=1\.0 wTurn=5\.0 ret=2\.0 apply=1\.0 toSub=43\.0 raf=6\.0 \| work\(prepare=0\.3 mutation=5\.5\) rooms=6 patch=1100/)
+  assert.match(defRes.stdout, /ev-24/)
+  assert.doesNotMatch(defRes.stdout, /ev-25/)
+  assert.match(defRes.stdout, /\.\.\. \(5 more events omitted; pass --all-events to show all 30\)/)
+
+  // --all-events shows all 30 events; --impact selects specific intents (comma + repeatable)
+  const allRes = cli('analyze', rawFile, '--timeline', timelineFile, '--impact', '106,101', '--impact', '101', '--all-events', '--window-pad-ms', '0')
+  assert.equal(allRes.status, 1, allRes.stderr)
+  assert.match(allRes.stdout, /Impact timeline windows \(2 impacts\)/)
+  assert.match(allRes.stdout, /window=\[\+0\.0, \+60\.0\] ms, 30 events/)
+  assert.match(allRes.stdout, /ev-29/)
+  assert.doesNotMatch(allRes.stdout, /omitted/)
+  assert.match(allRes.stdout, /\(no overlapping timeline events\)/)
+
+  // --json + --report include impactTimelines; --top bounds --timeline
+  const jsonRes = cli('analyze', rawFile, '--timeline', timelineFile, '--top', '2', '--json', '--report', outReport)
+  assert.equal(jsonRes.status, 1, jsonRes.stderr)
+  const parsed = JSON.parse(jsonRes.stdout)
+  assert.equal(parsed.impactTimelines.length, 2)
+  assert.deepEqual(parsed.impactTimelines.map(x => x.intent), [106, 105])
+  assert.equal(parsed.impactTimelines[0].events.length, 30)
+  assert.deepEqual(JSON.parse(await readFile(outReport, 'utf8')), parsed)
+
+  // Empty impact match renders clean note AND warns about unknown --impact intent ID
+  const noMatch = cli('analyze', rawFile, '--timeline', timelineFile, '--impact', '9999')
+  assert.equal(noMatch.status, 1, noMatch.stderr)
+  assert.match(noMatch.stdout, /Warning: Unknown --impact intent ID not found in damage run: 9999/)
+  assert.match(noMatch.stdout, /Impact timelines: no matching impacts\./)
+
+  // Cross-run mismatch warning appears in both human output and --json warnings[]
+  const mismatchHuman = cli('analyze', rawFile, '--timeline', mismatchTimelineFile)
+  assert.equal(mismatchHuman.status, 1, mismatchHuman.stderr)
+  assert.match(mismatchHuman.stdout, /Warning: Timeline impact markers \(1\) do not align within 1 ms/)
+  const mismatchJson = JSON.parse(cli('analyze', rawFile, '--timeline', mismatchTimelineFile, '--json').stdout)
+  assert.equal(mismatchJson.warnings.length, 1)
+  assert.match(mismatchJson.warnings[0], /do not align within 1 ms/)
+
+  // Help documents --timeline
+  assert.match(cli('--help').stdout, /--timeline timeline\.json/)
+
+  // Error paths exit 2 cleanly (including missing metadata.originUs)
+  const errorCases = [
+    [['analyze', rawFile, '--timeline', join(dir, 'missing.json')], /Cannot read --timeline/],
+    [['analyze', rawFile, '--timeline', badJsonFile], /Invalid JSON in --timeline/],
+    [['analyze', rawFile, '--timeline', badShapeFile], /traceEvents/],
+    [['analyze', rawFile, '--timeline', noOriginFile], /metadata\.originUs/],
+    [['analyze', rawFile, '--timeline='], /--timeline needs a file path/],
+    [['analyze', rawFile, '--timeline', '--json'], /argument is ambiguous|needs a file path/],
+    [['analyze', rawFile, '--timeline', timelineFile, '--report', timelineFile], /overwrite the timeline/],
+    [['run', '--dist', '/missing', '--timeline', timelineFile], /only valid with analyze/],
+    [['analyze', rawFile, '--impact', '100'], /--impact requires --timeline/],
+    [['analyze', rawFile, '--window-pad-ms', '5'], /--window-pad-ms requires --timeline/],
+    [['analyze', rawFile, '--all-events'], /--all-events requires --timeline/],
+    [['analyze', rawFile, '--timeline', timelineFile, '--window-pad-ms=-1'], /non-negative number/],
+    [['analyze', rawFile, '--timeline', timelineFile, '--window-pad-ms', 'nope'], /non-negative number/],
+    [['analyze', rawFile, '--timeline', timelineFile, '--impact', 'abc'], /non-negative integer/],
+  ]
+  for (const [args, pattern] of errorCases) {
+    const res = cli(...args)
+    assert.equal(res.status, 2, `${args.join(' ')} expected exit 2, got ${res.status} (stderr: ${res.stderr})`)
+    assert.match(res.stdout + res.stderr, pattern)
+  }
 })

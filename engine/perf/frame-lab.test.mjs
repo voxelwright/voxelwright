@@ -8,9 +8,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
-import { abba, checked, clockDriftWarning, comparePixels, encodePNG, extractPipelineStages, initScript, matchCandidatePipeline, matrixFor, pairedStats, pixelFormat,
+import { abba, checked, clockDriftWarning, comparePixels, decodeBufferU32Diff, encodePNG, extractPipelineStages, initScript, isIndirectArgsBuffer, matchCandidatePipeline, matrixFor, pairedStats, pixelFormat,
   readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize, validateMatrix } from './frame-lab-lib.mjs'
-import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, readLiveMarchRuntimeInPage, readLiveStepsGridInPage, readLiveVisPixelInPage, readLiveWorklistStatsInPage, resolveCandidateBenchVariant, validateBenchCandidateOptions, VIEWS, withFrame, wrapFrameError } from './frame-lab.mjs'
+import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatIndirectArgs, formatPassTimings, inspectReport, main, markdown, readLiveMarchRuntimeInPage, readLiveStepsGridInPage, readLiveVisPixelInPage, readLiveWorklistStatsInPage, resolveCandidateBenchVariant, validateBenchCandidateOptions, VIEWS, withFrame, wrapFrameError } from './frame-lab.mjs'
 import { createOverlayCoreWasmHandler, extractPuffsCandidatePipelines, extractWorktreeCandidate, flattenCapturedPasses, normalizeLiveMarchRuntime } from './cand-extract.ts'
 import { runInNewContext } from 'node:vm'
 import { decodeTexelColor } from './frame-debug.ts'
@@ -1527,6 +1527,373 @@ test('frame bench --cand-overlay and --cand-dist validate CLI args offline (exit
     assert.equal(servedHeaders['Content-Type'], 'application/wasm')
     assert.deepEqual(servedBody, wasmBytes)
     assert.equal(handler({ method: 'GET', url: '/page/other.js' }, {}), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('indirect-args and small buffer u32 readback, formatting, and inspect compatibility', async () => {
+  // 1. Buffer detection rules
+  assert.equal(isIndirectArgsBuffer('march-vis-edge-args', 16), true)
+  assert.equal(isIndirectArgsBuffer('march-vis-refl-args', 64), true)
+  assert.equal(isIndirectArgsBuffer('march-shade-tile-args', 96), true)
+  assert.equal(isIndirectArgsBuffer('far cull args', 512), true)
+  assert.equal(isIndirectArgsBuffer('tile draw indirect', 512), true)
+  assert.equal(isIndirectArgsBuffer('edge count', 512), true)
+  assert.equal(isIndirectArgsBuffer('tile_counts', 512), true)
+  assert.equal(isIndirectArgsBuffer('edge-count', 512), true)
+  assert.equal(isIndirectArgsBuffer('indirect', 1024), true)
+  assert.equal(isIndirectArgsBuffer('draw-indirect', 512), true)
+  assert.equal(isIndirectArgsBuffer('small-meta', 256), true)
+  assert.equal(isIndirectArgsBuffer('', 16), true)
+  assert.equal(isIndirectArgsBuffer('march-vis-edge-list', 1024), false)
+  assert.equal(isIndirectArgsBuffer('scene-uniforms', 512), false)
+  assert.equal(isIndirectArgsBuffer('tiny-unaligned', 6), false)
+  assert.equal(isIndirectArgsBuffer('zero-args', 0), false)
+
+  // 2. Little-endian u32 decoding (24-word tile-args untruncated, 36-word buffer differing only at word 34, unaligned Uint8Array slice)
+  const tileBase = new Uint32Array(24).fill(1)
+  const tileCand = new Uint32Array(24).fill(1)
+  tileCand[23] = 99
+  const tileDecoded = decodeBufferU32Diff(tileBase, tileCand)
+  assert.equal(tileDecoded.baseU32.length, 24)
+  assert.equal(tileDecoded.deltaU32[23], 98)
+  assert.equal('truncated' in tileDecoded, false)
+
+  const rawBase = new Uint8Array(2 + 144) // 36 words
+  const rawCand = new Uint8Array(2 + 144)
+  const dvBase = new DataView(rawBase.buffer, 2, 144)
+  const dvCand = new DataView(rawCand.buffer, 2, 144)
+  for (let i = 0; i < 36; i++) {
+    const val = i === 0 ? 0xfffffff0 : i * 10
+    dvBase.setUint32(i * 4, val, true)
+    dvCand.setUint32(i * 4, i === 34 ? val + 7 : val, true)
+  }
+  const decoded36 = decodeBufferU32Diff(rawBase.subarray(2), rawCand.subarray(2))
+  assert.equal(decoded36.baseU32.length, 32)
+  assert.equal(decoded36.candU32.length, 32)
+  assert.equal(decoded36.deltaU32.length, 32)
+  assert.equal(decoded36.totalWords, 36)
+  assert.equal(decoded36.truncated, true)
+  assert.equal(decoded36.baseU32[0], 0xfffffff0)
+  assert.equal(decoded36.deltaU32.every(d => d === 0), true)
+
+  // 3. End-to-end initScript bench() readback with fake WebGPU buffers and texture
+  const B = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, STORAGE: 128, QUERY_RESOLVE: 512 }
+  const T = { COPY_SRC: 1, COPY_DST: 2, RENDER_ATTACHMENT: 16, STORAGE_BINDING: 8 }
+  class FakeGPUBuffer {
+    constructor(desc) {
+      this.size = desc.size
+      this.usage = desc.usage
+      this.label = desc.label ?? ''
+      this.bytes = new Uint8Array(desc.size)
+    }
+    async mapAsync() {}
+    getMappedRange() { return this.bytes.buffer.slice(0) }
+    unmap() {}
+    destroy() {}
+  }
+  class FakeGPUTexture {
+    constructor(desc) {
+      this.label = desc.label ?? ''
+      this.width = desc.size[0]
+      this.height = desc.size[1]
+      this.depthOrArrayLayers = 1
+      this.format = desc.format
+      this.sampleCount = desc.sampleCount ?? 1
+      this.mipLevelCount = 1
+      this.dimension = '2d'
+      this.usage = desc.usage
+    }
+    createView() { return { __tex: this } }
+    destroy() {}
+  }
+  class FakeGPUCanvasContext {
+    getCurrentTexture() { return new FakeGPUTexture({ label: 'swapchain', size: [2, 2], format: 'bgra8unorm', usage: T.RENDER_ATTACHMENT }) }
+  }
+  class FakeGPUAdapter {
+    constructor() { this.features = new Set(['timestamp-query']) }
+    async requestDevice(desc) { return new FakeGPUDevice(desc) }
+  }
+  let basePipeObj, candPipeObj
+  let argsBuf, smallBuf, largeIndirectBuf, bigListBuf, visTex
+  const writeU32 = (buf, words) => {
+    const dv = new DataView(buf.bytes.buffer)
+    words.forEach((w, i) => dv.setUint32(i * 4, w, true))
+  }
+  class FakeGPUQueue {
+    submit(cmds) {
+      for (const cmd of cmds) {
+        let activePipe = null
+        let tsNs = 1_000_000n
+        for (const op of cmd.ops ?? []) {
+          if (op.kind === 'pass') {
+            if (op.timestampWrites) {
+              const q = op.timestampWrites.querySet
+              q.values[op.timestampWrites.beginningOfPassWriteIndex] = tsNs
+              tsNs += 500_000n
+              q.values[op.timestampWrites.endOfPassWriteIndex] = tsNs
+            }
+            for (const c of op.calls) {
+              if (c.key === 'setPipeline') activePipe = c.args[0]
+              if (c.key === 'dispatchWorkgroups') {
+                const isCand = activePipe === candPipeObj
+                writeU32(argsBuf, isCand ? [1692, 162, 1, 1412010] : [1692, 162, 1, 1984221])
+                writeU32(smallBuf, isCand ? [10, 20, 30, 40] : [10, 20, 30, 40])
+                writeU32(largeIndirectBuf, Array.from({ length: 36 }, (_, k) => isCand && k === 34 ? 999 : k))
+                writeU32(bigListBuf, [isCand ? 2 : 1])
+              }
+            }
+          } else if (op.kind === 'copyBuf') {
+            op.dst.bytes.set(op.src.bytes.subarray(op.srcOff, op.srcOff + op.size), op.dstOff)
+          } else if (op.kind === 'resolveQuery') {
+            const view = new BigUint64Array(op.dst.bytes.buffer, op.dstOff, op.count)
+            for (let k = 0; k < op.count; k++) view[k] = op.query.values[op.first + k] ?? 0n
+          }
+        }
+      }
+    }
+    writeBuffer() {}
+    writeTexture() {}
+    copyExternalImageToTexture() {}
+  }
+  class FakeGPUDevice {
+    constructor() {
+      this.features = new Set(['timestamp-query'])
+      this.queue = new FakeGPUQueue()
+    }
+    pushErrorScope() {}
+    async popErrorScope() { return null }
+    createShaderModule(desc) { return { label: desc.label ?? '', code: desc.code, async getCompilationInfo() { return { messages: [] } } } }
+    createComputePipeline(desc) { return { label: desc.label ?? '' } }
+    createRenderPipeline(desc) { return { label: desc.label ?? '' } }
+    async createComputePipelineAsync(desc) {
+      const pipe = { label: desc.label ?? '', code: desc.compute?.module?.code }
+      if (desc.compute?.module?.code?.includes('// cand')) candPipeObj = pipe
+      else basePipeObj = pipe
+      return pipe
+    }
+    async createRenderPipelineAsync(desc) { return { label: desc.label ?? '' } }
+    createBindGroupLayout(desc) { return { label: desc.label ?? '' } }
+    createBindGroup(desc) { return { label: desc.label ?? '' } }
+    createBuffer(desc) { return new FakeGPUBuffer(desc) }
+    createTexture(desc) { return new FakeGPUTexture(desc) }
+    createQuerySet(desc) { return { values: new Array(desc.count).fill(0n), destroy() {} } }
+    createCommandEncoder() {
+      const ops = []
+      return {
+        beginComputePass(desc = {}) {
+          const calls = []
+          const passOp = { kind: 'pass', timestampWrites: desc.timestampWrites, calls }
+          ops.push(passOp)
+          return {
+            setPipeline(p) { calls.push({ key: 'setPipeline', args: [p] }) },
+            setBindGroup() {},
+            dispatchWorkgroups(...a) { calls.push({ key: 'dispatchWorkgroups', args: a }) },
+            end() {},
+          }
+        },
+        beginRenderPass() { return { setPipeline() {}, setBindGroup() {}, draw() {}, end() {} } },
+        copyBufferToBuffer(src, srcOff, dst, dstOff, size) { ops.push({ kind: 'copyBuf', src, srcOff, dst, dstOff, size }) },
+        copyTextureToBuffer() {},
+        copyTextureToTexture() {},
+        resolveQuerySet(query, first, count, dst, dstOff) { ops.push({ kind: 'resolveQuery', query, first, count, dst, dstOff }) },
+        finish() { return { ops } },
+      }
+    }
+  }
+  let fakeNow = 0
+  const sandbox = {
+    GPUDevice: FakeGPUDevice,
+    GPUAdapter: FakeGPUAdapter,
+    GPUQueue: FakeGPUQueue,
+    GPUCanvasContext: FakeGPUCanvasContext,
+    GPUTexture: FakeGPUTexture,
+    GPUBuffer: FakeGPUBuffer,
+    GPUBufferUsage: B,
+    GPUTextureUsage: T,
+    GPUMapMode: { READ: 1 },
+    requestAnimationFrame: () => 0,
+    setTimeout,
+    clearTimeout,
+    performance: { now: () => (fakeNow += 200) },
+    window: {},
+    document: { documentElement: { dataset: {} } },
+  }
+  sandbox.globalThis = sandbox
+  sandbox.window.requestAnimationFrame = sandbox.requestAnimationFrame
+  runInNewContext(initScript, sandbox)
+
+  const device = new FakeGPUDevice()
+  const mod = device.createShaderModule({ label: 'march-vis', code: '@compute @workgroup_size(8,8) fn cs_vis_edges() {}' })
+  const pipe = await device.createComputePipelineAsync({ label: 'march-vis-edges', compute: { module: mod, entryPoint: 'cs_vis_edges' } })
+  argsBuf = device.createBuffer({ label: 'march-vis-edge-args', size: 16, usage: B.STORAGE })
+  smallBuf = device.createBuffer({ label: 'small-meta', size: 16, usage: B.STORAGE })
+  largeIndirectBuf = device.createBuffer({ label: 'tile-indirect', size: 144, usage: B.STORAGE })
+  bigListBuf = device.createBuffer({ label: 'march-vis-edge-list', size: 1024, usage: B.STORAGE })
+  visTex = device.createTexture({ label: 'vis-counts', size: [2, 2], format: 'rgba32uint', usage: T.STORAGE_BINDING })
+  const bgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, buffer: { type: 'storage' } },
+      { binding: 1, buffer: { type: 'storage' } },
+      { binding: 2, buffer: { type: 'storage' } },
+      { binding: 3, buffer: { type: 'storage' } },
+      { binding: 4, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+    ],
+  })
+  const bg = device.createBindGroup({
+    layout: bgl,
+    entries: [
+      { binding: 0, resource: { buffer: argsBuf } },
+      { binding: 1, resource: { buffer: smallBuf } },
+      { binding: 2, resource: { buffer: largeIndirectBuf } },
+      { binding: 3, resource: { buffer: bigListBuf } },
+      { binding: 4, resource: visTex.createView() },
+    ],
+  })
+  const freezeP = sandbox.window.frameLab.capture('march-vis-edges')
+  const enc = device.createCommandEncoder()
+  const cp = enc.beginComputePass({ label: 'march-vis-edges' })
+  cp.setPipeline(pipe)
+  cp.setBindGroup(0, bg)
+  cp.dispatchWorkgroups(1, 1, 1)
+  cp.end()
+  device.queue.submit([enc.finish()])
+  await freezeP
+
+  const res = await sandbox.window.frameLab.bench({
+    variant: { name: 'cand', wgsl: '// cand\n@compute @workgroup_size(8,8) fn cs_vis_edges() {}' },
+    order: abba(2),
+    preview: false,
+  })
+  const byLabel = Object.fromEntries(structuredClone(res.diffs).map(d => [d.label, d]))
+  assert.deepEqual(byLabel['march-vis-edge-args'].baseU32, [1692, 162, 1, 1984221])
+  assert.deepEqual(byLabel['march-vis-edge-args'].candU32, [1692, 162, 1, 1412010])
+  assert.deepEqual(byLabel['march-vis-edge-args'].deltaU32, [0, 0, 0, -572211])
+  assert.equal(byLabel['march-vis-edge-args'].scratch, false)
+  assert.equal(byLabel['march-vis-edge-args'].differingPixels, 1)
+
+  assert.deepEqual(byLabel['small-meta'].baseU32, [10, 20, 30, 40])
+  assert.deepEqual(byLabel['small-meta'].candU32, [10, 20, 30, 40])
+  assert.deepEqual(byLabel['small-meta'].deltaU32, [0, 0, 0, 0])
+
+  assert.equal(byLabel['tile-indirect'].baseU32.length, 32)
+  assert.equal(byLabel['tile-indirect'].totalWords, 36)
+  assert.equal(byLabel['tile-indirect'].truncated, true)
+  assert.equal(byLabel['tile-indirect'].bitExact, false)
+  assert.equal(byLabel['tile-indirect'].differingPixels, 1)
+  assert.equal(byLabel['tile-indirect'].deltaU32.every(d => d === 0), true)
+
+  // Truncated 36-word buffer differing only at word 34 must NOT falsely print (unchanged)
+  const tailDiffFormatted = formatIndirectArgs([{ name: 'cand', outputs: [byLabel['tile-indirect']] }])
+  assert.equal(tailDiffFormatted.includes('(unchanged)'), false, 'diff past word cap must never print (unchanged)')
+  assert.match(tailDiffFormatted, /\.\.\. \+4 words/)
+  assert.match(tailDiffFormatted, /\(first 32 words unchanged; 1 word differs\)/)
+
+  // Truncated buffer differing both in prefix and past prefix notes hidden differing words
+  const mixedTruncFormatted = formatIndirectArgs([{
+    name: 'cand',
+    outputs: [{
+      label: 'mixed-args',
+      bitExact: false,
+      differingPixels: 3,
+      baseU32: [1, 2],
+      candU32: [1, 4],
+      deltaU32: [0, 2],
+      totalWords: 36,
+      truncated: true,
+    }],
+  }])
+  assert.match(mixedTruncFormatted, /\.\.\. \+34 words/)
+  assert.match(mixedTruncFormatted, /\(w1: \+2 \/ \+100\.0%; \+2 more words differ\)/)
+
+  // Truncated buffer that IS bitExact=true may still print (unchanged) with truncation marker
+  const exactTruncFormatted = formatIndirectArgs([{
+    name: 'cand',
+    outputs: [{
+      label: 'exact-args',
+      bitExact: true,
+      differingPixels: 0,
+      baseU32: [1, 2],
+      candU32: [1, 2],
+      deltaU32: [0, 0],
+      totalWords: 36,
+      truncated: true,
+    }],
+  }])
+  assert.match(exactTruncFormatted, /\.\.\. \+34 words/)
+  assert.match(exactTruncFormatted, /\(unchanged\)$/)
+
+  assert.equal('baseU32' in byLabel['march-vis-edge-list'], false, 'large non-args buffer must not emit baseU32')
+  assert.equal(byLabel['march-vis-edge-list'].scratch, true)
+  assert.equal('baseU32' in byLabel['vis-counts'], false, 'texture output must not emit baseU32 even if label ends with counts')
+
+  // 4. Human formatting (single-row bench, multi-row ablate, edge cases) + inspect compatibility
+  const benchRow = {
+    name: 'candidate',
+    differingPixels: 1,
+    totalPixels: 20,
+    ...pairedStats([4.0, 3.0, 3.0, 4.0]),
+    outputs: [
+      {
+        label: 'march-vis-edge-args',
+        scratch: false,
+        bitExact: false,
+        baseU32: [1692, 162, 1, 1984221],
+        candU32: [1692, 162, 1, 1412010],
+        deltaU32: [0, 0, 0, -572211],
+      },
+      {
+        label: 'march-vis-refl-args',
+        scratch: false,
+        bitExact: false,
+        baseU32: [0, 1000],
+        candU32: [5, 2500],
+        deltaU32: [5, 1500],
+      },
+      {
+        label: 'small-meta',
+        scratch: false,
+        bitExact: true,
+        baseU32: [10, 20],
+        candU32: [10, 20],
+        deltaU32: [0, 0],
+      },
+      { label: 'march-vis0', scratch: false, bitExact: true },
+    ],
+  }
+  const singleFormatted = formatIndirectArgs([benchRow])
+  assert.equal(singleFormatted, [
+    '### Work-list / indirect args',
+    '- march-vis-edge-args: [1692, 162, 1, 1984221] -> [1692, 162, 1, 1412010] (w3: -572,211 / -28.8%)',
+    '- march-vis-refl-args: [0, 1000] -> [5, 2500] (w0: +5 / n/a, w1: +1,500 / +150.0%)',
+    '- small-meta: [10, 20] -> [10, 20] (unchanged)',
+  ].join('\n'))
+  assert.ok(markdown([benchRow]).includes(singleFormatted))
+
+  const ablateRows = [
+    benchRow,
+    { name: 'no-args-variant', differingPixels: 0, totalPixels: 20, ...pairedStats([4.0, 4.0, 4.0, 4.0]), outputs: [{ label: 'march-vis0', bitExact: true }] },
+  ]
+  const multiFormatted = formatIndirectArgs(ablateRows)
+  assert.match(multiFormatted, /^### Work-list \/ indirect args: candidate\n/)
+  assert.equal(multiFormatted.includes('no-args-variant'), false, 'row without baseU32 outputs must be omitted')
+
+  // Saved bench + ablate JSON reports render indirect args seamlessly in `frame-lab inspect`
+  const dir = mkdtempSync(join(tmpdir(), 'vw-frame-args-inspect-'))
+  try {
+    const benchFile = join(dir, 'bench-args.json')
+    writeFileSync(benchFile, JSON.stringify({ frame: { view: 'clay-calm' }, ...benchRow }, null, 2))
+    const inspectedBench = await inspectReport(benchFile)
+    assert.ok(inspectedBench.includes('### Work-list / indirect args'))
+    assert.ok(inspectedBench.includes('march-vis-edge-args: [1692, 162, 1, 1984221] -> [1692, 162, 1, 1412010] (w3: -572,211 / -28.8%)'))
+
+    const ablateFile = join(dir, 'ablate-args.json')
+    writeFileSync(ablateFile, JSON.stringify({ frame: { view: 'clay-calm' }, rows: ablateRows }, null, 2))
+    const inspectedJson = JSON.parse(await inspectReport(ablateFile, { json: true }))
+    assert.equal(inspectedJson.kind, 'ablate')
+    assert.ok(inspectedJson.markdown.includes('### Work-list / indirect args: candidate'))
+    assert.deepEqual(inspectedJson.rows[0].outputs[0].deltaU32, [0, 0, 0, -572211])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

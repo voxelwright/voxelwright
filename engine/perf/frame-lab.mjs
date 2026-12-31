@@ -337,7 +337,8 @@ Both also accept .mjs default exports. WGSL replacements are literal and global.
 The PNG shows base, candidate and amplified changes in red (full visibility or first texture).
 bitExact excludes unordered visibility queues. allOutputsBitExact includes them.
 Positive saved ms means faster. Saved % is paired median savings / median base ms.
-A warning flags unstable warmup or >10% baseline spread across variants. JSON includes raw ABBA samples and per-target diffs.`
+A warning flags unstable warmup or >10% baseline spread across variants. JSON includes raw ABBA samples and per-target diffs.
+Small or indirect-args buffer outputs include baseU32/candU32/deltaU32 word readbacks.`
 
 function assignment(arg) {
   const index = arg.indexOf('=')
@@ -355,6 +356,67 @@ function sanitizeHeading(value) {
 }
 function fmtFixed(n, digits) {
   return typeof n === 'number' && Number.isFinite(n) ? n.toFixed(digits) : 'n/a'
+}
+function fmtIntGrouped(n) {
+  return String(Math.trunc(Math.abs(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+export function formatIndirectArgs(rows) {
+  const sections = []
+  const multi = rows.length > 1
+  for (const r of rows) {
+    const entries = (Array.isArray(r?.outputs) ? r.outputs : [])
+      .filter(o => Array.isArray(o?.baseU32) && Array.isArray(o?.candU32) && o.baseU32.length > 0 && o.candU32.length > 0)
+    if (!entries.length) continue
+    const lines = entries.map(o => {
+      const len = Math.min(o.baseU32.length, o.candU32.length)
+      const baseWords = o.baseU32.slice(0, len)
+      const candWords = o.candU32.slice(0, len)
+      const totalWords = Number.isInteger(o.totalWords) && o.totalWords > len
+        ? o.totalWords
+        : (Number.isInteger(o.totalPixels) && o.totalPixels > len ? o.totalPixels : len)
+      const isTruncated = Boolean(o.truncated) || totalWords > len
+      const extraWords = totalWords > len ? totalWords - len : 0
+      const truncTag = isTruncated ? (extraWords > 0 ? `, ... +${extraWords} words` : ', ...') : ''
+      const changes = []
+      for (let k = 0; k < len; k++) {
+        const bv = baseWords[k]
+        const cv = candWords[k]
+        const d = Array.isArray(o.deltaU32) && Number.isFinite(o.deltaU32[k]) ? o.deltaU32[k] : (cv - bv)
+        if (!Number.isFinite(d) || d === 0) continue
+        const signed = (d > 0 ? '+' : '-') + fmtIntGrouped(d)
+        const pct = Number.isFinite(bv) && bv !== 0
+          ? `${d > 0 ? '+' : ''}${((d / bv) * 100).toFixed(1)}%`
+          : 'n/a'
+        changes.push(`w${k}: ${signed} / ${pct}`)
+      }
+      const hasDiffCount = Number.isInteger(o.differingPixels) && o.differingPixels >= 0
+      let suffix
+      if (changes.length) {
+        if (hasDiffCount && o.differingPixels > changes.length) {
+          const hidden = o.differingPixels - changes.length
+          suffix = ` (${changes.join(', ')}; +${hidden} more ${hidden === 1 ? 'word differs' : 'words differ'})`
+        } else {
+          suffix = ` (${changes.join(', ')})`
+        }
+      } else if (o.bitExact === false || (hasDiffCount && o.differingPixels > 0)) {
+        if (hasDiffCount && o.differingPixels > 0) {
+          suffix = ` (first ${len} words unchanged; ${o.differingPixels} ${o.differingPixels === 1 ? 'word differs' : 'words differ'})`
+        } else {
+          suffix = ` (first ${len} words unchanged; differs past decoded prefix)`
+        }
+      } else if (isTruncated && o.bitExact !== true) {
+        suffix = ` (first ${len} words unchanged; truncated)`
+      } else {
+        suffix = ' (unchanged)'
+      }
+      return `- ${sanitizeHeading(o.label || '(unlabelled)')}: [${baseWords.join(', ')}${truncTag}] -> [${candWords.join(', ')}${truncTag}]${suffix}`
+    })
+    const heading = multi
+      ? '### Work-list / indirect args: ' + sanitizeHeading(r.name ?? '(unnamed)')
+      : '### Work-list / indirect args'
+    sections.push([heading, ...lines].join('\n'))
+  }
+  return sections.join('\n\n')
 }
 export function formatPassTimings(rows) {
   const sections = []
@@ -380,9 +442,14 @@ export function markdown(rows, { passes = false } = {}) {
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...rows.map(r => '| ' + [r.name.replaceAll('|', '\\|'), ...[r.baseMs, r.candMs, r.medianSavedMs, r.minSavedMs, r.maxSavedMs].map(n => n.toFixed(4)),
       r.savedPct?.toFixed(2) ?? 'n/a', r.differingPixels + ' / ' + r.totalPixels].join(' | ') + ' |')].join('\n')
-  if (!passes) return summary
-  const subpasses = formatPassTimings(rows)
-  return subpasses ? summary + '\n\n' + subpasses : summary
+  const parts = [summary]
+  const indirect = formatIndirectArgs(rows)
+  if (indirect) parts.push(indirect)
+  if (passes) {
+    const subpasses = formatPassTimings(rows)
+    if (subpasses) parts.push(subpasses)
+  }
+  return parts.join('\n\n')
 }
 const REQUIRED_TIMING_FIELDS = ['baseMs', 'candMs', 'medianSavedMs', 'minSavedMs', 'maxSavedMs']
 const REQUIRED_PIXEL_FIELDS = ['differingPixels', 'totalPixels']
