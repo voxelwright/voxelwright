@@ -2588,6 +2588,24 @@ function formatDump({ dir, pipelines }) {
 // ── What each function costs ─────────────────────────────────────────────────
 
 const WGSL_NAME = '[\\p{XID_Start}_]\\p{XID_Continue}*'
+const WGSL_NAME_RE = new RegExp(`^${WGSL_NAME}$`, 'u')
+
+/** Parses one `--ablate-fns` entry (`fnA` or `fnA+fnB`) into its validated, deduplicated member names. */
+export function parseAblateEntry(raw) {
+  if (typeof raw !== 'string') {
+    throw usageError(`Invalid function name '${raw}' in --ablate-fns (expected fn1,fn2+fn3,...)`)
+  }
+  const trimmed = raw.trim()
+  const parts = trimmed.split('+').map((p) => p.trim())
+  for (const part of parts) {
+    if (!WGSL_NAME_RE.test(part)) {
+      const ctx = parts.length > 1 ? ` (in '${trimmed}')` : ''
+      throw usageError(`Invalid function name '${part}'${ctx} in --ablate-fns (expected fn1,fn2+fn3,...)`)
+    }
+  }
+  const members = [...new Set(parts)]
+  return { name: members.join('+'), members }
+}
 
 /** Index of the bracket that closes the one at `open`, or -1. */
 function closingBracket(code, open) {
@@ -2652,13 +2670,33 @@ export function reachableFunctions(functions, entryPoint) {
   return reached
 }
 
-/** `wgsl` with the body of one of its functions replaced: it returns a zero value of its type, or does nothing. */
-export function stubWgslFunction(wgsl, { returns, bodyStart, bodyEnd }) {
+/**
+ * `wgsl` with the bodies of all given functions replaced simultaneously: each returns a zero value of its type, or does
+ * nothing. Edits are applied from highest byte offset to lowest so earlier offsets never shift.
+ */
+export function stubWgslFunctions(wgsl, fns) {
+  if (!fns?.length) return wgsl
+  const unique = [...new Map(fns.map((f) => [f.bodyStart, f])).values()]
+    .sort((a, b) => b.bodyStart - a.bodyStart)
+  for (let i = 1; i < unique.length; i++) {
+    if (unique[i].bodyEnd > unique[i - 1].bodyStart) {
+      throw usageError(`Cannot stub overlapping WGSL function bodies '${unique[i].name}' and '${unique[i - 1].name}'`)
+    }
+  }
   // A parameter, or the type itself, may have the name already.
   let local = '_ablate_r'
   for (let n = 2; wgsl.includes(local); n++) local = `_ablate_r${n}`
-  const body = returns ? `{ var ${local}: ${returns}; return ${local}; }` : '{}'
-  return wgsl.slice(0, bodyStart) + body + wgsl.slice(bodyEnd)
+  let out = wgsl
+  for (const { returns, bodyStart, bodyEnd } of unique) {
+    const body = returns ? `{ var ${local}: ${returns}; return ${local}; }` : '{}'
+    out = out.slice(0, bodyStart) + body + out.slice(bodyEnd)
+  }
+  return out
+}
+
+/** `wgsl` with the body of one of its functions replaced: it returns a zero value of its type, or does nothing. */
+export function stubWgslFunction(wgsl, fn) {
+  return stubWgslFunctions(wgsl, [fn])
 }
 
 /** The one shader of a target for `--ablate-fns`. */
@@ -2684,11 +2722,12 @@ const bySpill = savedFirst('localMemoryBytes', 'registers', 'binarySizeBytes')
 const byBinary = savedFirst('binarySizeBytes', 'localMemoryBytes', 'registers')
 
 /**
- * What each function of one shader costs: compiles it as it is, then once for each function with that function's body
- * replaced by a stub, and reports what registers, local memory and binary size do. `opts` names the target as
- * `compareCompilers` does. `opts.functions` lists the functions; without it, all that the entry point reaches and that
- * have at least `opts.minLines` lines. A stub also takes away whatever only that function called, and whatever
- * only fed it, so the savings overlap and do not add up. A variant that does not compile gets an `error`, and the rest go on.
+ * What each function (or `+`-joined group of functions) of one shader costs: compiles it as it is, then once for each
+ * entry with its listed function body/bodies replaced by stubs, and reports what registers, local memory and binary size
+ * do. `opts` names the target as `compareCompilers` does. `opts.functions` lists single function names or `+`-joined
+ * groups (`['fnA', 'fnB+fnC']`); without it, all single functions that the entry point reaches and that have at least
+ * `opts.minLines` lines. A stub also takes away whatever only those functions called, and whatever only fed them, so the
+ * savings overlap and do not add up. A variant that does not compile gets an `error`, and the rest go on.
  */
 export async function ablateFunctions(opts = {}) {
   const minLines = opts.minLines ?? 1
@@ -2708,15 +2747,32 @@ export async function ablateFunctions(opts = {}) {
   let chosen
   if (opts.functions?.length) {
     const byName = new Map(functions.map((f) => [f.name, f]))
-    const names = [...new Set(opts.functions)]
-    const missing = names.filter((name) => !byName.has(name))
+    const parsed = opts.functions.map((entry) => parseAblateEntry(entry))
+    const allMembers = [...new Set(parsed.flatMap((p) => p.members))]
+    const missing = allMembers.filter((name) => !byName.has(name))
     if (missing.length) throw usageError(`${spec.label} has no function ${missing.map((n) => `'${n}'`).join(', ')}. '${entryPoint}' reaches: ${[...reached].filter((n) => n !== entryPoint).sort().join(', ') || 'none'}`)
-    if (names.includes(entryPoint)) throw usageError(`--ablate-fns cannot stub '${entryPoint}': it is the entry point`)
-    const unused = names.filter((name) => !reached.has(name))
+    if (allMembers.includes(entryPoint)) throw usageError(`--ablate-fns cannot stub '${entryPoint}': it is the entry point`)
+    const unused = allMembers.filter((name) => !reached.has(name))
     if (unused.length) throw usageError(`Entry point '${entryPoint}' does not call ${unused.map((n) => `'${n}'`).join(', ')}, so a stub would change nothing`)
-    chosen = names.map((name) => byName.get(name))
+    const seenKeys = new Set()
+    chosen = []
+    for (const p of parsed) {
+      const key = [...p.members].sort().join('+')
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      const fns = p.members.map((name) => byName.get(name))
+      const lines = fns.reduce((sum, f) => sum + f.lines, 0)
+      chosen.push({
+        name: p.name,
+        lines,
+        fns,
+        ...(p.members.length > 1 ? { members: p.members } : {}),
+      })
+    }
   } else {
-    chosen = functions.filter((f) => f.name !== entryPoint && reached.has(f.name) && f.lines >= minLines)
+    chosen = functions
+      .filter((f) => f.name !== entryPoint && reached.has(f.name) && f.lines >= minLines)
+      .map((f) => ({ name: f.name, lines: f.lines, fns: [f] }))
     if (!chosen.length) throw usageError(`Entry point '${entryPoint}' of ${spec.label} calls no function of ${minLines} or more lines`)
   }
 
@@ -2725,15 +2781,15 @@ export async function ablateFunctions(opts = {}) {
   opts.log?.(`${spec.label}: compiling it and ${chosen.length} variants, ${jobs} at a time`)
   const runInspect = wgslInspector(opts)
   const t0 = performance.now()
-  const [base, ...reports] = await mapPool([null, ...chosen], jobs, async (f) => {
+  const [base, ...reports] = await mapPool([null, ...chosen], jobs, async (item) => {
     try {
-      return await runInspect(f ? stubWgslFunction(wgsl, f) : wgsl, {
+      return await runInspect(item ? stubWgslFunctions(wgsl, item.fns) : wgsl, {
         ...opts, isFile: false, materializeOverrides: false, replace: undefined, overrides: {},
-        stage: spec.stage, entryPoint, sourceLabel: f ? `${spec.label} without ${f.name}` : spec.label,
+        stage: spec.stage, entryPoint, sourceLabel: item ? `${spec.label} without ${item.name}` : spec.label,
       })
     } catch (err) {
       // Without the base there is nothing to compare with.
-      if (!f) throw err
+      if (!item) throw err
       return { error: err.message }
     }
   })
@@ -2745,13 +2801,14 @@ export async function ablateFunctions(opts = {}) {
   }
   const baseStats = stats(base)
   const less = (a, b) => (a === null || b === null ? null : a - b)
-  const rows = chosen.map((f, i) => {
+  const rows = chosen.map((item, i) => {
     const { error } = reports[i]
-    if (error !== undefined) return { name: f.name, lines: f.lines, registers: null, localMemoryBytes: null, binarySizeBytes: null, delta: null, error }
+    const groupField = item.members ? { members: item.members } : {}
+    if (error !== undefined) return { name: item.name, ...groupField, lines: item.lines, registers: null, localMemoryBytes: null, binarySizeBytes: null, delta: null, error }
     const now = stats(reports[i])
     const binarySizeBytes = less(now.binarySizeBytes, baseStats.binarySizeBytes)
     return {
-      name: f.name, lines: f.lines, ...now,
+      name: item.name, ...groupField, lines: item.lines, ...now,
       delta: {
         registers: less(now.registers, baseStats.registers), localMemoryBytes: less(now.localMemoryBytes, baseStats.localMemoryBytes),
         binarySizeBytes, binarySizeKB: binarySizeBytes === null ? null : Number((binarySizeBytes / 1024).toFixed(2)),
@@ -2787,10 +2844,14 @@ export function formatAblation(report) {
     return ['', `  ${title}`, ...cells.map((r) => `    ${r.map((c, col) => (col ? c.padStart(widths[col]) : c.padEnd(widths[col]))).join('  ')}`),
       ...(more ? [`    ... and ${more} more (--json has all)`] : [])]
   }
+  const hasGroups = report.functions.some((f) => Array.isArray(f.members) && f.members.length > 1)
+  const countText = hasGroups
+    ? `${report.functions.length} ${report.functions.length === 1 ? 'variant' : 'variants'} (single functions and + groups), each stubbed in turn`
+    : `${report.functions.length} ${report.functions.length === 1 ? 'function' : 'functions'}, each with its body stubbed in turn`
   return [
     `Function ablation of ${target.label} [${target.stage}:${target.entryPoint}] on ${report.device} (${report.driver})${viaCompiler(report)}`,
     `  base: regs=${fmtNum(base.registers)}  lmem=${fmtNum(base.localMemoryBytes, 'B')}  bin=${fmtKiB(base.binarySizeBytes)}`,
-    `  ${report.functions.length} functions, each with its body stubbed in turn (jobs=${report.jobs}, ${(report.wallMs / 1000).toFixed(1)} s). Negative is what the shader saves without it.`,
+    `  ${countText} (jobs=${report.jobs}, ${(report.wallMs / 1000).toFixed(1)} s). Negative is what the shader saves without it.`,
     ...table('Top spill / VGPR movers', bySpill),
     ...table('Top binary size movers', byBinary),
     ...(failed.length ? ['', `  Did not compile (${failed.length}):`, ...failed.map((f) => `    ${f.name}: ${f.error.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' ').slice(0, 240)}`)] : []),
@@ -3062,9 +3123,7 @@ export function parseCli(argv) {
     else if (a === '--ablate-fns' || a.startsWith('--ablate-fns=')) {
       // The names are optional: without them every function that the entry point reaches is tried.
       const said = a !== '--ablate-fns' ? a.slice('--ablate-fns='.length) : argv[i + 1] === undefined || argv[i + 1].startsWith('-') ? undefined : argv[++i]
-      const names = said === undefined ? [] : said.split(',').map((name) => name.trim())
-      const bad = names.find((name) => !new RegExp(`^${WGSL_NAME}$`, 'u').test(name))
-      if (bad !== undefined) throw usageError(`Invalid function name '${bad}' in --ablate-fns (expected fn1,fn2,...)`)
+      const names = said === undefined ? [] : said.split(',').map((entry) => parseAblateEntry(entry).name)
       opts.ablateFns = true
       opts.functions = names
     }
@@ -3286,8 +3345,8 @@ async function main() {
       '                                 and compare the SPIR-V: instructions, blocks, variables, bytes (no GPU)',
       '  --dump-wgsl <dir>              Save the WGSL of a --wgsl, --vxshader, --pass or --from-frame target, with the constants and',
       '                                 replacements in it, as <dir>/<label>.wgsl and <dir>/manifest.json. Compiles nothing, asks no GPU',
-      '  --ablate-fns [fn1,fn2,...]     Stub one function at a time in one pipeline of such a target, and rank the functions by the local',
-      '                                 memory, registers and binary size the shader saves. Without names: all that the entry point reaches',
+      '  --ablate-fns [fn1,fn2+fn3,...] Stub one function (or a +-joined group together) at a time in one pipeline of such a target, and rank by',
+      '                                 the local memory, registers and binary size saved. Without names: all that the entry point reaches',
       '  --list-devices                 List Vulkan devices and extension support',
       '',
       'Options:',

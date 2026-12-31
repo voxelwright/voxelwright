@@ -47,6 +47,7 @@ import {
   materializeOverrides,
   normalizeExecutable,
   ON_DEMAND_ENGINE_PASSES,
+  parseAblateEntry,
   parseCli,
   parseJobs,
   parseOverrideDecls,
@@ -59,6 +60,7 @@ import {
   resolveCompiler,
   spirvStats,
   stubWgslFunction,
+  stubWgslFunctions,
   validateMatrix,
   validateOutPath,
   wrapVxShaderWgsl,
@@ -2099,6 +2101,143 @@ await test(`a stub returns a zero of any type, or does nothing${hasNaga ? ', and
   for (const name of ['leaf', 'trace', 'turn', 'tint', 'store']) nagaCompile({ label: name, wgsl: stub(name), overrides: {}, entryPoint: 'cs_main' }, dir)
 }))
 
+await test(`stubWgslFunctions stubs multiple bodies in descending offset order without shifting${hasNaga ? ', and naga compiles the result' : ''}`, () => inTempDir((dir) => {
+  const functions = parseWgslFunctions(ABLATE_WGSL)
+  const byName = new Map(functions.map((f) => [f.name, f]))
+  const leaf = byName.get('leaf'), trace = byName.get('trace'), turn = byName.get('turn'), store = byName.get('store')
+  assert.ok(leaf.bodyStart < trace.bodyStart && trace.bodyStart < turn.bodyStart && turn.bodyStart < store.bodyStart)
+
+  // Forward, reverse, and duplicated descriptor orders must produce identical WGSL with zero offset corruption.
+  const fwd = stubWgslFunctions(ABLATE_WGSL, [leaf, trace])
+  const rev = stubWgslFunctions(ABLATE_WGSL, [trace, leaf])
+  const dup = stubWgslFunctions(ABLATE_WGSL, [trace, leaf, trace])
+  assert.equal(rev, fwd)
+  assert.equal(dup, fwd)
+  assert.ok(fwd.includes('fn leaf(x: f32) -> f32 { var _ablate_r: f32; return _ablate_r; }\nfn trace('))
+  assert.ok(fwd.includes(') -> Hit { var _ablate_r: Hit; return _ablate_r; }\nfn turn('))
+  assert.ok(fwd.includes('fn turn(v: vec3f) -> mat3x3<f32> { return mat3x3<f32>(v, v.yzx, v.zxy); }'), 'unselected functions stay intact')
+
+  const triple = stubWgslFunctions(ABLATE_WGSL, [store, leaf, turn])
+  assert.ok(triple.includes('fn leaf(x: f32) -> f32 { var _ablate_r: f32; return _ablate_r; }'))
+  assert.ok(triple.includes('fn turn(v: vec3f) -> mat3x3<f32> { var _ablate_r: mat3x3<f32>; return _ablate_r; }'))
+  assert.ok(triple.includes('fn store(i: u32, v: vec4f) {}\nfn unused('))
+  assert.ok(triple.includes('h.at = p * leaf(p.x);'), 'trace body stays intact')
+
+  // Defense in depth: overlapping body spans throw exitCode 2.
+  assert.throws(
+    () => stubWgslFunctions(ABLATE_WGSL, [
+      { name: 'outer', returns: null, bodyStart: 10, bodyEnd: 40 },
+      { name: 'inner', returns: null, bodyStart: 20, bodyEnd: 30 },
+    ]),
+    usage(/overlapping WGSL function bodies/),
+  )
+
+  if (hasNaga) {
+    nagaCompile({ label: 'leaf+trace', wgsl: fwd, overrides: {}, entryPoint: 'cs_main' }, dir)
+    nagaCompile({ label: 'store+leaf+turn', wgsl: triple, overrides: {}, entryPoint: 'cs_main' }, dir)
+  }
+}))
+
+await test('ablateFunctions supports +-joined multi-function groups, reverse order, deduplication, validation and rendering', () => inTempDir(async (dir) => {
+  const wgsl = join(dir, 'a.wgsl')
+  writeFileSync(wgsl, ABLATE_WGSL)
+  const seen = []
+  // Models overlapping register peaks: stubbing leaf or turn alone stays at 72 regs, stubbing both drops to 64 regs / 0B lmem.
+  const sizesBySet = {
+    '': [72, 64, 10240],
+    leaf: [72, 64, 9216],
+    turn: [72, 64, 9600],
+    'leaf+turn': [64, 0, 8400],
+    'leaf+trace': [68, 32, 7800],
+  }
+  const multiInspector = async (src, o) => {
+    seen.push({ ...o, wgsl: src })
+    const stubbed = parseWgslFunctions(src)
+      .filter((f) => /_ablate_r/.test(src.slice(f.bodyStart, f.bodyEnd)) || (f.name === 'store' && f.lines === 0))
+      .map((f) => f.name)
+      .sort()
+    const key = stubbed.join('+')
+    if (stubbed.includes('tint')) throw new Error('naga failed:\n  error: no tint in group')
+    const hit = sizesBySet[key]
+    assert.ok(hit, `unexpected stubbed set '${key}'`)
+    const [registers, localMemoryBytes, binarySizeBytes] = hit
+    const primary = { registers, localMemoryBytes, binarySizeBytes }
+    return { device: 'fake', vendorId: 0x10de, driver: 'test', stage: 'compute', entryPoint: o.entryPoint, primary, executables: [primary], timingMs: { nagaMs: 1, vulkanMs: 2, totalMs: 3 } }
+  }
+
+  // Includes single fn, reverse-offset group (trace+leaf), duplicate-member group (leaf+turn+leaf),
+  // duplicate group set in flipped order (turn+leaf), self-duplicate (leaf+leaf), and a failing group (leaf+tint).
+  const report = await ablateFunctions({
+    wgsl,
+    entryPoint: 'cs_main',
+    functions: ['leaf', 'turn', 'leaf+turn+leaf', 'turn+leaf', 'trace+leaf', 'leaf+leaf', 'leaf+tint'],
+    jobs: 3,
+    inspectWgsl: multiInspector,
+  })
+  assert.equal(report.mode, 'ablate-fns')
+  assert.equal(seen.length, 6, 'base + 5 unique variants (turn+leaf and leaf+leaf deduplicated)')
+  assert.deepEqual(
+    report.functions.map((f) => f.name),
+    ['leaf+turn', 'trace+leaf', 'leaf', 'turn', 'leaf+tint'],
+    'ranked by dLmem, then dRegs, then dBin, with errors last',
+  )
+
+  // Group entries include members[] and summed line counts; single entries omit members for backwards compatibility.
+  const byRow = Object.fromEntries(report.functions.map((f) => [f.name, f]))
+  assert.deepEqual(byRow['leaf+turn'], {
+    name: 'leaf+turn',
+    members: ['leaf', 'turn'],
+    lines: 2,
+    registers: 64,
+    localMemoryBytes: 0,
+    binarySizeBytes: 8400,
+    delta: { registers: -8, localMemoryBytes: -64, binarySizeBytes: -1840, binarySizeKB: -1.8 },
+  })
+  assert.deepEqual(byRow['trace+leaf'], {
+    name: 'trace+leaf',
+    members: ['trace', 'leaf'],
+    lines: 5,
+    registers: 68,
+    localMemoryBytes: 32,
+    binarySizeBytes: 7800,
+    delta: { registers: -4, localMemoryBytes: -32, binarySizeBytes: -2440, binarySizeKB: -2.38 },
+  })
+  assert.equal('members' in byRow.leaf, false, 'single-function JSON row stays backwards-compatible')
+  assert.equal('members' in byRow.turn, false, 'single-function JSON row stays backwards-compatible')
+  assert.deepEqual(byRow['leaf+tint'], {
+    name: 'leaf+tint',
+    members: ['leaf', 'tint'],
+    lines: 3,
+    registers: null,
+    localMemoryBytes: null,
+    binarySizeBytes: null,
+    delta: null,
+    error: 'naga failed:\n  error: no tint in group',
+  })
+
+  // Table rendering shows group names, summed lines, deltas, and errors cleanly.
+  const text = formatReport(report)
+  assert.match(text, /5 variants \(single functions and \+ groups\), each stubbed in turn/)
+  assert.match(text, /Top spill \/ VGPR movers\n.*dLmem.*\n +leaf\+turn +2 +-64B +-8 +-1\.8KiB\n +trace\+leaf +5 +-32B +-4 +-2\.4KiB/)
+  assert.match(text, /Top binary size movers\n.*\n +trace\+leaf +5 +-32B +-4 +-2\.4KiB\n +leaf\+turn/)
+  assert.match(text, /Did not compile \(1\):\n +leaf\+tint: naga failed: error: no tint in group/)
+
+  // Validation rejects empty segments, unknown members, entry point, and unreachable members before compiling anything.
+  const none = { wgsl, entryPoint: 'cs_main', inspectWgsl: () => assert.fail('nothing may be compiled') }
+  for (const [badFns, pattern] of [
+    [['leaf+'], /Invalid function name '' \(in 'leaf\+'\)/],
+    [['+leaf'], /Invalid function name '' \(in '\+leaf'\)/],
+    [['leaf++turn'], /Invalid function name '' \(in 'leaf\+\+turn'\)/],
+    [['leaf+1bad'], /Invalid function name '1bad' \(in 'leaf\+1bad'\)/],
+    [['leaf+ghost'], /has no function 'ghost'\. 'cs_main' reaches: leaf, store, tint, trace, turn/],
+    [['leaf+cs_main'], /--ablate-fns cannot stub 'cs_main': it is the entry point/],
+    [['cs_main+leaf'], /--ablate-fns cannot stub 'cs_main': it is the entry point/],
+    [['leaf+unused'], /Entry point 'cs_main' does not call 'unused'/],
+  ]) {
+    await assert.rejects(ablateFunctions({ ...none, functions: badFns }), usage(pattern))
+  }
+}))
+
 /** Answers with sizes by which function is stubbed; `tint` does not compile. */
 function ablationInspector(seen = []) {
   const sizes = { '': [80, 64, 10240], leaf: [80, 64, 9216], trace: [72, 0, 9000], turn: [64, 64, 10240], store: [80, 64, 1024] }
@@ -2253,10 +2392,14 @@ await test('--dump-wgsl refuses a bad folder and never writes over an input', ()
 await test('--ablate-fns, --min-lines and --jobs are parsed with exit code 2 for what they cannot take', () => inTempDir((dir) => {
   assert.deepEqual([parseCli(['--ablate-fns']).functions, parseCli(['--ablate-fns', '--json']).json], [[], true])
   assert.deepEqual(parseCli(['--ablate-fns', 'a, b', '--jobs=4']).functions, ['a', 'b'])
+  assert.deepEqual(parseCli(['--ablate-fns', 'a, b+c, d + e + d']).functions, ['a', 'b+c', 'd+e'])
+  assert.deepEqual(parseAblateEntry('fnA + fnB + fnA'), { name: 'fnA+fnB', members: ['fnA', 'fnB'] })
   assert.deepEqual([parseCli(['--ablate-fns=a']).functions, parseCli(['--jobs', '16']).jobs, parseCli(['--min-lines', '5']).minLines], [['a'], 16, 5])
   for (const bad of ['0', '17', '-1', '1.5', 'x', '', undefined]) assert.throws(() => parseCli(['--jobs', ...(bad === undefined ? [] : [bad])]), usage(/Invalid --jobs/))
   assert.equal(parseJobs(1), 1)
-  for (const bad of ['a,,b', '1a', '']) assert.throws(() => parseCli([`--ablate-fns=${bad}`]), usage(/Invalid function name/))
+  for (const bad of ['a,,b', '1a', '', 'fnA+', '+fnA', 'fnA++fnB', '+', 'fnA+1b', 'fnA,fnB+']) {
+    assert.throws(() => parseCli([`--ablate-fns=${bad}`]), usage(/Invalid function name/))
+  }
   assert.throws(() => parseCli(['--min-lines', '0']), usage(/Invalid --min-lines/))
   const wgsl = join(dir, 'a.wgsl')
   writeFileSync(wgsl, ABLATE_WGSL)
@@ -2274,9 +2417,14 @@ await test('--ablate-fns, --min-lines and --jobs are parsed with exit code 2 for
     assert.match(res.stderr, pattern)
   }
   assert.equal(vulkan.asked(), false)
-  const ran = runCli(dir, ['--wgsl', wgsl, '--entry', 'cs_main', '--ablate-fns', 'leaf,trace', '--jobs', '2', '--json'], { naga })
+  const ran = runCli(dir, ['--wgsl', wgsl, '--entry', 'cs_main', '--ablate-fns', 'leaf,trace,trace+leaf', '--jobs', '2', '--json'], { naga })
   assert.equal(ran.status, 0, ran.stderr)
-  assert.deepEqual(JSON.parse(ran.stdout).functions.map((f) => f.delta.binarySizeBytes), [0, 0])
+  const parsedRan = JSON.parse(ran.stdout)
+  assert.deepEqual(parsedRan.functions.map((f) => f.delta.binarySizeBytes), [0, 0, 0])
+  const groupRow = parsedRan.functions.find((f) => f.name === 'trace+leaf')
+  assert.deepEqual(groupRow.members, ['trace', 'leaf'])
+  assert.equal(groupRow.lines, 5)
+  assert.equal('members' in parsedRan.functions.find((f) => f.name === 'leaf'), false)
 }))
 
 await test('marchShadeTiled gives the six buckets by day and by night, with the constants of pipelines.ts', async () => {
