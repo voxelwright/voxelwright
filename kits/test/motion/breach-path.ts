@@ -2,7 +2,7 @@
 type Vec3 = readonly [number, number, number]
 type Axis = '+x' | '-x' | '+z' | '-z'
 type Material = { material: number, solid: boolean }
-type Before = (x: number, y: number, z: number) => Material | null | undefined
+type Snapshot = (x: number, y: number, z: number) => Material | null | undefined
 type Outcome = 'panel' | 'doorway' | 'partial' | 'uncrossed' | 'ambiguous' | 'missing'
 
 const coordinate = (n: number) => Number.isFinite(n) && Math.abs(n) < 2 ** 31
@@ -30,16 +30,16 @@ function crossing(path: readonly Vec3[], axis: 0 | 2, sign: number, plane: numbe
   return at
 }
 
-function probe(before: Before, [x, y, z]: Vec3, height: number) {
+function probe(snapshot: Snapshot, [x, y, z]: Vec3, height: number) {
   const cell: Vec3 = [Math.floor(x), Math.floor(y) + height, Math.floor(z)]
-  const value = coordinate(cell[1]) ? before(...cell) : null
+  const value = coordinate(cell[1]) ? snapshot(...cell) : null
   if (!value || typeof value.solid !== 'boolean' || !Number.isInteger(value.material) ||
       value.material < 0 || value.material > 15 || (!value.material && value.solid)) return { cell, material: null, solid: null }
   return { cell, material: value.material, solid: value.solid }
 }
 
 /** Pass the pre-shot layer indices in travel order and the frozen cell lookup for both legs. */
-export function breachPath(path: readonly (Vec3 | null | undefined)[], axis: Axis, indices: readonly number[], before: Before) {
+export function breachPath(path: readonly (Vec3 | null | undefined)[], axis: Axis, indices: readonly number[], before: Snapshot) {
   if (!['+x', '-x', '+z', '-z'].includes(axis)) throw new RangeError('Expected a cardinal horizontal axis')
   const dim = axis[1] === 'x' ? 0 : 2, sign = axis[0] === '+' ? 1 : -1
   if (!indices.length) throw new RangeError('Expected at least one panel layer')
@@ -65,4 +65,24 @@ export function breachPath(path: readonly (Vec3 | null | undefined)[], axis: Axi
     return 'partial'
   }
   return { outcome: outcome(), layers }
+}
+
+/** A stepped facade can cross a different depth on each leg. Sample a
+ * continuous band around that wall and compare the same torso cells after
+ * the shot. Do not count a surviving obstruction as proof of removal. */
+export function breachBand(path: readonly (Vec3 | null | undefined)[], axis: Axis, indices: readonly number[], before: Snapshot, after: Snapshot) {
+  if (indices.some((n, i) => i > 0 && Math.abs(n - indices[i - 1]) !== 1))
+    throw new RangeError('Expected contiguous wall layers')
+  const original = breachPath(path, axis, indices, before)
+  const later = breachPath(path, axis, indices, after)
+  const removed = original.layers.filter((l, i) => l.torso?.solid && later.layers[i]?.torso?.material === 0).map(l => l.layer)
+  function outcome(): Exclude<Outcome, 'panel'> | 'cleared' | 'occupied' {
+    for (const leg of [original, later]) {
+      if (leg.outcome === 'missing' || leg.outcome === 'ambiguous' || leg.outcome === 'uncrossed') return leg.outcome
+    }
+    if (original.layers.some(l => !l.at || !l.torso?.solid && l.torso?.material !== 0)) return 'partial'
+    if (original.outcome === 'doorway') return 'doorway'
+    return removed.length > 0 && later.outcome === 'doorway' ? 'cleared' : 'occupied'
+  }
+  return { outcome: outcome(), removed, original, later }
 }

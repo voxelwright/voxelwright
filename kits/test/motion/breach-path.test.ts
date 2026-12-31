@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { breachPath } from './breach-path.ts'
+import { breachBand, breachPath } from './breach-path.ts'
 
 const brick = { material: 8, solid: true }
 const air = { material: 0, solid: false }
@@ -73,4 +73,35 @@ test('reject an invalid axis or layer list before sampling', () => {
   }
   // @ts-expect-error malformed replay input
   assert.throws(() => breachPath(along(0, 2), '+y', [0], () => brick), RangeError)
+})
+
+test('the two legs clear glass on opposite steps of a sloped facade', () => {
+  const glass = { material: 11, solid: true }
+  const layers = [43, 44, 45]
+  const before = (x: number, y: number, z: number) => {
+    if (y === 1 && x === 7) return brick // sill under the returning runner
+    return z === (x === 4 ? 43 : 45) ? glass : air
+  }
+  const after = (x: number, y: number) => y === 1 && x === 7 ? brick : air
+  const run = [[4, 0, 42], [4, 0, 47]] as const
+  const back = [[7, 0, 47], [7, 0, 42]] as const
+  assert.equal(breachPath(run, '+z', [44], before).outcome, 'doorway')
+  const a = breachBand(run, '+z', layers, before, after)
+  const b = breachBand(back, '-z', layers.toReversed(), before, after)
+  assert.equal(a.outcome, 'cleared')
+  assert.equal(b.outcome, 'cleared')
+  assert.deepEqual(a.removed, [43])
+  assert.deepEqual(b.removed, [45])
+  assert.equal(b.later.layers[0].feet?.material, brick.material)
+})
+
+test('a surviving panel, a detour or an incomplete band cannot earn a clear crossing', () => {
+  const run = along(-1, 4)
+  const check = (after: typeof before) => breachBand(run, '+x', [0, 1, 2], before, after)
+  assert.equal(check(before).outcome, 'occupied')
+  assert.equal(check(x => x === 2 ? brick : air).outcome, 'occupied')
+  assert.equal(breachBand(run, '+x', [0, 1], () => air, () => air).outcome, 'doorway')
+  assert.equal(breachBand(run, '+x', [0, 1], before, () => null).outcome, 'missing')
+  assert.equal(breachBand(along(-1, 1), '+x', [0, 1], before, () => air).outcome, 'partial')
+  assert.throws(() => breachBand(run, '+x', [0, 2], before, () => air), RangeError)
 })
