@@ -208,7 +208,7 @@ if (fs.existsSync(file) && createHash("sha256").update(fs.readFileSync(file)).di
   process.env.FLAG_PROOF_KIT = process.argv[2];
 }
 const { build } = await import("./generator/build.ts");
-const site = (await import("./site.config.mjs")).default;
+const site = (await import("./site.config.ts")).default;
 const on = process.argv[4];
 await build({ outDir: process.argv[1], site: on ? { ...site, flags: { ...(site.flags ?? {}), [on]: true } } : site });`, outDir, kitAssets, hash(path.join(ROOT, "generator/kit.ts")), ...(on ? [on] : []));
   };
@@ -219,7 +219,7 @@ await build({ outDir: process.argv[1], site: on ? { ...site, flags: { ...(site.f
   // trusted) and compare. A config whose real flags are written some other way stops here.
   if (opts.strict) {
     // Taken as the serialized flags object from site.config.ts.
-    const real: Record<string, boolean> = JSON.parse(node(baseDir, `const site = (await import("./site.config.mjs")).default; process.stdout.write(JSON.stringify(site.flags ?? {}));`));
+    const real: Record<string, boolean> = JSON.parse(node(baseDir, `const site = (await import("./site.config.ts")).default; process.stdout.write(JSON.stringify(site.flags ?? {}));`));
     const read = Object.fromEntries([...baseFlags!].map(([name, value]) => [name, value === "true"]));
     const same = (a: Record<string, boolean>, b: Record<string, boolean>) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
     if (!same(real, read)) stopAfter(1, `flag-proof: NOT ALLOWED. ${what}:\n  site.config.ts at the base: its flags literal reads ${JSON.stringify(read)} but the config evaluates to ${JSON.stringify(real)}. Write the flags as one one-line literal on the base first.`);

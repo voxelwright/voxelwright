@@ -225,6 +225,15 @@ test('a rule of --changed, a workflow, a git hook and a shell script name files 
   assert.deepEqual(gone, [])
 })
 
+test('a program given to node as text imports a file that is there (#2877)', () => {
+  // `node -e "import('./site.config.mjs')"` resolves from the folder it runs in, so no import check and no converter sees it.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
+  const gone = []
+  for (const file of files.filter((name) => /\.(mjs|ts|sh|yml|json)$/.test(name) && !/(^|\/)test\/|\.test\./.test(name)))
+    for (const [, name] of read(file).matchAll(/\bimport\(\s*\\?["'`]\.{1,2}\/([\w./-]+\.mjs)\\?["'`]/g)) if (!files.some((there) => `/${there}`.endsWith(`/${name.replace(/^(\.\.?\/)+/, '')}`))) gone.push(`${file}: ${name}`)
+  assert.deepEqual(gone, [])
+})
+
 test('a path built from pieces names a file that is there, not one renamed to .ts (#2877)', () => {
   // A folder and a name given to `join` are no import: neither the type check nor a search for the whole path sees them.
   const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
