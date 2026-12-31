@@ -438,7 +438,9 @@ const LOUD = {
   alerts: ['vehicle_overlap', 'asleep_unsupported', 'asleep_unsupported'], paged: { impacts: { count: 50, masks: 50, wall: 36.07 } },
   samples: [{ js: 700 * MIB }, { js: 844.46 * MIB }, { js: null }, {}],
 }
-const LOUD_DIAGNOSTICS = { alerts: { asleep_unsupported: 2, vehicle_overlap: 1 }, impactWallMs: 36.1, impactMasks: 50, jsPeakMiB: 844.5 }
+const LOUD_DIAGNOSTICS = { alerts: { asleep_unsupported: 2, vehicle_overlap: 1 }, impactWallMs: 36.1, impactMasks: 50, jsPeakMiB: 844.5, minScale: 1, maxShed: 0 }
+/** What a capture without a demolition record says: only where the governor held it. */
+const calmDiagnostics = (minScale, maxShed) => ({ alerts: null, impactWallMs: null, impactMasks: null, jsPeakMiB: null, minScale, maxShed })
 /** The lines of the `## Every capture` table: header, rule, rows. */
 const captureTable = (text) => { const lines = text.split('\n'), at = lines.indexOf('## Every capture') + 2; return lines.slice(at, lines.indexOf('', at)) }
 
@@ -449,8 +451,26 @@ test('extractDiagnostics reads alerts, impact wall time and the JS peak, or null
   assert.equal(JSON.stringify(c), before)
   const memory = { scene: 'tower', rows: { totalBytes: { most: MIB } }, volley: { fired: 50, blasts: 50 } }
   const silent = { demolition: { alerts: [], samples: [], paged: { impacts: { wall: NaN, masks: '50' } } } }
-  for (const none of [null, undefined, {}, capture(), memory, silent, { demolition: { alerts: 'x', samples: {}, paged: null } }]) assert.equal(extractDiagnostics(none), null)
-  assert.deepEqual(extractDiagnostics({ demolition: { paged: { impacts: { wall: 0, masks: 0 } } } }), { alerts: null, impactWallMs: 0, impactMasks: 0, jsPeakMiB: null })
+  for (const none of [null, undefined, {}, memory, silent, { demolition: { alerts: 'x', samples: {}, paged: null } }]) assert.equal(extractDiagnostics(none), null)
+  assert.deepEqual(extractDiagnostics({ demolition: { paged: { impacts: { wall: 0, masks: 0 } } } }), { alerts: null, impactWallMs: 0, impactMasks: 0, jsPeakMiB: null, minScale: null, maxShed: null })
+})
+
+test('extractDiagnostics reads the lowest scale and the most steps shed, with or without a demolition (#2883)', () => {
+  const at = (scale, shed) => ({ scale, governor: { shed } })
+  const calm = { ...capture({ scene: null }), samples: [at(1, 0), at(0.875, 4), at(0.925, 10)], governor: { scale: 0.9, shed: 8 } }
+  assert.equal(calm.demolition, undefined)
+  assert.deepEqual(extractDiagnostics(calm), calmDiagnostics(0.875, 10))
+  // The run's last state counts too, and a sample's own scale is the one read.
+  assert.deepEqual(extractDiagnostics({ ...calm, governor: { scale: 0.85, shed: 12 } }), calmDiagnostics(0.85, 12))
+  assert.deepEqual(extractDiagnostics({ samples: [{ scale: 0.9, governor: { scale: 0.5, shed: 1 } }] }), calmDiagnostics(0.9, 1))
+  assert.deepEqual(extractDiagnostics({ governor: { scale: 0.87654, shed: 0 } }), calmDiagnostics(0.877, 0))
+  assert.deepEqual(extractDiagnostics({ samples: [{ scale: 0.7 }] }), calmDiagnostics(0.7, null))
+  assert.deepEqual(extractDiagnostics({ samples: [{ governor: { shed: 3 } }] }), calmDiagnostics(null, 3))
+  // No reading: negative, not finite, not a number, or no sample at all.
+  assert.deepEqual(extractDiagnostics({ samples: [null, at(-1, -2), at(NaN, Infinity), at('0.1', '99'), {}, at(0.95, 2)], governor: { scale: -Infinity, shed: NaN } }), calmDiagnostics(0.95, 2))
+  for (const samples of [undefined, null, 'x', {}, [], [null, at(-1, -1), at(NaN, NaN)]]) assert.equal(extractDiagnostics({ samples, governor: null }), null)
+  // More samples than a call takes arguments.
+  assert.deepEqual(extractDiagnostics({ samples: Array.from({ length: 300_000 }, (_, i) => (i === 150_000 ? at(0.7, 9) : at(1, 0))) }), calmDiagnostics(0.7, 9))
 })
 
 test('an alert name cannot reach a prototype, and one named like a method still counts (#2883)', () => {
@@ -468,35 +488,39 @@ test('extractDiagnostics takes a long recording, trims names and refuses negativ
   const read = (demolition) => extractDiagnostics({ demolition })
   assert.deepEqual(read({ alerts: [' late ', 'late', 'late\r\n', '  ', '\t\n', ' __proto__ ', 'a'] }).alerts, { a: 1, late: 3 })
   assert.equal(read({ alerts: ['   '], samples: [{ js: -1 }, null], paged: { impacts: { wall: -0.01, masks: -1 } } }), null)
-  assert.deepEqual(read({ samples: [{ js: -5 * MIB }, { js: 0 }, { js: Infinity }], paged: { impacts: { wall: 0, masks: 0 } } }), { alerts: null, impactWallMs: 0, impactMasks: 0, jsPeakMiB: 0 })
+  assert.deepEqual(read({ samples: [{ js: -5 * MIB }, { js: 0 }, { js: Infinity }], paged: { impacts: { wall: 0, masks: 0 } } }), { alerts: null, impactWallMs: 0, impactMasks: 0, jsPeakMiB: 0, minScale: null, maxShed: null })
 })
 
 test('a verbose table survives malformed stored runs and carriage returns (#2883)', () => {
   const pairs = buildPairs(rowsOf(three({ over: 100 }), three({ over: 60 })), FIRE), judgement = judgePairedSeries(pairs, FIRE)
   const rowWith = (cand) => captureTable(buildScoreboard({ preset: FIRE, pairs: [{ ...pairs[0], cand: { ...pairs[0].cand, ...cand } }], judgement, verbose: true }).md).at(-1)
   for (const alerts of [['late', 'late'], 'late', 7, true, null, {}]) {
-    assert.equal(rowWith({ diagnostics: { ...LOUD_DIAGNOSTICS, alerts } }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 23 | 36.1 | 844.5 | — | — |', JSON.stringify(alerts))
+    assert.equal(rowWith({ diagnostics: { ...LOUD_DIAGNOSTICS, alerts } }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 23 | 1 / 0 | 36.1 | 844.5 | — | — |', JSON.stringify(alerts))
   }
-  assert.equal(rowWith({ work: undefined }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | — | — | — | — | — |')
-  assert.equal(rowWith({ exclusionReasons: ['a\r\nb\rc\nd|e'] }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 23 | — | — | — | a b c d\\|e |')
+  assert.equal(rowWith({ work: undefined }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | — | 1 / 0 | — | — | — | — |')
+  assert.equal(rowWith({ exclusionReasons: ['a\r\nb\rc\nd|e'] }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 23 | 1 / 0 | — | — | — | a b c d\\|e |')
+  // An older matched.json has no scale or shed, and a stored one may hold anything there.
+  const governed = (minScale, maxShed) => rowWith({ diagnostics: { ...LOUD_DIAGNOSTICS, minScale, maxShed } }).split(' | ')[9]
+  for (const [scale, shed, text] of [[0.875, 10, '0.875 / 10'], [1, 2, '1 / 2'], [0, 0, '0 / 0'], [0.9, null, '0.9 / —'], [undefined, 4, '— / 4'], [undefined, undefined, '—'], [-1, NaN, '—'], ['1', {}, '—']]) assert.equal(governed(scale, shed), text)
+  assert.equal(rowWith({ diagnostics: null }).split(' | ')[9], '—')
 })
 
 test('diagnostics follow a run into the pairs and scoreboard.json, and judge nothing (#2883)', () => {
   const rows = (demolition) => rowsOf(three({ over: 100 }), three({ over: 60 })).map((row) => ({ ...row, cand: { capture: diagnosed(demolition, { over: 60 }) } }))
   const pairs = buildPairs(rows(LOUD), FIRE), judgement = judgePairedSeries(pairs, FIRE)
   assert.deepEqual(judgement, judgePairedSeries(buildPairs(rows({}), FIRE), FIRE))
-  assert.equal(pairs[0].base.diagnostics, null)
+  assert.deepEqual(pairs[0].base.diagnostics, calmDiagnostics(1, 0))
   assert.deepEqual(pairs[0].cand.diagnostics, LOUD_DIAGNOSTICS)
   // A run read back from matched.json has no capture: it keeps what it had, and an older one has none.
   assert.deepEqual(buildPairs(pairs, FIRE)[0].cand.diagnostics, LOUD_DIAGNOSTICS)
   assert.equal(buildPairs([{ pair: 1, order: 'AB', base: { metrics: {} } }], FIRE)[0].base.diagnostics, null)
   const { captures } = buildScoreboard({ preset: FIRE, pairs, judgement }).json
-  assert.deepEqual(captures.map((c) => c.diagnostics), [null, LOUD_DIAGNOSTICS, null, LOUD_DIAGNOSTICS, null, LOUD_DIAGNOSTICS])
+  assert.deepEqual(captures.map((c) => c.diagnostics), [0, 1, 2].flatMap(() => [calmDiagnostics(1, 0), LOUD_DIAGNOSTICS]))
 })
 
-test('the default scoreboard is unchanged, and verbose adds four columns to its captures (#2883)', () => {
+test('the default scoreboard is unchanged, and verbose adds five columns to its captures (#2883)', () => {
   const rows = rowsOf(three({ over: 100 }), three({ over: 60 }))
-  rows[0].cand.capture = diagnosed(LOUD, { over: 60, duration: 24.06 })
+  rows[0].cand.capture = diagnosed(LOUD, { over: 60, duration: 24.06, scale: 0.875, shed: 10 })
   rows[1].cand.capture = diagnosed({ alerts: ['a|b\nc'] }, { over: 60 })
   rows[2].cand.capture = null
   const pairs = buildPairs(rows, FIRE), judgement = judgePairedSeries(pairs, FIRE)
@@ -542,14 +566,14 @@ Paired lateGaps deltas (candidate − base): -40, -40. 2 wins, 0 ties, 0 losses,
   const verbose = board({ verbose: true })
   assert.deepEqual(verbose.json, board({}).json)
   assert.deepEqual(captureTable(verbose.md), [
-    '| Pair | Order | Side | Counted | lateGaps | Worst gap ms | Late compiles | Exit | Duration s | Impact wall ms | JS peak MiB | Alerts | Excluded because |',
-    `|${' --- |'.repeat(13)}`,
-    '| 1 | AB | base | yes | 100 | 50 | 0 | — | 23 | — | — | — | — |',
-    '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 24.06 | 36.1 | 844.5 | asleep_unsupported×2, vehicle_overlap | — |',
-    '| 2 | BA | base | yes | 100 | 50 | 0 | — | 23 | — | — | — | — |',
-    '| 2 | BA | cand | yes | 60 | 50 | 0 | — | 23 | — | — | a\\|b c | — |',
-    '| 3 | AB | base | no | 100 | 50 | 0 | — | 23 | — | — | — | its partner or the pair |',
-    '| 3 | AB | cand | no | — | — | — | — | — | — | — | — | no-capture: the harness wrote no JSON |',
+    '| Pair | Order | Side | Counted | lateGaps | Worst gap ms | Late compiles | Exit | Duration s | Scale / shed | Impact wall ms | JS peak MiB | Alerts | Excluded because |',
+    `|${' --- |'.repeat(14)}`,
+    '| 1 | AB | base | yes | 100 | 50 | 0 | — | 23 | 1 / 0 | — | — | — | — |',
+    '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 24.06 | 0.875 / 10 | 36.1 | 844.5 | asleep_unsupported×2, vehicle_overlap | — |',
+    '| 2 | BA | base | yes | 100 | 50 | 0 | — | 23 | 1 / 0 | — | — | — | — |',
+    '| 2 | BA | cand | yes | 60 | 50 | 0 | — | 23 | 1 / 0 | — | — | a\\|b c | — |',
+    '| 3 | AB | base | no | 100 | 50 | 0 | — | 23 | 1 / 0 | — | — | — | its partner or the pair |',
+    '| 3 | AB | cand | no | — | — | — | — | — | — | — | — | — | no-capture: the harness wrote no JSON |',
   ])
   // Nothing but that table moves.
   assert.equal(verbose.md.replace(captureTable(verbose.md).join('\n'), captureTable(plain).join('\n')), plain)
@@ -583,7 +607,7 @@ test('judge takes a series folder, and --verbose prints the scoreboard without w
   const verbose = ab('judge', dir, '--verbose')
   assert.equal(verbose.status, 0, verbose.stderr)
   assert.ok(verbose.stdout.startsWith(`${plain.stdout}\n# A/B gate · clay-fire: SHIP\n`), verbose.stdout)
-  assert.match(verbose.stdout, /\| 1 \| AB \| cand \| yes \| 60 \| 50 \| 0 \| 1 \| 23 \| 36\.1 \| 844\.5 \| asleep_unsupported×2, vehicle_overlap \| — \|/)
+  assert.match(verbose.stdout, /\| 1 \| AB \| cand \| yes \| 60 \| 50 \| 0 \| 1 \| 23 \| 1 \/ 0 \| 36\.1 \| 844\.5 \| asleep_unsupported×2, vehicle_overlap \| — \|/)
   const short = ab('judge', file, '-v')
   assert.equal(short.status, 0, short.stderr)
   assert.equal(short.stdout, verbose.stdout)
@@ -597,7 +621,7 @@ test('judge takes a series folder, and --verbose prints the scoreboard without w
   assert.equal(ab('judge', dir, '--out', out).status, 0)
   assert.doesNotMatch(md(), /Duration s/)
   assert.equal(ab('judge', dir, '--out', out, '--verbose').status, 0)
-  assert.match(md(), /\| Exit \| Duration s \| Impact wall ms \| JS peak MiB \| Alerts \| Excluded because \|/)
+  assert.match(md(), /\| Exit \| Duration s \| Scale \/ shed \| Impact wall ms \| JS peak MiB \| Alerts \| Excluded because \|/)
 
   const empty = join(tmp, 'empty')
   mkdirSync(empty)

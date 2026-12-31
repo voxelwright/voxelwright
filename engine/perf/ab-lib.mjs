@@ -154,12 +154,23 @@ export function extractDiagnostics(capture) {
     const js = reading(s?.js)
     if (js !== null && (peak === null || js > peak)) peak = js
   }
+  // The governor lowers the render scale and sheds quality steps to hold the frame rate, which hides GPU time.
+  let minScale = null, maxShed = null
+  const governed = (scale, shed) => {
+    const s = reading(scale), q = reading(shed)
+    if (s !== null && (minScale === null || s < minScale)) minScale = s
+    if (q !== null && (maxShed === null || q > maxShed)) maxShed = q
+  }
+  for (const s of Array.isArray(capture?.samples) ? capture.samples : []) governed(s?.scale, s?.governor?.shed)
+  governed(capture?.governor?.scale, capture?.governor?.shed)
   const wall = reading(impacts?.wall)
   const out = {
     alerts: counts.size ? Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : null,
     impactWallMs: wall === null ? null : round(wall, 1),
     impactMasks: reading(impacts?.masks),
     jsPeakMiB: peak === null ? null : round(peak / 1048576, 1),
+    minScale: minScale === null ? null : round(minScale, 3),
+    maxShed: maxShed === null ? null : round(maxShed, 3),
   }
   return Object.values(out).some((v) => v !== null) ? out : null
 }
@@ -334,6 +345,11 @@ export function judgePairedSeries(pairs, p, { metric = p.metric, minPairs = p.mi
 
 const dash = '—'
 const fmt = (v) => (v === null || v === undefined ? dash : String(round(v, 2)))
+/** The lowest render scale and the most quality steps shed. The scale moves in steps of 0.025, so it keeps three places. */
+const governorCell = (d) => {
+  const [scale, shed] = [reading(d?.minScale), reading(d?.maxShed)].map((v) => (v === null ? dash : String(round(v, 3))))
+  return scale === dash && shed === dash ? dash : `${scale} / ${shed}`
+}
 const cell = (spread, n) => (spread ? (n < 2 ? `${fmt(spread.median)}†` : `${fmt(spread.median)} (${fmt(spread.min)}–${fmt(spread.max)})`) : dash)
 /** A matched.json may hold anything under `alerts`: only a plain record of counts is listed. */
 const alertList = (alerts) => (alerts && typeof alerts === 'object' && !Array.isArray(alerts)
@@ -378,8 +394,8 @@ export function buildScoreboard({ preset: p, pairs, judgement, base = '', cand =
 
   const line = (cells) => `| ${cells.map((c) => String(c).replaceAll('|', '\\|').replace(/\r?\n|\r/g, ' ')).join(' | ')} |`
   const s = judgement.stats[judgement.metric]
-  const extraHeads = verbose ? ['Duration s', 'Impact wall ms', 'JS peak MiB', 'Alerts'] : []
-  const extraCells = ({ work, diagnostics: d }) => (verbose ? [fmt(work?.durationS), fmt(d?.impactWallMs), fmt(d?.jsPeakMiB), alertList(d?.alerts)] : [])
+  const extraHeads = verbose ? ['Duration s', 'Scale / shed', 'Impact wall ms', 'JS peak MiB', 'Alerts'] : []
+  const extraCells = ({ work, diagnostics: d }) => (verbose ? [fmt(work?.durationS), governorCell(d), fmt(d?.impactWallMs), fmt(d?.jsPeakMiB), alertList(d?.alerts)] : [])
   const md = [
     `# A/B gate · ${p.name}: ${judgement.verdict}`,
     '',
