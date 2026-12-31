@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Capture pixel-aligned game frames at exact street-photograph pinhole cameras (#1867).
 //
 //   node engine/bay/recon/photograph.ts --shots shots.json --out ~/.cache/vw-1867/out \
@@ -19,6 +18,150 @@ import { parseArgs } from 'node:util'
 import { plain } from '../../player/serve.ts'
 import { launchChrome, turn } from '../../test/kit.mjs'
 import { overlay } from '../../test/sf-overlay.mjs'
+import type { Browser, Page } from 'playwright'
+import type { PageEngine } from '../../../scripts/typescript/page-globals.ts'
+import type { Edit } from '../../page/edits.ts'
+import type { People } from '../../page/people.ts'
+import type { World } from '../../page/world.ts'
+import type { Vec3 } from '../../sf/shapes.ts'
+
+/** A pinhole camera: `centre` in world metres, `heading` and `pitch` in radians, the picture's size and focal length in pixels (world.py `View`). */
+export interface Pinhole { centre: Vec3; heading: number; pitch: number; w: number; h: number; f: number }
+/** One picture to take. What it leaves out is as `PhotographOptions` say. */
+export interface Shot extends Pinhole {
+  name: string
+  hour?: number
+  /** Also write each pixel's distance and the cell it hit. */
+  depth?: boolean
+  /** Render wider and resample, also where the exact picture could be rendered. */
+  forceResample?: boolean
+  cells?: CellsSpec | CellsSpec[]
+  /** The table to take from a cells file that holds several. */
+  cellsKey?: string
+}
+/** Runs of cells, `x0, x1 (exclusive), y, z, kind`: one after another, or a row each (cells.py `runs`). */
+type Runs = number[] | number[][]
+/** A table of cells as build.py writes it. `box` is read only where there are no runs. */
+interface CellsTable { runs?: Runs; rows?: Runs; box?: number[] }
+/** Cells to lay before a picture: a file (`path`, or `path:key` for one of several tables in it), or the table itself. */
+export type CellsSpec = string | { path: string; key?: string } | (CellsTable & { path?: undefined; label?: string; key?: string })
+/** What a cells file may hold: a table, or several by name. `loadCellsSpec` refuses anything else. */
+type CellsData = Runs | CellsTable | Record<string, Runs | CellsTable>
+/** Runs with no table round them, so no box is said. */
+type LooseRuns = Runs & { box?: undefined }
+/** Low corner, then high corner (exclusive): x, y, z of each, in cells. */
+type CellBox = Edit['box']
+/** A table of cells ready to lay. */
+export interface LoadedCells { label: string; runs: Int32Array<ArrayBuffer>; box: CellBox; nCells: number }
+/** Part of a table that the engine takes as one edit. */
+export interface CellsChunk { runs: Int32Array<ArrayBuffer>; box: CellBox }
+/** What was laid, and how much of it the world then read back. `intruders` are cleared cells that the city filled again. */
+export interface CellsSummary {
+  loaded: number
+  equal: number
+  intruders?: number
+  allEqual: boolean
+  chunks: number
+  editSeq?: number
+  files: { label: string; cells: number; box: CellBox }[]
+}
+/** The size to render at, the field of view to ask the engine for, and the one the shot wants. */
+export interface ProjectionPlan {
+  plannedMode: 'native' | 'resampled'
+  renderW: number
+  renderH: number
+  fovAskDeg: number
+  wantTanHalf: number
+  wantFovYDeg: number
+  wantFovXDeg: number
+}
+/** How to take a shot, settled from the shot and the options. */
+interface CaptureSettings { hour: number; wantDepth: boolean; forceResample: boolean; /** Milliseconds. */ timeout: number }
+/** Where every pixel's ray ended: `depthBase64` a uint16 a pixel, `cellsBase64` four int32 (x, y, z, kind). */
+interface CapturedDepth { w: number; h: number; visDims: [w: number, h: number]; hitPixels: number; totalPixels: number; depthBase64: string; cellsBase64: string }
+/** What the page answers where its picture does not reach as far to the sides as the shot asks. */
+interface TooNarrow { needWider: true; cw: number; ch: number; tanHalf: number; renderedF: number }
+/** What the page answers for a picture: the PNG, and what it was drawn from and with. */
+interface CapturedFrame {
+  needWider: false
+  mode: 'native' | 'resampled'
+  resampled: boolean
+  pngBase64: string
+  depthOut: CapturedDepth | null
+  release: string | null
+  rendered: {
+    w: number; h: number; f: number; tanHalf: number; fovYDeg: number; fovXDeg: number
+    canvas: [w: number, h: number]
+    scale: number
+    taa: boolean
+    taaSharpness: number
+    sparseVis: boolean
+    jitter: [x: number, y: number]
+  }
+  /** `eyeCells` is in cells, the directions are unit vectors. */
+  camera: { eyeCells: number[]; forward: number[]; right: number[]; up: number[]; pose: { x: number; y: number; z: number; yaw: number; pitch: number } }
+  scene: { weather: string; hour: number | null; rain: number; fog: number; tool: string; hudHidden: boolean; streetEnabled: boolean; peopleCount: number }
+  world: { editSeq: number; ready: number; wanted: number; stale: number; refused: number; failedTiles: number; failedFar: number }
+}
+/** `<name>.json` beside each picture. */
+export interface ShotSidecar {
+  name: string
+  image: string
+  capturedAt: string
+  elapsedMs: number
+  release: string | null
+  engineCommit: string
+  dist: string
+  overlay: boolean
+  scene: CapturedFrame['scene']
+  projection: {
+    mode: CapturedFrame['mode']
+    resampled: boolean
+    requested: { w: number; h: number; f: number; tanHalf: number; fovYDeg: number; fovXDeg: number }
+    rendered: CapturedFrame['rendered']
+    camera: { centre: number[]; heading: number; pitch: number; roll: number } & Omit<CapturedFrame['camera'], 'pose'>
+  }
+  cells: CellsSummary
+  world: CapturedFrame['world']
+  depth?: ShotDepth
+}
+/** The two files of a shot taken with `depth`, and how much of the picture hit something. */
+export interface ShotDepth {
+  depthFile: string
+  cellsFile: string
+  w: number
+  h: number
+  visDims: [w: number, h: number]
+  format: { depth: string; cells: string }
+  hitPixels: number
+  totalPixels: number
+  hitShare: number
+}
+export interface PhotographOptions {
+  outDir?: string
+  /** The built city to photograph. */
+  distDir?: string
+  hour?: number
+  depth?: boolean
+  resample?: boolean
+  /** Serve this checkout's own page over the built city. */
+  overlay?: boolean
+  /** Milliseconds. */
+  timeout?: number
+  cells?: CellsSpec | CellsSpec[]
+  cellsKey?: string
+}
+export interface Photograph { name: string; pngPath: string; jsonPath: string; sidecar: ShotSidecar }
+
+/** The page's engine once `openWorldPage` has waited for its world and its march. */
+type DrawnEngine = PageEngine & { readonly world: World; readonly march: NonNullable<PageEngine['march']> }
+/** The field behind a world's `editCount`, which is private to it. Asked for only where there is no `editCount`. */
+interface CountedWorld extends Pick<World, 'editCount'> { editSeq?: number }
+
+declare global {
+  /** The frame at which the canvas had the size `captureOneShot` waits for. */
+  var __reconSizeReadyAt: number | null | undefined
+}
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_DIR = resolve(HERE, '../..')
@@ -31,12 +174,12 @@ const HFOV_CAP_TAN = Math.tan((95 * Math.PI) / 360)
 const MAX_SECTORS_PER_EDIT = 128
 
 /** Exact pinhole basis matching `engine/bay/recon/world.py`'s `View`. */
-export function cameraBasis(heading: number, pitch: number) {
+export function cameraBasis(heading: number, pitch: number): { forward: Vec3; right: Vec3; up: Vec3 } {
   const ch = Math.cos(heading), sh = Math.sin(heading)
   const cp = Math.cos(pitch), sp = Math.sin(pitch)
-  const forward = [sh * cp, sp, -ch * cp]
-  const right = [ch, 0, sh]
-  const up = [
+  const forward: Vec3 = [sh * cp, sp, -ch * cp]
+  const right: Vec3 = [ch, 0, sh]
+  const up: Vec3 = [
     right[1] * forward[2] - right[2] * forward[1],
     right[2] * forward[0] - right[0] * forward[2],
     right[0] * forward[1] - right[1] * forward[0],
@@ -45,7 +188,7 @@ export function cameraBasis(heading: number, pitch: number) {
 }
 
 /** Project a world point (metres) to pixel coordinates `[x, y, depth]`, matching `world.View.project`. */
-export function projectPoint(shot, pointMetres: number[]) {
+export function projectPoint(shot: Pinhole, pointMetres: readonly number[]): [x: number, y: number, depth: number] {
   const { forward, right, up } = cameraBasis(shot.heading, shot.pitch)
   const vx = pointMetres[0] - shot.centre[0]
   const vy = pointMetres[1] - shot.centre[1]
@@ -74,7 +217,7 @@ export function askFovDeg(wantTanHalf: number, aspect: number) {
  * Uses native 1:1 pinhole rendering whenever the engine supports it directly;
  * otherwise plans a wider pinhole render that strictly covers the asked frustum for resampling.
  */
-export function planProjection(shot, { forceResample = false }: { forceResample?: boolean } = {}) {
+export function planProjection(shot: Shot, { forceResample = false }: { forceResample?: boolean } = {}): ProjectionPlan {
   const w = Math.round(shot.w), h = Math.round(shot.h), f = Number(shot.f)
   if (!Number.isInteger(w) || !Number.isInteger(h) || w < 16 || h < 16) {
     throw new Error(`Shot ${shot.name}: invalid dimensions ${shot.w}x${shot.h}`)
@@ -123,7 +266,8 @@ export function planProjection(shot, { forceResample = false }: { forceResample?
 }
 
 /** Parse a `path` or `path:key` cells specifier (avoiding Windows-style issues while supporting POSIX paths). */
-function splitCellsPath(spec: string) {
+function splitCellsPath(spec: string): { path: string; key: string | null }
+function splitCellsPath(spec: unknown): { path: string | null; key: string | null } {
   if (typeof spec !== 'string') return { path: null, key: null }
   const expanded = spec.startsWith('~/') ? join(homedir(), spec.slice(2)) : spec
   if (existsSync(expanded)) return { path: resolve(expanded), key: null }
@@ -140,8 +284,8 @@ function splitCellsPath(spec: string) {
  * Normalize one cells source (file path, `path:key`, `{path, key}`, or inline `{runs|rows, box}`) into
  * `{ label, runs: Int32Array, box: [x0,y0,z0,x1,y1,z1] }`.
  */
-export function loadCellsSpec(spec: string, fallbackKey = null) {
-  let raw, label, chosenKey = fallbackKey
+export function loadCellsSpec(spec: CellsSpec, fallbackKey: string | null = null): LoadedCells {
+  let raw: CellsData, label: string, chosenKey = fallbackKey
   if (typeof spec === 'string') {
     const { path, key } = splitCellsPath(spec)
     chosenKey = key ?? fallbackKey
@@ -160,13 +304,14 @@ export function loadCellsSpec(spec: string, fallbackKey = null) {
     throw new Error(`Invalid cells spec: ${JSON.stringify(spec)}`)
   }
 
-  let table = raw
+  // With a key it is one of the file's tables, and without one the file is a table: the two checks below see to it.
+  let table = raw as LooseRuns | CellsTable
   if (chosenKey !== null && chosenKey !== undefined) {
     if (!table || typeof table !== 'object' || !(chosenKey in table)) {
       const avail = table && typeof table === 'object' ? Object.keys(table).join(', ') : '(none)'
       throw new Error(`Cells key "${chosenKey}" not found in ${label} (available: ${avail})`)
     }
-    table = table[chosenKey]
+    table = (table as Record<string, LooseRuns | CellsTable>)[chosenKey]
   } else if (table && !Array.isArray(table) && !('runs' in table) && !('rows' in table)) {
     const keys = Object.keys(table)
     throw new Error(
@@ -184,7 +329,7 @@ export function loadCellsSpec(spec: string, fallbackKey = null) {
         for (let k = 0; k < 5; k++) flat[i * 5 + k] = r[k]
       }
     } else {
-      flat = Int32Array.from(table)
+      flat = Int32Array.from(table as number[]) // its first is no row
     }
   } else {
     const src = table.runs ?? table.rows
@@ -199,7 +344,7 @@ export function loadCellsSpec(spec: string, fallbackKey = null) {
         for (let k = 0; k < 5; k++) flat[i * 5 + k] = r[k]
       }
     } else {
-      flat = Int32Array.from(src)
+      flat = Int32Array.from(src as number[]) // its first is no row
     }
   }
 
@@ -220,9 +365,9 @@ export function loadCellsSpec(spec: string, fallbackKey = null) {
     if (rz + 1 > z1) z1 = rz + 1
     nCells += rx1 - rx0
   }
-  const box = flat.length
+  const box: CellBox = flat.length
     ? [x0, y0, z0, x1, y1, z1]
-    : (Array.isArray(table?.box) && table.box.length === 6 ? table.box.map(Number) : [0, 0, 0, 0, 0, 0])
+    : (Array.isArray(table?.box) && table.box.length === 6 ? table.box.map(Number) as [number, number, number, number, number, number] : [0, 0, 0, 0, 0, 0])
   return { label, runs: flat, box, nCells }
 }
 
@@ -231,7 +376,7 @@ export function loadCellsSpec(spec: string, fallbackKey = null) {
  * `partition_point` binary search on `y`), where each chunk touches at most `maxSectors` 64x64x64 sectors
  * (well under the engine's 256-sector BMD2 transaction cap).
  */
-export function chunkRuns(runs, maxSectors = MAX_SECTORS_PER_EDIT) {
+export function chunkRuns(runs: ArrayLike<number>, maxSectors = MAX_SECTORS_PER_EDIT): CellsChunk[] {
   const nRuns = runs.length / 5
   const indices = Array.from({ length: nRuns }, (_, i) => i)
   indices.sort((a, b) => {
@@ -239,8 +384,8 @@ export function chunkRuns(runs, maxSectors = MAX_SECTORS_PER_EDIT) {
     return (runs[oa + 2] - runs[ob + 2]) || (runs[oa + 3] - runs[ob + 3]) || (runs[oa] - runs[ob])
   })
 
-  const chunks: { runs: Int32Array<ArrayBuffer>; box: number[] }[] = []
-  let cur = []
+  const chunks: CellsChunk[] = []
+  let cur: number[] = []
   let sectors = new Set<string>()
   let bx0 = Infinity, by0 = Infinity, bz0 = Infinity, bx1 = -Infinity, by1 = -Infinity, bz1 = -Infinity
 
@@ -287,25 +432,25 @@ function detectEngineCommit() {
   }
 }
 
-function normalizeCellsList(cells, cellsKey) {
+function normalizeCellsList(cells: CellsSpec | CellsSpec[] | undefined, cellsKey: string | undefined): LoadedCells[] {
   if (!cells) return []
   const list = Array.isArray(cells) ? cells : [cells]
   return list.map((c) => loadCellsSpec(c, cellsKey ?? null))
 }
 
-function cellsSignature(tables) {
+function cellsSignature(tables: LoadedCells[]) {
   if (!tables.length) return ''
   return tables.map((t) => `${t.label}:${t.runs.length}:${t.box.join(',')}`).join('|')
 }
 
-async function openWorldPage(browser, siteUrl: string, shot, hour, timeout: number) {
+async function openWorldPage(browser: Browser, siteUrl: string, shot: Shot, hour: number, timeout: number) {
   const plan = planProjection(shot, { forceResample: Boolean(shot.forceResample) })
   const context = await browser.newContext({
     viewport: { width: plan.renderW, height: plan.renderH },
     deviceScaleFactor: 1,
   })
   const page = await context.newPage()
-  const pageErrors = []
+  const pageErrors: string[] = []
   const httpErrors: string[] = []
   page.on('pageerror', (err) => pageErrors.push(err.message))
   page.on('response', (res) => { if (res.status() >= 500) httpErrors.push(`${res.status()} ${res.url()}`) })
@@ -372,11 +517,11 @@ async function openWorldPage(browser, siteUrl: string, shot, hour, timeout: numb
   return { context, page, pageErrors, httpErrors }
 }
 
-async function applyAndVerifyCells(page, tables, timeout: number) {
+async function applyAndVerifyCells(page: Page, tables: LoadedCells[], timeout: number): Promise<CellsSummary> {
   if (!tables.length) {
     return { loaded: 0, equal: 0, allEqual: true, chunks: 0, files: [] }
   }
-  const allChunks: { runs: Int32Array<ArrayBuffer>; box: number[] }[] = []
+  const allChunks: CellsChunk[] = []
   for (const t of tables) {
     for (const c of chunkRuns(t.runs)) allChunks.push(c)
   }
@@ -384,8 +529,8 @@ async function applyAndVerifyCells(page, tables, timeout: number) {
   for (let idx = 0; idx < allChunks.length; idx++) {
     const chunk = allChunks[idx]
     const before = await page.evaluate(({ runs, box }) => {
-      const e = globalThis.engine
-      const prevSeq = e.world.editCount ?? e.world.editSeq ?? 0
+      const e = globalThis.engine as DrawnEngine
+      const prevSeq = e.world.editCount ?? (e.world as Pick<World, 'editCount'> as CountedWorld).editSeq ?? 0
       const prevRefused = e.world.stats?.refused ?? 0
       const prevCrashed = e.world.stats?.crashed ?? 0
       const nRuns = runs.length / 5
@@ -398,14 +543,14 @@ async function applyAndVerifyCells(page, tables, timeout: number) {
     }, { runs: Array.from(chunk.runs), box: chunk.box })
 
     await page.waitForFunction(({ wantSeq, prevRefused, prevCrashed }) => {
-      const e = globalThis.engine
+      const e = globalThis.engine as DrawnEngine
       if ((e.world.stats?.refused ?? 0) > prevRefused) {
         throw new Error(`world.edit refused (refused=${e.world.stats.refused})`)
       }
       if ((e.world.stats?.crashed ?? 0) > prevCrashed) {
         throw new Error(`paged world crashed: ${e.world.stats?.lastFailure?.message ?? 'unknown'}`)
       }
-      const seq = e.world.editCount ?? e.world.editSeq ?? 0
+      const seq = e.world.editCount ?? (e.world as Pick<World, 'editCount'> as CountedWorld).editSeq ?? 0
       const submitted = e.world.submittedEditCount ?? seq
       return seq >= wantSeq && submitted === seq
     }, { wantSeq: before.prevSeq + 1, prevRefused: before.prevRefused, prevCrashed: before.prevCrashed }, { timeout })
@@ -413,7 +558,7 @@ async function applyAndVerifyCells(page, tables, timeout: number) {
 
   // Wait for every affected sector and sun tile to rebuild cleanly after the edit commits.
   await page.waitForFunction(() => {
-    const e = globalThis.engine, s = e.world.stats
+    const e = globalThis.engine as DrawnEngine, s = e.world.stats
     return s.wanted === 0 && s.stale === 0 && s.ready > 0 &&
       !e.settling && e.dropping === 0 &&
       e.march.glassReady !== false &&
@@ -422,8 +567,8 @@ async function applyAndVerifyCells(page, tables, timeout: number) {
 
   // Read back every single loaded cell (last-write-wins if tables overlap) via `engine.kind(x, y, z)`.
   const readback = await page.evaluate((serializedTables) => {
-    const e = globalThis.engine
-    const expected = new Map()
+    const e = globalThis.engine as DrawnEngine
+    const expected = new Map<string, [x: number, y: number, z: number, kind: number]>()
     for (const runs of serializedTables) {
       for (let i = 0; i < runs.length; i += 5) {
         const x0 = runs[i], x1 = runs[i + 1], y = runs[i + 2], z = runs[i + 3], kind = runs[i + 4]
@@ -431,15 +576,15 @@ async function applyAndVerifyCells(page, tables, timeout: number) {
       }
     }
     let equal = 0, intruders = 0
-    const mismatches = [], intruding = []
+    const mismatches: { x: number; y: number; z: number; want: number; got: number }[] = [], intruding: { x: number; y: number; z: number; got: number }[] = []
     for (const [x, y, z, want] of expected.values()) {
       const got = e.kind(x, y, z)
       if (got === want) equal++
       else if (want === 0) { intruders++; if (intruding.length < 10) intruding.push({ x, y, z, got }) }
       else if (mismatches.length < 10) mismatches.push({ x, y, z, want, got })
     }
-    return { loaded: expected.size, equal, intruders, intruding, mismatches, editSeq: e.world.editCount ?? e.world.editSeq ?? 0 }
-  }, tables.map((t: { runs: Iterable<unknown> | ArrayLike<unknown> }) => Array.from(t.runs)))
+    return { loaded: expected.size, equal, intruders, intruding, mismatches, editSeq: e.world.editCount ?? (e.world as Pick<World, 'editCount'> as CountedWorld).editSeq ?? 0 }
+  }, tables.map((t) => Array.from(t.runs)))
 
   // Something else of the city (a shop's interior, a lamp post) may stand itself up again in air that was cleared.
   // That is the city's doing and is reported. A wrong solid cell is ours, and no picture is taken of it.
@@ -461,12 +606,12 @@ async function applyAndVerifyCells(page, tables, timeout: number) {
   }
 }
 
-async function captureOneShot(page, shot, { hour, wantDepth, forceResample, timeout }) {
+async function captureOneShot(page: Page, shot: Shot, { hour, wantDepth, forceResample, timeout }: CaptureSettings): Promise<{ raw: CapturedFrame; plan: ProjectionPlan; elapsedMs: number }> {
   const t0 = Date.now()
   const plan = planProjection(shot, { forceResample })
 
   const curSize = await page.evaluate(() => {
-    const c = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+    const c = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
     return { innerW: innerWidth, innerH: innerHeight, canvasW: c?.width ?? 0, canvasH: c?.height ?? 0 }
   })
   if (curSize.innerW !== plan.renderW || curSize.innerH !== plan.renderH) {
@@ -499,8 +644,8 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
   // world settle, and >= 8 fresh frames (with >= 3 frames after canvas reached its target size).
   try {
     await page.waitForFunction(({ renderW, renderH, minFrames, wantDepth }) => {
-      const e = globalThis.engine, s = e.world.stats
-      const c = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+      const e = globalThis.engine as DrawnEngine, s = e.world.stats
+      const c = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
       if (!c || c.width < 16 || c.height < 16) return false
       const sizeSettled = (c.width === renderW && c.height === renderH) || (innerWidth === renderW && innerHeight === renderH && e.frames >= minFrames + 12)
       if (!sizeSettled) {
@@ -526,7 +671,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
   } catch (err) {
     const diag = await page.evaluate(({ renderW, renderH, minFrames }) => {
       const e = globalThis.engine, s = e?.world?.stats
-      const c = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+      const c = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
       return {
         renderW, renderH, minFrames,
         inner: [innerWidth, innerHeight],
@@ -542,21 +687,21 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
         resting: e?.resting, idling: e?.idling,
       }
     }, { renderW: plan.renderW, renderH: plan.renderH, minFrames: startFrames + 8 }).catch(() => null)
-    throw new Error(`Shot ${shot.name}: timed out waiting for settle (${err.message}); state=${JSON.stringify(diag)}`)
+    throw new Error(`Shot ${shot.name}: timed out waiting for settle (${(err as Error).message}); state=${JSON.stringify(diag)}`)
   } finally {
     await page.evaluate(() => { globalThis.__reconSizeReadyAt = null }).catch(() => {})
   }
 
   // Atomically capture canvas RGBA (+ optional vis0/vis1 depth & first-hit cells) in the microtask right after a draw.
-  const raw = await page.evaluate(async ({ wantW, wantH, wantF, wantTanHalf, wantDepth, forceResample }) => {
-    const e = globalThis.engine
-    const worldCanvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+  const raw = await page.evaluate(async ({ wantW, wantH, wantF, wantTanHalf, wantDepth, forceResample }): Promise<CapturedFrame | TooNarrow> => {
+    const e = globalThis.engine as DrawnEngine
+    const worldCanvas = document.querySelector<HTMLCanvasElement>('body > canvas') ?? document.querySelector('canvas')
     if (!worldCanvas || !worldCanvas.width || !worldCanvas.height) {
       throw new Error('World canvas missing or zero-sized')
     }
 
     // Wait for a freshly rendered frame and run in its microtask immediately after queue.submit().
-    await new Promise((resolveFrame, rejectFrame) => {
+    await new Promise<number | void>((resolveFrame, rejectFrame) => {
       if (typeof e.watch !== 'function') { requestAnimationFrame(resolveFrame); return }
       let off = () => {}
       const timer = setTimeout(() => { off(); rejectFrame(new Error('Timed out waiting for rendered frame')) }, 15_000)
@@ -649,7 +794,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
       throw new Error(`Captured world canvas is blank (opaqueSamples=${opaque}, nonZeroSamples=${nonZero})`)
     }
 
-    let pngBase64
+    let pngBase64: string
     if (isNative) {
       pngBase64 = rawDataUrl.split(',')[1]
     } else {
@@ -695,7 +840,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
       const outCanvas = document.createElement('canvas')
       outCanvas.width = wantW
       outCanvas.height = wantH
-      const outCtx = outCanvas.getContext('2d')
+      const outCtx = outCanvas.getContext('2d')! // the decode above had one
       const outImg = outCtx.createImageData(wantW, wantH)
       const outData = outImg.data
       for (let oy = 0; oy < wantH; oy++) {
@@ -735,7 +880,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     probe.width = 0
     probe.height = 0
 
-    let depthOut = null
+    let depthOut: CapturedDepth | null = null
     if (visRead) {
       const { vw, vh, bytesPerRow, buf0, buf1 } = visRead
       try {
@@ -827,10 +972,10 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
         tool: e.tool,
         hudHidden: true,
         streetEnabled: Boolean(e.street?.enabled),
-        peopleCount: e.folk?.count ?? 0,
+        peopleCount: (e.folk as People & { count?: number })?.count ?? 0, // `People` has no `count`, so this is always 0 (`drawn.people` is what a frame drew)
       },
       world: {
-        editSeq: e.world.editCount ?? e.world.editSeq ?? 0,
+        editSeq: e.world.editCount ?? (e.world as Pick<World, 'editCount'> as CountedWorld).editSeq ?? 0,
         ready: e.world.stats.ready,
         wanted: e.world.stats.wanted,
         stale: e.world.stats.stale,
@@ -883,7 +1028,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
  * Photograph one or more shots in the running game and write `<name>.png` and `<name>.json`
  * (plus `<name>.depth` and `<name>.cells.bin` when `depth: true`) into `outDir`.
  */
-export async function photographShots(shots, options = {}) {
+export async function photographShots(shots: Shot[], options: PhotographOptions = {}): Promise<Photograph[]> {
   if (!Array.isArray(shots) || !shots.length) {
     throw new Error('photographShots: expected a non-empty array of shots')
   }
@@ -901,7 +1046,7 @@ export async function photographShots(shots, options = {}) {
   }
   mkdirSync(outDir, { recursive: true })
 
-  let releaseFromDist = null
+  let releaseFromDist: string | null = null
   try {
     releaseFromDist = JSON.parse(readFileSync(join(distDir, 'sf', 'current.json'), 'utf8')).release ?? null
   } catch { /* read from page instead */ }
@@ -912,14 +1057,14 @@ export async function photographShots(shots, options = {}) {
     : await plain(distDir, '127.0.0.1', 0)
 
   const giveTurn = await turn()
-  let browser = null
-  let session = null
-  let loadedSig = null
-  let loadedCellSummary = { loaded: 0, equal: 0, allEqual: true, chunks: 0, files: [] }
-  const results = []
+  let browser: Browser | null = null
+  let session: Awaited<ReturnType<typeof openWorldPage>> | null = null
+  let loadedSig: string | null = null
+  let loadedCellSummary: CellsSummary = { loaded: 0, equal: 0, allEqual: true, chunks: 0, files: [] }
+  const results: Photograph[] = []
 
   try {
-    browser = await launchChrome()
+    browser = await launchChrome() as Browser
     for (const shot of shots) {
       if (!shot?.name || !Array.isArray(shot.centre) || shot.centre.length !== 3) {
         throw new Error(`Invalid shot entry: ${JSON.stringify(shot)}`)
@@ -958,7 +1103,7 @@ export async function photographShots(shots, options = {}) {
       const jsonPath = join(outDir, `${safeName}.json`)
       writeFileSync(pngPath, Buffer.from(raw.pngBase64, 'base64'))
 
-      let depthMeta = null
+      let depthMeta: ShotDepth | null = null
       if (raw.depthOut) {
         const depthPath = join(outDir, `${safeName}.depth`)
         const cellsPath = join(outDir, `${safeName}.cells.bin`)
@@ -980,7 +1125,7 @@ export async function photographShots(shots, options = {}) {
         }
       }
 
-      const sidecar = {
+      const sidecar: ShotSidecar = {
         name: safeName,
         image: `${safeName}.png`,
         capturedAt: new Date().toISOString(),
@@ -1062,14 +1207,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(opts.help ? 0 : 2)
   }
 
-  let shots
+  let shots: Shot[]
   if (opts.shots) {
-    const raw = JSON.parse(readFileSync(resolve(String(opts.shots)), 'utf8'))
+    // beside.py's shots.json, or a list written by hand. `photographShots` refuses a shot without a name, a centre or a true size.
+    const raw: Shot[] | { shots: Shot[] } = JSON.parse(readFileSync(resolve(String(opts.shots)), 'utf8'))
     shots = Array.isArray(raw) ? raw : raw.shots
   } else {
     shots = [{
       name: String(opts.name ?? 'shot'),
-      centre: String(opts.centre).split(',').map(Number),
+      centre: String(opts.centre).split(',').map(Number) as Vec3, // `photographShots` refuses any other count
       heading: Number(opts.heading),
       pitch: Number(opts.pitch),
       w: Number(opts.w),
