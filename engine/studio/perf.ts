@@ -35,6 +35,9 @@ type ChildFailure = import('node:child_process').ExecFileException & { stderr?: 
 const text = { type: 'string', minLength: 1 }
 const choice = (...values: string[]) => ({ type: 'string', enum: values })
 const count = { type: 'integer', minimum: 1 }
+// ENGINE_PASSES of perf/shader-isa.mjs, which stays out of Studio's startup path. perf/mcp-perf.test.mjs holds the two equal.
+const enginePasses = ['marchVis', 'marchShade', 'taa', 'puffs', 'marchRefl', 'far', 'gi', 'gtao', 'froxelFog', 'glow', 'pagedCascadeMips']
+const enginePass = { ...choice('all', ...enginePasses), description: 'all is marchVis, marchShade, taa and puffs. Ask for the others by name.' }
 const worktreePath = { type: 'string', minLength: 1, description: 'Optional worktree root path (defaults to MCP server checkout). Relative paths in arguments resolve inside this directory.' }
 const tool = (name: string, description: string, properties: Record<string, ArgumentSpec>, required = ['action']): PerfTool => ({
   name: 'game_perf_' + name, description,
@@ -43,7 +46,7 @@ const tool = (name: string, description: string, properties: Record<string, Argu
 
 export const perfTools = [
   tool('isa', 'Inspect Vulkan shader statistics. Supply exactly one WGSL path, vxshader path, engine pass, or diff pair of WGSL paths (before, after).', {
-    wgsl: text, vxshader: text, pass: choice('marchVis', 'marchShade', 'taa', 'puffs', 'all'),
+    wgsl: text, vxshader: text, pass: enginePass,
     diff: { type: 'array', items: text, minItems: 2, maxItems: 2 },
     stage: choice('compute', 'fragment', 'vertex'), entryPoint: text, pipeline: text,
   }, []),
@@ -70,7 +73,7 @@ export const perfTools = [
   tool('ceilings', 'Rank the Pareto ceilings across Perf Lab reports. fuse reads saved JSON reports: isa, frame, autopsy, mem, tape. scan runs the chosen sources first: isa true, frameVis, frameShade, autopsy trace, mem timeline, tape.', {
     action: choice('fuse', 'scan'),
     isa: { anyOf: [text, { type: 'boolean' }], description: 'fuse: saved ISA report path. scan: true to inspect the engine passes.' },
-    isaPass: choice('all', 'marchVis', 'marchShade', 'taa', 'puffs'),
+    isaPass: enginePass,
     frame: { type: 'array', items: text, minItems: 1, description: 'fuse only: saved frame ablation report paths.' },
     frameVis: { type: 'boolean' }, frameShade: { type: 'boolean' }, view: choice('clay-calm', 'clay-wide', 'tower'),
     size: { ...text, description: 'scan with frameVis/frameShade: viewport WxH override (defaults by view: 3384x1289 for clay-wide, 1920x1080 for clay-calm/tower)' },

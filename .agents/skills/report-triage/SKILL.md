@@ -34,7 +34,7 @@ Process at most **2–3 highest-priority actionable clusters per run** (urgent f
    ```sh
    node scripts/report-triage.ts brief <cluster_id>
    ```
-2. **Look before you diagnose.** Open every downloaded screenshot (`*.shot.*`) at full size with `read_file`, and inspect the v3 `*.trace-summary.json` (`perf` aggregates, `governor`, `readiness`, `previousCrash`, `anomaliesByKind`, and top-10 deduplicated `anomalies` with structured `detail`). Check the brief's `## Recommended Perf Lab Commands` section (`guide/perf-lab.md`) to pick the matching diagnostic tool (`autopsy`, `readiness`, `mem`, `sim-lab`, `sim-gate`, `damage`, `frame`, `isa`, `ab`) before editing code.
+2. **Look before you diagnose.** Open every downloaded screenshot (`*.shot.*`) at full size with `read_file`, and inspect the v3 `*.trace-summary.json` (`perf` aggregates, `governor`, `readiness`, `previousCrash`, `anomaliesByKind`, and top-10 deduplicated `anomalies` with structured `detail`). Check the brief's `## Recommended Perf Lab Commands` section (`guide/perf-lab.md`) to pick the matching diagnostic tool before editing code. It routes stalls to `timeline` and `autopsy`, memory and lost devices to `mem` and `mobile-telemetry`, GPU load to `frame`, `roofline`, `isa` and `gpu-counters`, compiles and GPU errors to `readiness`, `shader-audit` and `shader-lint`, rendering glitches to `shader-qa`, `look-dev` and `frame pixel`, and physics to `sim-lab`, `sim-gate` and `damage`. `<...>` are paths you fill in.
 3. **Check `origin/main` and GitHub first.**
    - Compare the report's `commit` against `git log origin/main`. If already fixed on `origin/main` (verify in code or replay), mark resolved without opening a duplicate issue:
      ```sh

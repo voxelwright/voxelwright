@@ -30,10 +30,14 @@ Run Perf Lab subcommands via `npm --prefix engine run -s perf -- <subcommand>` (
 | Symptom | Tool & flags |
 |---|---|
 | Stutter / hitch (`frame_stall`) | `node engine/test/play-gate.mjs --trace <dir>` then `autopsy <dir> --symbols <symbols> --dist <dist> --onsets --drill <fn>` |
-| Compile hitch / `cold_draw` / late compiles | `node engine/perf/readiness.mjs run --dist <dist>` |
+| Stall that crosses threads (`paged_stall`, `worker_lost`) | `node engine/test/play-gate.mjs --trace <dir>` then `npm --prefix engine run -s perf -- timeline --autopsy <dir> --top 10` |
+| Compile hitch / `cold_draw` / late compiles | `node engine/perf/readiness.mjs run --dist <dist> --out <dir>` then `npm --prefix engine run -s perf -- shader-audit --pass all --bench-compile --readiness <dir>/report.json` |
+| Shader error (`gpu_fault` that kept the device) | `npm --prefix engine run -s perf -- shader-lint --pass all --validate` |
 | OOM / `memory_pressure` / `unclean_exit` | `node engine/perf/mem-ledger.mjs run --profile phone --route tower --dist <dist>` |
+| Phone tab killed / `device_lost` in the field | `npm --prefix engine run -s perf -- mobile-telemetry aggregate --group-by device` and `npm --prefix engine run -s perf -- mobile-telemetry regress` |
 | Demolition / physics lag / `asleep_unsupported` / `paged_stall` | `npm --prefix engine run -s perf -- sim-lab --scenario all --causes`, `npm --prefix engine run -s perf -- sim-gate`, and `npm --prefix engine run -s perf -- damage run --scene drive --dist <dist> --impacts --transitions --causes` (backed by `bodies_anomalies_*` in `engine/page/anomalies.ts`) |
-| GPU / shader slowness (`low_frame_rate`) | `node engine/perf/frame-lab.mjs bench --view clay-wide --pass march-shade --passes` and `node engine/perf/shader-isa.mjs --pass marchShade` |
+| GPU / shader slowness (`low_frame_rate`) | `node engine/perf/frame-lab.mjs bench --view clay-wide --pass march-shade --passes` and `node engine/perf/shader-isa.mjs --pass marchShade`; `npm --prefix engine run -s perf -- roofline --census <play.json>` ranks the passes |
+| Wrong pixel, shimmer, seam, or a changed look | `npm --prefix engine run -s perf -- frame pixel --view clay-wide --at-px X,Y`, `npm --prefix engine run -s perf -- shader-qa run --dist <dist> --out <dir>`, `npm --prefix engine run -s perf -- look-dev compare --base <dir> --cand <dir> --contact-sheet <sheet.png>` |
 | Proving a perf fix (paired A/B) | `ab run --preset <preset> --base <base-dist> --cand <cand-dist> --pairs 3 --verbose` |
 
 ## Rules

@@ -21,7 +21,7 @@ export const SUBCOMMANDS = Object.freeze([
   {
     name: 'frame',
     script: 'frame-lab.mjs',
-    summary: 'Freeze a live WebGPU frame and ABBA-benchmark or ablate shader variants with pixel diffs',
+    summary: 'Freeze a live WebGPU frame to ABBA-benchmark or ablate shader variants, or inspect its pixels, worklists and heatmaps',
     example: 'node engine/perf/cli.mjs frame ablate --pass march-shade --preset shade-flags --view clay-wide --json',
   },
   {
@@ -90,9 +90,58 @@ export const SUBCOMMANDS = Object.freeze([
     summary: 'Sweep six weather states by six drive views for compile starts, late compiles and cold draws',
     example: 'node engine/perf/cli.mjs readiness run --out <dir> --json',
   },
+  {
+    name: 'timeline',
+    script: 'timeline.ts',
+    summary: 'Join main-thread, worker, GPU and Chrome captures of one run into a trace and rank the longest cross-thread stalls',
+    example: 'node engine/perf/cli.mjs timeline --autopsy <traceDir> --damage raw.json --out trace.json --json',
+  },
+  {
+    name: 'gpu-counters',
+    script: 'gpu-counters.ts',
+    summary: 'Find ncu and nsys, and rank the bottleneck of each CUDA kernel from hardware counters',
+    example: 'node engine/perf/cli.mjs gpu-counters parse <ncu.csv> --top 10 --json',
+  },
+  {
+    name: 'look-dev',
+    script: 'look-dev.ts',
+    summary: 'Capture seven fixed looks of the city and compare two builds, or a build and real photos, by colour and structure',
+    example: 'node engine/perf/cli.mjs look-dev compare --base <dir> --cand <dir> --contact-sheet sheet.png --json',
+  },
+  {
+    name: 'shader-audit',
+    script: 'shader-audit.ts',
+    summary: 'Count shader modules, overrides and pipelines, and find redundant, unwarmed and slow-compiling ones (no GPU)',
+    example: 'node engine/perf/cli.mjs shader-audit --pass all --bench-compile --json',
+  },
+  {
+    name: 'mobile-telemetry',
+    script: 'mobile-telemetry.ts',
+    summary: 'Group triaged reports by commit or device, find regressions between commits and read WebKit memory captures',
+    example: 'node engine/perf/cli.mjs mobile-telemetry aggregate --group-by device --json',
+  },
+  {
+    name: 'shader-lint',
+    script: 'shader-lint.ts',
+    summary: 'Lint engine WGSL and .vxshader files for struct layout, spill, NaN and complexity hazards (no GPU)',
+    example: 'node engine/perf/cli.mjs shader-lint --pass all --validate --json',
+  },
+  {
+    name: 'roofline',
+    script: 'roofline.ts',
+    summary: 'Score saved GPU reports pass by pass against memory bandwidth, frame budgets and shader limits',
+    example: 'node engine/perf/cli.mjs roofline --frame frame.json --isa isa.json --strict',
+  },
+  {
+    name: 'shader-qa',
+    script: 'shader-qa.ts',
+    summary: 'Gate BRDF energy, exposure, temporal shimmer and seams, live or from saved captures',
+    example: 'node engine/perf/cli.mjs shader-qa analyze --dir <captures> --strict',
+  },
 ])
 
 const BY_NAME = new Map(SUBCOMMANDS.map((s) => [s.name, s]))
+const NAME_WIDTH = Math.max(...SUBCOMMANDS.map((s) => s.name.length))
 
 /** Returns formatted help text listing all Perf Lab subcommands and copy-pasteable examples. */
 export function formatHelp() {
@@ -107,9 +156,9 @@ export function formatHelp() {
     'Subcommands:',
   ]
   for (const s of SUBCOMMANDS) {
-    lines.push(`  ${s.name.padEnd(12)} ${s.summary}`)
+    lines.push(`  ${s.name.padEnd(NAME_WIDTH)} ${s.summary}`)
   }
-  lines.push(`  ${'help'.padEnd(12)} Show this help message`)
+  lines.push(`  ${'help'.padEnd(NAME_WIDTH)} Show this help message`)
   lines.push('')
   lines.push('Examples:')
   for (const s of SUBCOMMANDS) {

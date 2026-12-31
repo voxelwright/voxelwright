@@ -98,9 +98,40 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
     assert.equal(r.status, 0, r.stdout + r.stderr)
     return r.stdout.trim().split('\n').at(-1).split(', ').sort()
   }
-  assert.deepEqual(listed('engine/perf/ab-lib.mjs'),
-    ['ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'sim-gate-unit', 'sim-lab-unit', 'tape'].map((n) => 'perf-' + n).sort())
+  const lab = (...names) => ['types', ...names.map((n) => 'perf-' + n)].sort()
+  assert.deepEqual(listed('engine/perf/ab-lib.mjs'), lab(
+    'ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'sim-gate-unit', 'sim-lab-unit', 'tape',
+    'timeline-unit', 'gpu-counters-unit', 'look-dev-unit', 'shader-audit-unit', 'mobile-telemetry-unit', 'shader-lint-unit', 'roofline-unit', 'shader-qa-unit',
+    'shader-hotswap-unit', 'sass-analyze-unit', 'frame-debug-unit'))
   assert.deepEqual(listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
+  // A tool the others do not read runs its own check and the one of the command line (#2883).
+  for (const tool of ['timeline', 'gpu-counters', 'mobile-telemetry', 'shader-audit', 'shader-lint', 'roofline', 'shader-qa']) {
+    assert.deepEqual(listed(`engine/perf/${tool}.ts`), lab(tool + '-unit', 'ceilings-unit'), tool)
+  }
+  assert.deepEqual(listed('engine/perf/look-dev.ts'), lab('look-dev-unit', 'shader-qa-unit', 'ceilings-unit'))
+  assert.deepEqual(listed('engine/perf/frame-debug.ts'), lab('frame-debug-unit', 'frame-unit'))
+  assert.deepEqual(listed('engine/perf/sass-analyze.ts'), lab('sass-analyze-unit', 'isa-unit', 'shader-audit-unit', 'shader-lint-unit', 'mcp'))
+  assert.deepEqual(listed('engine/perf/shader-qa.test.ts'), lab('shader-qa-unit'))
+  // mobile-telemetry.ts imports it. The other scripts still select nothing.
+  assert.deepEqual(listed('scripts/report-triage.ts'), lab('mobile-telemetry-unit'))
+  assert.deepEqual([...covering(['scripts/docs.ts']).names], [])
+  for (const file of ['engine/page/shader-hotswap.ts', 'engine/page/shader-hotswap-classify.ts', 'engine/serve/shader-hotswap.ts']) {
+    assert.deepEqual(listed(file), [...lab('shader-hotswap-unit'), 'studio'].sort(), file)
+  }
+})
+
+test('every Perf Lab test file is a check of all.mjs that needs no GPU and no core (#2883)', () => {
+  const src = readFileSync(join(here, 'test/all.mjs'), 'utf8')
+  const files = readdirSync(join(here, 'perf')).filter((f) => /\.test\.(mjs|ts)$/.test(f))
+  assert.ok(files.length >= 24)
+  for (const f of files) {
+    const line = src.split('\n').find((l) => l.includes(`'perf/${f}'`))
+    assert.ok(line, `engine/perf/${f} has no check in test/all.mjs`)
+    assert.match(line, /^  \['perf-[\w-]+', 'node', \['perf\/[^\]]+\], false\b/, `${f} must be a check that does not draw`)
+    // Only the tape's own check replays the core.
+    if (f !== 'tape.test.mjs') assert.match(line, /noCore: true/, f)
+    if (f.endsWith('.ts')) assert.match(line, /'--unit'/, f)
+  }
 })
 
 test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', () => {

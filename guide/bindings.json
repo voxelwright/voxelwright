@@ -1421,6 +1421,16 @@
     "engine/perf/causes.ts": "lines:EVENT.*CAUSE.*MATERIAL",
     "engine/perf/audio-track.mjs": "lines:^(record --out FILE|compare --base FILE)",
     "engine/perf/readiness.mjs": "lines:^export const READINESS_(PHASES|CAMERAS) =|^if \\(\\+\\+frames < ",
+    "engine/perf/timeline.ts": "lines:^--(autopsy|cpuprofile|damage|chrome-trace|census|offset-ms|out) ",
+    "engine/perf/gpu-counters.ts": "lines:binary\\('n(cu|sys)', env\\.",
+    "engine/perf/look-dev.ts": "lines:^const defaults = |^clay\\('|^\\{ \\.\\.\\.clay\\('",
+    "engine/perf/shader-audit.ts": "lines:^--(pass|bench-compile|readiness|chrome-trace|strict) ",
+    "engine/perf/mobile-telemetry.ts": "lines:^export const (BUDGET|LIMIT)_MB =|^const min = opts\\.minSamples",
+    "engine/perf/shader-lint.ts": "lines:^export const (ALL|DEFAULT)_RULES",
+    "engine/perf/roofline.ts": "lines:^(rtx4090|phone): \\{ label:|^'(ultrawide-82|1080p-120|phone-60)': \\{|^export type Status =",
+    "engine/perf/shader-qa.ts": "lines:^export const (QA_CHECKS|LIGHTING_CONDITIONS) =|resolve\\('shader-qa-out'\\)",
+    "engine/page/shader-hotswap.ts": "lines:^const marchFamilies = |reload page to apply",
+    "engine/serve.ts": "lines:/__dev/shader-",
     "engine/sf/build.ts": "lines:WARN sf/build: bundling non-release"
   },
   "guide/plugin-types.md": {

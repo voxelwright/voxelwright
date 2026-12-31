@@ -1,5 +1,7 @@
 // Pure Counterfactual Pareto Ceiling Scanner synthesis, ranking, target gap accounting,
-// and Markdown/JSON formatting (#2862). Zero I/O, zero browser/GPU dependencies.
+// and Markdown/JSON formatting (#2862). Zero I/O and no browser or GPU: shader-isa.mjs only lends its pass names.
+
+import { ENGINE_PASSES } from './shader-isa.mjs'
 
 export const CEILINGS_SCHEMA = 'vw-perf-ceilings/v1'
 
@@ -371,24 +373,26 @@ function extractFrameAblations({ reports, autopsyGpuMeanMs, targets, thresholds 
 /** Flattens any `shader-isa.mjs --json` output shape into a uniform array of shader entries. */
 function flattenIsaReports(isa) {
   const out = []
-  const visit = (node, passHint = null) => {
+  const visit = (node, passHint = null, captureHint = null) => {
     if (Array.isArray(node)) {
       if (!node.length) throw new Error('isa array cannot be empty')
-      for (const item of node) visit(item, passHint)
+      for (const item of node) visit(item, passHint, captureHint)
       return
     }
     if (!isPlainObject(node)) {
       throw new Error(`isa input must be a shader-isa JSON object or array, got ${node === null ? 'null' : typeof node}`)
     }
+    // A `--from-frame` report names its capture once, beside its pipelines.
+    const capture = typeof node.frame?.file === 'string' && node.frame.file ? node.frame.file : captureHint
     if (node.pass === 'all' && isPlainObject(node.passes)) {
       for (const [passName, sub] of Object.entries(node.passes)) {
-        visit(sub, passName)
+        visit(sub, passName, capture)
       }
       return
     }
     if (Array.isArray(node.pipelines)) {
       const pName = node.pass ?? passHint ?? 'shader'
-      for (const pipe of node.pipelines) visit(pipe, pName)
+      for (const pipe of node.pipelines) visit(pipe, pName, capture)
       return
     }
     const exec = isPlainObject(node.primary)
@@ -406,6 +410,7 @@ function flattenIsaReports(isa) {
       entryPoint: node.entryPoint ?? exec.name ?? 'unknown',
       device: node.device ?? 'unknown',
       driver: node.driver ?? 'unknown',
+      capture,
       exec,
     })
   }
@@ -425,6 +430,12 @@ function marchVisPassLabel(entry) {
   }
 }
 
+/** One argument of a command to paste into a POSIX shell. */
+function shellArg(value) {
+  const text = String(value)
+  return /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`
+}
+
 function isaNextCommand(entry) {
   if (entry.pass === 'marchVis') {
     return framePassNextCommand(marchVisPassLabel(entry))
@@ -432,8 +443,15 @@ function isaNextCommand(entry) {
   if (entry.pass === 'marchShade') {
     return framePassNextCommand(entry.pass)
   }
-  if (entry.pass === 'taa' || entry.pass === 'puffs') {
-    return `node engine/perf/cli.mjs isa --pass ${entry.pass} --pipeline ${entry.label} --json`
+  // `frame` is not an engine pass: its pipelines come from a saved capture, which has the constants they ran with.
+  if (entry.pass === 'frame' && entry.capture) {
+    // Without a stage, shader-isa inspects a render pipeline's fragment stage alone.
+    const stage = ['compute', 'fragment', 'vertex'].includes(entry.stage) ? ` --stage ${entry.stage}` : ''
+    return `node engine/perf/cli.mjs isa --from-frame ${shellArg(entry.capture)} --pipeline ${shellArg(entry.label)}${stage} --json`
+  }
+  // shader-isa names a report of an engine pass `<pass>/<pipeline label>`; a report of a file has its path there.
+  if (ENGINE_PASSES.includes(entry.pass) && entry.source === `${entry.pass}/${entry.label}`) {
+    return `node engine/perf/cli.mjs isa --pass ${entry.pass} --pipeline ${shellArg(entry.label)} --json`
   }
   return `node engine/perf/cli.mjs isa --pass all --json`
 }

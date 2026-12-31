@@ -17,6 +17,8 @@ import {
 } from './shader-lint.ts'
 
 const CLI = fileURLToPath(new URL('./shader-lint.ts', import.meta.url))
+// Absolute, because the check runner starts this file in engine/ and people start it at the repo root.
+const shaderFile = (name: string): string => fileURLToPath(new URL(`../shader/${name}`, import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), 'perf-shader-lint-'))
 after(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -398,7 +400,7 @@ test('real engine smoke test: --pass core and --pass all lint all 108 pipelines 
 
 test('real .vxshader compilation & linting works offline', async () => {
   let out = ''
-  const run = await runShaderLint(['--vxshader', 'engine/shader/examples/blur.vxshader', '--validate', '--json'], (text) => {
+  const run = await runShaderLint(['--vxshader', shaderFile('examples/blur.vxshader'), '--validate', '--json'], (text) => {
     out = text
   })
   assert.equal(run.exitCode, 0)
@@ -480,17 +482,17 @@ test('CLI contract: --help, --json, --md, --out stdout-before-write, --strict, -
 // ── Review regressions (PR #2954 blockers, suggestions, and nit) ─────────────
 
 test('regression 1: --out refuses to overwrite discovered .vxshader entries and imported .vxshader modules', () => {
-  const fibresPath = 'engine/shader/character/fibres.vxshader'
+  const fibresPath = shaderFile('character/fibres.vxshader')
   const fibresBefore = readFileSync(fibresPath, 'utf8')
   const importedConflict = runCli([
-    '--vxshader', 'engine/shader/character/surface.vxshader',
+    '--vxshader', shaderFile('character/surface.vxshader'),
     '--out', fibresPath,
   ])
   assert.equal(importedConflict.status, 2)
   assert.match(importedConflict.stderr, /overwrite input file/)
   assert.equal(readFileSync(fibresPath, 'utf8'), fibresBefore)
 
-  const blurPath = 'engine/shader/examples/blur.vxshader'
+  const blurPath = shaderFile('examples/blur.vxshader')
   const blurBefore = readFileSync(blurPath, 'utf8')
   const discoveredConflict = runCli(['--vxshader', '--out', blurPath])
   assert.equal(discoveredConflict.status, 2)

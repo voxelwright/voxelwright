@@ -2306,7 +2306,27 @@ interface TraceSummaryRoutingSignals {
   hasMemoryPressureOrOomExit: boolean
   hasPhysicsOrDemoAnomaly: boolean
   hasForegroundLowFps: boolean
+  /** A worker died or the paged world stopped answering, so the stall crosses threads. */
+  hasForegroundWorkerStall: boolean
+  hasDeviceLost: boolean
+  /** A WebGPU error that kept the device, or a frame stall blamed on a shader compile. */
+  hasShaderFault: boolean
 }
+
+type AnomalyRoutingSignals = Omit<TraceSummaryRoutingSignals, 'hasReadiness' | 'hasDemolitionLoad' | 'hasGpuLoad'>
+
+const noAnomalySignals = (): AnomalyRoutingSignals => ({
+  hasForegroundFrameStall: false,
+  hasMemoryPressureOrOomExit: false,
+  hasPhysicsOrDemoAnomaly: false,
+  hasForegroundLowFps: false,
+  hasForegroundWorkerStall: false,
+  hasDeviceLost: false,
+  hasShaderFault: false,
+})
+
+/** Kinds of frame-stall blame that name shader or pipeline work. */
+const SHADER_CULPRIT_KINDS = new Set(['compile', 'async-compile', 'shader'])
 
 function classifyRoutingAnomaly(
   kind: TriageKind | 'unknown',
@@ -2314,13 +2334,24 @@ function classifyRoutingAnomaly(
   behindLoader: boolean,
   detail: Record<string, unknown> | null,
   previousCrashDeviceLost: boolean,
-  out: Pick<TraceSummaryRoutingSignals, 'hasForegroundFrameStall' | 'hasMemoryPressureOrOomExit' | 'hasPhysicsOrDemoAnomaly' | 'hasForegroundLowFps'>,
+  out: AnomalyRoutingSignals,
 ) {
   if (kind === 'unknown') return
   if (kind === 'frame_stall' && !behindLoader) {
     out.hasForegroundFrameStall = true
+    // A report carries the raw culprit, a trace summary the allowlisted kind of it. Both go through the allowlist.
+    const culprit = allowlistCulpritKind(detail?.culpritKind) ?? allowlistCulpritKind(detail?.culprit)
+    if (culprit && SHADER_CULPRIT_KINDS.has(culprit)) out.hasShaderFault = true
   } else if (kind === 'paged_stall' && !behindLoader) {
     out.hasPhysicsOrDemoAnomaly = true
+    out.hasForegroundWorkerStall = true
+  } else if (kind === 'worker_lost' && !behindLoader) {
+    out.hasForegroundWorkerStall = true
+  } else if (kind === 'device_lost') {
+    out.hasDeviceLost = true
+  } else if (kind === 'gpu_fault') {
+    if (detail?.deviceLost === true) out.hasDeviceLost = true
+    else out.hasShaderFault = true
   } else if (kind === 'memory_pressure' && (!behindLoader || severity === 'critical' || severity === 'high')) {
     out.hasMemoryPressureOrOomExit = true
   } else if (kind === 'pool_exhausted' && !behindLoader) {
@@ -2330,8 +2361,9 @@ function classifyRoutingAnomaly(
     const crumb = isRecord(detail?.breadcrumb) ? detail.breadcrumb : null
     const hidden = detail?.hidden === true || crumb?.hidden === true
     const lost = detail?.deviceLost === true || isRecord(detail?.lost) || isRecord(crumb?.lost) || previousCrashDeviceLost
-    if ((severity === 'critical' || severity === 'high') && !hidden && !lost) {
-      out.hasMemoryPressureOrOomExit = true
+    if ((severity === 'critical' || severity === 'high') && !hidden) {
+      if (lost) out.hasDeviceLost = true
+      else out.hasMemoryPressureOrOomExit = true
     }
   } else if (kind === 'asleep_unsupported' || kind === 'physics_explosion') {
     out.hasPhysicsOrDemoAnomaly = true
@@ -2364,10 +2396,7 @@ function readTraceSummaryMetrics(path: string | null | undefined): TraceSummaryR
       hasReadiness,
       hasDemolitionLoad,
       hasGpuLoad,
-      hasForegroundFrameStall: false,
-      hasMemoryPressureOrOomExit: false,
-      hasPhysicsOrDemoAnomaly: false,
-      hasForegroundLowFps: false,
+      ...noAnomalySignals(),
     }
     if (Array.isArray(parsed.anomalies)) {
       for (const a of parsed.anomalies) {
@@ -2385,20 +2414,19 @@ function readTraceSummaryMetrics(path: string | null | undefined): TraceSummaryR
   }
 }
 
+const PLAY_TRACE = 'node engine/test/play-gate.mjs --dist <dist> --trace <trace-dir> --json <out.json>'
+
 /** Deterministically maps allowlisted cluster signals & sanitized trace metrics to relevant Perf Lab commands. */
 export function recommendPerfLabCommands(cluster: ReportCluster): RecommendedPerfLabCommand[] {
   const effectiveClass = cluster.confirmedDefectClass || cluster.defectClass
-  if (effectiveClass === 'feature' || effectiveClass === 'visual') return []
+  if (effectiveClass === 'feature') return []
 
   const reports = Array.isArray(cluster.reports) ? cluster.reports : []
   const signals: TraceSummaryRoutingSignals = {
     hasReadiness: false,
     hasDemolitionLoad: false,
     hasGpuLoad: false,
-    hasForegroundFrameStall: false,
-    hasMemoryPressureOrOomExit: false,
-    hasPhysicsOrDemoAnomaly: false,
-    hasForegroundLowFps: false,
+    ...noAnomalySignals(),
   }
   let sawDetailedAnomalies = false
 
@@ -2416,6 +2444,9 @@ export function recommendPerfLabCommands(cluster: ReportCluster): RecommendedPer
       if (ts.hasMemoryPressureOrOomExit) signals.hasMemoryPressureOrOomExit = true
       if (ts.hasPhysicsOrDemoAnomaly) signals.hasPhysicsOrDemoAnomaly = true
       if (ts.hasForegroundLowFps) signals.hasForegroundLowFps = true
+      if (ts.hasForegroundWorkerStall) signals.hasForegroundWorkerStall = true
+      if (ts.hasDeviceLost) signals.hasDeviceLost = true
+      if (ts.hasShaderFault) signals.hasShaderFault = true
     }
     for (const a of r.anomalies || []) {
       sawDetailedAnomalies = true
@@ -2444,6 +2475,21 @@ export function recommendPerfLabCommands(cluster: ReportCluster): RecommendedPer
     seen.add(command)
     out.push({ reason, command })
   }
+  const pushLookChecks = () => {
+    push('Check material energy, exposure, shimmer & seams', 'npm --prefix engine run -s perf -- shader-qa run --dist <dist> --checks all --out <qa-dir>')
+    push('Capture the fixed looks (once per build)', 'npm --prefix engine run -s perf -- look-dev capture --dist <dist> --out <shots-dir>')
+    push(
+      'Compare the looks before & after the fix',
+      'npm --prefix engine run -s perf -- look-dev compare --base <base-shots> --cand <cand-shots> --contact-sheet <sheet.png>',
+    )
+    push('Inspect one wrong pixel', 'npm --prefix engine run -s perf -- frame pixel --view clay-wide --at-px X,Y')
+  }
+
+  // A look complaint says nothing about speed or memory, so it gets the look tools alone.
+  if (effectiveClass === 'visual') {
+    if (systems.has('march_rendering')) pushLookChecks()
+    return out
+  }
 
   const hasFrameStall = signals.hasForegroundFrameStall
   const hasMemoryOrExit = signals.hasMemoryPressureOrOomExit
@@ -2455,17 +2501,34 @@ export function recommendPerfLabCommands(cluster: ReportCluster): RecommendedPer
     (effectiveClass === 'perf' && (systems.has('march_rendering') || signals.hasGpuLoad))
 
   if (hasFrameStall) {
-    push('Capture frame-stall trace', 'node engine/test/play-gate.mjs --dist <dist> --trace <trace-dir> --json <out.json>')
+    push('Capture frame-stall trace', PLAY_TRACE)
     push(
       'Attribute stall onsets & symbols',
       'npm --prefix engine run -s perf -- autopsy <trace-dir> --symbols engine/page/core.symbols.json --dist <dist> --onsets --drill <fn>',
     )
   }
+  if (hasFrameStall || signals.hasForegroundWorkerStall) {
+    push('Capture frame-stall trace', PLAY_TRACE)
+    push('Follow the stall across main thread, workers & GPU', 'npm --prefix engine run -s perf -- timeline --autopsy <trace-dir> --top 10')
+  }
   if (signals.hasReadiness) {
-    push('Check cold draws & late pipeline compiles', 'npm --prefix engine run -s perf -- readiness run --dist <dist>')
+    push('Check cold draws & late pipeline compiles', 'npm --prefix engine run -s perf -- readiness run --dist <dist> --out <readiness-dir>')
+    push(
+      'Name the cold & late pipelines and their compile cost',
+      'npm --prefix engine run -s perf -- shader-audit --pass all --bench-compile --readiness <readiness-dir>/report.json',
+    )
+  } else if (signals.hasShaderFault) {
+    push('Rank shader variants & compile cost (no GPU)', 'npm --prefix engine run -s perf -- shader-audit --pass all --bench-compile')
+  }
+  if (signals.hasReadiness || signals.hasShaderFault) {
+    push('Lint & validate every engine shader (no GPU)', 'npm --prefix engine run -s perf -- shader-lint --pass all --validate')
   }
   if (hasMemoryOrExit) {
     push('Profile memory peaks & leaks (phone budget)', 'npm --prefix engine run -s perf -- mem run --profile phone --route tower --dist <dist>')
+  }
+  if (hasMemoryOrExit || signals.hasDeviceLost) {
+    push('Count memory exits & lost devices by device', 'npm --prefix engine run -s perf -- mobile-telemetry aggregate --group-by device')
+    push('Check whether the latest build made them worse', 'npm --prefix engine run -s perf -- mobile-telemetry regress')
   }
   if (hasPhysicsOrDemo) {
     push('Run native CPU demolition & sleep loop with cause attribution', 'npm --prefix engine run -s perf -- sim-lab --scenario all --causes')
@@ -2475,10 +2538,19 @@ export function recommendPerfLabCommands(cluster: ReportCluster): RecommendedPer
   if (hasLowFpsOrGpu) {
     push('Benchmark GPU pass breakdown', 'npm --prefix engine run -s perf -- frame bench --view clay-wide --pass march-shade --passes')
     push('Inspect shader registers & occupancy', 'npm --prefix engine run -s perf -- isa --pass marchShade')
+    push('Time every pass of a drive', 'node engine/test/play-gate.mjs --dist <dist> --census --json <play.json>')
+    push('Save the passes, targets & shaders of one frame', 'npm --prefix engine run -s perf -- frame list --view clay-wide --json > <frame.json>')
+    push('Score each pass against bandwidth & frame budget', 'npm --prefix engine run -s perf -- roofline --census <play.json> --frame <frame.json>')
+    push('Count live worklists & shade tiles', 'npm --prefix engine run -s perf -- frame stats --view clay-wide')
+    push('Map where ray steps are spent', 'npm --prefix engine run -s perf -- frame heatmap --view clay-wide --kind steps --out <heatmap.png>')
+    push('Find spills & hot blocks in the shaders that ran', 'npm --prefix engine run -s perf -- isa --from-frame <frame.json> --pipeline march-shade --analyze-ir')
+    push('Check for CUDA hardware counters', 'npm --prefix engine run -s perf -- gpu-counters status')
   }
   if (effectiveClass === 'perf' || hasFrameStall || hasLowFpsOrGpu || hasMemoryOrExit) {
     push('Prove perf fix with paired A/B gate', 'npm --prefix engine run -s perf -- ab run --preset <preset> --base <base-dist> --cand <cand-dist> --pairs 3 --verbose')
   }
+  // A rendering glitch with no measured fault behind it is judged by its looks.
+  if (out.length === 0 && effectiveClass === 'gameplay' && systems.has('march_rendering')) pushLookChecks()
 
   return out
 }

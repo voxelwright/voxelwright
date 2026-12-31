@@ -7,7 +7,7 @@
 //                                      [--out dir] [--json]
 //
 // Active live scan mode:
-//   node engine/perf/ceilings.mjs scan [--isa] [--isa-pass all|marchVis|marchShade|taa|puffs]
+//   node engine/perf/ceilings.mjs scan [--isa] [--isa-pass all|<pass of shader-isa.mjs>]
 //                                      [--frame-vis] [--frame-shade] [--view clay-wide] [--size <WxH>] [--dist <dir>] [--iters 32]
 //                                      [--autopsy <traceDir>] [--symbols <file>]
 //                                      [--mem <timelineJson>] [--tape <tape> --wasm <wasm>]
@@ -19,18 +19,19 @@ import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { DEFAULT_TARGETS, formatCeilings, fuseCeilings, mergeTargets, mergeThresholds } from './ceilings-lib.mjs'
+import { CORE_ENGINE_PASSES, ENGINE_PASSES } from './shader-isa.mjs'
 
 export { DEFAULT_TARGETS, formatCeilings, fuseCeilings }
 
 const VALID_VIEWS = new Set(['clay-calm', 'clay-wide', 'tower'])
-const VALID_ISA_PASSES = new Set(['all', 'marchVis', 'marchShade', 'taa', 'puffs'])
+const VALID_ISA_PASSES = new Set(['all', ...ENGINE_PASSES])
 
 const USAGE = `Usage:
   node engine/perf/ceilings.mjs fuse [--isa <file>] [--frame <file> ...] [--autopsy <file>]
                                      [--mem <file>] [--tape <file>] [--targets <json|file>]
                                      [--out <dir>] [--json]
 
-  node engine/perf/ceilings.mjs scan [--isa] [--isa-pass <all|marchVis|marchShade|taa|puffs>]
+  node engine/perf/ceilings.mjs scan [--isa] [--isa-pass <all|PASS>]
                                      [--frame-vis] [--frame-shade] [--view <clay-wide|clay-calm|tower>] [--size <WxH>] [--dist <dir>] [--iters <32>]
                                      [--autopsy <traceDirOrCaptureJson>] [--symbols <file>]
                                      [--mem <timelineOrReportJson>]
@@ -41,6 +42,9 @@ Examples:
   node engine/perf/ceilings.mjs scan --isa --json
   node engine/perf/ceilings.mjs scan --isa --frame-vis --frame-shade --view clay-wide --out /tmp/ceilings
   node engine/perf/ceilings.mjs fuse --isa isa.json --frame vis.json --frame shade.json --autopsy autopsy.json --mem mem.json --tape tape.json
+
+--isa-pass PASS is one of ${ENGINE_PASSES.join(', ')}.
+The default, all, is ${CORE_ENGINE_PASSES.join(', ')}.
 
 Note: --out expects a directory (writes ceilings.json, ceilings.md, and raw-*.json inside it), not a file path.`
 
