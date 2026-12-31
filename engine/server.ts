@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A dedicated server (#526): one world, kept in a file, that strangers' pages join through a door (door.ts) found
 // through a master server. The world's own server (serve.ts) runs in this same process, bound to this machine only;
 // nothing reaches it from outside but what the door passes.
@@ -40,8 +39,9 @@ import { onlyRelease } from './ground.ts'
 import { answerPings } from './ping.ts'
 import { readSkyAsk } from './page/world-sky.ts'
 import { partingWords } from './serve/world-file.ts'
+import type { GroundWord } from './serve/world-host.ts'
 
-const string = { type: 'string' }
+const string = { type: 'string' } as const
 const { values: a } = parseArgs({ options: {
   world: string, port: { type: 'string', default: '5747' }, release: string, 'release-cache': string, arrive: string, reports: string,
   master: string, name: string, about: string, most: string, private: { type: 'boolean' }, 'password-file': string, 'admin-password-file': string,
@@ -55,11 +55,11 @@ if (!a.world) { console.error('a server keeps a world: --world <file>'); process
 const ownCache = a['release-cache'] === undefined
 a['release-cache'] ??= `${a.world.replace(/\.log$/, '')}.releases`
 a.reports ??= `${a.world}.reports.jsonl`
-const secret = (name: string) => { const f = a[name]; if (!f) return null; const v = readFileSync(f, 'utf8').replace(/\r?\n$/, ''); if (!v) { console.error(`--${name} names an empty file`); process.exit(1) } return v }
+const secret = (name: 'password-file' | 'admin-password-file') => { const f = a[name]; if (!f) return null; const v = readFileSync(f, 'utf8').replace(/\r?\n$/, ''); if (!v) { console.error(`--${name} names an empty file`); process.exit(1) } return v }
 const password = secret('password-file'), admin = secret('admin-password-file')
 const ports = a['ice-ports']?.split('-').map(Number)
-const addresses = a['ice-address']?.split(',').map((v: string) => v.trim()) ?? null
-if (addresses && !addresses.every((v: string) => isIP(v))) { console.error('--ice-address is an IP address of this machine, or several with commas between them'); process.exit(1) }
+const addresses = a['ice-address']?.split(',').map((v) => v.trim()) ?? null
+if (addresses && !addresses.every((v) => isIP(v))) { console.error('--ice-address is an IP address of this machine, or several with commas between them'); process.exit(1) }
 if (a['waiting-per-address'] !== undefined && !(Number.isInteger(Number(a['waiting-per-address'])) && Number(a['waiting-per-address']) >= 1)) { console.error('--waiting-per-address is a whole number, 1 or more'); process.exit(1) }
 
 const skyFlags = { ...(a['day-minutes'] !== undefined ? { day: a['day-minutes'].trim() ? Number(a['day-minutes']) : NaN } : {}), ...(a.hour !== undefined ? { hour: a.hour.trim() ? Number(a.hour) : NaN } : {}), ...(a.weather !== undefined ? { weather: a.weather } : {}) }
@@ -69,25 +69,25 @@ if (typeof sky === 'string') { console.error(`--day-minutes, --hour or --weather
 const pingPort = a['ping-port'] === undefined ? null : Number(a['ping-port'])
 if (pingPort !== null && !(Number.isInteger(pingPort) && pingPort >= 1024 && pingPort <= 65535)) { console.error('--ping-port is a UDP port, 1024 to 65535'); process.exit(1) }
 if (a['leave-wait'] !== undefined && !(Number(a['leave-wait']) >= 0)) { console.error('--leave-wait is a number of seconds'); process.exit(1) }
-if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch (e) { console.error(`cannot answer pings on UDP port ${pingPort}: ${e.message}`); process.exit(1) }
+if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch (e) { console.error(`cannot answer pings on UDP port ${pingPort}: ${(e as Error).message}`); process.exit(1) }
 
 // The world's server, in this process: what it reads from the command line is set here, so one process is all
 // there is to stop.
 process.argv = [process.argv[0], new URL('./serve.ts', import.meta.url).pathname, '--world', a.world, '--port', a.port, '--sky', JSON.stringify(sky),
   ...(a['separate-building-worlds'] ? ['--separate-building-worlds'] : []),
   // The most players is the door's and the world's alike: the world holds the ground of that many (world.ts `owners`).
-  ...['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait', 'mends', 'valet-left', 'valet-idle', 'valet-minute'].flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
+  ...(['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait', 'mends', 'valet-left', 'valet-idle', 'valet-minute'] as const).flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
 const { endings, shutdown } = await import('./serve.ts')
 const at = `http://127.0.0.1:${a.port}`
-let ground = null
+let ground: GroundWord | null = null
 for (let i = 0; !ground; i++) {
-  try { const r = await fetch(`${at}/world/ground`); if (r.ok) ground = await r.json() } catch { /* not listening yet */ }
+  try { const r = await fetch(`${at}/world/ground`); if (r.ok) ground = await r.json() as GroundWord } catch { /* not listening yet */ }
   if (!ground) { if (i > 600) { console.error('the world did not start'); process.exit(1) } await new Promise((r) => setTimeout(r, 100)) }
 }
 const pin = ground.release ?? 'town'
 if (ownCache && ground.release && existsSync(a['release-cache'])) { const gone = onlyRelease(a['release-cache'], ground.release); if (gone) console.log(`${gone} older ${gone === 1 ? 'release' : 'releases'} let go from ${a['release-cache']}`) }
 const master = a.master?.replace(/\/$/, '') || null
-let opened: { lobby: Promise<import('./door.ts').Lobby>; people: () => number; say: (words: string) => void; close: (why?: string) => void }
+let opened: ReturnType<typeof door>
 try {
   opened = door({
   world: at, master, pin, keep: `${a.world}.door.json`, password, admin,
@@ -100,16 +100,16 @@ try {
     ...(a['up-mb'] ? { upMinute: Number(a['up-mb']) << 20 } : {}),
     ...(a.columns ? { columns: Number(a.columns) } : {}),
     ...(a['backlog-mb'] ? { backlog: Number(a['backlog-mb']) << 20 } : {}),
-    ...Object.fromEntries([['things-minute', 'thingsMinute'], ['changes-minute', 'changesMinute'], ['shots', 'shots'], ['things', 'things'], ['cells', 'cells'], ['reach', 'reach'], ['waiting-per-address', 'waitingPerAddress']].filter(([flag]) => a[flag] !== undefined).map(([flag, key]) => [key, Number(a[flag])])),
+    ...Object.fromEntries(([['things-minute', 'thingsMinute'], ['changes-minute', 'changesMinute'], ['shots', 'shots'], ['things', 'things'], ['cells', 'cells'], ['reach', 'reach'], ['waiting-per-address', 'waitingPerAddress']] as const).filter(([flag]) => a[flag] !== undefined).map(([flag, key]) => [key, Number(a[flag])])),
   },
   })
-} catch (e) { console.error(e.message); process.exit(1) }
+} catch (e) { console.error((e as Error).message); process.exit(1) }
 console.log(`a dedicated server on ${pin === 'town' ? 'the generated town' : `San Francisco release ${pin.slice(0, 12)}`}`)
 if (!master) console.log('no --master: nobody can find this server. A page joins a lobby the master lists; give the address of one (node server.ts ... --master https://<a master>).')
 else void opened.lobby.then(({ id, code, phrase }) => console.log(`lobby ${id}, code ${code}${phrase ? `, phrase ${phrase}` : ''}: a page joins with ?lobbies=1&master=${encodeURIComponent(master)}&lobby=${a.private ? code : id}`))
 // However it is told to stop (serve.ts answers SIGINT and SIGTERM), those here hear why, with half a second for it to
 // reach them, while the worlds put what they hold into their files.
-let ending: string
+let ending: string | undefined
 endings.push(() => { opened.close(ending); return new Promise((r) => setTimeout(r, 500)) })
 const stop = (why: string) => { ending = why; shutdown() }
 
@@ -122,7 +122,7 @@ let leaving = 0
 const leave = () => {
   const left = leaving - Date.now()
   if (opened.people() && left > 0) return
-  clearInterval(watch)
+  clearInterval(watch!) // (only its own timer calls this)
   stop(parting.end)
 }
 const inAWhile = (s: number) => (s >= 90 ? `${Math.round(s / 60)} minutes` : `${s} seconds`)

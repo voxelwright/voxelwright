@@ -1,4 +1,3 @@
-// @ts-nocheck
 // What voxelwright-play.service runs (#2386): the server version that `live` names (update.ts), and an eye on it. The
 // unit starts this again whenever it ends, and each start reads the link anew, so the server changes version by ending.
 //
@@ -12,14 +11,15 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { APART, COMMIT, ground, HERE, put } from './update.ts'
+import { APART, COMMIT, ground, HERE, put, type Here } from './update.ts'
 
 /** In ms: how often to look; how long a server may go without answering (it reads the city's index first when it starts, ten seconds today); how long one told to go soon has, a minute over its own five; how long an ending may take. */
 export const TIMES = { every: 5000, silent: 180_000, soon: 360_000, end: 20_000 }
-const SIGNALS = { 'when empty': 'SIGHUP', soon: 'SIGUSR2' }
+/** The signal for each word the updater leaves. Any other word, and none, has no signal. */
+const SIGNALS: Record<string, NodeJS.Signals | undefined> = { 'when empty': 'SIGHUP', soon: 'SIGUSR2' }
 
 /** Runs it until it ends. Gives its exit code. */
-export function run(argv: string[] | number | boolean, { at = HERE, times = TIMES, log = console.log } = {}) {
+export function run(argv: readonly string[], { at = HERE, times = TIMES, log = console.log }: { at?: Here; times?: typeof TIMES; log?: (line: string) => void } = {}) {
   const id = randomBytes(8).toString('hex')
   let commit: string
   // The updater lets go of versions that are neither in place nor running. So what runs is written down first, and the
@@ -53,10 +53,11 @@ export function run(argv: string[] | number | boolean, { at = HERE, times = TIME
     let word: string | null = null
     try { const [to, ...rest] = readFileSync(at.ask, 'utf8').trim().split(' '); if (to === id) word = rest.join(' ') } catch { /* nothing asked */ }
     // Said once each. "Soon" after "when empty" is more; the other way round it is no less.
-    if (!SIGNALS[word] || word === told || told === 'soon') return
+    // (Nothing asked is the key 'null', which has no signal.)
+    if (!SIGNALS[word!] || word === told || told === 'soon') return
     told = word
     log(`${commit} is told to go ${word}`)
-    server.kill(SIGNALS[word])
+    server.kill(SIGNALS[word!])
     if (word === 'soon') setTimeout(() => end('was told to go and is still here'), times.soon).unref()
   }, times.every)
   return new Promise<number>((done) => {

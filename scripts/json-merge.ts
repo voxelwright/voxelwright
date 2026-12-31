@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Git merge driver for the JSON files whose keys are independent records: guide/stamps.json (one verification
 // stamp per guide page) and guide/mention-ignores.json (one ignore list per page). Two branches that touch different
 // pages write neighbouring lines, which git's line merge reports as a conflict. This merges key by key instead.
@@ -13,7 +12,7 @@
 // leaves standard markers around that key alone. Input it cannot read as the same format falls back to git's own
 // line merge, so a non-zero exit always comes with markers.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync, writeFileSync, type PathOrFileDescriptor } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
@@ -22,18 +21,24 @@ export const DRIVER = 'node scripts/json-merge.mjs %O %A %B'
 
 const ABSENT = Symbol('absent')
 // `lines` is what `docs.ts` writes to stamps.json: one compact line per key. `pretty` is plain 2-space JSON.
-const STYLES = ['lines', 'pretty']
+type Style = 'lines' | 'pretty'
+const STYLES: readonly Style[] = ['lines', 'pretty']
+
+/** One key of a file with its value, which is never looked into. */
+export type Entry = [key: string, value: unknown]
+/** A key both sides agree on (`value`, which may be ABSENT), or one they do not. */
+type Merged = { key: string; value: unknown } | { key: string; ours: unknown; theirs: unknown }
 
 /** The lines of one entry, without the separating comma. */
-function entryLines(key: string, value, style: string) {
+function entryLines(key: string, value: unknown, style: Style): string[] {
   if (style === 'lines') return [`  ${JSON.stringify(key)}: ${JSON.stringify(value)}`]
   return JSON.stringify({ [key]: value }, null, 2).split('\n').slice(1, -1)
 }
 
 /** Entries `[key, value][]` as file text, in the given order. */
-export function format(entries, style = 'lines') {
+export function format(entries: readonly Entry[], style: Style = 'lines'): string {
   if (!entries.length) return '{}\n'
-  const lines = entries.flatMap(([key, value], i: number) => {
+  const lines = entries.flatMap(([key, value], i) => {
     const own = entryLines(key, value, style)
     if (i < entries.length - 1) own[own.length - 1] += ','
     return own
@@ -42,7 +47,7 @@ export function format(entries, style = 'lines') {
 }
 
 /** Entries of a JSON object's text, or null when it is not a plain object. */
-function entriesOf(text: string) {
+function entriesOf(text: string): Entry[] | null {
   if (!text.trim()) return []
   try {
     const value = JSON.parse(text)
@@ -50,24 +55,24 @@ function entriesOf(text: string) {
   } catch { return null }
 }
 
-const sorted = (keys: string[]) => keys.every((key, i) => i === 0 || keys[i - 1] <= key)
+const sorted = (keys: readonly string[]) => keys.every((key, i) => i === 0 || keys[i - 1] <= key)
 
 /**
  * Three-way merge of the texts. Returns `{ text, conflicts }` (conflicts are the keys left in markers), or null
  * when the inputs are not JSON objects in one of the known formats.
  */
-export function mergeJson(base: string, ours: string, theirs: string) {
+export function mergeJson(base: string, ours: string, theirs: string): { text: string; conflicts: string[] } | null {
   const [b, o, t] = [base, ours, theirs].map(entriesOf)
   if (!b || !o || !t) return null
   // The format is the one that writes a side back byte for byte, so the merge never reformats a file.
-  const style = STYLES.find(s => [[ours, o], [theirs, t], [base, b]]
+  const style = STYLES.find(s => ([[ours, o], [theirs, t], [base, b]] as const)
     .some(([text, entries]) => text.trim() && format(entries, s) === text))
   if (!style) return null
   const [bm, om, tm] = [b, o, t].map(entries => new Map(entries))
-  const get = (map: Map<string, unknown>, key: string) => (map.has(key) ? map.get(key) : ABSENT)
+  const get = (map: ReadonlyMap<string, unknown>, key: string): unknown => (map.has(key) ? map.get(key) : ABSENT)
   let keys = [...new Set([...om.keys(), ...tm.keys()])]
   if (sorted(o.map(([key]) => key))) keys = keys.sort()
-  const merged = []
+  const merged: Merged[] = []
   const conflicts: string[] = []
   for (const key of keys) {
     const [vb, vo, vt] = [get(bm, key), get(om, key), get(tm, key)]
@@ -75,10 +80,10 @@ export function mergeJson(base: string, ours: string, theirs: string) {
     else if (isDeepStrictEqual(vo, vb)) merged.push({ key, value: vt })
     else { merged.push({ key, ours: vo, theirs: vt }); conflicts.push(key) }
   }
-  const kept = merged.filter(item => !('ours' in item) && item.value !== ABSENT)
+  const kept = merged.filter((item): item is Extract<Merged, { value: unknown }> => !('ours' in item) && item.value !== ABSENT)
   if (!conflicts.length) return { text: format(kept.map(({ key, value }) => [key, value]), style), conflicts }
   // Entries in order, a marker block where the sides disagree. Every entry but the last ends in a comma.
-  const side = (key: string, value, last: boolean) => {
+  const side = (key: string, value: unknown, last: boolean) => {
     if (value === ABSENT) return []
     const lines = entryLines(key, value, style)
     if (!last) lines[lines.length - 1] += ','
@@ -94,8 +99,8 @@ export function mergeJson(base: string, ours: string, theirs: string) {
 }
 
 /** Merge three files the way git hands them to a driver. Returns git's exit code convention: 0 clean, else conflict. */
-export function mergeFiles(basePath: string, oursPath: PathOrFileDescriptor | undefined, theirsPath: string | undefined) {
-  const read = (path: PathOrFileDescriptor) => readFileSync(path, 'utf8')
+export function mergeFiles(basePath: string, oursPath: string, theirsPath: string): 0 | 1 {
+  const read = (path: string) => readFileSync(path, 'utf8')
   const result = mergeJson(read(basePath), read(oursPath), read(theirsPath))
   if (!result) {
     const line = spawnSync('git', ['merge-file', '-L', 'ours', '-L', 'base', '-L', 'theirs', oursPath, basePath, theirsPath], { stdio: 'inherit' })
@@ -112,7 +117,7 @@ export function mergeFiles(basePath: string, oursPath: PathOrFileDescriptor | un
  * defines the command. Config lives in the main repository's .git/config, which every worktree of it shares, so the
  * first run anywhere covers them all. Writes only when the value differs, so parallel runs do not fight over the lock.
  */
-export function installMergeDriver(root = fileURLToPath(new URL('..', import.meta.url))) {
+export function installMergeDriver(root = fileURLToPath(new URL('..', import.meta.url))): boolean {
   const git = (...args: string[]) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' })
   if (git('config', '--get', 'merge.vwjson.driver').stdout.trim() === DRIVER) return true
   const set = git('config', 'merge.vwjson.driver', DRIVER)
@@ -131,5 +136,5 @@ if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--install') process.exit(installMergeDriver() ? 0 : 1)
   if (args.length !== 3) { console.error('usage: node scripts/json-merge.ts BASE OURS THEIRS | --install'); process.exit(2) }
-  process.exit(mergeFiles(...args))
+  process.exit(mergeFiles(...args as [string, string, string]))
 }
