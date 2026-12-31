@@ -2,12 +2,13 @@
 // node --test engine/perf/shader-qa.test.ts
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { encodePng } from './look-dev.ts'
 import {
+  clearStaleRunArtifacts,
   DEFAULT_EXPOSURE_BOUNDS,
   DEFAULT_FURNACE_THRESHOLDS,
   DEFAULT_SEAM_THRESHOLDS,
@@ -20,6 +21,7 @@ import {
   formatMarkdownScorecard,
   LIGHTING_CONDITIONS,
   matchLightingConditionFromFilename,
+  pinholeFocalPx,
   QA_CHECKS,
   QA_LIGHTING_PRESETS,
   VOXELWRIGHT_FURNACE_THRESHOLDS,
@@ -176,6 +178,11 @@ test('white furnace rejects energy gain (1.15), dark grazing collapse (0.40), pe
   assert.equal(negRes.pass, false)
   assert.equal(negRes.totalNegative, 1)
   assert.match(negRes.failures[0], /negative/)
+
+  // maxNonFinite and maxNegative are strictly pinned to 0 and cannot be relaxed.
+  const okSample: WhiteFurnaceSample = { roughness: 0.2, material: 'metallic', width: 2, height: 2, channels: 3, data: uniformHdr(2, 2, 0.98) }
+  assert.throws(() => evaluateWhiteFurnace([okSample], { maxNonFinite: 1 }), /pinned to 0/)
+  assert.throws(() => evaluateWhiteFurnace([okSample], { maxNegative: 1 }), /pinned to 0/)
 })
 
 test('analytical Voxelwright evalLocalGgxBrdf furnace separates strict metallic conservation from wrapped dielectric bound', () => {
@@ -340,6 +347,58 @@ test('reprojected pan shimmer passes clean 1px/4px/8px textured facade pans and 
   assert.ok(yawStepToShiftPx(0.01, 1280, 720, 60) < 0)
 })
 
+test('per-pixel projective yaw reprojection passes a 0.008 rad perspective-rotated textured facade with wide margin', () => {
+  const width = 160
+  const height = 90
+  const fovDeg = 60
+  const yawStep = 0.008
+  const focalPx = pinholeFocalPx(width, height, fovDeg, 'vertical')
+  const cx = (width - 1) * 0.5
+  const cy = (height - 1) * 0.5
+
+  // Render an analytic 3D planar textured facade at z = 1 under exact perspective camera yaw rotation.
+  const renderAtYaw = (yaw: number, idx: number): SrgbFrame => {
+    const rgba = Buffer.alloc(width * height * 4)
+    const cosY = Math.cos(yaw)
+    const sinY = Math.sin(yaw)
+    for (let y = 0; y < height; y++) {
+      const rayY = (y - cy) / focalPx
+      for (let x = 0; x < width; x++) {
+        const rayX = (x - cx) / focalPx
+        // Rotate camera ray by +yaw around Y into world space: (wx, wy, wz)
+        const wx = rayX * cosY + sinY
+        const wz = -rayX * sinY + cosY
+        // Intersect plane wz = 1 -> world coords (u, v)
+        const u = wx / wz
+        const v = rayY / wz
+        // Smooth band-limited architectural facade (pilasters + window bays)
+        const bay = 0.5 + 0.5 * Math.sin(u * 26)
+        const floorBand = 0.5 + 0.5 * Math.sin(v * 20)
+        const lum = Math.round(55 + 150 * (0.65 * bay + 0.35 * floorBand))
+        const i = (y * width + x) * 4
+        rgba[i] = lum; rgba[i + 1] = lum; rgba[i + 2] = lum; rgba[i + 3] = 255
+      }
+    }
+    return { rgba, width, height, label: `yaw-${idx}` }
+  }
+
+  const pan = [0, 1, 2, 3, 4].map((t) => renderAtYaw(t * yawStep, t))
+  const res = evaluateTemporalStability({
+    pan,
+    panYawStepRad: yawStep,
+    panFovDeg: fovDeg,
+    panFovAxis: 'vertical',
+    steppedPan: true,
+  })
+  assert.equal(res.pass, true, res.failures.join('; '))
+  assert.equal(res.shimmer?.shiftMode, 'projective-yaw')
+  assert.equal(res.shimmer?.steppedPan, true)
+  assert.ok(
+    (res.shimmer?.edgeShimmerMean ?? 1) < 0.008,
+    `expected projective yaw shimmer < 0.008, got ${res.shimmer?.edgeShimmerMean}`,
+  )
+})
+
 test('temporal stability rejects short pan/still/ghost sequences, 0-sample ghosting, and catches 95% ghost trails', () => {
   // Never silently return pass=true on 1-frame pan!
   assert.throws(() => evaluateTemporalStability({ pan: [solidFrame(8, 8, 100)] }), /requires at least 3 frames/)
@@ -406,7 +465,15 @@ test('boundary continuity passes smooth ramp, fails abrupt step, and rejects fra
     { name: 'near-far-smooth', orientation: 'horizontal', position: 16, bandWidth: 4 },
   ])
   assert.equal(passReport.pass, true, passReport.failures.join('; '))
+  assert.equal(passReport.nearFarSeamStatus, 'measured')
   assert.ok(passReport.seams[0].seamLumaRatio <= DEFAULT_SEAM_THRESHOLDS.maxSeamRatio)
+
+  // Horizon-only seam check honestly reports nearFarSeamStatus = 'not-measured'
+  const horizonOnly = evaluateBoundaryContinuity(smooth, [
+    { name: 'camera-horizon', orientation: 'horizontal', position: 16, bandWidth: 4, source: 'camera-horizon' },
+  ])
+  assert.equal(horizonOnly.pass, true)
+  assert.equal(horizonOnly.nearFarSeamStatus, 'not-measured')
 
   // Abrupt brightness step across horizontal seam at y = 16
   const stepped = solidFrame(32, 32, 90, 90, 90, 'stepped-seam')
@@ -538,6 +605,21 @@ test('CLI analyze preserves furnace.json thresholds, guards symlink/hardlink ove
   writeFileSync(badSeamsB, JSON.stringify({ image: join(captures, 'seam.png'), seams: [{ name: 's', orientation: 'horizontal', position: 12, bandWidth: 2_000_000_000 }] }))
   assert.equal(cli('analyze', '--seams', badSeamsB).status, 2)
 
+  // Bad furnace.json attempting to relax maxNonFinite or maxNegative above 0 -> exit 2!
+  const badFurnaceA = join(dir, 'bad-furnace-nan.json')
+  writeFileSync(badFurnaceA, JSON.stringify({
+    thresholds: { maxNonFinite: 1 },
+    samples: [{ roughness: 0.2, material: 'metallic', width: 2, height: 2, channels: 3, data: Array(12).fill(0.98) }],
+  }))
+  assert.equal(cli('analyze', '--furnace', badFurnaceA).status, 2)
+
+  const badFurnaceB = join(dir, 'bad-furnace-neg.json')
+  writeFileSync(badFurnaceB, JSON.stringify({
+    thresholds: { maxNegative: 2 },
+    samples: [{ roughness: 0.2, material: 'metallic', width: 2, height: 2, channels: 3, data: Array(12).fill(0.98) }],
+  }))
+  assert.equal(cli('analyze', '--furnace', badFurnaceB).status, 2)
+
   // Energy-gaining metallic failure -> strict exits 1, non-strict exits 0
   writeFileSync(
     furnacePath,
@@ -560,6 +642,43 @@ test('CLI analyze preserves furnace.json thresholds, guards symlink/hardlink ove
   const analytical = cli('analyze', '--analytical-furnace', '--strict', '--json')
   assert.equal(analytical.status, 0, analytical.stderr)
   assert.equal(JSON.parse(analytical.stdout).furnace.pass, true)
+})
+
+test('clearStaleRunArtifacts surgically removes only active check outputs and preserves user files', (t) => {
+  const dir = temporary(t)
+  mkdirSync(join(dir, 'exposure'), { recursive: true })
+  mkdirSync(join(dir, 'temporal', 'still'), { recursive: true })
+  mkdirSync(join(dir, 'temporal', 'pan'), { recursive: true })
+  mkdirSync(join(dir, 'temporal', 'ghost'), { recursive: true })
+
+  writeFileSync(join(dir, 'furnace.json'), '{}')
+  writeFileSync(join(dir, 'report.json'), '{}')
+  writeFileSync(join(dir, 'report.md'), '# keep me')
+  writeFileSync(join(dir, 'exposure', 'noon.png'), 'old-noon')
+  writeFileSync(join(dir, 'exposure', 'notes.txt'), 'user notes')
+  writeFileSync(join(dir, 'temporal', 'still', 'still-00.png'), 'old-still')
+  writeFileSync(join(dir, 'temporal', 'pan', 'pan-00.png'), 'old-pan')
+  writeFileSync(join(dir, 'temporal', 'pan', 'pan-meta.json'), '{}')
+  writeFileSync(join(dir, 'temporal', 'ghost', 'bg.png'), 'hand-captured-bg')
+
+  // Running only `furnace` with default JSON output removes furnace.json + report.json,
+  // while preserving temporal/ghost/bg.png, exposure/notes.txt, exposure/noon.png, and report.md!
+  clearStaleRunArtifacts(dir, ['furnace'], 'json')
+  assert.equal(existsSync(join(dir, 'furnace.json')), false)
+  assert.equal(existsSync(join(dir, 'report.json')), false)
+  assert.equal(existsSync(join(dir, 'report.md')), true)
+  assert.equal(existsSync(join(dir, 'exposure', 'notes.txt')), true)
+  assert.equal(existsSync(join(dir, 'exposure', 'noon.png')), true)
+  assert.equal(existsSync(join(dir, 'temporal', 'ghost', 'bg.png')), true)
+  assert.equal(existsSync(join(dir, 'temporal', 'still', 'still-00.png')), true)
+
+  // Running `temporal` removes only its known still/pan files — never hand-captured temporal/ghost/bg.png!
+  clearStaleRunArtifacts(dir, ['temporal'], 'json')
+  assert.equal(existsSync(join(dir, 'temporal', 'still', 'still-00.png')), false)
+  assert.equal(existsSync(join(dir, 'temporal', 'pan', 'pan-00.png')), false)
+  assert.equal(existsSync(join(dir, 'temporal', 'pan', 'pan-meta.json')), false)
+  assert.equal(existsSync(join(dir, 'temporal', 'ghost', 'bg.png')), true)
+  assert.equal(existsSync(join(dir, 'exposure', 'notes.txt')), true)
 })
 
 test('CLI invalid flags, missing files, and malformed JSON exit with status 2', (t) => {

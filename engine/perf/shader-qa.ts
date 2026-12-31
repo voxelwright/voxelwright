@@ -286,6 +286,13 @@ export interface TemporalInput {
   readonly panShiftPx?: number | readonly number[]
   /** Known vertical shift in pixels from frame t to t+1 (positive = image content shifts down). */
   readonly panShiftPy?: number | readonly number[]
+  /** Known camera yaw step in radians from frame t to t+1 (+yaw = camera turns right) for per-pixel projective reprojection. */
+  readonly panYawStepRad?: number | readonly number[]
+  /** Camera field of view in degrees (vertical FOV by default, matching Voxelwright's `engine.fov`). */
+  readonly panFovDeg?: number
+  readonly panFovAxis?: 'vertical' | 'horizontal'
+  /** True when pan frames were captured with stepped camera movement + frame waits rather than continuous per-frame motion. */
+  readonly steppedPan?: boolean
   readonly ghost?: GhostInput
 }
 
@@ -303,7 +310,8 @@ export interface StillBoilMetrics {
 export interface EdgeShimmerMetrics {
   readonly source: 'pan' | 'still'
   readonly frameCount: number
-  readonly shiftMode: 'known' | 'estimated' | 'none'
+  readonly shiftMode: 'projective-yaw' | 'known' | 'estimated' | 'none'
+  readonly steppedPan: boolean
   readonly meanAbsShiftPx: number
   readonly edgePixelCount: number
   readonly edgeShimmerMean: number
@@ -381,6 +389,7 @@ export interface SeamResult {
 
 export interface BoundaryContinuityReport {
   readonly pass: boolean
+  readonly nearFarSeamStatus: 'measured' | 'not-measured'
   readonly seams: readonly SeamResult[]
   readonly failures: readonly string[]
 }
@@ -434,14 +443,54 @@ function percentileSorted(sorted: Float64Array, p: number): number {
   return sorted[idx]
 }
 
-/** Converts a small horizontal camera yaw step (radians, +yaw = turn right) to screen-space image shift (pixels). */
-export function yawStepToShiftPx(yawStepRad: number, width: number, height: number, fovDeg: number): number {
-  if (!Number.isFinite(yawStepRad) || !Number.isFinite(fovDeg) || fovDeg <= 1 || fovDeg >= 179) {
-    throw Error('Invalid yawStepRad or fovDeg for pan reprojection')
+/** Computes pinhole focal length in pixels (square pixels; vertical FOV matches Voxelwright's `engine.fov`). */
+export function pinholeFocalPx(
+  width: number,
+  height: number,
+  fovDeg: number,
+  fovAxis: 'vertical' | 'horizontal' = 'vertical',
+): number {
+  if (!Number.isFinite(fovDeg) || fovDeg <= 1 || fovDeg >= 179) {
+    throw Error('Invalid fovDeg for projective pan reprojection')
   }
   validateDims(width, height)
-  const focalPx = (height * 0.5) / Math.tan((fovDeg * Math.PI) / 360)
-  return -yawStepRad * focalPx
+  const halfSpan = (fovAxis === 'horizontal' ? width : height) * 0.5
+  return halfSpan / Math.tan((fovDeg * Math.PI) / 360)
+}
+
+/** Converts a small horizontal camera yaw step (radians, +yaw = turn right) to center-row screen shift (pixels). */
+export function yawStepToShiftPx(
+  yawStepRad: number,
+  width: number,
+  height: number,
+  fovDeg: number,
+  fovAxis: 'vertical' | 'horizontal' = 'vertical',
+): number {
+  if (!Number.isFinite(yawStepRad)) throw Error('Invalid yawStepRad for pan reprojection')
+  return -yawStepRad * pinholeFocalPx(width, height, fovDeg, fovAxis)
+}
+
+/**
+ * Exact per-pixel projective yaw reprojection: maps pixel `(x, y)` in the reference frame to its
+ * corresponding coordinates in a frame rotated horizontally by `deltaYawRad` (+yaw = camera turns right).
+ */
+export function projectYawPixel(
+  x: number,
+  y: number,
+  cx: number,
+  cy: number,
+  focalPx: number,
+  deltaYawRad: number,
+): { readonly x: number; readonly y: number; readonly valid: boolean } {
+  const dx = x - cx
+  const dy = y - cy
+  const theta = Math.atan2(dx, focalPx)
+  const thetaTarget = theta - deltaYawRad
+  const cosTarget = Math.cos(thetaTarget)
+  if (cosTarget <= 1e-4) return { x: -1, y: -1, valid: false }
+  const xTarget = cx + focalPx * Math.tan(thetaTarget)
+  const yTarget = cy + dy * (Math.cos(theta) / cosTarget)
+  return { x: xTarget, y: yTarget, valid: Number.isFinite(xTarget) && Number.isFinite(yTarget) }
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +527,9 @@ export function evaluateWhiteFurnace(
   }
   if (!Number.isFinite(thresholds.minAngleRadiance) || thresholds.minAngleRadiance < 0 || thresholds.minAngleRadiance > 1.5) {
     throw Error('Expected minAngleRadiance in [0, 1.5]')
+  }
+  if (thresholds.maxNonFinite !== 0 || thresholds.maxNegative !== 0) {
+    throw Error('White furnace maxNonFinite and maxNegative are pinned to 0 and cannot be relaxed')
   }
 
   let totalNonFinite = 0
@@ -1134,8 +1186,14 @@ function computeEdgeSpecularShimmer(
   frames: readonly SrgbFrame[],
   source: 'pan' | 'still',
   thresholds: TemporalThresholds,
-  panShiftPx?: number | readonly number[],
-  panShiftPy?: number | readonly number[],
+  panOpts: {
+    readonly panShiftPx?: number | readonly number[]
+    readonly panShiftPy?: number | readonly number[]
+    readonly panYawStepRad?: number | readonly number[]
+    readonly panFovDeg?: number
+    readonly panFovAxis?: 'vertical' | 'horizontal'
+    readonly steppedPan?: boolean
+  } = {},
 ): EdgeShimmerMetrics {
   if (frames.length < 3) throw Error(`Edge/specular shimmer on "${source}" requires at least 3 frames`)
   const { width, height } = assertSameDimensions(frames, source)
@@ -1143,32 +1201,44 @@ function computeEdgeSpecularShimmer(
   const stepCount = frames.length - 1
   const triplets = frames.length - 2
 
-  let dxSteps: number[]
-  let dySteps: number[]
-  let shiftMode: 'known' | 'estimated' | 'none'
+  let dxSteps: number[] = new Array<number>(stepCount).fill(0)
+  let dySteps: number[] = new Array<number>(stepCount).fill(0)
+  let yawSteps: number[] | undefined
+  let focalPx = 0
+  let shiftMode: 'projective-yaw' | 'known' | 'estimated' | 'none'
 
   if (source === 'pan') {
-    const knownDx = resolveStepShifts(panShiftPx, stepCount, 'panShiftPx')
-    const knownDy = resolveStepShifts(panShiftPy, stepCount, 'panShiftPy')
-    if (knownDx || knownDy) {
-      dxSteps = knownDx ?? new Array<number>(stepCount).fill(0)
-      dySteps = knownDy ?? new Array<number>(stepCount).fill(0)
-      shiftMode = 'known'
-    } else {
-      dxSteps = []
-      dySteps = new Array<number>(stepCount).fill(0)
-      for (let t = 0; t < stepCount; t++) {
-        dxSteps.push(estimateHorizontalShift(lumas[t], lumas[t + 1], width, height))
+    const knownYaw = resolveStepShifts(panOpts.panYawStepRad, stepCount, 'panYawStepRad')
+    if (knownYaw) {
+      if (panOpts.panFovDeg === undefined) {
+        throw Error('panYawStepRad requires panFovDeg for projective yaw reprojection')
       }
-      shiftMode = 'estimated'
+      focalPx = pinholeFocalPx(width, height, panOpts.panFovDeg, panOpts.panFovAxis ?? 'vertical')
+      yawSteps = knownYaw
+      dxSteps = knownYaw.map((rad) => -rad * focalPx)
+      shiftMode = 'projective-yaw'
+    } else {
+      const knownDx = resolveStepShifts(panOpts.panShiftPx, stepCount, 'panShiftPx')
+      const knownDy = resolveStepShifts(panOpts.panShiftPy, stepCount, 'panShiftPy')
+      if (knownDx || knownDy) {
+        dxSteps = knownDx ?? new Array<number>(stepCount).fill(0)
+        dySteps = knownDy ?? new Array<number>(stepCount).fill(0)
+        shiftMode = 'known'
+      } else {
+        dxSteps = []
+        for (let t = 0; t < stepCount; t++) {
+          dxSteps.push(estimateHorizontalShift(lumas[t], lumas[t + 1], width, height))
+        }
+        shiftMode = 'estimated'
+      }
     }
   } else {
-    dxSteps = new Array<number>(stepCount).fill(0)
-    dySteps = new Array<number>(stepCount).fill(0)
     shiftMode = 'none'
   }
 
   const meanAbsShiftPx = dxSteps.reduce((acc, v, idx) => acc + Math.hypot(v, dySteps[idx]), 0) / stepCount
+  const cx = (width - 1) * 0.5
+  const cy = (height - 1) * 0.5
   const edgeD2Values: number[] = []
   let weightedSum = 0
   let weightTotal = 0
@@ -1183,11 +1253,13 @@ function computeEdgeSpecularShimmer(
     const dyPrev = dySteps[t - 1]
     const dxNext = dxSteps[t]
     const dyNext = dySteps[t]
+    const yawPrev = yawSteps ? yawSteps[t - 1] : 0
+    const yawNext = yawSteps ? yawSteps[t] : 0
 
-    const xLo = Math.max(0, Math.ceil(Math.max(dxPrev, -dxNext, 0)))
-    const xHi = Math.min(width, Math.floor(Math.min(width + dxPrev, width - dxNext, width)))
-    const yLo = Math.max(0, Math.ceil(Math.max(dyPrev, -dyNext, 0)))
-    const yHi = Math.min(height, Math.floor(Math.min(height + dyPrev, height - dyNext, height)))
+    const xLo = shiftMode === 'projective-yaw' ? 0 : Math.max(0, Math.ceil(Math.max(dxPrev, -dxNext, 0)))
+    const xHi = shiftMode === 'projective-yaw' ? width : Math.min(width, Math.floor(Math.min(width + dxPrev, width - dxNext, width)))
+    const yLo = shiftMode === 'projective-yaw' ? 0 : Math.max(0, Math.ceil(Math.max(dyPrev, -dyNext, 0)))
+    const yHi = shiftMode === 'projective-yaw' ? height : Math.min(height, Math.floor(Math.min(height + dyPrev, height - dyNext, height)))
     if (xHi <= xLo || yHi <= yLo) {
       throw Error(`Pan shift (${dxPrev.toFixed(1)}, ${dxNext.toFixed(1)}) leaves no overlapping interior on ${width}x${height} frame`)
     }
@@ -1199,10 +1271,29 @@ function computeEdgeSpecularShimmer(
         const xm = Math.max(0, x - 1)
         const xp = Math.min(width - 1, x + 1)
         const p = y * width + x
-        const lPrev = shiftMode === 'none' ? prev[p] : sampleBilinear(prev, width, height, x - dxPrev, y - dyPrev)
+        let lPrev: number
+        let lNext: number
+        if (shiftMode === 'none') {
+          lPrev = prev[p]
+          lNext = next[p]
+        } else if (shiftMode === 'projective-yaw') {
+          const prevPt = projectYawPixel(x, y, cx, cy, focalPx, -yawPrev)
+          const nextPt = projectYawPixel(x, y, cx, cy, focalPx, yawNext)
+          if (
+            !prevPt.valid || !nextPt.valid ||
+            prevPt.x < 0 || prevPt.x > width - 1 || prevPt.y < 0 || prevPt.y > height - 1 ||
+            nextPt.x < 0 || nextPt.x > width - 1 || nextPt.y < 0 || nextPt.y > height - 1
+          ) {
+            continue
+          }
+          lPrev = sampleBilinear(prev, width, height, prevPt.x, prevPt.y)
+          lNext = sampleBilinear(next, width, height, nextPt.x, nextPt.y)
+        } else {
+          lPrev = sampleBilinear(prev, width, height, x - dxPrev, y - dyPrev)
+          lNext = sampleBilinear(next, width, height, x + dxNext, y + dyNext)
+        }
         const lCurr = curr[p]
-        const lNext = shiftMode === 'none' ? next[p] : sampleBilinear(next, width, height, x + dxNext, y + dyNext)
-        // Reprojected second temporal difference vanishes on clean rigid pans while isolating edge flicker & fireflies.
+        // Reprojected second temporal difference vanishes on clean rigid/projective pans while isolating edge flicker & fireflies.
         const d2 = Math.abs(lNext - 2 * lCurr + lPrev) * 0.5
 
         const tl = curr[ym * width + xm], tc = curr[ym * width + x], tr = curr[ym * width + xp]
@@ -1226,12 +1317,15 @@ function computeEdgeSpecularShimmer(
       }
     }
   }
+  if (totalTripletPixels === 0) {
+    throw Error(`Pan reprojection left 0 overlapping pixels on ${width}x${height} frame`)
+  }
 
   const edgeShimmerMean = weightTotal > 0 ? weightedSum / weightTotal : 0
   const sortedEdge = Float64Array.from(edgeD2Values)
   sortedEdge.sort()
   const edgeShimmerP95 = sortedEdge.length > 0 ? percentileSorted(sortedEdge, 0.95) : edgeShimmerMean
-  const fireflyPixelPct = totalTripletPixels > 0 ? (100 * fireflyCount) / totalTripletPixels : 0
+  const fireflyPixelPct = (100 * fireflyCount) / totalTripletPixels
   const failures: string[] = []
 
   if (edgeShimmerMean > thresholds.maxEdgeShimmerMean) {
@@ -1248,6 +1342,7 @@ function computeEdgeSpecularShimmer(
     source,
     frameCount: frames.length,
     shiftMode,
+    steppedPan: Boolean(panOpts.steppedPan),
     meanAbsShiftPx,
     edgePixelCount: edgeD2Values.length,
     edgeShimmerMean,
@@ -1350,7 +1445,14 @@ export function evaluateTemporalStability(
   }
   if (input.pan !== undefined) {
     // Never silently ignore short pan sequences; require >= 3 frames explicitly.
-    shimmer = computeEdgeSpecularShimmer(input.pan, 'pan', thresholds, input.panShiftPx, input.panShiftPy)
+    shimmer = computeEdgeSpecularShimmer(input.pan, 'pan', thresholds, {
+      panShiftPx: input.panShiftPx,
+      panShiftPy: input.panShiftPy,
+      panYawStepRad: input.panYawStepRad,
+      panFovDeg: input.panFovDeg,
+      panFovAxis: input.panFovAxis,
+      steppedPan: input.steppedPan,
+    })
     failures.push(...shimmer.failures)
   } else if (input.still && input.still.length >= 3) {
     shimmer = computeEdgeSpecularShimmer(input.still, 'still', thresholds)
@@ -1398,6 +1500,7 @@ export function evaluateBoundaryContinuity(
   image: SrgbFrame,
   seams: readonly SeamSpec[],
   thresholdOverrides: Partial<SeamThresholds> = {},
+  opts: { readonly nearFarSeamStatus?: 'measured' | 'not-measured' } = {},
 ): BoundaryContinuityReport {
   const count = validateDims(image.width, image.height)
   if (image.rgba.length !== count * 4) throw Error('Boundary continuity RGBA length mismatch')
@@ -1530,8 +1633,12 @@ export function evaluateBoundaryContinuity(
     }
   })
 
+  const hasNearFarSeam = seams.some((s) => /near|far|impostor/i.test(s.name) || /near|far|impostor/i.test(s.source ?? ''))
+  const nearFarSeamStatus: 'measured' | 'not-measured' = opts.nearFarSeamStatus ?? (hasNearFarSeam ? 'measured' : 'not-measured')
+
   return {
     pass: allFailures.length === 0,
+    nearFarSeamStatus,
     seams: results,
     failures: allFailures,
   }
@@ -1626,13 +1733,17 @@ function loadFurnaceInput(path: string, inputFiles: Set<string>): { samples: Whi
   const thresholds: Partial<WhiteFurnaceThresholds> = {}
   if (isRecord(raw.thresholds)) {
     const t = raw.thresholds
+    if (typeof t.maxNonFinite === 'number' && t.maxNonFinite !== 0) {
+      throw Error(`Furnace JSON (${path}) cannot relax maxNonFinite above 0 (got ${t.maxNonFinite})`)
+    }
+    if (typeof t.maxNegative === 'number' && t.maxNegative !== 0) {
+      throw Error(`Furnace JSON (${path}) cannot relax maxNegative above 0 (got ${t.maxNegative})`)
+    }
     if (typeof t.maxGainTolerance === 'number') Object.assign(thresholds, { maxGainTolerance: t.maxGainTolerance })
     if (typeof t.maxDielectricRadiance === 'number') Object.assign(thresholds, { maxDielectricRadiance: t.maxDielectricRadiance })
     if (typeof t.maxDielectricMeanRadiance === 'number') Object.assign(thresholds, { maxDielectricMeanRadiance: t.maxDielectricMeanRadiance })
     if (typeof t.minMeanRadiance === 'number') Object.assign(thresholds, { minMeanRadiance: t.minMeanRadiance })
     if (typeof t.minAngleRadiance === 'number') Object.assign(thresholds, { minAngleRadiance: t.minAngleRadiance })
-    if (typeof t.maxNonFinite === 'number') Object.assign(thresholds, { maxNonFinite: t.maxNonFinite })
-    if (typeof t.maxNegative === 'number') Object.assign(thresholds, { maxNegative: t.maxNegative })
   }
   return { samples, thresholds }
 }
@@ -1698,11 +1809,20 @@ function loadTemporalInput(dir: string, inputFiles: Set<string>): TemporalInput 
   const ghostFrames = loadPngSequence(join(dir, 'ghost'), inputFiles)
   let panShiftPx: number | number[] | undefined
   let panShiftPy: number | number[] | undefined
+  let panYawStepRad: number | number[] | undefined
+  let panFovDeg: number | undefined
+  let panFovAxis: 'vertical' | 'horizontal' | undefined
+  let steppedPan: boolean | undefined
   const panMetaPath = join(dir, 'pan', 'pan-meta.json')
   if (pan.length > 0 && existsSync(panMetaPath)) {
     inputFiles.add(resolve(panMetaPath))
     const meta = readJsonFile(panMetaPath, 'pan metadata')
     if (!isRecord(meta)) throw Error(`pan-meta.json (${panMetaPath}) must be a JSON object`)
+    if (typeof meta.yawStepRad === 'number') panYawStepRad = meta.yawStepRad
+    else if (Array.isArray(meta.yawStepRad)) panYawStepRad = readNumberArray(meta.yawStepRad, 'pan-meta yawStepRad')
+    if (typeof meta.fovDeg === 'number') panFovDeg = meta.fovDeg
+    if (meta.fovAxis === 'vertical' || meta.fovAxis === 'horizontal') panFovAxis = meta.fovAxis
+    if (typeof meta.steppedPan === 'boolean') steppedPan = meta.steppedPan
     if (typeof meta.dxPx === 'number') panShiftPx = meta.dxPx
     else if (Array.isArray(meta.dxPx)) panShiftPx = readNumberArray(meta.dxPx, 'pan-meta dxPx')
     if (typeof meta.dyPx === 'number') panShiftPy = meta.dyPx
@@ -1719,17 +1839,33 @@ function loadTemporalInput(dir: string, inputFiles: Set<string>): TemporalInput 
   }
   return {
     ...(still.length >= 2 ? { still } : {}),
-    ...(pan.length >= 3 ? { pan, ...(panShiftPx !== undefined ? { panShiftPx } : {}), ...(panShiftPy !== undefined ? { panShiftPy } : {}) } : {}),
+    ...(pan.length >= 3
+      ? {
+        pan,
+        ...(panShiftPx !== undefined ? { panShiftPx } : {}),
+        ...(panShiftPy !== undefined ? { panShiftPy } : {}),
+        ...(panYawStepRad !== undefined ? { panYawStepRad } : {}),
+        ...(panFovDeg !== undefined ? { panFovDeg } : {}),
+        ...(panFovAxis !== undefined ? { panFovAxis } : {}),
+        ...(steppedPan !== undefined ? { steppedPan } : {}),
+      }
+      : {}),
     ...(ghostFrames.length >= 3 ? { ghost: { frames: ghostFrames } } : {}),
   }
 }
 
-function loadSeamsInput(path: string, inputFiles: Set<string>): { image: SrgbFrame; seams: SeamSpec[] } {
+function loadSeamsInput(
+  path: string,
+  inputFiles: Set<string>,
+): { image: SrgbFrame; seams: SeamSpec[]; nearFarSeamStatus?: 'measured' | 'not-measured' } {
   inputFiles.add(resolve(path))
   const raw = readJsonFile(path, 'seams input')
   if (!isRecord(raw) || typeof raw.image !== 'string' || !Array.isArray(raw.seams) || raw.seams.length === 0) {
     throw Error(`Seams JSON (${path}) must contain "image" path and non-empty "seams" array`)
   }
+  const nearFarSeamStatus = raw.nearFarSeamStatus === 'measured' || raw.nearFarSeamStatus === 'not-measured'
+    ? raw.nearFarSeamStatus
+    : undefined
   const imgPath = resolve(dirname(path), raw.image)
   inputFiles.add(imgPath)
   const image = readPngFrame(imgPath)
@@ -1763,7 +1899,7 @@ function loadSeamsInput(path: string, inputFiles: Set<string>): { image: SrgbFra
       ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
     }
   })
-  return { image, seams }
+  return { image, seams, ...(nearFarSeamStatus ? { nearFarSeamStatus } : {}) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1805,7 +1941,7 @@ export function formatMarkdownScorecard(report: ShaderQaReport): string {
   if (report.seams) {
     const s = report.seams
     const worstRatio = s.seams.reduce((acc, item) => Math.max(acc, item.seamLumaRatio), 0)
-    lines.push(`| Boundary Seams | ${s.pass ? 'PASS' : 'FAIL'} | seams=${s.seams.length}, worstLumaRatio=${worstRatio.toFixed(2)}x |`)
+    lines.push(`| Boundary Seams | ${s.pass ? 'PASS' : 'FAIL'} | seams=${s.seams.length}, worstLumaRatio=${worstRatio.toFixed(2)}x, nearFar=${s.nearFarSeamStatus} |`)
   }
   if (report.failures.length) {
     lines.push('', '## Failures', '')
@@ -1855,6 +1991,7 @@ export function formatSummaryText(report: ShaderQaReport): string {
         `  ${s.pass ? 'PASS' : 'FAIL'} seam:${s.name} ratio=${s.seamLumaRatio.toFixed(2)}x crossLuma=${s.meanCrossLumaDelta.toFixed(4)} intraLuma=${s.meanIntraLumaDelta.toFixed(4)} crossΔE=${s.meanCrossDeltaE.toFixed(2)}`,
       )
     }
+    lines.push(`  INFO seams:nearFar status=${report.seams.nearFarSeamStatus}`)
   }
   return lines.join('\n') + '\n'
 }
@@ -1875,19 +2012,44 @@ function captureCommit(dist: string, overlay: boolean): string | null {
   return isRecord(realm) && typeof realm.commit === 'string' ? realm.commit : null
 }
 
-function clearStaleRunArtifacts(outDir: string): void {
-  const staleEntries = [
-    'report.json',
-    'report.md',
+const RUN_TEMPORAL_FRAME_COUNT = 6
+
+/**
+ * Surgically removes ONLY the exact files that `run` writes for the active `--checks`.
+ * Never deletes directories recursively so user files (e.g. `exposure/notes.txt`, `report.md`,
+ * `temporal/ghost/bg.png`) and outputs from unrelated checks stay untouched.
+ */
+export function clearStaleRunArtifacts(
+  outDir: string,
+  checks: readonly QaCheckName[],
+  reportFormat: 'json' | 'md' = 'json',
+): void {
+  const active = new Set(checks)
+  const files: string[] = [
+    reportFormat === 'md' ? 'report.md' : 'report.json',
     'capture-meta.json',
-    'furnace.json',
-    'seams.json',
-    'seams-frame.png',
-    'exposure',
-    'temporal',
   ]
-  for (const entry of staleEntries) {
-    rmSync(join(outDir, entry), { recursive: true, force: true })
+  if (active.has('furnace')) {
+    files.push('furnace.json')
+  }
+  if (active.has('exposure')) {
+    for (const preset of QA_LIGHTING_PRESETS) {
+      files.push(join('exposure', `${preset.condition}.png`))
+    }
+  }
+  if (active.has('temporal')) {
+    for (let i = 0; i < RUN_TEMPORAL_FRAME_COUNT; i++) {
+      const idx = String(i).padStart(2, '0')
+      files.push(join('temporal', 'still', `still-${idx}.png`))
+      files.push(join('temporal', 'pan', `pan-${idx}.png`))
+    }
+    files.push(join('temporal', 'pan', 'pan-meta.json'))
+  }
+  if (active.has('seams')) {
+    files.push('seams.json', 'seams-frame.png')
+  }
+  for (const rel of files) {
+    rmSync(join(outDir, rel), { force: true })
   }
 }
 
@@ -1918,12 +2080,13 @@ async function runLiveCapture(
   checks: readonly QaCheckName[],
   outDir: string,
   overlay: boolean,
+  reportFormat: 'json' | 'md' = 'json',
 ): Promise<ShaderQaReport> {
-  // Resolve commit metadata and clear stale artifacts BEFORE launching Chrome/GPU work.
+  // Resolve commit metadata and surgically clear stale artifacts BEFORE launching Chrome/GPU work.
   const commit = captureCommit(dist, overlay)
-  clearStaleRunArtifacts(outDir)
+  clearStaleRunArtifacts(outDir, checks, reportFormat)
 
-  const [{ here, launchChrome, turn, shotBuffer }, { mirrorPage }, { settleStreet, streetFrame, watchStreetFrame }] = await Promise.all([
+  const [{ here, launchChrome, turn, shotBuffer }, { mirrorPage }, { settleStreet }] = await Promise.all([
     import('../test/kit.mjs'),
     import('../test/lib/mirror.ts'),
     import('../sf/street-frame.ts'),
@@ -2133,7 +2296,6 @@ async function runLiveCapture(
           const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
           try {
             await mirrorPage(context)
-            if (checksSet.has('seams')) await watchStreetFrame(context)
             const page = await context.newPage()
             const pageErrors: string[] = []
             page.on('pageerror', (err) => pageErrors.push(err.message))
@@ -2178,7 +2340,7 @@ async function runLiveCapture(
               await page.evaluate(() => { globalThis.engine.tempo.rate = 0 })
               await settleStreet(page, 24)
               const stillFrames: SrgbFrame[] = []
-              for (let i = 0; i < 6; i++) {
+              for (let i = 0; i < RUN_TEMPORAL_FRAME_COUNT; i++) {
                 await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(undefined))))
                 const png = await shotBuffer(page, { requireCanvas: true })
                 const name = `still-${String(i).padStart(2, '0')}`
@@ -2186,12 +2348,13 @@ async function runLiveCapture(
                 const decoded = decodePng(png)
                 stillFrames.push({ ...decoded, label: name })
               }
-              // Pan smoothly without resetting TAA between frames; record exact dxPx from yawStep + fov.
+              // Stepped-yaw capture (shotBuffer pauses between steps); record exact yawStepRad + fovDeg
+              // for per-pixel projective reprojection and mark steppedPan=true honestly.
               const yawStepRad = 0.004
               const fovDeg = await page.evaluate(() => globalThis.engine.fov)
               const dxPx = yawStepToShiftPx(yawStepRad, width, height, fovDeg)
               const panFrames: SrgbFrame[] = []
-              for (let i = 0; i < 6; i++) {
+              for (let i = 0; i < RUN_TEMPORAL_FRAME_COUNT; i++) {
                 if (i > 0) {
                   await page.evaluate((step: number) => {
                     globalThis.engine.pose.yaw += step
@@ -2206,73 +2369,47 @@ async function runLiveCapture(
               }
               writeFileSync(
                 join(panDir, 'pan-meta.json'),
-                JSON.stringify({ yawStepRad, fovDeg, dxPx, dyPx: 0 }, null, 2) + '\n',
+                JSON.stringify({ yawStepRad, fovDeg, fovAxis: 'vertical', dxPx, dyPx: 0, steppedPan: true }, null, 2) + '\n',
               )
-              temporal = evaluateTemporalStability({ still: stillFrames, pan: panFrames, panShiftPx: dxPx })
+              temporal = evaluateTemporalStability({
+                still: stillFrames,
+                pan: panFrames,
+                panYawStepRad: yawStepRad,
+                panFovDeg: fovDeg,
+                panFovAxis: 'vertical',
+                steppedPan: true,
+              })
               failures.push(...temporal.failures)
             }
 
             if (checksSet.has('seams')) {
               await applyCameraAndWeather(page, basePreset)
               await settleStreet(page, 20)
-              const frameInfo = await streetFrame(page, width, height, { first: 8, dx: 16, dy: 8 })
+              const cam = await page.evaluate(() => {
+                const v = globalThis.engine.view()
+                return { forwardY: v.forward[1], tanHalf: v.tanHalf }
+              })
               const png = await shotBuffer(page, { requireCanvas: true })
               const seamImgPath = join(outDir, 'seams-frame.png')
               writeFileSync(seamImgPath, png)
               const decoded = decodePng(png)
-              const derivedSeams: SeamSpec[] = []
               const bandWidth = 4
               const minRow = bandWidth + 1
               const maxRow = decoded.height - bandWidth - 2
-
-              // Derive camera horizon row from actual camera forward vector + tanHalf.
-              const pitchSin = Math.max(-0.95, Math.min(0.95, frameInfo.forward[1]))
+              const pitchSin = Math.max(-0.95, Math.min(0.95, cam.forwardY))
               const pitchTan = pitchSin / Math.sqrt(Math.max(1e-6, 1 - pitchSin * pitchSin))
-              const horizonRow = Math.round(decoded.height * 0.5 + (pitchTan * decoded.height * 0.5) / frameInfo.tanHalf)
-              if (horizonRow >= minRow && horizonRow <= maxRow) {
-                derivedSeams.push({ name: 'camera-horizon', orientation: 'horizontal', position: horizonRow, bandWidth, source: 'camera-horizon' })
+              const horizonRow = Math.round(decoded.height * 0.5 + (pitchTan * decoded.height * 0.5) / cam.tanHalf)
+              if (horizonRow < minRow || horizonRow > maxRow) {
+                throw Error(`Derived camera-horizon row ${horizonRow} is outside [${minRow}, ${maxRow}]`)
               }
-
-              // Derive near-voxel <-> far-impostor/sky depth transition row from actual visibility hits.
-              const rowDepths = new Map<number, number[]>()
-              for (const hit of frameInfo.grid) {
-                const py = hit[1]
-                const dist = hit[4]
-                const list = rowDepths.get(py) ?? []
-                list.push(dist)
-                rowDepths.set(py, list)
-              }
-              const sortedRows = [...rowDepths.keys()].sort((a, b) => a - b)
-              let bestJump = 0
-              let bestRow: number | undefined
-              for (let i = 1; i < sortedRows.length; i++) {
-                const rPrev = sortedRows[i - 1]
-                const rCurr = sortedRows[i]
-                if (rCurr < minRow || rCurr > maxRow) continue
-                const prevVals = rowDepths.get(rPrev) ?? []
-                const currVals = rowDepths.get(rCurr) ?? []
-                const prevMed = prevVals.sort((a, b) => a - b)[Math.floor(prevVals.length / 2)] ?? 0
-                const currMed = currVals.sort((a, b) => a - b)[Math.floor(currVals.length / 2)] ?? 0
-                const jump = Math.abs(prevMed - currMed)
-                if (jump > bestJump) {
-                  bestJump = jump
-                  bestRow = rCurr
-                }
-              }
-              if (bestRow !== undefined && bestRow !== horizonRow) {
-                derivedSeams.push({
-                  name: 'visibility-depth-transition',
-                  orientation: 'horizontal',
-                  position: bestRow,
-                  bandWidth,
-                  source: 'visibility-depth-transition',
-                })
-              }
-              if (!derivedSeams.length) {
-                throw Error('Could not derive any in-bounds boundary seams from camera/visibility frame')
-              }
-              writeFileSync(join(outDir, 'seams.json'), JSON.stringify({ image: 'seams-frame.png', seams: derivedSeams }, null, 2) + '\n')
-              seams = evaluateBoundaryContinuity({ ...decoded, label: 'seams-frame' }, derivedSeams)
+              const derivedSeams: SeamSpec[] = [
+                { name: 'camera-horizon', orientation: 'horizontal', position: horizonRow, bandWidth, source: 'camera-horizon' },
+              ]
+              writeFileSync(
+                join(outDir, 'seams.json'),
+                JSON.stringify({ image: 'seams-frame.png', nearFarSeamStatus: 'not-measured', seams: derivedSeams }, null, 2) + '\n',
+              )
+              seams = evaluateBoundaryContinuity({ ...decoded, label: 'seams-frame' }, derivedSeams, {}, { nearFarSeamStatus: 'not-measured' })
               failures.push(...seams.failures)
             }
 
@@ -2444,7 +2581,8 @@ async function main(args: string[]): Promise<void> {
     accessSync(outDir, constants.W_OK)
     // Redirect console.log to stderr so kit.mjs turn logs never pollute --json/--md stdout.
     console.log = console.error
-    const report = await runLiveCapture(resolve(opts.dist), checks, outDir, Boolean(opts.overlay))
+    const reportFormat: 'json' | 'md' = opts.md ? 'md' : 'json'
+    const report = await runLiveCapture(resolve(opts.dist), checks, outDir, Boolean(opts.overlay), reportFormat)
     const payload = opts.json
       ? JSON.stringify(report, null, 2) + '\n'
       : opts.md
@@ -2508,7 +2646,12 @@ async function main(args: string[]): Promise<void> {
 
   if (seamsPath) {
     const loaded = loadSeamsInput(seamsPath, inputFiles)
-    seams = evaluateBoundaryContinuity(loaded.image, loaded.seams)
+    seams = evaluateBoundaryContinuity(
+      loaded.image,
+      loaded.seams,
+      {},
+      loaded.nearFarSeamStatus ? { nearFarSeamStatus: loaded.nearFarSeamStatus } : {},
+    )
     checksRun.push('seams')
     failures.push(...seams.failures)
   }
