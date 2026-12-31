@@ -565,32 +565,22 @@ function fn2StrProp(
   return typeof out === 'string' ? out : fallback
 }
 
-async function tryImportFresh(
-  importFresh: (url: string) => Promise<Record<string, unknown>>,
-  url: string,
-): Promise<Record<string, unknown> | null> {
-  try {
-    return await importFresh(url)
-  } catch {
-    return null
-  }
-}
-
 /**
  * Rebuilds `shadeDeps`, `traceDeps`, and `reflDeps` from freshly cache-busted dependency modules
  * (`wgsl-lib.ts`, `materials.ts`, `config.ts`, `sun.ts`, `water.ts`) so edits to shared WGSL helpers
- * are never masked by stale dependency strings captured at boot.
+ * are never masked by stale dependency strings captured at boot. Any import/syntax failure propagates
+ * so the hot-swap rolls back cleanly with diagnostics instead of silently reusing stale WGSL.
  */
 export async function buildFreshMarchDeps(
   importFresh: (url: string) => Promise<Record<string, unknown>>,
   baseCtx: MarchShaderBuildContext,
 ): Promise<MarchShaderBuildContext> {
   const [wgslLib, materialsMod, configMod, sunMod, waterMod] = await Promise.all([
-    tryImportFresh(importFresh, '/page/march/wgsl-lib.ts'),
-    tryImportFresh(importFresh, '/page/march/materials.ts'),
-    tryImportFresh(importFresh, '/page/march/config.ts'),
-    tryImportFresh(importFresh, '/page/sun.ts'),
-    tryImportFresh(importFresh, '/page/water.ts'),
+    importFresh('/page/march/wgsl-lib.ts'),
+    importFresh('/page/march/materials.ts'),
+    importFresh('/page/march/config.ts'),
+    importFresh('/page/sun.ts'),
+    importFresh('/page/water.ts'),
   ])
 
   const GLOBALS = strProp(wgslLib, 'GLOBALS', baseCtx.shadeDeps.GLOBALS)

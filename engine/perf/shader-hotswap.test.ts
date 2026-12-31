@@ -705,4 +705,44 @@ test('Blockers 4, 5, 6, 7 & Suggestion 8: bind-group rollback atomicity, balance
   assert.deepEqual(merged.files, ['a.ts', 'b.ts'])
   assert.deepEqual(merged.families, ['march-refl', 'march-vis'])
   assert.equal(merged.token, '4-40')
+
+  // 6. Round-2 Blocker 2: failed dependency import (e.g. SyntaxError on edited water.ts) must roll back
+  //    with ok: false, rolledBack: true and error diagnostics instead of silently reusing stale WGSL!
+  let swapCalledOnBrokenDep = false
+  const brokenDepNotices: string[] = []
+  const brokenDepClient = createShaderHotswapClient({
+    march: {
+      shaderBuildContext: () => stubCtx,
+      async hotSwapShaders() {
+        swapCalledOnBrokenDep = true
+        return { ok: true, rolledBack: false, swapped: ['shade'], diagnostics: [], ms: 1 }
+      },
+    },
+    async importModule(url) {
+      if (url.startsWith('/page/water.ts')) throw new SyntaxError('Unexpected token in water.ts')
+      if (url.startsWith('/page/march-shade.ts')) {
+        return { shadeCode: () => '// should never be compiled when water.ts fails' }
+      }
+      return {}
+    },
+    onNotice: (text) => brokenDepNotices.push(text),
+    logError: () => {},
+  })
+  const brokenDepRes = await brokenDepClient.handleEvent({
+    type: 'shader-swap',
+    version: 5,
+    token: '5-50',
+    ts: 50,
+    files: ['page/water.ts'],
+    families: ['march-shade'],
+    entryModules: ['/page/march-shade.ts'],
+    kinds: ['wgsl-ts'],
+  })
+  assert.equal(brokenDepRes.ok, false)
+  assert.equal(brokenDepRes.rolledBack, true)
+  assert.deepEqual(brokenDepRes.swapped, [])
+  assert.equal(swapCalledOnBrokenDep, false, 'live pipeline must not be swapped with stale WGSL after dependency SyntaxError')
+  assert.equal(brokenDepRes.diagnostics[0]?.type, 'error')
+  assert.match(brokenDepRes.diagnostics[0]?.message ?? '', /Unexpected token in water\.ts/)
+  assert.match(brokenDepNotices[0] ?? '', /rolled back/)
 })

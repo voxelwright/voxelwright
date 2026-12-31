@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
 import { abba, checked, clockDriftWarning, comparePixels, encodePNG, extractPipelineStages, initScript, matchCandidatePipeline, matrixFor, pairedStats, pixelFormat,
   readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize, validateMatrix } from './frame-lab-lib.mjs'
-import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, readLiveMarchRuntimeInPage, readLiveStepsGridInPage, readLiveVisPixelInPage, readLiveWorklistStatsInPage, resolveCandidateBenchVariant, validateBenchCandidateOptions, VIEWS, withFrame } from './frame-lab.mjs'
+import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, readLiveMarchRuntimeInPage, readLiveStepsGridInPage, readLiveVisPixelInPage, readLiveWorklistStatsInPage, resolveCandidateBenchVariant, validateBenchCandidateOptions, VIEWS, withFrame, wrapFrameError } from './frame-lab.mjs'
 import { createOverlayCoreWasmHandler, extractPuffsCandidatePipelines, extractWorktreeCandidate, flattenCapturedPasses, normalizeLiveMarchRuntime } from './cand-extract.ts'
 import { runInNewContext } from 'node:vm'
 import { decodeTexelColor } from './frame-debug.ts'
@@ -1171,6 +1171,91 @@ test('summary() in initScript embeds stages[] for compute and render pipelines a
   assert.equal(compiledDescs.length, 2)
   assert.equal(compiledDescs[0].compute.entryPoint, 'cs_vis_coarse_v2')
   assert.equal(compiledDescs[1].compute.entryPoint, 'cs_vis_edges_v2')
+
+  // Round-2 Blocker 1 regression: 6-bucket tiledShadeDesc matching disambiguates by TILE_BUCKET,
+  // handles GTAO label suffix differences, and rejects missing/ambiguous buckets instead of collapsing onto bucket 0!
+  const bucketNames = ['fallback', 'sky', 'ground', 'wall', 'soft', 'surveyed']
+  const makeTiledPipe = (prefix, bucket, extraFragConsts = {}, codeTag = 'base') => ({
+    label: `${prefix} tile:${bucketNames[bucket]}`,
+    shaders: ['march-shade'],
+    stages: [
+      { stage: 'vertex', entryPoint: 'vsTile', code: `// vs ${codeTag} b${bucket}`, constants: { TILE_BUCKET: bucket } },
+      { stage: 'fragment', entryPoint: 'fs', code: `// fs ${codeTag} b${bucket}`, constants: { CLASS: bucket, ...extraFragConsts } },
+    ],
+  })
+  const base6 = bucketNames.map((_, b) => makeTiledPipe('march-shade day GTAO', b, { USE_GTAO: 1 }, 'base'))
+  const cand6NoGtao = bucketNames.map((_, b) => makeTiledPipe('march-shade day', b, { USE_GTAO: 0 }, 'cand'))
+  for (let b = 0; b < 6; b++) {
+    const matched = matchCandidatePipeline(base6[b], cand6NoGtao)
+    assert.ok(matched, `bucket ${b} (${bucketNames[b]}) should match despite GTAO label suffix difference`)
+    assert.equal(matched.stages[0].constants.TILE_BUCKET, b)
+    assert.equal(matched.stages[1].code, `// fs cand b${b}`)
+  }
+
+  // Missing surveyed bucket (only 5 buckets in candidate) must return null for bucket 5 — NEVER bucket 0!
+  const cand5MissingSurveyed = cand6NoGtao.slice(0, 5)
+  for (let b = 0; b < 5; b++) {
+    assert.equal(matchCandidatePipeline(base6[b], cand5MissingSurveyed)?.stages[0].constants.TILE_BUCKET, b)
+  }
+  assert.equal(matchCandidatePipeline(base6[5], cand5MissingSurveyed), null, 'missing surveyed bucket must not collapse onto bucket 0')
+
+  // Ambiguous duplicate candidates (two distinct candidates with same stageSig, shader, and constants) must return null
+  const dupCandA = { label: 'custom-a', shaders: ['custom'], stages: [{ stage: 'compute', entryPoint: 'cs', code: '// a', constants: { K: 1 } }] }
+  const dupCandB = { label: 'custom-b', shaders: ['custom'], stages: [{ stage: 'compute', entryPoint: 'cs', code: '// b', constants: { K: 1 } }] }
+  const baseCustom = { label: 'custom-base', shaders: ['custom'], stages: [{ stage: 'compute', entryPoint: 'cs', code: '// base', constants: { K: 1 } }] }
+  assert.equal(matchCandidatePipeline(baseCustom, [dupCandA, dupCandB]), null, 'ambiguous candidates must be rejected')
+
+  // Incomplete candidate match in compile() (5 of 6 tiled buckets matched, bucket 5 missing) must fail loudly!
+  const sandbox3 = {
+    GPUDevice: BenchFakeDevice,
+    GPUAdapter: FakeGPUAdapter,
+    GPUQueue: FakeGPUQueue,
+    GPUCanvasContext: FakeGPUCanvasContext,
+    GPUTexture: FakeGPUTexture,
+    GPUBuffer: FakeGPUBuffer,
+    GPUBufferUsage: { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, STORAGE: 128, QUERY_RESOLVE: 512 },
+    GPUTextureUsage: { COPY_SRC: 1, COPY_DST: 2, RENDER_ATTACHMENT: 16, STORAGE_BINDING: 8 },
+    GPUMapMode: { READ: 1 },
+    requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length },
+    setTimeout,
+    clearTimeout,
+    performance,
+    window: {},
+    document: { documentElement: { dataset: {} } },
+  }
+  sandbox3.globalThis = sandbox3
+  sandbox3.window.requestAnimationFrame = sandbox3.requestAnimationFrame
+  runInNewContext(initScript, sandbox3)
+  const benchDev3 = new BenchFakeDevice()
+  const shadeMod3 = benchDev3.createShaderModule({ label: 'march-shade', code: '@vertex fn vsTile(){} @fragment fn fs(){}' })
+  const tiledPipes3 = []
+  for (let b = 0; b < 6; b++) {
+    tiledPipes3.push(await benchDev3.createRenderPipelineAsync({
+      label: `march-shade day GTAO tile:${bucketNames[b]}`,
+      vertex: { module: shadeMod3, entryPoint: 'vsTile', constants: { TILE_BUCKET: b } },
+      fragment: { module: shadeMod3, entryPoint: 'fs', constants: { CLASS: b, USE_GTAO: 1 } },
+    }))
+  }
+  const colorTex3 = benchDev3.createTexture({ label: 'scene-color', size: [2, 2], format: 'rgba16float', usage: 16 })
+  const freezeTiled = sandbox3.window.frameLab.capture('march-shade')
+  const enc3 = benchDev3.createCommandEncoder()
+  const rp3 = enc3.beginRenderPass({ label: 'march-shade', colorAttachments: [{ view: colorTex3.createView(), loadOp: 'clear', storeOp: 'store' }] })
+  for (const tp of tiledPipes3) {
+    rp3.setPipeline(tp)
+    rp3.draw(6, 1)
+  }
+  rp3.end()
+  benchDev3.queue.submit([enc3.finish()])
+  await freezeTiled
+
+  await assert.rejects(
+    sandbox3.window.frameLab.bench({
+      variant: { name: 'missing-surveyed', pipelineStages: cand5MissingSurveyed },
+      order: abba(2),
+      preview: false,
+    }),
+    /Incomplete or ambiguous candidate pipeline match.*tile:surveyed/,
+  )
 })
 
 test('frame bench --cand-overlay and --cand-dist validate CLI args offline (exit 2) and resolve worktree/dist candidates', async () => {
@@ -1343,10 +1428,25 @@ test('frame bench --cand-overlay and --cand-dist validate CLI args offline (exit
     const fakeCodeDir = join(dir, 'fake-code')
     mkdirSync(join(fakeCodeDir, 'page'), { recursive: true })
     // Missing everywhere -> exit 2 with actionable build hint
-    assert.throws(
-      () => createOverlayCoreWasmHandler({ distDir: baseDist, codeDir: fakeCodeDir }),
-      err => err.exitCode === 2 && /core\.wasm/.test(err.message) && /npm --prefix engine run core/.test(err.message),
-    )
+    let missingWasmErr = null
+    try {
+      createOverlayCoreWasmHandler({ distDir: baseDist, codeDir: fakeCodeDir })
+    } catch (err) {
+      missingWasmErr = err
+    }
+    assert.ok(missingWasmErr, 'expected missing core.wasm error')
+    assert.equal(missingWasmErr.exitCode, 2)
+    assert.match(missingWasmErr.message, /core\.wasm/)
+    assert.match(missingWasmErr.message, /npm --prefix engine run core/)
+
+    // Round-2 Blocker 3 regression: wrapFrameError (used by withFrame) preserves exitCode: 2!
+    const wrappedUsage = wrapFrameError(missingWasmErr, ['console warning'])
+    assert.equal(wrappedUsage.exitCode, 2, 'withFrame error wrapper must preserve exitCode 2')
+    assert.equal(wrappedUsage.cause, missingWasmErr)
+    assert.match(wrappedUsage.message, /core\.wasm/)
+    assert.match(wrappedUsage.message, /console warning/)
+    const wrappedGeneric = wrapFrameError(new Error('plain failure'), [])
+    assert.equal(wrappedGeneric.exitCode, undefined)
     // Present as bundled assets/core-deadbeef.wasm -> handler serves 200 application/wasm for /page/core.wasm
     const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
     mkdirSync(join(baseDist, 'assets'), { recursive: true })

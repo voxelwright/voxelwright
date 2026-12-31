@@ -164,6 +164,15 @@ export function readLiveMarchRuntimeInPage(e = globalThis.engine) {
   }
 }
 
+export function wrapFrameError(err, errors = []) {
+  const baseMessage = err instanceof Error ? err.message : String(err)
+  const wrapped = Error([baseMessage, ...errors.slice(-4)].join('\n'), { cause: err })
+  if (err && typeof err === 'object' && Number.isInteger(err.exitCode)) {
+    wrapped.exitCode = err.exitCode
+  }
+  return wrapped
+}
+
 export async function withFrame({ pass, view = 'clay-calm', at, look, size, scale = 1, dist, pureDist = false, beforeFreeze, prepareCandidate }, run) {
   const preset = VIEWS[view]
   if (!preset) throw Error('Unknown view ' + view)
@@ -215,7 +224,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
       return { page: p, errors: errs, preCapture }
     } catch (err) {
       await p.close().catch(() => {})
-      throw Error([err.message, ...errs.slice(-4)].join('\n'), { cause: err })
+      throw wrapFrameError(err, errs)
     }
   }
   try {
@@ -252,7 +261,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
               return window.frameLab.capture(label)
             }, pass)
           } catch (err) {
-            throw Error([err.message, ...opened.errors.slice(-4)].join('\n'), { cause: err })
+            throw wrapFrameError(err, opened.errors)
           }
         } finally {
           try { await candPage?.close() } finally { candSite?.stop() }
@@ -290,7 +299,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
       }
       return await run({ ...frame, view, width, height, staleDistWarning, staleCoreWarning }, measure, { page, preCapture, benchPreview, preparedCandidate, runtime })
     } catch (err) {
-      throw Error([err.message, ...errors.slice(-4)].join('\n'), { cause: err })
+      throw wrapFrameError(err, errors)
     }
   } finally {
     unlock?.()

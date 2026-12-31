@@ -4,7 +4,6 @@
 import { crc32, deflateSync } from 'node:zlib'
 import {
   CLASS_ALL,
-  CLASS_CLEAR,
   SHADE_CLASS_NAMES,
   shadeClassOf,
 } from '../page/march-shade/shade-class.ts'
@@ -12,6 +11,8 @@ import {
   SHADE_TILE_BUCKET_NAMES,
   SHADE_TILE_BUCKETS,
   SHADE_TILE_SIZE,
+  shadeTileBucketOfMask,
+  shadeTileClassOf,
   shadeTileGrid,
 } from '../page/march-shade/tile-lists.ts'
 
@@ -611,7 +612,8 @@ export function decodeVisPixel(
   const { normal, source: normalSource } = surfaceNormal(packed, meta)
   const shadeClass = shadeClassOf(packed, hitT, hasPane)
   const shadeClassName: ShadeClassName = SHADE_CLASS_NAMES[shadeClass] ?? 'all'
-  const pixelTileBucket = shadeClass === CLASS_CLEAR || shadeClass >= SHADE_TILE_BUCKETS ? CLASS_ALL : shadeClass
+  const pixelTileClass = shadeTileClassOf(packed, hitT, hasPane)
+  const pixelTileBucket = shadeTileBucketOfMask(1 << pixelTileClass)
   const pixelTileBucketName: ShadeBucketName = SHADE_TILE_BUCKET_NAMES[pixelTileBucket] ?? 'fallback'
 
   const hasCoords = opts.x !== undefined && opts.y !== undefined

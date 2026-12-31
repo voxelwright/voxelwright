@@ -93,6 +93,23 @@ export function extractPipelineStages(desc, getModuleDesc) {
 
 export function matchCandidatePipeline(basePipe, candidates) {
   if (!Array.isArray(candidates) || !candidates.length) return null
+  const bucketByName = { fallback: 0, sky: 1, ground: 2, wall: 3, soft: 4, surveyed: 5 }
+  const tileBucketOf = pipe => {
+    for (const s of pipe?.stages ?? []) {
+      const raw = s?.constants?.TILE_BUCKET
+      if (typeof raw === 'number' && Number.isFinite(raw)) return raw
+    }
+    const m = typeof pipe?.label === 'string' ? /\btile:([a-z0-9_-]+)\b/i.exec(pipe.label) : null
+    if (m) {
+      const key = m[1].toLowerCase()
+      return Object.hasOwn(bucketByName, key) ? bucketByName[key] : key
+    }
+    return null
+  }
+  const constSig = stages => (stages ?? []).map(s => {
+    const entries = Object.entries(s?.constants ?? {}).sort(([a], [b]) => a.localeCompare(b))
+    return (s?.stage ?? '') + ':' + entries.map(([k, v]) => k + '=' + String(v)).join(',')
+  }).join('|')
   const sig = list => (list ?? []).map(s => (s.stage ?? '') + ':' + (s.entryPoint ?? '')).join('+')
   const kindOf = list => {
     const stages = list ?? []
@@ -103,26 +120,43 @@ export function matchCandidatePipeline(basePipe, candidates) {
   const baseStages = basePipe.stages ?? []
   const baseKind = kindOf(baseStages)
   if (baseKind === 'unknown') return null
+  const baseBucket = tileBucketOf(basePipe)
+  const baseConstSig = constSig(baseStages)
   const compatible = cand => {
     const candStages = cand?.stages ?? []
     if (kindOf(candStages) !== baseKind) return false
-    return baseStages.every(bs => candStages.some(cs => cs.stage === bs.stage && typeof cs.code === 'string'))
+    if (!baseStages.every(bs => candStages.some(cs => cs.stage === bs.stage && typeof cs.code === 'string'))) return false
+    const candBucket = tileBucketOf(cand)
+    if (baseBucket !== null || candBucket !== null) return candBucket === baseBucket
+    return true
   }
   const validCandidates = candidates.filter(compatible)
   if (!validCandidates.length) return null
   const baseSig = sig(baseStages)
   const baseShaders = new Set((basePipe.shaders ?? []).filter(Boolean))
+  const pickUnique = list => {
+    if (list.length === 1) return list[0]
+    if (list.length > 1) {
+      const byConst = list.filter(c => constSig(c.stages) === baseConstSig)
+      if (byConst.length === 1) return byConst[0]
+    }
+    return null
+  }
   if (basePipe.label) {
-    const exact = validCandidates.find(c => c.label === basePipe.label && sig(c.stages) === baseSig)
-    if (exact) return exact
-    const byLabel = validCandidates.find(c => c.label === basePipe.label)
-    if (byLabel) return byLabel
+    const exact = validCandidates.filter(c => c.label === basePipe.label && sig(c.stages) === baseSig)
+    if (exact.length) return pickUnique(exact)
+    const byLabel = validCandidates.filter(c => c.label === basePipe.label)
+    if (byLabel.length) return pickUnique(byLabel)
   }
   const sameSig = validCandidates.filter(c => sig(c.stages) === baseSig)
   if (sameSig.length === 1) return sameSig[0]
-  if (sameSig.length > 1 && baseShaders.size) {
-    const byShader = sameSig.find(c => (c.shaders ?? []).some(sh => baseShaders.has(sh)))
-    if (byShader) return byShader
+  if (sameSig.length > 1) {
+    if (baseShaders.size) {
+      const byShader = sameSig.filter(c => (c.shaders ?? []).some(sh => baseShaders.has(sh)))
+      if (byShader.length === 1) return byShader[0]
+      if (byShader.length > 1) return pickUnique(byShader)
+    }
+    return pickUnique(sameSig)
   }
   return null
 }
@@ -548,6 +582,7 @@ function installLab() {
     const hasCandidateSources = Boolean((pipelineStages && pipelineStages.length) || (shaderModules && Object.keys(shaderModules).length))
     const pendingBuilds = []
     let replacedPipelines = 0
+    const unmatchedPipelines = []
     async function compileModule(src, code) {
       let byCode = modules.get(src)
       if (!byCode) { byCode = new Map(); modules.set(src, byCode) }
@@ -610,11 +645,15 @@ function installLab() {
         d[stage] = next
       }
       if (replacedStages > 0) replacedPipelines++
+      else if (hasCandidateSources) unmatchedPipelines.push(pipe.label || '(unlabelled)')
       if (changed) pendingBuilds.push({ pipe, d })
     }
     for (const key of Object.keys(constants)) if (!used.has(key)) throw Error('Unknown WGSL override ' + key)
     if (hasCandidateSources && replacedPipelines === 0) {
       throw Error('No compatible candidate pipeline matched selected pass(es): ' + [...pipelines].map(p => p.label || '(unlabelled)').join(', '))
+    }
+    if (hasCandidateSources && unmatchedPipelines.length > 0) {
+      throw Error('Incomplete or ambiguous candidate pipeline match; unmatched pipeline(s): ' + unmatchedPipelines.join(', '))
     }
     const settled = await Promise.allSettled(pendingBuilds.map(async ({ pipe, d }) => {
       const built = await (d.compute ? makeCompute(d) : makeRender(d))

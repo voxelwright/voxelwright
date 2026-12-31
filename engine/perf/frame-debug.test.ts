@@ -197,6 +197,20 @@ test('decodeVisPixel decodes GROUND_BIT refined roads, curbs, surveyed walls, co
   assert.equal(wall.wallInfo?.down, false)
   assert.ok(Math.abs((wall.wallInfo?.ambientShade ?? 0) - 16 / 31) < 1e-6)
   assert.ok(Math.abs((wall.wallInfo?.sunShade ?? 0) - 42 / 63) < 1e-6)
+  assert.equal(wall.pixelTileBucket, 5)
+  assert.equal(wall.pixelTileBucketName, 'surveyed')
+
+  // Surveyed brick wall (stuff=8, VIS_WALL_BIT, face=+X, !hasPane) decodes to bucket 5 ('surveyed'),
+  // while non-surveyed brick decodes to bucket 3 ('wall').
+  const surveyedBrickPacked = (packVis0W(8, 0, 1, true, false, 0) | VIS_WALL_BIT) >>> 0
+  const surveyedBrick = decodeVisPixel([5, 6, 7, surveyedBrickPacked], [14, -1, wallMeta, 0.07])
+  assert.equal(surveyedBrick.material, 'brick')
+  assert.equal(surveyedBrick.shadeClassName, 'wall')
+  assert.equal(surveyedBrick.pixelTileBucket, 5)
+  assert.equal(surveyedBrick.pixelTileBucketName, 'surveyed')
+  const plainBrick = decodeVisPixel([5, 6, 7, packVis0W(8, 0, 1, true, false, 0)], [14, -1, 0, 0.07])
+  assert.equal(plainBrick.pixelTileBucket, 3)
+  assert.equal(plainBrick.pixelTileBucketName, 'wall')
 
   // 4. Downward-facing soffit / roof slope (negative wall meta, bit 22 = down)
   const roofMeta = -(1 + 0 + (512 << 12) + 0x400000)
@@ -215,7 +229,7 @@ test('decodeVisPixel decodes GROUND_BIT refined roads, curbs, surveyed walls, co
   assert.equal(coated.flags.hasPane, false)
   assert.equal(coated.paneLevel, null)
   assert.equal(coated.shadeClassName, 'clear')
-  assert.equal(coated.pixelTileBucketName, 'fallback')
+  assert.equal(coated.pixelTileBucketName, 'wall')
 
   // 6. Transparent pane in front of brick wall (with paneMeta)
   // ci=77, kf=4, mainFace=5 (+Z), th=2 (r=2 -> 4*0.125=0.5 cells), outAgain=true, turn=16 (off=0 -> stored as 16^16 = 0)

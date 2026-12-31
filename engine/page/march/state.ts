@@ -567,4 +567,3 @@ export class MarchState {
 /** Weak registry linking live `Marcher` handles to internal `MarchState` for dev/Studio tooling (zero production overhead). */
 export const marchStates = new WeakMap<object, MarchState>()
 
-
