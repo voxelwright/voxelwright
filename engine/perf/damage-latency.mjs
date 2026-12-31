@@ -1022,9 +1022,11 @@ function distribution(values, metric = stats(values)) {
   return { mean, p50: metric.p50Ms, p95: metric.p95Ms, max: metric.maxMs }
 }
 
+const countAbove = (values, limit) => values.length ? values.filter(n => n > limit).length : null
+
 function cadence(gaps) {
   return { n: gaps.length, ...distribution(gaps),
-    over25ms: gaps.filter(ms => ms > 25).length, over50ms: gaps.filter(ms => ms > 50).length }
+    over25ms: countAbove(gaps, 25), over50ms: countAbove(gaps, 50) }
 }
 
 function compareRun({ label, raw }) {
@@ -1040,9 +1042,11 @@ function compareRun({ label, raw }) {
   const steps = (raw.samples ?? []).filter(s => !s.action)
   const volley = [], post = []
   // A gap belongs to the step that ends it, including across either boundary.
-  for (let i = 1; i < steps.length; i++) {
-    const end = steps[i].atMs
-    const gap = elapsed(steps[i - 1].atMs, end)
+  let previous = null
+  for (const { atMs: end } of steps) {
+    if (!valid(end) || (previous !== null && end < previous)) continue
+    const gap = elapsed(previous, end)
+    previous = end
     if (gap === null || end < firstImpact) continue
     if (end <= lastImpact) volley.push(gap)
     else post.push(gap)
@@ -1050,16 +1054,17 @@ function compareRun({ label, raw }) {
   const owed = steps.filter(s => valid(s.owedSimMs) && s.owedSimMs > 0)
   const bodies = distribution(steps.map(s => s.bodies).filter(count))
   return {
-    label, verdict: report.verdict, impacts: report.impacts, over50ms: confirmed.filter(ms => ms > 50).length,
+    label, verdict: report.verdict, reasons: report.reasons, impacts: report.impacts,
+    unconfirmed: report.impacts - confirmed.length, over50ms: confirmed.filter(ms => ms > 50).length,
     confirmed: distribution(confirmed, report.impactToConfirmedPresentedMs),
     first: distribution(values('impactToFirstPresentedMs'), report.impactToFirstPresentedMs),
     hops: Object.fromEntries(hops.map(h => [h.label, distribution(values(h.key), report[h.key])])),
     mutation: work('mutation'), beforeImpact: work('beforeImpact'),
-    priorTurnsGt0: hits.filter(row => row.work?.priorTurns > 0).length,
+    priorTurnsGt0: countAbove(hits.map(row => row.work?.priorTurns).filter(Number.isFinite), 0),
     patchLen: distribution(hits.map(row => row.patchLen).filter(count)),
     stepCadence: { volley: cadence(volley), post: cadence(post) },
     recoveryMs: report.recoveryMs, owedTotal: owed.length,
-    owedPostImpact: owed.filter(s => Number.isFinite(ready) && s.atMs >= ready).length,
+    owedPostImpact: owed.filter(s => Number.isFinite(ready) && (s.postedMs ?? s.atMs) >= ready).length,
     owedMaxMs: owed.reduce((peak, s) => Math.max(peak, s.owedSimMs), 0),
     bodiesMean: bodies.mean, bodiesMax: bodies.max,
   }
@@ -1082,7 +1087,7 @@ export function compareDamageRuns(entries) {
     beforeImpact: changes(run.beforeImpact, base.beforeImpact),
     priorTurnsGt0: difference(run.priorTurnsGt0, base.priorTurnsGt0),
     patchLen: changes(run.patchLen, base.patchLen),
-    stepCadence: { volley: changes(run.stepCadence.volley, base.stepCadence.volley, ['p50', 'p95', 'over50ms']) },
+    stepCadence: { volley: changes(run.stepCadence.volley, base.stepCadence.volley, ['p50', 'p95', 'over25ms', 'over50ms']) },
     recoveryMs: difference(run.recoveryMs, base.recoveryMs),
   }))
   return { runs, deltas }
@@ -1106,8 +1111,8 @@ export function formatDamageCompare({ runs, deltas }) {
   }
   return [
     'Damage latency (ms) · confirmed p50/p95/max · Δ vs ' + runs[0].label,
-    compareTable(['run', 'verdict', 'impacts', 'p50', 'p95', 'max', 'Δp95', '>50ms', 'first p95', 'recovery', 'owed post', 'bodies mean/max'],
-      runs.map((r, i) => [r.label, r.verdict, r.impacts, ...[r.confirmed.p50, r.confirmed.p95, r.confirmed.max].map(oneDecimal),
+    compareTable(['run', 'verdict', 'impacts', 'unconf', 'p50', 'p95', 'max', 'Δp95', '>50ms', 'first p95', 'recovery', 'owed post', 'bodies mean/max'],
+      runs.map((r, i) => [r.label, r.verdict, r.impacts, r.unconfirmed, ...[r.confirmed.p50, r.confirmed.p95, r.confirmed.max].map(oneDecimal),
         signed(deltas[i - 1]?.confirmed.p95), r.over50ms, oneDecimal(r.first.p95), oneDecimal(r.recoveryMs),
         r.owedPostImpact, oneDecimal(r.bodiesMean) + '/' + oneDecimal(r.bodiesMax)])),
     '', 'Hops and worker p95 (ms) · prior>0 counts hits · patchLen in words',
@@ -1116,7 +1121,7 @@ export function formatDamageCompare({ runs, deltas }) {
     '', 'Step cadence (ms)',
     compareTable(['run', 'volley p50', 'p95', 'max', '>25ms', '>50ms', 'post p50', 'p95', 'max', '>25ms', '>50ms'],
       runs.map(r => [r.label, ...[r.stepCadence.volley, r.stepCadence.post].flatMap(s =>
-        [oneDecimal(s.p50), oneDecimal(s.p95), oneDecimal(s.max), s.over25ms, s.over50ms])])),
+        [s.p50, s.p95, s.max, s.over25ms, s.over50ms].map(oneDecimal))])),
   ].join('\n')
 }
 
@@ -1131,6 +1136,7 @@ function captureLabels(paths, labels) {
     if (names.length !== paths.length || names.some(name => !name)) {
       throw Error('--labels needs one non-empty comma-separated label per file')
     }
+    if (new Set(names).size !== names.length) throw Error('--labels needs a unique label for each file')
     return names
   }
   const names = paths.map(path => basename(path, '.json') || basename(path))
@@ -1165,8 +1171,9 @@ const usage = `node engine/perf/damage-latency.mjs <command> [--json]
   analyze raw.json [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
           [--timeline <timeline.json> [--top 5] [--impact <intentId,...>] [--window-pad-ms <N>] [--all-events]]
   compare <base.json> <cand.json> [more.json...] [--labels a,b,...] [--json]
-compare reads raw captures offline. It shows latency, hops and step cadence
-with signed changes from the first run. Labels default to file names.
+compare reads raw captures offline. The first run is the base.
+Deltas are candidate - base (negative means faster or fewer).
+Labels default to file names. Supply a unique label for each file with --labels.
 --out saves the raw events and --report the analyzed report, so one run can
 save both. run --out raw.json --json > analysis.json does the same by redirect.
 --impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
