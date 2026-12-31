@@ -75,7 +75,7 @@ export function measurementDriver(page, finished) {
 
 // Shared SF session for the three page instruments. Keep Playwright and SF
 // setup out of the offline commands. All hooks run before the page modules.
-export async function withSF({ dist, route = 'clay', scene = 'drive', init }, measure) {
+export async function withSF({ dist, route = 'clay', scene = 'drive', init, observePage }, measure) {
   const { here, launchChrome, turn } = await import('../test/kit.mjs')
   const { overlay } = await import('../test/sf-overlay.mjs')
   const { buildPlayGateUrl } = await import('../test/play-verdict.mjs')
@@ -94,6 +94,7 @@ export async function withSF({ dist, route = 'clay', scene = 'drive', init }, me
     site = await overlay(build, here)
     browser = await launchChrome()
     page = await browser.newPage({ bypassCSP: true })
+    observePage?.(page, site.url)
     page.on('crash', () => { crashed = true; errors.push('renderer crashed') })
     page.on('pageerror', e => errors.push(e.message.slice(0, 300)))
     await page.addInitScript(init)

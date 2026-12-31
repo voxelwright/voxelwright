@@ -8,6 +8,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
+import { coreBuildOf } from '../page/core-meta.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
 import { formatCauses, groupAnomalies } from './causes.ts'
 import { stats } from './tape-lib.mjs'
@@ -562,6 +563,7 @@ export function analyzeDamageRun(raw, budgets = {}) {
   const asleepCount = Math.max(raw.asleepUnsupportedCount ?? 0, asleepEvents.length)
   return { verdict: raw.errors?.length ? 'INCOMPLETE' : failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
     reasons: [...new Set([...failures, ...missing])], presentationSource,
+    ...(coreId(raw.coreBuild) ? { coreBuild: raw.coreBuild } : {}),
     impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd, recoveryBreakdown,
     ...(work.size ? { reactionWorkMs: Object.fromEntries([...work].map(([phase, list]) => [phase, summary(list)])) } : {}),
     ...(asleepCount > 0 ? { asleepUnsupported: { count: asleepCount, events: asleepEvents.slice(0, MAX_ASLEEP_EVENTS) } } : {}),
@@ -816,9 +818,46 @@ export function damageInitScript({ causes = false } = {}) {
   return '(' + watchFrames + ')(); (' + installDamage + ')(' + workerProbe + ',' + JSON.stringify(fields) + ',' + MAX_ASLEEP_EVENTS + ',' + MAX_CAUSAL_ANOMALIES + ')'
 }
 
-async function run({ scene = 'drive', dist, recovery = '30', causes = false }) {
+const coreId = build => typeof build?.sha256 === 'string' && /^[0-9a-f]{12}$/.test(build.sha256) ? build.sha256 : null
+
+function checkCore(build, expected) {
+  if (expected === undefined) return
+  const id = coreId(build)
+  if (!id) throw Error('No recorded core ID for --expect-core')
+  if (id !== expected) throw Error(`Expected core ${expected}, got ${id}. The live overlay loads engine/page/core.wasm from the checkout. --dist selects the city assets.`)
+}
+
+// Hash the startup response before the timed volley. A build folder can
+// contain a different core, and the file on disk can change after boot.
+export function damageCoreProbe() {
+  let pending
+  return {
+    observe(page, site) {
+      const target = new URL('/page/core.wasm', site)
+      const capture = response => {
+        const url = new URL(response.url())
+        if (url.origin !== target.origin || url.pathname !== target.pathname || !response.ok()) return
+        page.off('response', capture)
+        // The browser may fail before read() runs. Handle the rejection now.
+        pending = response.body().then(coreBuildOf).catch(error => ({ error }))
+      }
+      page.on('response', capture)
+    },
+    async read(expected) {
+      const build = await pending
+      if (build?.error) throw build.error
+      if (!coreId(build)) throw Error('No identifiable /page/core.wasm response during SF startup')
+      checkCore(build, expected)
+      return build
+    },
+  }
+}
+
+async function run({ scene = 'drive', dist, recovery = '30', causes = false, 'expect-core': expected }) {
   if (!Number.isFinite(+recovery) || +recovery <= 0) throw Error('--recovery must be positive')
-  return withSF({ scene, dist, init: { content: damageInitScript({ causes }) } }, async ({ page, drive, fire, errors }) => {
+  const probe = damageCoreProbe()
+  return withSF({ scene, dist, observePage: probe.observe, init: { content: damageInitScript({ causes }) } }, async ({ page, drive, fire, errors }) => {
+    const coreBuild = await probe.read(expected)
     await page.evaluate(() => globalThis.__damage.begin())
     await fire()
     const route = scene === 'drive' ? await drive(30) : null
@@ -838,7 +877,7 @@ async function run({ scene = 'drive', dist, recovery = '30', causes = false }) {
       return { demolition: { fired, blasts, inFlight, alerts }, impacts, samples, asleepUnsupported, asleepUnsupportedCount,
         ...(causes ? { causalAnomalies, causalAnomaliesDropped } : {}) }
     }, causes)
-    return { ...raw, scene, route, errors, presentationSource: 'post-submit-rAF' }
+    return { ...raw, coreBuild, scene, route, errors, presentationSource: 'post-submit-rAF' }
   })
 }
 
@@ -997,6 +1036,7 @@ export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP, tran
     Object.entries(details).map(([key, value]) => key + ' ' + (Array.isArray(value) ? '[' + value.map(oneDecimal).join(', ') + ']' : value)).join(', ')
   return [
     `${r.verdict}: ${r.impacts} impacts`,
+    ...(coreId(r.coreBuild) ? [`  core       ${r.coreBuild.sha256}`] : []),
     latency('first', r.impactToFirstPresentedMs, limits.firstPresented),
     latency('confirmed', r.impactToConfirmedPresentedMs, limits.confirmedPresented),
     `  ${'stages'.padEnd(10)} ${stages ? 'p95 (max) ms: ' + stages : 'no samples'}; forcedFlushes ${r.forcedFlushes}, peakSupportDepth ${r.peakSupportDepth}`,
@@ -1018,9 +1058,12 @@ async function save(path, value, indent) {
   await writeFile(path, JSON.stringify(value, null, indent) + '\n')
 }
 
-const usage = `node engine/perf/damage-latency.mjs <command> [--json]
+const usage = `node engine/perf/damage-latency.mjs <command> [--json] [--expect-core ID]
   run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json] [--impacts [--top 10]] [--transitions] [--causes]
   analyze raw.json [--report report.json] [--impacts [--top 10]] [--timeline timeline.json [--top 5] [--impact ID[,ID]] [--window-pad-ms 5] [--all-events]] [--transitions] [--causes]
+--dist provides city assets. The live overlay serves the checkout's engine/page/core.wasm.
+--expect-core checks the first 12 hex digits of its SHA-256 before firing or
+checks the recorded ID with analyze. Older captures have no recorded ID.
 --out saves the raw events and --report the analyzed report, so one run can
 save both. run --out raw.json --json > analysis.json does the same by redirect.
 --impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
@@ -1048,12 +1091,15 @@ Exit 1 for FAIL, 2 for INCOMPLETE.`
 async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
-    dist: str, out: str, report: str, scene: str, recovery: str, top: str,
+    dist: str, out: str, report: str, scene: str, recovery: str, top: str, 'expect-core': str,
     timeline: str, impact: { ...str, multiple: true, default: [] }, 'window-pad-ms': str, 'all-events': { type: 'boolean' },
     impacts: { type: 'boolean' }, transitions: { type: 'boolean' }, causes: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   const [command, path] = args
+  if (opts['expect-core'] !== undefined && !/^[0-9a-f]{12}$/.test(opts['expect-core'])) {
+    throw Error('--expect-core needs the first 12 hex digits of the core SHA-256 in lowercase')
+  }
   // Check options before a run spends minutes on the GPU. parseArgs already
   // refuses `--report --json`; this also catches `--report=--json`.
   for (const [name, kind] of [['report', 'file'], ['out', 'file'], ['dist', 'folder'], ['timeline', 'file']]) {
@@ -1093,6 +1139,7 @@ async function main() {
     if (opts.out) await save(opts.out, raw)
   } else if (command === 'analyze' && args.length === 2) {
     raw = JSON.parse(await readFile(path, 'utf8'))
+    checkCore(raw.coreBuild, opts['expect-core'])
     if (hasTimeline) {
       let timelineText
       try {

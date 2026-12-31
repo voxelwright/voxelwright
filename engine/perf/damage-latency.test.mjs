@@ -1,14 +1,16 @@
 // node engine/perf/damage-latency.test.mjs --unit
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { ANOMALY_CAUSES, ANOMALY_EVENTS, ANOMALY_RECORD_FIELDS } from '../page/anomalies.ts'
+import { coreBuildOf } from '../page/core-meta.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
-import { analyzeDamageRun, analyzeImpactTimelines, buildImpactRows, correlateImpactTimelines, damageInitScript, formatDamageReport, parseImpactFilter, parseTimelineTrace, worstImpacts } from './damage-latency.mjs'
+import { analyzeDamageRun, analyzeImpactTimelines, buildImpactRows, correlateImpactTimelines, damageCoreProbe, damageInitScript, formatDamageReport, parseImpactFilter, parseTimelineTrace, worstImpacts } from './damage-latency.mjs'
 
 const impact = (t, confirmed = 40, first) => ({
   impactMs: t, workerPostMs: t + 2, workerStartMs: t + 3, workerDoneMs: t + 8, replyMs: t + 10,
@@ -166,6 +168,51 @@ test('page hook associates worker and frame clocks with the right intent, ignore
   assert.equal(raw.asleepUnsupported.length, 32)
   assert.deepEqual(structuredClone(raw.asleepUnsupported[0]), { atMs: 26, count: 1, id: 5, at: [1, 2, 3], unjudged: 0 })
   assert.equal(analyzeDamageRun(raw).asleepUnsupported.count, 40)
+})
+
+test('damage identifies the live overlay response and rejects a different expected build before firing', async () => {
+  const module = n => Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 0, 2, 1, n)
+  const overlay = module(65), bundled = module(66)
+  const actual = await coreBuildOf(overlay), other = await coreBuildOf(bundled)
+  const page = new EventEmitter(), origin = 'http://localhost:8080'
+  const probe = damageCoreProbe()
+  probe.observe(page, origin)
+  const reply = (url, bytes, ok = true) => page.emit('response', { url: () => url, ok: () => ok, body: async () => bytes })
+  reply(origin + '/assets/core-1234.wasm', bundled)
+  reply('http://localhost:8888/page/core.wasm', bundled)
+  reply(origin + '/page/core.wasm', bundled, false)
+  reply(origin + '/page/core.wasm?v=123', overlay)
+  assert.deepEqual(await probe.read(actual.sha256), actual)
+  await assert.rejects(probe.read(other.sha256), /Expected core .* got .*--dist/)
+  assert.equal(page.listenerCount('response'), 0)
+  await assert.rejects(damageCoreProbe().read(), /No .*core.wasm/)
+})
+
+test('damage stops when the browser cannot supply the startup response', async () => {
+  const page = new EventEmitter(), origin = 'http://localhost:8080'
+  const probe = damageCoreProbe()
+  probe.observe(page, origin)
+  page.emit('response', { url: () => origin + '/page/core.wasm', ok: () => true, body: async () => { throw Error('body evicted') } })
+  await assert.rejects(probe.read(), /body evicted/)
+})
+
+test('damage keeps the recorded core in offline reports and never guesses it for old captures', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'damage-core-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'raw.json')
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), 'analyze', file, ...args], { encoding: 'utf8' })
+  const coreBuild = await coreBuildOf(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
+  await writeFile(file, JSON.stringify({ ...run(), coreBuild }))
+  assert.deepEqual(JSON.parse(cli('--expect-core', coreBuild.sha256, '--json').stdout).coreBuild, coreBuild)
+  assert.ok(cli().stdout.includes(coreBuild.sha256))
+  const mismatch = cli('--expect-core', '123456789abc')
+  assert.equal(mismatch.status, 2)
+  assert.match(mismatch.stderr, /Expected core .* got/)
+  assert.match(cli('--expect-core', 'abc').stderr, /12 hex/)
+  await writeFile(file, JSON.stringify(run()))
+  assert.equal(cli().status, 0)
+  assert.equal(JSON.parse(cli('--json').stdout).coreBuild, undefined)
+  assert.match(cli('--expect-core', coreBuild.sha256).stderr, /no recorded core/i)
 })
 
 test('CLI analyze round-trips raw JSON and returns distinct verdict codes', async t => {
