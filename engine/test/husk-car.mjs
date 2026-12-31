@@ -433,7 +433,33 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.doesNotMatch(streetSrc + overlays, /vehicleHero\(|m\.heroMesh|heroPiecesScratch/, 'no HMS1 hero mount on wake and no HMS1 hero draw in the overlays (#2239)')
   assert.match(overlays, /if \(husk && !podiumActive && !off\.has\('husk'\)\) \{/, 'nothing is prepared without the pass')
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
-  assert.match(overlays, /if \(drawHusk && husk\) \{[^{}]*husk\.recordGlass\(tail, Boolean\(glassReactiveView\)\)/)
+  // Both draws follow nested pass setup. Check the direct guard of each real call, ignoring comments.
+  const overlayFile = ts.createSourceFile('frame-overlays.ts', overlays, ts.ScriptTarget.Latest, true)
+  const printer = ts.createPrinter({ removeComments: true })
+  const print = node => printer.printNode(ts.EmitHint.Unspecified, node, overlayFile)
+  const glassGuards = {}, glassDraws = []
+  function inspectGlass(node) {
+    if (ts.isVariableDeclaration(node) && ['sculptedGlass', 'deferCockpit', 'earlyGlass'].includes(node.name.getText())) {
+      glassGuards[node.name.getText()] = print(node.initializer)
+    }
+    if (ts.isCallExpression(node) && print(node.expression) === 'husk.recordGlass') {
+      const statement = node.parent, block = statement.parent, guard = block.parent
+      assert.ok(ts.isExpressionStatement(statement) && ts.isBlock(block) && ts.isIfStatement(guard) && guard.thenStatement === block,
+        'each husk glass draw belongs directly to its guarded block')
+      glassDraws.push([print(guard.expression), ...node.arguments.map(print)])
+    }
+    ts.forEachChild(node, inspectGlass)
+  }
+  inspectGlass(overlayFile)
+  assert.deepEqual(glassGuards, {
+    sculptedGlass: 'drawHusk && (husk?.hasGlass ?? true)',
+    deferCockpit: 'sculptedGlass && cockpitKey !== undefined && streetGlass.hasCockpit',
+    earlyGlass: 'sculptedGlass && (!deferCockpit || streetGlass.hasOther)',
+  })
+  assert.deepEqual(glassDraws, [
+    ['earlyGlass && husk', 'tail', 'Boolean(glassReactiveView)', 'deferCockpit ? streetGlass : undefined'],
+    ['deferCockpit && husk', 'pass', 'Boolean(glassReactiveView)', 'cockpitGlass'],
+  ])
   assert.match(overlays, /const runOverlayAux = taaActive && overlayAuxNeeded && !off\.has\('heroAux'\)/)
   assert.match(overlays, /const drawHuskAux = Boolean\(runOverlayAux && drawHusk && husk\)[\s\S]*if \(drawHuskAux && husk\) \{/)
   assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{[\s\S]*?if \(!totalVisible\) return false/, 'prepare draws nothing without a visible car')
