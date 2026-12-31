@@ -40,7 +40,7 @@
 
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cpus, homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -94,31 +94,50 @@ function findInPath(exe) {
 
 // ── Running tools, one at a time or several at once ──────────────────────────
 
-/** `spawnSync` without blocking: the same `{ status, signal, stdout, stderr, error }`. */
+/**
+ * `spawnSync` without blocking: the same `{ status, signal, stdout, stderr, error }`. Like it, this throws only for
+ * arguments that Node refuses.
+ */
 function spawnAsync(bin, args, opts) {
-  return new Promise((done) => {
-    execFile(bin, args, opts, (err, stdout, stderr) => {
+  return new Promise((done, refuse) => {
+    const finished = (err, stdout, stderr) => {
       // An exit code is a number. A string is the name of a failure to start, or of output that was too long.
       const failed = err && (typeof err.code === 'string' || (err.killed && opts.timeout))
       const error = failed ? (typeof err.code === 'string' ? err : new Error(`timed out after ${opts.timeout} ms`)) : undefined
       done({ status: err ? (typeof err.code === 'number' ? err.code : null) : 0, signal: err?.signal ?? null, stdout, stderr, error })
-    })
+    }
+    try {
+      execFile(bin, args, opts, finished)
+    } catch (err) {
+      // Some failures to start, such as arguments that are too long (E2BIG), are thrown and not handed to the callback.
+      if (err?.syscall) finished(err, '', '')
+      else refuse(err)
+    }
   })
 }
 
 /**
  * The compile and inspect steps are generators that yield `[bin, args, options]` for each tool they need and are handed
- * what it returned, so that one body serves the blocking calls and the ones that run side by side.
+ * what it returned, so that one body serves the blocking calls and the ones that run side by side. If a tool cannot be
+ * asked at all, the error is thrown where the steps wait, so that they remove their temporary folders.
  */
 function runStepsSync(steps) {
   let step = steps.next()
-  while (!step.done) step = steps.next(spawnSync(...step.value))
+  while (!step.done) {
+    let result
+    try { result = spawnSync(...step.value) } catch (err) { step = steps.throw(err); continue }
+    step = steps.next(result)
+  }
   return step.value
 }
 
 async function runSteps(steps) {
   let step = steps.next()
-  while (!step.done) step = steps.next(await spawnAsync(...step.value))
+  while (!step.done) {
+    let result
+    try { result = await spawnAsync(...step.value) } catch (err) { step = steps.throw(err); continue }
+    step = steps.next(result)
+  }
   return step.value
 }
 
@@ -2512,8 +2531,9 @@ function labelSlug(label) {
 /**
  * Saves the WGSL of every shader that `opts` names (as `compareCompilers` takes them) as `<dir>/<slug>.wgsl`, and
  * `<dir>/manifest.json`, which is also what it returns. Nothing is compiled. The source is what the inspector would hand
- * to the compiler, so `--wgsl <file>` on it gives the numbers of the pipeline. Everything is checked before the first
- * write, and none of `opts.inputs` is written over.
+ * to the compiler, so `--wgsl <file>` on it, with the `entryPoint` of its row, gives the numbers of the pipeline.
+ * Everything is checked before the first write. The files that the target is read from, `opts.inputs` and `opts.out` are
+ * never written over.
  */
 export async function dumpWgsl(dir, opts = {}) {
   if (typeof dir !== 'string' || !dir.trim()) throw usageError('Missing folder path for --dump-wgsl')
@@ -2539,9 +2559,10 @@ export async function dumpWgsl(dir, opts = {}) {
   })
   const manifest = { mode: 'dump-wgsl', dir: abs, pipelines: shaders.map((s) => s.row) }
   const files = [...shaders.map(({ row, wgsl }) => [join(abs, row.file), wgsl]), [join(abs, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`]]
+  const inputs = [...inputFiles({ wgsl: opts.wgsl, vxshader: opts.vxshader, fromFrame: opts.fromFrame }), ...(opts.inputs ?? [])]
   for (const [path] of files) {
     if (existsSync(path) && statSync(path).isDirectory()) throw usageError(`--dump-wgsl cannot write ${path}: it is a directory`)
-    const input = (opts.inputs ?? []).find((f) => f && isSameFile(path, f))
+    const input = inputs.find((f) => f && isSameFile(path, f))
     if (input) throw usageError(`--dump-wgsl would overwrite an input file: ${input}`)
     if (opts.out && isSameFile(path, opts.out)) throw usageError(`--out and --dump-wgsl would both write ${path}`)
   }
@@ -2577,6 +2598,20 @@ function closingBracket(code, open) {
   return -1
 }
 
+/** `code` without its attributes, whose arguments may hold brackets of their own: `@location(u32(0))`. */
+function withoutAttributes(code) {
+  let out = ''
+  let at = 0
+  for (const m of code.matchAll(new RegExp(`@\\s*${WGSL_NAME}\\s*`, 'gu'))) {
+    if (m.index < at) continue
+    out += code.slice(at, m.index)
+    at = m.index + m[0].length
+    const close = code[at] === '(' ? closingBracket(code, at) : -1
+    if (close >= 0) at = close + 1
+  }
+  return out + code.slice(at)
+}
+
 /**
  * The functions of a WGSL module. `returns` is the return type without its attributes, null for none; `bodyStart` and
  * `bodyEnd` are where the body is, braces included; `lines` counts its lines that hold more than braces; `calls` names
@@ -2592,7 +2627,7 @@ export function parseWgslFunctions(wgsl) {
     const bodyStart = params < 0 ? -1 : code.indexOf('{', params)
     const close = bodyStart < 0 ? -1 : closingBracket(code, bodyStart)
     if (close < 0) throw usageError(`WGSL function '${m[1]}' has no end: its brackets do not match`)
-    const returns = code.slice(params + 1, bodyStart).replace(/^\s*->/, '').replace(/@\s*\w+\s*(?:\([^)]*\))?/g, '').trim().replace(/\s+/g, ' ')
+    const returns = withoutAttributes(code.slice(params + 1, bodyStart)).replace(/^\s*->/, '').trim().replace(/\s+/g, ' ')
     const body = code.slice(bodyStart + 1, close)
     found.push({ name: m[1], returns: returns || null, bodyStart, bodyEnd: close + 1, lines: body.split('\n').filter((l) => /[^\s{};]/.test(l)).length, body })
   }
@@ -2617,7 +2652,10 @@ export function reachableFunctions(functions, entryPoint) {
 
 /** `wgsl` with the body of one of its functions replaced: it returns a zero value of its type, or does nothing. */
 export function stubWgslFunction(wgsl, { returns, bodyStart, bodyEnd }) {
-  const body = returns ? `{ var _ablate_r: ${returns}; return _ablate_r; }` : '{}'
+  // A parameter, or the type itself, may have the name already.
+  let local = '_ablate_r'
+  for (let n = 2; wgsl.includes(local); n++) local = `_ablate_r${n}`
+  const body = returns ? `{ var ${local}: ${returns}; return ${local}; }` : '{}'
   return wgsl.slice(0, bodyStart) + body + wgsl.slice(bodyEnd)
 }
 
@@ -3045,11 +3083,28 @@ export function parseCli(argv) {
 }
 
 /**
- * Whether two paths name one file: the same path once `..` is resolved, or the same file through a link. Each path is
- * looked up as written and resolved, as readers do either: `absent/../a.wgsl` is a file only once it is resolved.
+ * Where a write to `path` would land, links followed, whether or not the file or its folders are there yet: the real path
+ * of the deepest part that exists, and the rest as it is.
+ */
+function landingPath(path, links = 0) {
+  const abs = resolve(path)
+  try { return realpathSync(abs) } catch { /* Some of it is not there. */ }
+  const parent = dirname(abs)
+  if (parent === abs) return abs
+  const here = join(landingPath(parent, links), basename(abs))
+  let to
+  try { to = readlinkSync(here) } catch { return here }
+  // A link to a file that is not there: a write makes that file. Links that go round lead nowhere.
+  return links < 40 ? landingPath(resolve(dirname(here), to), links + 1) : here
+}
+
+/**
+ * Whether two paths name one file: the same path once `..` is resolved, or the same file through a link, also when the
+ * file is not there yet. Each path is looked up as written and resolved, as readers do either: `absent/../a.wgsl` is a
+ * file only once it is resolved.
  */
 function isSameFile(a, b) {
-  if (resolve(a) === resolve(b)) return true
+  if (resolve(a) === resolve(b) || landingPath(a) === landingPath(b)) return true
   const [x, y] = [a, b].map((path) => [path, resolve(path)].map((p) => statSync(p, { throwIfNoEntry: false })).filter(Boolean))
   return x.some((i) => y.some((j) => i.dev === j.dev && i.ino === j.ino))
 }

@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -2078,6 +2078,10 @@ await test('parseWgslFunctions reads names, return types, bodies and calls, and 
   assert.deepEqual([...reachableFunctions(functions, 'cs_other')].sort(), ['cs_other', 'store'])
   assert.deepEqual([...reachableFunctions(parseWgslFunctions('fn a() { b(); }\nfn b() { a(); }'), 'a')].sort(), ['a', 'b'], 'a cycle ends')
   assert.equal(parseWgslFunctions('@fragment fn fs() -> @location(0) @interpolate(flat, either) u32 { return 1u; }')[0].returns, 'u32')
+  const returns = (type) => parseWgslFunctions(`@fragment fn fs(@location(u32(1)) a: f32) -> ${type} { return x; }`)[0].returns
+  assert.equal(returns('@location(u32(0)) vec4f'), 'vec4f')
+  assert.equal(returns('@location(max(0, (1 + 2))) @interpolate(flat) @invariant vec2<u32>'), 'vec2<u32>')
+  assert.equal(returns('@builtin ( position )\n  vec4<f32>'), 'vec4<f32>')
   assert.throws(() => parseWgslFunctions('fn broken() { if (true) {'), usage(/'broken' has no end/))
 })
 
@@ -2086,6 +2090,10 @@ await test(`a stub returns a zero of any type, or does nothing${hasNaga ? ', and
   const stub = (name) => stubWgslFunction(ABLATE_WGSL, functions.find((f) => f.name === name))
   assert.ok(stub('leaf').includes('fn leaf(x: f32) -> f32 { var _ablate_r: f32; return _ablate_r; }\nfn trace('))
   assert.ok(stub('trace').includes(') -> Hit { var _ablate_r: Hit; return _ablate_r; }\nfn turn('))
+  const taken = 'struct _ablate_r2 { v: f32 }\nfn f(_ablate_r: f32) -> _ablate_r2 { return _ablate_r2(_ablate_r); }\n@compute @workgroup_size(1) fn cs_main() { _ = f(1.0).v; }'
+  const free = stubWgslFunction(taken, parseWgslFunctions(taken)[0])
+  assert.ok(free.includes('{ var _ablate_r3: _ablate_r2; return _ablate_r3; }'), free)
+  if (hasNaga) nagaCompile({ label: 'taken', wgsl: free, overrides: {}, entryPoint: 'cs_main' }, dir)
   assert.ok(stub('store').includes('fn store(i: u32, v: vec4f) {}\nfn unused('))
   if (!hasNaga) return
   for (const name of ['leaf', 'trace', 'turn', 'tint', 'store']) nagaCompile({ label: name, wgsl: stub(name), overrides: {}, entryPoint: 'cs_main' }, dir)
@@ -2166,6 +2174,44 @@ await test('--dump-wgsl saves the WGSL that would be compiled, and a manifest, w
   assert.equal(readFileSync(join(dir, 'refl', 'march-refl-trace-night.wgsl'), 'utf8'), materializeOverrides(specs[3].wgsl, specs[3].overrides))
   const alike = await dumpWgsl(join(dir, 'alike'), { specs: ['a b', 'a/b', 'A-B'].map((label) => ({ label, wgsl: ABLATE_WGSL, entryPoint: 'cs_main' })) })
   assert.deepEqual(alike.pipelines.map((p) => p.file), ['a-b.wgsl', 'a-b-2.wgsl', 'A-B-3.wgsl'])
+}))
+
+await test('dumpWgsl protects its own source files, also through links and before the files are there', () => inTempDir(async (dir) => {
+  const saved = (name, text) => { const path = join(dir, name); writeFileSync(path, text); return path }
+  // Called as a library, with no `inputs`: the target itself says what is read.
+  const wgsl = saved('foo.wgsl', ABLATE_WGSL)
+  const vxshader = saved('blur.wgsl', readFileSync(join(ENGINE_ROOT, 'shader', 'examples', 'blur.vxshader'), 'utf8'))
+  const frame = JSON.stringify({ passes: [{ label: 'p', pipelines: [{ label: 'cap', stage: 'compute', entryPoint: 'cs_main', code: ABLATE_WGSL }] }] })
+  const fromFrame = saved('cap.wgsl', frame)
+  const refused = usage(/would overwrite an input file/)
+  await assert.rejects(dumpWgsl(dir, { wgsl, overrides: { GAIN: 2 } }), refused)
+  await assert.rejects(dumpWgsl(dir, { vxshader }), refused)
+  await assert.rejects(dumpWgsl(dir, { fromFrame }), refused)
+  const kept = saved('manifest.json', 'mine')
+  await assert.rejects(dumpWgsl(dir, { specs: [{ label: 'x', wgsl: ABLATE_WGSL, entryPoint: 'cs_main' }], inputs: [kept] }), refused)
+  assert.deepEqual([wgsl, fromFrame, kept].map((f) => readFileSync(f, 'utf8')), [ABLATE_WGSL, frame, 'mine'])
+
+  const real = join(dir, 'real'), link = join(dir, 'link')
+  mkdirSync(real)
+  symlinkSync(real, link)
+  const specs = [{ label: 'a b', wgsl: ABLATE_WGSL, entryPoint: 'cs_main' }]
+  const both = usage(/would both write/)
+  await assert.rejects(dumpWgsl(link, { specs, out: join(real, 'a-b.wgsl') }), both)
+  await assert.rejects(dumpWgsl(real, { specs, out: join(link, 'manifest.json') }), both)
+  await assert.rejects(dumpWgsl(join(link, 'new', 'deep'), { specs, out: join(real, 'new', 'deep', 'a-b.wgsl') }), both)
+  // --out is a link to a file that the dump is about to make, or one of two links that go round.
+  symlinkSync(join('real', 'a-b.wgsl'), join(dir, 'late.json'))
+  await assert.rejects(dumpWgsl(real, { specs, out: join(dir, 'late.json') }), both)
+  symlinkSync(join(dir, 'round-2'), join(dir, 'round-1'))
+  symlinkSync(join(dir, 'round-1'), join(dir, 'round-2'))
+  await assert.rejects(dumpWgsl(real, { specs, out: join(dir, 'round-1') }), /ELOOP/)
+  assert.deepEqual(readdirSync(real), [], 'refused before any write')
+  assert.equal((await dumpWgsl(link, { specs, out: join(real, 'manifest-2.json') })).pipelines.length, 1)
+  assert.ok(existsSync(join(real, 'a-b.wgsl')))
+
+  const res = runCli(dir, ['--wgsl', wgsl, '--dump-wgsl', join(link, 'cli'), '--out', join(real, 'cli', 'foo.wgsl')])
+  assert.equal(res.status, 2, res.stderr)
+  assert.match(res.stderr, /would both write/)
 }))
 
 await test('--dump-wgsl refuses a bad folder and never writes over an input', () => inTempDir((dir) => {
@@ -2298,6 +2344,34 @@ await test('compiles that run side by side keep to their own files, and give wha
   }
   const slow = fakeTool(join(dir, 'tools', 'stuck'), 'setTimeout(() => {}, 20000)')
   await assert.rejects(inspectWgslAsync(TINT_WGSL, { ...opts, binaryPath: slow, timeoutMs: 300 }), /Failed to execute vk-shader-isa at .*(timed out|ETIMEDOUT)/)
+}))
+
+await test('a tool that cannot be started at all leaves no temporary folder behind', () => inTempDir(async (dir) => {
+  const nagaPath = fakeNaga(dir)
+  const binaryPath = fakeVulkan(dir).path
+  const temp = join(dir, 'temp')
+  mkdirSync(temp)
+  const before = process.env.TMPDIR
+  process.env.TMPDIR = temp
+  try {
+    const opts = { nagaPath, binaryPath, entryPoint: 'cs_main', isFile: false }
+    await inspectWgslAsync(TINT_WGSL, opts)
+    for (const [more, pattern] of [
+      [{ timeoutMs: -1 }, /timeout/], // Node refuses the call.
+      [{ device: 'x'.repeat(1 << 20) }, /Failed to execute vk-shader-isa at .*E2BIG/], // The system refuses the arguments.
+      [{ nagaPath: join(dir, 'gone') }, /Failed to run naga/],
+    ]) {
+      assert.throws(() => inspectWgsl(TINT_WGSL, { ...opts, ...more }), pattern)
+      assert.deepEqual(readdirSync(temp), [], 'blocking')
+      await assert.rejects(inspectWgslAsync(TINT_WGSL, { ...opts, ...more }), pattern)
+      assert.deepEqual(readdirSync(temp), [], 'side by side')
+    }
+    await assert.rejects(inspectMatrix({ wgsl: TINT_WGSL }, [{ name: 'a' }, { name: 'b', constants: { FAST: 1 } }, { name: 'c' }], { ...opts, timeoutMs: -1, jobs: 3 }), /timeout/)
+    assert.deepEqual(readdirSync(temp), [])
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = before
+  }
 }))
 
 // ── Live Vulkan / RTX 4090 hardware tests ────────────────────────────────────
