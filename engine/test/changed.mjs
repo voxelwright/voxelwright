@@ -15,12 +15,17 @@ const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-anthropic-
 /** The checks that call the core's navigation and crowd (`nav_*`, `crowd_*`), by themselves or through the street. */
 const NAV = ['core', 'types', 'ffi-abi', 'nav-rvo', 'eqs-perception', 'crowd-wiring', 'walk-work', 'npc-avoid-physics', 'ped-stuck-sunk', 'ped-yield-car', 'folk-rise', 'folk-off-car', 'traffic-ai', 'street', 'street-between-steps', 'feedback-anomalies', 'pool-and-reach-bounds', 'phone-streaming-lifecycle', 'wasm-core-memory-soak', 'mover-memory-soak', 'phase4c-gpu', 'sf-residents', 'about']
 /** The checks that step the core's bodies (`bodies_*`, `living_*`), and those that look at what falls, breaks and drives. */
-const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'perf-sim-lab-unit', 'joints-fine-sectors',
+const BODIES = ['core', 'types', 'ffi-abi', 'wasm-pillars-ffi', 'perf-tape', 'perf-sim-lab-unit', 'perf-sim-gate', 'joints-fine-sectors',
   'blast', 'blast-core', 'blast-mover', 'blast-reach', 'blast-latency', 'shop-front-blast', 'falls', 'rubble-ground', 'rubble-color', 'building-damage', 'city-demolition', 'cleave-clock', 'effects-clock', 'regrow-and-warm', 'fold-mends', 'server-mends', 'shop-front', 'prop-breakage', 'goods-breakage', 'planter-breakage',
   'sleep-watch', 'step-stats', 'mover-pace', 'frame-worker-fixes', 'worker-recovery', 'worker-resilience', 'mover-memory-soak', 'wasm-core-memory-soak', 'pool-and-reach-bounds', 'phase4c-gpu', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'brickmap-phase4b', 'paged-turns', 'paged-watchdog', 'world-fold',
   'living', 'driven', 'drivable', 'drives', 'even-car', 'timed-cars', 'timed-people', 'drive-pace', 'drive-lab', 'drive-feedback', 'fleet-handling', 'riding', 'turns', 'valet-hill', 'water', 'rotorcraft-worker', 'wrecker-worker', 'flight',
   'deform', 'car-collision-entry', 'car-destruction', 'crash-stack', 'crash-burst', 'crash-cpu', 'crash-visible', 'rocket-first-hit', 'traffic-impact', 'vehicle-pedestrian', 'vehicle-damage-snapshot', 'vehicle-damage-panels', 'vehicle-damage-tires', 'sculpted-wreck', 'sculpted-car-damage-continuity', 'sculpted-car-living-continuity', 'racing-breakers', 'sf-pursuit-breakers', 'drawn-cars', 'street', 'street-soa',
   'person', 'person-camera', 'foot-late', 'run-round', 'traverse', 'swim', 'shoves', 'ghost', 'passive', 'car-bailout', 'folk-rise', 'roll-people', 'crowd-wiring', 'ragdoll-live', 'combat-bone-panic', 'bullet-carve-decals', 'wire-compat', 'shared', 'host-env', 'host-timing']
+// These gates also cover inputs with a narrower rule of their own, including WGSL embedded in page modules.
+const EXTRA_GATES = [
+  [/^engine\/(?:page\/.*\.(?:ts|mjs|js)|shader\/.*|perf\/shader-isa\.mjs)$|\.(?:wgsl|vxshader)$/, ['perf-shader-lint', 'perf-shader-audit']],
+  [/^engine\/perf\/(?:sim-gate|sim-lab|causes)\.ts$/, ['perf-sim-gate']],
+]
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/^engine\/sf\/landing\.ts$/, "zahynailo.dev's landing folder: its code, stylesheets and stored copies (#708, #2288)", ['types', 'landing-folder', 'landing-home', 'city-release']],
@@ -155,8 +160,9 @@ export const RULES = [
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
   [/^engine\/landing\//, 'the landing', ['types']],
   [/^engine\/perf\/(?:ab|dist-guard)\.mjs$/, 'the A/B runner, and what it and the play gate refuse to measure (#2872)', ['types', 'runners', 'perf-ab', 'perf-mcp', 'play-gate-crash', 'play-verdict']],
+  [/^engine\/perf\/(shader-audit|shader-lint)\.ts$/, 'an offline shader gate (#2883)', (m) => ['types', 'perf-' + m[1], 'perf-' + m[1] + '-unit', 'perf-ceilings-unit']],
   // A Perf Lab tool that nothing else in the Lab reads, or only the ones named. perf-ceilings-unit asks cli.mjs for every tool's --help.
-  [/^engine\/perf\/(timeline|gpu-counters|mobile-telemetry|shader-audit|shader-lint|roofline|shader-qa)\.ts$/, 'one tool of the Perf Lab (#2883)', (m) => ['types', `perf-${m[1]}-unit`, 'perf-ceilings-unit']],
+  [/^engine\/perf\/(timeline|gpu-counters|mobile-telemetry|roofline|shader-qa)\.ts$/, 'one tool of the Perf Lab (#2883)', (m) => ['types', `perf-${m[1]}-unit`, 'perf-ceilings-unit']],
   [/^engine\/perf\/look-dev\.ts$/, 'the look-dev captures, whose PNG and colour maths shader-qa reads with (#2883)', ['types', 'perf-look-dev-unit', 'perf-shader-qa-unit', 'perf-ceilings-unit']],
   [/^engine\/perf\/frame-debug\.ts$/, "frame-lab's pixels, worklists and heatmaps (#2883)", ['types', 'perf-frame-debug-unit', 'perf-frame-unit']],
   [/^engine\/perf\/sass-analyze\.ts$/, 'spills and instruction kinds in the driver\'s IR, which the shader tools read with (#2883)', ['types', 'perf-sass-analyze-unit', 'perf-isa-unit', 'perf-shader-audit-unit', 'perf-shader-lint-unit', 'perf-mcp']],
@@ -277,7 +283,7 @@ export const RULES = [
   // exports. What the rest of the core is built on (lib.rs, abi_check.rs, ffi/mod.rs, kinds, paged, bay) runs everything.
   [/^engine\/core\/src\/(?:ffi\/)?acoustics\.rs$/, 'how sound reaches the ear through walls, in the core', ['core', 'types', 'ffi-abi', 'acoustics', 'sound', 'sounded', 'follows', 'perf-tape', 'iphone-perf-fixes']],
   [/^engine\/core\/src\/(?:ffi\/nav\.rs|nav\/.+\.rs)$/, "the core's walkable tiles, paths, flow and crowd", NAV],
-  [/^engine\/core\/src\/(?:bin\/sim_lab|bodies\/sim_scenarios)\.rs$/, "the native demolition scenarios (#2883): offline, nothing a page calls", ['core', 'types', 'perf-sim-lab-unit', 'perf-sim-gate-unit']],
+  [/^engine\/core\/src\/(?:bin\/sim_lab|bodies\/sim_scenarios)\.rs$/, "the native demolition scenarios (#2883): offline, nothing a page calls", ['core', 'types', 'perf-sim-lab-unit', 'perf-sim-gate-unit', 'perf-sim-gate']],
   [/^engine\/core\/src\/(?:bodies\/.+|ffi\/bodies|ffi\/living)\.rs$/, "the core's bodies: rubble, blasts, cars and people that move", BODIES],
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]
@@ -474,7 +480,11 @@ export function covering(files) {
     const names = file.endsWith('.ts') ? [file, file.replace(/ts$/, 'mjs'), file.replace(/ts$/, 'js')] : [file]
     for (const [pattern, what, checks] of RULES) {
       const m = names.reduce((found, name) => found ?? pattern.exec(name), null)
-      if (m) return { file, what, checks: typeof checks === 'function' ? [checks(m)].flat().filter(Boolean) : checks === EVERY ? [EVERY] : checks }
+      if (!m) continue
+      const selected = typeof checks === 'function' ? [checks(m)].flat().filter(Boolean) : checks === EVERY ? [EVERY] : checks
+      if (selected.includes(EVERY)) return { file, what, checks: selected }
+      const extra = EXTRA_GATES.flatMap(([pattern, gates]) => pattern.test(file) ? gates : [])
+      return { file, what, checks: [...selected, ...extra] }
     }
     return { file, what: 'no rule says', checks: [EVERY] }
   })

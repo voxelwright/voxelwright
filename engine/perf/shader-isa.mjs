@@ -1264,7 +1264,7 @@ function pipelineState(d) {
   return plain([d.layout, d.vertex, targets, d.primitive, d.depthStencil, d.multisample])
 }
 
-async function createRecordingDevice() {
+async function createRecordingDevice({ behindLoader = false } = {}) {
   installWebGpuGlobals()
   const { getPipelineRegistrySnapshot, markLoaderDismissed, onLatePipelineCompile } = await import('../page/pipeline-registry.ts')
   const pipelines = []
@@ -1318,7 +1318,7 @@ async function createRecordingDevice() {
   // The registry names the warm phase of a pipeline only when it is made after the loader, and then not of the phases
   // that may be late. If all of those that it leaves out are in one phase, that is the phase of the rest.
   const phases = new Map()
-  markLoaderDismissed(device)
+  if (!behindLoader) markLoaderDismissed(device)
   onLatePipelineCompile(device, (e) => { phases.set(e.label, e.warmPhase) })
   /** The recorded pipelines, each with the `warmPhase` the page registered it with, or null when that is not known. */
   const registered = async () => {
@@ -1337,7 +1337,27 @@ const DEFAULT_CITY_WORLD = {
   options: { grid: [16, 8, 16], fine: 0, bricks: true, surveyedWalls: true, fineSun: false },
 }
 
-async function buildStubMarchState({ useF16 = true, liveSun = false } = {}) {
+// Record one march registration at a time. The page only schedules upgrades behind the loader,
+// where the late-compile observer is silent, so read the change in the registry's own counts.
+async function marchRecorder() {
+  const { device, pipelines } = await createRecordingDevice({ behindLoader: true })
+  const { DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES, initPipelineRegistry, getPipelineRegistrySnapshot, WARM_PHASES } = await import('../page/pipeline-registry.ts')
+  // Leave one slot for upgrades beside the slots the loader reserves for boot.
+  initPipelineRegistry(device, { upgrades: true, maxConcurrentCompiles: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES + 1 })
+  const record = async (label, make) => {
+    const before = getPipelineRegistrySnapshot(device).byPhase
+    await make()
+    // warmShade queues the compile without waiting for it.
+    await new Promise((done) => setImmediate(done))
+    const after = getPipelineRegistrySnapshot(device).byPhase
+    if (pipelines.length !== 1) throw new Error(`${label}: expected one march pipeline, recorded ${pipelines.length}`)
+    const warmPhase = WARM_PHASES.find((phase) => after[phase] > before[phase])
+    return { ...pipelines.pop(), label, warmPhase }
+  }
+  return { device, record }
+}
+
+async function buildStubMarchState({ useF16 = true } = {}) {
   const [{ MarchState }, { QUALITY_SPECS }] = await Promise.all([
     import('../page/march/state.ts'),
     import('../page/perf-mode.ts'),
@@ -1364,7 +1384,6 @@ async function buildStubMarchState({ useF16 = true, liveSun = false } = {}) {
   st.upperWindowEnabled = true
   st.layeredAsphaltEnabled = true
   st.podiumBoot = false
-  st.liveSun = liveSun
   st.shadeExtraConstants = {}
   st.visExtraConstants = {}
   st.world = DEFAULT_CITY_WORLD
@@ -1482,7 +1501,7 @@ export async function extractEnginePassShaders(name, opts = {}) {
     }
     const [
       { visCode },
-      { visCoarseDesc, visDesc, visEdgeDesc, visFlatDesc },
+      march,
       { GLOBALS, HANDOVER, EDITED, GLASS },
       { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES },
     ] = await Promise.all([
@@ -1494,28 +1513,20 @@ export async function extractEnginePassShaders(name, opts = {}) {
     const traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
     const wgsl = visCode(DEFAULT_CITY_WORLD, traceDeps, false)
     // Match live desktop SF pipelines in engine/page/march/pipelines.ts (mirrors=true, far=true, isUnder=false, foliageWarp=true).
-    const stubSt = { farWallsEnabled: true, nearLaterEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
-    const stubMod = {}
-    const defaultsForSpec = (spec) => {
-      switch (spec.kind) {
-        case 'coarse': return { ...visCoarseDesc(stubSt, stubMod, true, true, false, true).compute.constants }
-        case 'edges': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, false).compute.constants }
-        case 'panes': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, true).compute.constants }
-        case 'flat': return { ...visFlatDesc(stubSt, stubMod, true, true, false, true).compute.constants }
-        case 'near': return { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, WARP_LATER: 0, PANES_LATER: 0, FAR_LATER: 1, NEAR_LATER: 0, FAR_PASS: 0 }
-        case 'walls': return { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 }
-        default: return { ...visDesc(stubSt, stubMod, true, true, false, true).compute.constants }
-      }
+    const { device, record } = await marchRecorder()
+    const st = { device, hasCompute: true, farWallsEnabled: true, nearLaterEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
+    const mod = device.createShaderModule({ label: 'march-vis', code: wgsl })
+    const makers = {
+      coarse: march.makeVisCoarsePipeline, edges: march.makeVisEdgePipeline, panes: march.makeVisPanesPipeline,
+      flat: march.makeVisFlatPipeline, near: march.makeVisNearPipeline, walls: march.makeVisWallsPipeline,
+      fallback: march.makeVisPipeline,
     }
-    return selectedSpecs.map((spec) => ({
-      label: spec.label,
-      role: spec.role,
-      stage: 'compute',
-      entryPoint: spec.entryPoint,
-      overrides: { ...defaultsForSpec(spec), ...(opts.overrides ?? {}) },
-      wgsl,
-      shader: 'march-vis',
-    }))
+    const specs = []
+    for (const spec of selectedSpecs) {
+      const pipeline = await record(spec.label, () => makers[spec.kind](st, mod, true, true, false, true))
+      specs.push({ ...pipeline, role: spec.role, overrides: { ...pipeline.overrides, ...opts.overrides } })
+    }
+    return specs
   }
 
   if (passName === 'marchShade') {
@@ -1538,7 +1549,7 @@ export async function extractEnginePassShaders(name, opts = {}) {
 
     const [
       { shadeCode },
-      { shadeVariant, shadeConstants },
+      { shading, warmShade },
       { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText },
       { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT },
       { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH },
@@ -1565,27 +1576,26 @@ export async function extractEnginePassShaders(name, opts = {}) {
     const wgsl = shadeCode(DEFAULT_CITY_WORLD, shadeDeps, useF16, false, true)
     const stage = entry === 'fs' ? 'fragment' : 'vertex'
 
+    // A daytime desktop opening boots the mirror pipeline. It stands in for the night
+    // and moving-sun variants while the page warms them, even when inspecting just one.
+    const { device, record } = await marchRecorder()
+    const { st, q } = await buildStubMarchState({ useF16 })
+    st.device = device
+    st.shadeModNow = device.createShaderModule({ label: 'march-shade', code: wgsl })
+    const day = await record('marchShade:day', async () => {
+      const [mirrors] = await shading(st, st.shadeModNow, false, !!q.gtao, false, true)
+      st.initMirrors = mirrors
+    })
     const specs = []
     for (const vName of variants) {
-      const isNight = vName === 'night'
-      const liveSun = vName === 'live-sun'
-      const { st, q } = await buildStubMarchState({ useF16, liveSun })
-      const s = shadeVariant(st, {
-        mirrors: !!q.mirrors,
-        night: isNight,
-        useGtao: !!q.gtao,
-        useCluster: isNight,
-        occ: isNight,
-        useGi: isNight && !!q.gi,
-      })
-      const baseConsts = shadeConstants(st, s)
+      const night = vName === 'night'
+      st.liveSun = vName === 'live-sun'
+      const pipeline = vName === 'day' ? day : await record(`marchShade:${vName}`, () => warmShade(st, {
+        mirrors: !!q.mirrors, night, useGtao: !!q.gtao, useCluster: night, occ: night, useGi: night && !!q.gi,
+      }))
       specs.push({
-        label: `marchShade:${vName}${entry === 'fs' ? '' : `:${entry}`}`,
-        stage,
-        entryPoint: entry,
-        overrides: { ...baseConsts, ...(opts.overrides ?? {}) },
-        wgsl,
-        shader: 'march-shade',
+        ...pipeline, label: `${pipeline.label}${entry === 'fs' ? '' : `:${entry}`}`, stage, entryPoint: entry,
+        overrides: { ...pipeline.overrides, ...opts.overrides },
       })
     }
     return specs

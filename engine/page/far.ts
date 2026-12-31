@@ -1923,6 +1923,8 @@ export async function far(
   const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }, { binding: 7, visibility: F, texture: { viewDimension: '3d' } }, { binding: 8, visibility: F, sampler: {} }, { binding: 9, visibility: F, texture: {} }, { binding: 10, visibility: F, sampler: {} }] })
   const blockLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true, minBindingSize: 64 } }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, blockLayout] })
+  const mergeBindLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: F, texture: { sampleType: 'depth' } }] })
+  const mergeLayout = device.createPipelineLayout({ bindGroupLayouts: [mergeBindLayout] })
   const seedLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout] })
   const pipelineDesc = (mod: GPUShaderModule, entry: string, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
     label: `far ${entry}`, layout, vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
@@ -1987,7 +1989,7 @@ export async function far(
       }
     }),
     withShader(device, 'far depth', MERGE, (mergeModule) => createRenderPipelineAsync(device, {
-      label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
+      label: 'far depth', layout: mergeLayout, vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }, { warmPhase: 'boot' })),
   ])
@@ -2511,7 +2513,7 @@ export async function far(
       }
       if ((!stats.faces && !drewHorizon) || !own) return
       let bind = mergeBinds.get(own.view)
-      if (!bind) { bind = device.createBindGroup({ layout: merging.getBindGroupLayout(0), entries: [{ binding: 0, resource: own.view }] }); mergeBinds.set(own.view, bind) }
+      if (!bind) { bind = device.createBindGroup({ layout: mergeBindLayout, entries: [{ binding: 0, resource: own.view }] }); mergeBinds.set(own.view, bind) }
       const merge = encoder.beginRenderPass({ label: 'far depth', colorAttachments: [], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
       merge.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       merge.setScissorRect(0, 0, to.size[0], to.size[1])
