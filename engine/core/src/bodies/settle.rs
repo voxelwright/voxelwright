@@ -85,6 +85,7 @@ impl HeapColumns {
 enum DropCell {
     Blocked,
     Occupied,
+    Pile,
     Clear,
 }
 
@@ -110,11 +111,24 @@ fn blast_drop(at: [i32; 3], probes: &mut usize, limit: usize, mut check: impl Fn
             for (d, stopped) in blocked.iter_mut().enumerate() {
                 if *stopped { continue; }
                 let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][start ^ d];
-                let p = [at[0] + dx * distance, y, at[2] + dz * distance];
+                let mut p = [at[0] + dx * distance, y, at[2] + dz * distance];
                 match inspect(p) {
                     DropCell::Blocked => *stopped = true,
                     DropCell::Occupied => (),
                     DropCell::Clear => return Some(p),
+                    DropCell::Pile => {
+                        // Cross a lip that has already caught rubble before
+                        // building it higher. Stay within the spill radius.
+                        for _ in distance..SLIDES as i32 {
+                            let next = [p[0] + dx, y, p[2] + dz];
+                            match inspect(next) {
+                                DropCell::Clear => return Some(next),
+                                DropCell::Pile => p = next,
+                                _ => break,
+                            }
+                        }
+                        return Some(p);
+                    }
                 }
             }
             if blocked.iter().all(|&b| b) { break; }
@@ -433,7 +447,7 @@ impl Bodies {
                         }
                         let ci = (x - gx0) as usize + gw * (z - gz0) as usize;
                         if col_body[ci] == 0 && !col_has(&cols, x, y, z) {
-                            return DropCell::Clear;
+                            return if cols.in_column(ci).any(|py| py < y) { DropCell::Pile } else { DropCell::Clear };
                         }
                         if let Some(bi) = body_at(p) {
                             let id = self.list[body_boxes[bi].2].id;
@@ -505,14 +519,7 @@ impl Bodies {
                 }
                 let floor = c[1] - FALLS;
                 let mut slide = 0usize;
-                // Keep rolling away from the obstruction once a deflected grain lands.
-                let mut direction = if !released.is_empty() && c[0] != at[0] {
-                    usize::from(c[0] < at[0])
-                } else if !released.is_empty() && c[2] != at[2] {
-                    2 + usize::from(c[2] < at[2])
-                } else {
-                    (hash3(at[0], at[1], at[2], 77) & 3) as usize
-                };
+                let mut direction = (hash3(at[0], at[1], at[2], 77) & 3) as usize;
                 let mut deflections = 0u8;
                 loop {
                     let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
