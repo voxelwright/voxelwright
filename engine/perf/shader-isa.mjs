@@ -978,6 +978,7 @@ function createRecordingDevice() {
       entryPoint: d.compute.entryPoint,
       overrides: d.compute.constants ?? {},
       wgsl: d.compute.module.__wgsl,
+      shader: d.compute.module.__label,
     })
     return stub()
   }
@@ -990,6 +991,7 @@ function createRecordingDevice() {
       entryPoint: stageDesc.entryPoint,
       overrides: stageDesc.constants ?? {},
       wgsl: stageDesc.module.__wgsl,
+      shader: stageDesc.module.__label,
     })
     return stub()
   }
@@ -1196,6 +1198,7 @@ export async function extractEnginePassShaders(name, opts = {}) {
       entryPoint: spec.entryPoint,
       overrides: { ...defaultsForSpec(spec), ...(opts.overrides ?? {}) },
       wgsl,
+      shader: 'march-vis',
     }))
   }
 
@@ -1266,6 +1269,7 @@ export async function extractEnginePassShaders(name, opts = {}) {
         entryPoint: entry,
         overrides: { ...baseConsts, ...(opts.overrides ?? {}) },
         wgsl,
+        shader: 'march-shade',
       })
     }
     return specs
@@ -1450,41 +1454,93 @@ function entryStages(wgsl) {
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 const wgslOf = (o) => [o.code, o.wgsl].find((v) => typeof v === 'string' && v.trim())
 
+/** Start of a shader module, frame pass or pipeline label to the engine pass that makes it. The first match counts. */
+const CAPTURE_LABELS = [
+  [/^march-shade\b/, 'marchShade'], [/^march-vis\b/, 'marchVis'], [/^march-(refl|env-probe)\b/, 'marchRefl'],
+  [/^taa\b/, 'taa'], [/^puffs?\b/, 'puffs'], [/^paged-cascade-mips\b/, 'pagedCascadeMips'], [/^(far|hiz-spd)\b/, 'far'],
+  [/^gi\b/, 'gi'], [/^(gtao|contact-shadow)\b/, 'gtao'], [/^froxel\b/, 'froxelFog'], [/^glow\b/, 'glow'],
+]
+
+/**
+ * Finds the source of captured pipelines that were saved without it, as frame-lab does today, in this checkout's engine
+ * passes. The answer is a function of the pipeline, its frame pass's label and an entry point; it gives
+ * `{ wgsl, enginePass }`, or `{ missing }` with the reason.
+ */
+function checkoutSources() {
+  const passes = new Map()
+  const load = (name) => {
+    if (!passes.has(name)) {
+      passes.set(name, extractEnginePassShaders(name, name === 'puffs' ? { pipeline: 'all' } : {}).then(
+        (specs) => ({ specs: specs.map((s) => ({ ...s, entries: entryStages(s.wgsl) })) }),
+        (err) => ({ error: err.message }),
+      ))
+    }
+    return passes.get(name)
+  }
+  return async (pipe, framePass, entryPoint) => {
+    const shaders = (Array.isArray(pipe.shaders) ? pipe.shaders : []).filter((s) => typeof s === 'string' && s)
+    const names = new Set([...shaders, framePass, pipe.label].map((l) => CAPTURE_LABELS.find(([re]) => re.test(l ?? ''))?.[1]).filter(Boolean))
+    if (!names.size) return { missing: 'no engine pass here has such a label' }
+    const reasons = []
+    for (const name of names) {
+      const { specs, error } = await load(name)
+      if (error) { reasons.push(`${name} could not be extracted: ${error}`); continue }
+      // Entry points such as `fs` are in many modules: the module's label, or else the pipeline's, says which is meant.
+      let hits = specs.filter((s) => s.entries.has(entryPoint) && (!shaders.length || !s.shader || shaders.includes(s.shader)))
+      if (hits.some((s) => s.label === pipe.label)) hits = hits.filter((s) => s.label === pipe.label)
+      if (new Set(hits.map((s) => s.wgsl)).size === 1) return { wgsl: hits[0].wgsl, enginePass: name }
+      reasons.push(hits.length
+        ? `${name} has several shaders with '${entryPoint}'`
+        : `${name} has no '${entryPoint}'${shaders.length ? ` in ${shaders.join(' or ')}` : ''}`)
+    }
+    return { missing: reasons.join('; ') }
+  }
+}
+
 /**
  * The stages of one captured pipeline. A capture may hold a list `stages: [{ stage, entryPoint, code, constants }]`,
  * the stage's own fields on the pipeline (`stage`, `entryPoint`, `code`), or frame-lab's summary, which names `entries`
- * and merges the constants of all stages in one map. Source may be called `code` or `wgsl`.
+ * and merges the constants of all stages in one map. Source may be called `code` or `wgsl`; a pipeline with none gets
+ * this checkout's from `sourceOf`.
  */
-function capturedStages(pipe) {
+async function capturedStages(pipe, framePass, sourceOf) {
   const listed = Array.isArray(pipe.stages) && pipe.stages.every(isObject) && pipe.stages.length ? pipe.stages : null
   const entries = Array.isArray(pipe.entries) && pipe.entries.length ? pipe.entries : [undefined]
   const raw = listed ?? (pipe.entryPoint !== undefined ? [pipe] : entries.map((entryPoint) => ({ ...pipe, entryPoint })))
-  return raw.map((s) => {
-    const wgsl = wgslOf(s) ?? wgslOf(pipe)
+  const saved = raw.some((s) => wgslOf(s)) || wgslOf(pipe)
+  return Promise.all(raw.map(async (s) => {
+    const { missing, enginePass, ...found } = saved ? {} : await sourceOf(pipe, framePass, s.entryPoint)
+    const wgsl = wgslOf(s) ?? wgslOf(pipe) ?? found.wgsl
     const declared = wgsl ? entryStages(wgsl) : new Map()
     const said = [s.stage, s.kind].find((v) => STAGES.includes(v))
     // WebGPU lets a pipeline leave the entry point out when its module has one for the stage.
     const only = [...declared].filter(([, stage]) => !said || stage === said)
     const entryPoint = s.entryPoint ?? (only.length === 1 ? only[0][0] : undefined)
-    return { wgsl, entryPoint, stage: declared.get(entryPoint) ?? said, constants: s.constants ?? pipe.constants ?? {} }
-  })
+    return { wgsl, entryPoint, stage: declared.get(entryPoint) ?? said, constants: s.constants ?? pipe.constants ?? {}, missing, enginePass }
+  }))
 }
 
-/** The constants of one stage: a merged map also holds the other stages', which this one's module does not declare. */
+/**
+ * The constants of one stage: a merged map also holds the other stages', which this one's module does not declare. What
+ * no stage declares is an error in a capture with its own source. Over this checkout's source it is `ignored`: the
+ * capture may come from another version of the shader.
+ */
 function capturedConstants(label, stage, stages) {
   if (!isObject(stage.constants)) throw usageError(`Captured pipeline '${label}': 'constants' must be an object`)
   const own = listDeclaredOverrides(stage.wgsl)
   const kept = {}
+  const ignored = []
   for (const [k, v] of Object.entries(stage.constants)) {
     if (typeof v !== 'boolean' && (typeof v !== 'number' || !Number.isFinite(v))) {
       throw usageError(`Captured pipeline '${label}': constant '${k}' is not a finite number or boolean: ${JSON.stringify(v)}`)
     }
     if (own.has(k)) kept[k] = v
     else if (!stages.some((s) => s !== stage && (!s.wgsl || listDeclaredOverrides(s.wgsl).has(k)))) {
+      if (stage.enginePass) { ignored.push(k); continue }
       throw usageError(`Captured pipeline '${label}': its WGSL declares no override '${k}'. The capture's source and constants do not belong together.`)
     }
   }
-  return kept
+  return { kept, ignored }
 }
 
 /**
@@ -1492,22 +1548,28 @@ function capturedConstants(label, stage, stages) {
  * specs for the inspector: label, stage, entry point, the exact constants of the draw, WGSL. The same pipeline in
  * several passes is one spec that names them all.
  *
- * `opts.pipeline` keeps labels that contain it, `opts.entryPoint` and `opts.stage` keep one stage. Without those two a
+ * A pipeline saved without source gets this checkout's, from the engine pass its labels and entry point name; its spec
+ * then has `enginePass` and `ignoredConstants`, the captured constants that source does not declare.
+ *
+ * `opts.pipeline` keeps the pipelines of the frame pass with exactly that label, as frame-lab's `--pass` does. If there
+ * is none it keeps the pipelines whose label contains it, or else those of the frame passes whose label does.
+ * `opts.entryPoint` and `opts.stage` keep one stage. Without those two a
  * render pipeline gives its fragment stage, as frame-lab edits that one. `opts.overrides` go over the captured
  * constants wherever they are declared, `opts.replace` counting. All failures are usage errors (exit code 2).
  */
-export function extractFrameCapturePipelines(json, opts = {}) {
+export async function extractFrameCapturePipelines(json, opts = {}) {
   const where = opts.sourceLabel ?? 'the capture'
   const frame = isObject(json?.frame) ? json.frame : json
   if (!isObject(frame) || !Array.isArray(frame.passes)) {
     throw usageError(`No frame in ${where}: expected JSON from frame-lab.mjs list|bench|ablate --json, with frame.passes[].pipelines[]`)
   }
 
+  const sourceOf = checkoutSources()
   const byKey = new Map()
   for (const pass of frame.passes) {
     for (const pipe of Array.isArray(pass?.pipelines) ? pass.pipelines : []) {
       if (!isObject(pipe)) throw usageError(`Invalid pipeline in pass '${pass.label ?? ''}' of ${where}: ${JSON.stringify(pipe)}`)
-      const stages = capturedStages(pipe)
+      const stages = await capturedStages(pipe, pass.label, sourceOf)
       const label = pipe.label || `${pass.label || 'unlabelled'}:${stages.at(-1).entryPoint ?? 'pipeline'}`
       for (const stage of stages) {
         const wgslHash = stage.wgsl ? createHash('sha256').update(stage.wgsl).digest('hex').slice(0, 16) : null
@@ -1528,7 +1590,13 @@ export function extractFrameCapturePipelines(json, opts = {}) {
     group.forEach((p, i) => { p.label = group.length > 1 ? `${p.name} #${i + 1}` : p.name })
   }
   const primary = (p) => p.stage === (STAGES.map((s) => p.stages.find((x) => x.stage === s)).find(Boolean) ?? p.stages.at(-1))
-  const matched = all.filter((p) => (!opts.pipeline || p.label.includes(opts.pipeline))
+  // The pipelines of the pass `march-shade` are labelled `march night …`, and a pipeline of another pass `march-shade-tile-spans`.
+  const named = [
+    (p) => p.passes.has(opts.pipeline),
+    (p) => p.label.includes(opts.pipeline),
+    (p) => [...p.passes].some((l) => l.includes(opts.pipeline)),
+  ].find((test) => all.some(test))
+  const matched = all.filter((p) => (!opts.pipeline || named?.(p))
     && (!opts.entryPoint || p.stage.entryPoint === opts.entryPoint)
     && (!opts.stage || p.stage.stage === opts.stage)
     && (opts.entryPoint || opts.stage || primary(p)))
@@ -1542,12 +1610,13 @@ export function extractFrameCapturePipelines(json, opts = {}) {
   }
   const bare = matched.filter((p) => !p.stage.wgsl)
   if (bare.length) {
-    const consts = Object.entries(bare[0].stage.constants ?? {}).map(([k, v]) => ` --const ${k}=${v}`).join('')
+    const usable = [...new Set(matched.filter((p) => p.stage.wgsl).flatMap((p) => [...p.passes]))]
     throw usageError(
-      `No WGSL source in ${where} for ${bare.length} of ${matched.length} matched pipelines: ${names(bare)}. ` +
-      'This capture has only labels, entry points and constants. Capture again with a frame-lab that saves each stage\'s source ' +
-      '(pipelines[].stages[].code), or give the captured constants to this checkout\'s source: ' +
-      `--pass <${ENGINE_PASSES.join('|')}> --entry ${bare[0].stage.entryPoint ?? '<name>'}${consts}`,
+      `No WGSL source in ${where} for ${bare.length} of ${matched.length} matched pipelines, and this checkout's engine passes ` +
+      `(${ENGINE_PASSES.join(', ')}) do not have it either:\n` +
+      [...Map.groupBy(bare, (p) => p.stage.missing ?? 'the capture has the source of its other stages only')].map(([why, list]) => `  ${why}: ${names(list)}`).join('\n') +
+      '\nCapture again with a frame-lab that saves each stage\'s source (pipelines[].stages[].code), or keep pipelines that have one with --pipeline' +
+      (usable.length ? `. Frame passes with source: ${usable.join(', ')}` : ''),
     )
   }
   for (const p of matched) {
@@ -1559,13 +1628,14 @@ export function extractFrameCapturePipelines(json, opts = {}) {
   const asked = opts.overrides ?? {}
   const used = new Set()
   const specs = matched.map((p) => {
-    const constants = capturedConstants(p.label, p.stage, p.stages)
+    const { kept, ignored } = capturedConstants(p.label, p.stage, p.stages)
     const declared = listDeclaredOverrides(opts.replace?.length ? applyWgslReplacements(p.stage.wgsl, opts.replace) : p.stage.wgsl)
     const over = Object.entries(asked).filter(([k]) => declared.has(k))
     for (const [k] of over) used.add(k)
     return {
       label: p.label, stage: p.stage.stage, entryPoint: p.stage.entryPoint, framePasses: [...p.passes], wgslHash: p.wgslHash,
-      overrides: { ...constants, ...Object.fromEntries(over) }, wgsl: p.stage.wgsl,
+      overrides: { ...kept, ...Object.fromEntries(over) }, wgsl: p.stage.wgsl,
+      ...(p.stage.enginePass ? { enginePass: p.stage.enginePass, ignoredConstants: ignored } : {}),
     }
   })
   const unknown = Object.keys(asked).filter((k) => !used.has(k))
@@ -1601,12 +1671,15 @@ export async function inspectFromFrame(filePath, opts = {}) {
   const variants = opts.matrix === undefined ? null : validateMatrix(opts.matrix)
   const { abs, json } = loadFrameCapture(filePath)
   // A variant's constants may be declared only by its own replacements, so the matrix layers the CLI's itself.
-  let specs = extractFrameCapturePipelines(json, { ...opts, sourceLabel: abs, ...(variants ? { overrides: {} } : {}) })
+  let specs = await extractFrameCapturePipelines(json, { ...opts, sourceLabel: abs, ...(variants ? { overrides: {} } : {}) })
   const frame = { file: abs, pipelines: specs.map(({ wgsl: _, ...spec }) => spec) }
   if (!variants) {
     const report = await inspectExtractedPassSpecs('frame', specs, opts)
     const rows = report.pipelines ?? [report]
-    rows.forEach((row, i) => Object.assign(row, { framePasses: specs[i].framePasses, wgslHash: specs[i].wgslHash }))
+    rows.forEach((row, i) => {
+      const { framePasses, wgslHash, enginePass, ignoredConstants } = specs[i]
+      Object.assign(row, { framePasses, wgslHash, ...(enginePass ? { enginePass, ignoredConstants } : {}) })
+    })
     return { ...report, mode: 'from-frame', frame }
   }
   if (specs.length > 1) {
@@ -1959,7 +2032,22 @@ export function formatMatrixReport(report) {
   return [head, `  ${baselineNote}`, fmtRow(headers), sep, ...tableRows.map(fmtRow), ...irLines].join('\n')
 }
 
+/** What the reader of a `--from-frame` report has to know about source that the capture did not have. */
+function frameNotes(frame) {
+  const resolved = (frame?.pipelines ?? []).filter((p) => p.enginePass)
+  if (!resolved.length) return []
+  const ignored = [...new Set(resolved.flatMap((p) => p.ignoredConstants))]
+  return [
+    `  Source: this checkout's ${[...new Set(resolved.map((p) => p.enginePass))].join(', ')}, as the capture has none for ${resolved.length} of ${frame.pipelines.length} pipelines`,
+    ...(ignored.length ? [`  Ignored captured constants that this source does not declare: ${ignored.join(', ')}`] : []),
+  ]
+}
+
 export function formatReport(report) {
+  return [formatIsa(report), ...frameNotes(report.frame)].join('\n')
+}
+
+function formatIsa(report) {
   if (report.mode === 'matrix' && Array.isArray(report.variants)) {
     return formatMatrixReport(report)
   }
@@ -2212,13 +2300,14 @@ async function main() {
       `                                 ${ENGINE_PASSES.join(', ')}`,
       `                                 all: ${CORE_ENGINE_PASSES.join(', ')}`,
       '  --from-frame <frame-lab.json>  Inspect the pipelines a saved frame-lab capture drew with, with their constants',
+      '                                 (source from this checkout when the capture has none)',
       '  --diff <before> <after>        Compare register, local-memory, and instruction deltas',
       '  --list-devices                 List Vulkan devices and extension support',
       '',
       'Options:',
       '  --stage <compute|fragment|vertex>  Target shader stage (--from-frame: keep this stage)',
       '  --entry <name>                     Target entry point (every --pass but taa and puffs, --from-frame, --wgsl, --spv)',
-      '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; other passes: pipeline name; --from-frame: part of a label)',
+      '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; other passes: pipeline name; --from-frame: a frame pass, or part of a label)',
       '  --override <NAME=VALUE>            Specialize WGSL override constant (repeatable; layers on top of pass defaults)',
       '  --const <NAME=VALUE>               Alias for --override (repeatable; matches frame-lab.mjs)',
       '  --replace <old=new>                Literal global WGSL replacement split on first = (repeatable; fails fast if missing)',
