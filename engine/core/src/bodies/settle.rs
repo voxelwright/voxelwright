@@ -353,7 +353,12 @@ impl Bodies {
             let mut multi_col: Map<usize, Vec<u16>> = Map::default();
             let (gx1, gz1) = (gx0 + gw as i32, gz0 + gd as i32);
             if !body_boxes.is_empty() {
-                for (k, &(b_lo, b_hi, _)) in body_boxes.iter().enumerate() {
+                for (k, &(b_lo, b_hi, idx)) in body_boxes.iter().enumerate() {
+                    let b = &self.list[idx];
+                    // Chunks are still grid aligned. Check their actual footprint
+                    // except on phones, which reserve the whole box to bound debris work.
+                    let check_gaps = self.tier != Tier::Phone && b.lump && b.count < b.cells.len()
+                        && released.binary_search(&b.id).is_ok();
                     let x0 = b_lo[0].max(gx0);
                     let x1 = b_hi[0].min(gx1);
                     let z0 = b_lo[2].max(gz0);
@@ -362,6 +367,10 @@ impl Bodies {
                     for z in z0..z1 {
                         let row = gw * (z - gz0) as usize;
                         for x in x0..x1 {
+                            if check_gaps {
+                                let (bx, bz) = ((x - b_lo[0]) as usize, (z - b_lo[2]) as usize);
+                                if !(0..b.size[1]).any(|y| b.cells[b.at(bx, y, bz)] != 0) { continue; }
+                            }
                             let ci = (x - gx0) as usize + row;
                             let cur = col_body[ci];
                             if cur == 0 {
@@ -439,7 +448,10 @@ impl Bodies {
                 let mut c = at;
                 // A blocked blast must not climb through an intact lintel or
                 // roof. Look through the hole and, in a crater, over its rim.
-                if !released.is_empty() && (body_at(at).is_some() || body_top_below(at[0], at[1], at[2]).is_some()) {
+                // An earlier grain can also have fallen into this starting cell.
+                if !released.is_empty() && (col_has(&cols, at[0], at[1], at[2])
+                    || body_at(at).is_some() || body_top_below(at[0], at[1], at[2]).is_some())
+                {
                     let Some(drop) = blast_drop(at, &mut total_escape_probes, MAX_TOTAL_ESCAPE_PROBES, |p| {
                         let [x, y, z] = p;
                         if !in_grid(x, z) || ground.solid(x, y, z) {

@@ -1,5 +1,21 @@
 use super::*;
 
+/// An outgoing fragment may surround an empty shaft. Its bounding box alone
+/// must not send a grain above the shaft onto an adjacent column.
+#[test]
+fn a_blast_keeps_empty_columns_in_a_chunk_open() {
+    let mut b = Bodies::new();
+    let y = city::ground(X, Z);
+    let brick = kind(BRICK, OWN);
+    let mut ring = vec![brick; 9];
+    ring[4] = 0;
+    let mut chunk = Body::new(1, ring, [3, 1, 3], [X - 1, y + 5, Z - 1]).seat(b.origin);
+    chunk.lump = true;
+    b.list.push(chunk);
+    b.heap_around(&[([X, y + 6, Z], brick)], &[1]);
+    assert!(crate::kinds::rubble(b.ground.kind(X, y + 1, Z)));
+}
+
 /// A direct blast must account for each brick once, even at the phone debris cap (#2965).
 #[test]
 fn a_blast_cannot_heap_the_bricks_it_also_throws() {
@@ -1575,9 +1591,21 @@ fn a_house_over_a_shop_comes_down_when_its_foot_is_cut_away() {
         b.ground.push(Edit::Boxes(vec![BoxRun { x0: X, x1: X + 40, y0: y - 6, y1: y + 28, z0: Z, z1: Z + 40, kind: 0 }]), false, None);
         // In the middle: a house that runs out of the box asked about is held by its side.
         b.blast([X + 20, y + 32, Z + 20], 3, None, false);
-        pass(&mut b, 8);
+        // Measure release before the falling storeys land. After eight
+        // seconds the pile can fill part of the original upper floors.
+        pass(&mut b, 1);
         let left = bricks_above(&mut b, y);
-        assert!(left * 4 < before, "shop {shop}: {left} of {before} cells hang over nothing");
+        assert!(left * 4 < before, "shop {shop}: {left} of {before} cells still attached");
+
+        // After landing, check the cut itself. No occupied column above
+        // the cut should still have the entire gap open underneath it.
+        pass(&mut b, 7);
+        let block = b.ground.region([X, y - 6, Z], [40, 96, 40]);
+        let (cut, above) = block.cells.split_at(34 * 40 * 40);
+        for i in 0..40 * 40 {
+            let empty = |cells: &[Kind]| cells[i..].iter().step_by(40 * 40).all(|&k| k == 0);
+            assert!(!empty(cut) || empty(above), "shop {shop}: column {i} hangs over the cut");
+        }
     }
 }
 
