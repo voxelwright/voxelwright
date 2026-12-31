@@ -456,6 +456,12 @@ When the runner reaches two metres inside, reverse for up to two seconds. `retur
 
 The first count requires the feet to reach two metres beyond the wall within five seconds from the start. The second also requires at least 4 m/s of solver speed at the first far-face crossing. Use `--json` to check shot placement, lateral drift, speeds and the number of cells that filled in again (`refilled`). That count samples a fixed strip two seconds from the start. It covers the central 40 cm, from 30 cm to 1.7 m above the floor, through the wall and 30 cm beyond each face. It counts standing cells that were clear immediately after the blast. A moving body can still be in the way when that count is zero.
 
+### Check the opening above a window sill
+
+Run `node --test games/voxels-world/test/house-rooms.mjs kits/test/motion/window-entry.test.ts` for the generated café and the smaller traversal fixtures. Breaking the lower pane alone leaves a rail across the opening. Breaking the middle rail too lets the walker clear the remaining inner lip by raising the feet one cell while keeping the hands on the original sill. The probe reports the higher path in `crossingY`. A shoulder against the stone divider still blocks entry.
+
+An `open` result checks the current static opening and the landing. Check again after an edit or a collapse. The test does not play a climb or sweep the walker against moving fragments.
+
 ### Check the last instant of a running punch
 
 Run `node kits/test/motion/powered-strike.test.ts` for the offline strike. Compare the same approach at 30, 60 and 120 Hz. A wall that enters reach 145 ms after release should take one hit. At 30 Hz the next frame ends at 166.7 ms, so the strike samples the runner’s position at the 160 ms deadline between the last two measured positions. A contact at 161 ms must miss. The ray uses the current facing, so a turn away or a cancellation can still prevent a hit.
