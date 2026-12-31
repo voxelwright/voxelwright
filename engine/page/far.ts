@@ -46,7 +46,7 @@ import type { StreamHint } from './road-stream.ts'
 import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED } from './pack.ts'
 import { farFetcher } from './far-fetch.ts'
-import { ownFar, withoutOwn } from './far-own.ts'
+import { ownFar, ownKey, ownLandmark, withoutOwn } from './far-own.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 import { excludeFar, type FarEdit } from './edit-reactions.ts'
@@ -1465,7 +1465,7 @@ interface Head { sections: Section[]; styles: { storey: number; bay: number; wid
  *  `slot`, `hero` (1: no detail levels), its runs from `runFrom[i]` to `runFrom[i + 1]`. Per run: `way`, `start`, and
  *  `counts[r * (L + 1)]` its count, then its count at each of the L detail levels (0 where it has none). */
 export interface FarFlat { secs: number; box: Float64Array; axes: Float64Array; slot: Int32Array; hero: Uint8Array; runFrom: Int32Array; way: Int32Array; start: Int32Array; counts: Int32Array; L: number }
-export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number }
+export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number; cutOwner?: string }
 export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat; born?: number; /** Its first face's place in `buffer`, where that is a page of many bands (far-cull.ts). */ first?: number }
 export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; owned?: boolean; own?: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
 /** What a frame's draw loop reads besides the tiles. `planes`: the view's four side planes (`setPlanes`). */
@@ -1556,6 +1556,7 @@ export class FarDraws {
   private bandTile = new Int32Array(64)
   private bandOpaque = new Uint8Array(64)
   private bandBox = new Float64Array(64 * 6)
+  private readonly cutOwners = new Set<string>()
   private bandN = 0
   private offset = new Uint32Array(1)
   /** Whether a box (lo xyz hi xyz at `o`) meets any of the neon lights' boxes (`hitsNeon`). */
@@ -1608,7 +1609,7 @@ export class FarDraws {
       const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
       if (fdx * fdx + fdy * fdy + fdz * fdz < cutReach2) continue
       const cut = t.held[C]
-      if (exact && !t.listed[C]) continue
+      if (exact && !t.listed[C] && !t.own) continue
       drawn++
       const useCut = (!t.full || exact) && cut && cut !== 'coming'
       const kFrom = useCut ? C : 0, kTo = useCut ? C + 1 : C
@@ -1720,9 +1721,13 @@ export class FarDraws {
     const editBoxes = v.editBoxes, editCount = v.editCount ?? 0
     const hits = FarDraws.hits
     this.n = 0; this.on = 0; this.nn = 0
+    this.cutOwners.clear()
     let faces = 0, sections = 0, tests = 0, lastTile = -1, tileNeon = false
     for (let bi = 0; bi < this.bandN; bi++) {
       const h = this.bands[bi]!, ti = this.bandTile[bi], bandOp = this.bandOpaque[bi] === 1
+      // Release tiles precede the standalone tiles. Only a cut that issued faces for this
+      // landmark takes its place, including while a non-exact view waits for regular detail.
+      if (tiles[ti].own && this.cutOwners.has(tiles[ti].key)) continue
       if (ti !== lastTile) {
         lastTile = ti
         tileNeon = neonCount > 0 && hits(this.bandBox, bi * 6, neonBoxes, neonCount)
@@ -1780,7 +1785,13 @@ export class FarDraws {
           bound = true
           faces += count
         }
-        if (bound) sections++
+        if (bound) {
+          sections++
+          if (f.hero[si]) {
+            const owner = h.sections[si].cutOwner
+            if (owner) this.cutOwners.add(owner)
+          }
+        }
       }
     }
     // Let go of the buffers of draws no longer listed (a band let go is destroyed: the list must not hold it).
@@ -2104,7 +2115,7 @@ export async function far(
 
   // ── Tiles ──
   const size = listing.size, bands = listing.bands, lods = listing.lods
-  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number; flat?: FarFlat; born?: number; first?: number; letGo?: () => void }
+  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[]; cutOwner?: string }[]; landmarks: string[]; used: number; seenAt: number; flat?: FarFlat; born?: number; first?: number; letGo?: () => void }
   // The faces tested one by one on the GPU, each against what the march met, before any is drawn (far-cull.ts, #2590).
   // `?farcull=0` draws every asked section whole, for comparing; phones and the picture tools always do.
   const pages = DEVICE === 'desktop' && query.get('farcull') !== '0' ? new FacePages(device) : null
@@ -2149,7 +2160,7 @@ export async function far(
     const [x, z] = r.tile, recs = Array.from({ length: C + 1 }, (_, k): Rec | null => (k ? null : { path: new URL(bayFile(r.file), location.href).href, bytes: r.bytes, sha256: r.sha256 }))
     // (It is as long as its landmark, so it is looked for by what it fills from the start: by the tile its middle is in, a
     // bridge was not fetched by whoever saw only an end of it.)
-    tiles.push({ key: `own-${r.id}`, own: true, x, z, lo: [...r.lo], hi: [...r.hi], bounded: true, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, owned: false, lastD: 0, lastSeen: 0, anyHeld: false })
+    tiles.push({ key: ownKey(r.id), own: true, x, z, lo: [...r.lo], hi: [...r.hi], bounded: true, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, owned: false, lastD: 0, lastSeen: 0, anyHeld: false })
   }
   const keys = tiles.map((t) => [t.x, t.z])
   const corner: [number, number] = [Math.min(...keys.map((k) => k[0])), Math.min(...keys.map((k) => k[1]))]
@@ -2287,7 +2298,12 @@ export async function far(
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           mark(FAR_UPLOAD)
           const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
-          const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds, ours) : head.sections).map((s) => {
+          // Which landmarks the band omits, or the cut supplies. A cut can contain just a
+          // neighbour of a stripped landmark, even when both stand in the same city tile.
+          const landmarks: string[] = []
+          const cutFaces = band === C && ours.length ? new DataView(faces.buffer, faces.byteOffset, faces.byteLength) : null
+          const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds, ours, landmarks) : head.sections).map((s) => {
+            const cutOwner = cutFaces ? ownLandmark(s, cutFaces, ourIds, ours, landmarks) : undefined
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
@@ -2313,12 +2329,12 @@ export async function far(
             // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
             if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
             for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
-            return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
+            return { s, slot, cutOwner, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
           })
           const rec = t.recs[band]
           if (rec) rec.faces = faces.byteLength / 20
           if (rec && band > 0 && band < C) { openedFaces += rec.faces!; openedBytes += rec.bytes }
-          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, seenAt: performance.now(), born: bornSec, first: run?.first ?? 0, letGo }
+          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, landmarks, used: frame, seenAt: performance.now(), born: bornSec, first: run?.first ?? 0, letGo }
           stats.fetched++
           t.fails[band] = 0
           if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
@@ -2354,6 +2370,7 @@ export async function far(
   const eyeVelocity = createVelocityTracker()
   const aheadParams = lookaheadOf(DEVICE === 'phone' ? 'phone' : TIER)
   const { planes, setPlanes, inView, coverage } = farVisibility()
+  const neededOwn = new Set<string>()
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
   /** How far out the view's detail goes, by what the last frame's tiles in view asked for (`detailWithin`), and what they asked. */
@@ -2594,6 +2611,7 @@ export async function far(
     const unseenMaxD = isPhone ? 7_500 : 30_000
     const evictCooldownMs = isPhone ? 20_000 : 8_000
     const unseenBudget = isPhone ? Math.floor(BUDGET * (stationary ? 0.45 : 0.55)) : BUDGET
+    neededOwn.clear()
     for (let ti = 0; ti < tiles.length; ti++) {
       const t = tiles[ti]
       const d = away(ex, ey, ez, t.lo, t.hi)
@@ -2668,12 +2686,23 @@ export async function far(
       const cutHeld = (!all || exact) && there && !!cutNow && cutNow !== 'coming'
       if (cutHeld) { held += (cutNow as Held).bytes / 20; heldBytes += (cutNow as Held).bytes; onCut = true }
       const cutting = there && t.listed[C]
+      // On a warm return the regular bands can be complete without their stripped landmarks.
+      // Count those replacements as visible base bands. Keep the initial cut-only fetch policy.
+      if (exact && cutting && seen > 0 && !changed.has(t.key) && !self.cutAlone) {
+        for (let k = 0; k < C; k++) {
+          const h = t.held[k]
+          if (!h || h === 'coming') continue
+          for (const key of h.landmarks) if (!cutHeld || !cutNow.landmarks.includes(key)) neededOwn.add(key)
+        }
+      }
+      const fallback = t.own && neededOwn.has(t.key)
+      const hidden = exact && !t.listed[C] && !fallback
       const enough = exact && !t.fails[C]
       const seenBool = seen > 0
       for (let k = 0; k < C; k++) {
         // Before `shown()` (`first`), when at the landing viewpoint (`there`), fetch ONLY the landing cut (`k === C`,
         // `landing.pack`) — never 3-4 MB of `far0-*.pack` band-0 tiles on upright/non-exact lenses before `seen.near` (#840).
-        fetchBuf[k] = first ? (k === 0 && seenBool && !there) : landed ? (needBuf[k] && seenBool && (cutting ? !enough : !exact)) : needBuf[k]
+        fetchBuf[k] = first ? (k === 0 && seenBool && !there) : landed ? (needBuf[k] && seenBool && (cutting ? !enough : !hidden)) : needBuf[k]
       }
       fetchBuf[C] = !all && seenBool && cutting
       for (let k = 0; k <= C; k++) {
@@ -2690,7 +2719,6 @@ export async function far(
         }
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
-      const hidden = exact && !t.listed[C]
       if (!all && !(exact && cutHeld) && !hidden && seenBool) {
         if (!baseAll) {
           seenMissingBase = true

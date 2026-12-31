@@ -7,7 +7,16 @@
 //
 //   node test/far-draws.mjs            the check
 //   node test/far-draws.mjs --bench    the old loop and the kept list, ms a frame, standing and moving
-import { FarDraws, farCutReach, touchesChanged } from '../page/far.ts'
+import assert from 'node:assert/strict'
+import { packFaces } from '../sf/far/codec.ts'
+
+// A page with one standalone landmark. Load its realm before importing the renderer.
+const landmark = { id: 42, tile: [0, -3], lo: [100, 0, -12500], hi: [500, 1500, -12100], file: 'standalone', bytes: 300 }
+globalThis.document = { getElementById: id => id === 'realm' ? { textContent: JSON.stringify({ bay: { far: [landmark] } }) } : null }
+await import('../page/local.ts')
+delete globalThis.document
+globalThis.location = new URL('https://example.invalid/?farcull=0')
+const { FarDraws, farCutReach, touchesChanged, far } = await import('../page/far.ts')
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -422,6 +431,148 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
   const oldFaces = recOld.calls.reduce((sum, c) => sum + (c[0] === 'draw' ? c[2] : 0), 0)
   check(cut500 === 4500 && drawnFaces === 42 && oldFaces === 0,
     `farCutReach(5000)=${cut500} keeps a 455–470 m cross-fade section (${drawnFaces} faces; old 4750 culled it to ${oldFaces})`)
+}
+
+// #3114. Run the actual planner, uploads and draws against a tiny FAR1 listing. Only the
+// network and GPU are doubles. The old hero has a different id, so it must match by bounds.
+{
+  const tile = (layer, id, count, { lo, hi } = landmark) => {
+    const words = new Uint32Array(count * 5)
+    for (let i = 4; i < words.length; i += 5) words[i] = id
+    const sections = [{ layer, start: 0, count, lo, hi, pos: lo, cell: 1, c0: [1, 0, 0], c2: [0, 0, 1],
+      runs: [{ way: 5, start: 0, count, lods: [count] }] }]
+    return packFaces({ grouped: true, sections }, new Uint8Array(words.buffer), false)
+  }
+  const files = { city: tile('hero', 7, 3), detail: tile('hero-coated', 42, 4), cut: tile('hero', 7, 5), standalone: tile('hero-coated', 42, 6) }
+  const rec = path => ({ path, bytes: files[path].length })
+  const landing = { eye: [0, 0, 0], yaw: 0, pitch: 0, heights: [720], tiles: { '0_-3': rec('cut') } }
+  const listing = { size: 5000, bands: [4, 0], lods: [1], tiles: { '0_-3': [rec('city'), rec('detail')] }, landing }
+  const pending = new Map(), requests = []
+  const fetch = globalThis.fetch
+  globalThis.fetch = async url => {
+    const name = new URL(url).pathname.split('/').at(-1)
+    if (name.endsWith('.br')) return new Response(null, { status: 404 })
+    requests.push(name)
+    const response = Promise.withResolvers()
+    pending.set(name, response)
+    return response.promise
+  }
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const deliver = async (...names) => {
+    for (const name of names) {
+      assert.ok(pending.has(name), `expected ${name}, requested ${requests}`)
+      pending.get(name).resolve(new Response(files[name]))
+      pending.delete(name)
+    }
+    await flush()
+  }
+  Object.assign(globalThis, { requestAnimationFrame: queueMicrotask, GPUShaderStage: {}, GPUBufferUsage: {}, GPUTextureUsage: {}, GPUColorWrite: {} })
+  const noop = () => {}, resource = () => ({ destroy: noop })
+  const device = {
+    limits: { minUniformBufferOffsetAlignment: 256 }, queue: { writeBuffer: noop },
+    createBindGroupLayout: resource, createPipelineLayout: resource, createBindGroup: resource, createBuffer: resource,
+    createSampler: resource, createTexture: () => ({ createView: resource, destroy: noop }),
+    createShaderModule: () => ({ getCompilationInfo: () => ({ messages: [] }) }), createRenderPipelineAsync: async () => ({}),
+  }
+  const encoder = { beginRenderPass: () => ({ setViewport: noop, setScissorRect: noop, setBindGroup: noop,
+    setVertexBuffer: noop, setPipeline: noop, draw: noop, end: noop }) }
+  const open = () => far(device, 'rgba8unorm', { screen: {}, sun: { s: [0, 1, 0] }, farCover: noop }, '/city/', listing)
+  let scene = await open()
+  const draw = (y = 0) => {
+    scene.draw(encoder, { size: [1280, 720], depth: {} },
+      { eye: [0, y, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.25 })
+    return scene.stats.faces
+  }
+  draw()
+  assert.deepEqual(requests, ['cut'])
+  await deliver('cut')
+  scene.shown()
+  assert.equal(draw(), 5, scene.stats.error)
+  assert.deepEqual(requests, ['cut'], 'the first picture needs only the cut')
+  scene.left()
+  const leave = async () => {
+    draw(300) // 30 m outside the landing, dropping its cut
+    await flush()
+    await deliver('city', 'detail')
+  }
+  await leave()
+  await deliver('standalone')
+  assert.equal(draw(300), 6, scene.stats.error)
+  assert.equal(scene.held().length, 3)
+  const warm = draw()
+  assert.ok(scene.whole)
+  assert.equal(warm, 6, 'warm exact return with complete regular bands must draw the standalone landmark')
+  assert.equal(draw(), 6, 'stationary reuse keeps the replacement')
+  assert.equal(requests.length, 4, 'no extra cut or band fetch on a complete return')
+
+  scene.releaseHeld()
+  await leave()
+  assert.equal(draw(), 0, 'both sources absent while the replacement loads')
+  assert.equal(scene.whole, false, 'stripped bands cannot complete the view on their own')
+  await deliver('standalone')
+  assert.equal(draw(), 6)
+  assert.ok(scene.whole)
+
+  const partialReturn = async () => {
+    scene.releaseHeld()
+    draw(300)
+    await flush()
+    await deliver('city', 'standalone')
+    assert.equal(draw(), 6, 'the pending cut leaves the resident replacement visible')
+    assert.equal(draw(), 6)
+    assert.deepEqual([...pending.keys()].sort(), ['cut', 'detail'])
+  }
+  await partialReturn()
+  await deliver('cut')
+  assert.equal(draw(), 5, 'the loaded cut takes over, exactly once')
+  assert.ok(scene.whole)
+  assert.equal(draw(12), 5, 'non-exact view still drawing the cut while detail loads')
+  await deliver('detail')
+  assert.equal(draw(), 5, 'exact view keeps the cut when detail arrives')
+  assert.equal(draw(12), 6, 'non-exact view with full detail drops the cut')
+  assert.equal(draw(), 6, 'exact re-entry after cut removal')
+
+  scene.releaseHeld()
+  draw(300)
+  await flush()
+  await deliver('city')
+  draw()
+  files.cut = tile('hero', 8, 2, { lo: [800, 0, -12500], hi: [900, 500, -12100] })
+  await deliver('cut', 'detail')
+  assert.equal(draw(), 2)
+  assert.equal(scene.whole, false, 'a neighboring landmark cannot complete a stripped landmark')
+  await deliver('standalone')
+  assert.equal(draw(), 8, 'a cut with only another landmark in the same tile cannot take ownership')
+
+  await partialReturn()
+  pending.get('cut').reject(new Error('test cut failure'))
+  pending.delete('cut')
+  await deliver('detail')
+  assert.equal(scene.stats.failed, 1)
+  assert.equal(draw(), 6, 'a failed cut leaves the resident replacement visible')
+  assert.ok(scene.whole)
+  assert.equal(pending.size, 0, 'no retry while both bands and the replacement are resident')
+  scene.destroy()
+
+  // If the first cut fails, the regular bands reveal that a standalone replacement
+  // is needed. It must still be requested before the visitor leaves the landing.
+  scene = await open()
+  draw()
+  pending.get('cut').reject(new Error('first cut failed'))
+  pending.delete('cut')
+  await flush()
+  scene.shown()
+  draw()
+  await deliver('city', 'detail')
+  assert.equal(draw(), 0)
+  assert.equal(scene.whole, false)
+  await flush()
+  await deliver('standalone')
+  assert.equal(draw(), 6)
+  assert.ok(scene.whole)
+  scene.destroy()
+  globalThis.fetch = fetch
+  check(pending.size === 0, 'warm landmark return, missing source, pending, loaded, unrelated and failed cuts, non-exact handoff')
 }
 
 console.log(failures.length ? `far-draws: ${failures.length} failed` : 'far-draws: ok')

@@ -17,9 +17,23 @@ const insideOwn = (s: Section, r: OwnFar): boolean => {
   return mx >= r.lo[0] && mx <= r.hi[0] && mz >= r.lo[2] && mz <= r.hi[2] && s.lo[1] < r.hi[1] && s.hi[1] > r.lo[1]
 }
 
-/** A release tile's sections without the faces of the landmarks that have their own. A section is of one landmark (pack.ts), so its first face says whose; older release packs that baked a landmark under its map building id are also matched by 3D box containment. */
-export const withoutOwn = (sections: Section[], faces: Uint8Array, ids: ReadonlySet<number>, boxes: readonly OwnFar[] = []): Section[] => {
-  if ((!ids.size && !boxes.length) || !sections.some((s) => s.layer === 'hero')) return sections
+export const ownKey = (id: number): string => `own-${id}`
+
+// One landmark per section (pack.ts). Old packs used the map building id, so fall back to its box.
+// Use the same identity to strip a regular band and to recognise what a landing cut actually draws.
+export const ownLandmark = (s: Section, at: DataView, ids: ReadonlySet<number>, boxes: readonly OwnFar[], matched?: string[]): string | undefined => {
+  if ((s.layer !== 'hero' && s.layer !== 'hero-coated') || !s.count) return
+  const id = at.getUint32(s.start * 20 + 16, true)
+  const owner = ids.has(id) ? id : boxes.find((r) => insideOwn(s, r))?.id
+  if (owner === undefined) return
+  const key = ownKey(owner)
+  if (matched && !matched.includes(key)) matched.push(key)
+  return key
+}
+
+/** The regular band's sections, recording which landmarks now depend on a standalone tile. */
+export const withoutOwn = (sections: Section[], faces: Uint8Array, ids: ReadonlySet<number>, boxes: readonly OwnFar[] = [], replaced?: string[]): Section[] => {
+  if ((!ids.size && !boxes.length) || !sections.some((s) => s.layer === 'hero' || s.layer === 'hero-coated')) return sections
   const at = new DataView(faces.buffer, faces.byteOffset, faces.byteLength)
-  return sections.filter((s) => s.layer !== 'hero' || !s.count || (!ids.has(at.getUint32(s.start * 20 + 16, true)) && !boxes.some((r) => insideOwn(s, r))))
+  return sections.filter((s) => ownLandmark(s, at, ids, boxes, replaced) === undefined)
 }
