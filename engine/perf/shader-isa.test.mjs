@@ -2204,6 +2204,28 @@ await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepar
   assert.ok(all.passes.puffs.pipelines.length >= 1)
 })
 
+// #2855: a spill here costs every reflective or every output pixel, and small edits bring one back without a word.
+await test('live GPU: no marchRefl or taa pipeline spills to local memory on NVIDIA', async () => {
+  if (!hasHw || !listDevices({ binaryPath: nativeBin }).devices[0]?.name?.includes('NVIDIA')) return 'skip'
+  for (const pass of ['marchRefl', 'taa']) {
+    const { pipelines } = await inspectEnginePass(pass, { binaryPath: nativeBin })
+    const spilled = pipelines.filter((p) => p.primary.localMemoryBytes !== 0).map((p) => `${p.label} ${p.primary.localMemoryBytes} B`)
+    assert.deepEqual(spilled, [], pass)
+  }
+})
+
+// The same without a GPU, for what the driver was seen to need: one inlined copy of each walk, and the fit's statistics as one number.
+await test('the reflection trace marches in one place, its rain is asked of the sky in one loop, and taa keeps its fit packed', async () => {
+  const wgsl = (await extractEnginePassShaders('marchRefl')).find((s) => s.wgsl.includes('fn cs_refl_trace('))?.wgsl
+  assert.ok(wgsl, 'no reflection shader')
+  const calls = (name) => wgsl.split(`${name}(`).length - 1 - (wgsl.split(`fn ${name}(`).length - 1)
+  assert.equal(calls('reflMarch'), 1)
+  assert.equal(calls('verticalSkyColumn'), 2, 'one walk in rainSkyVisibility, one in rainWets')
+  const taa = (await extractEnginePassShaders('taa')).find((s) => s.wgsl.includes('fn cs_accumulate('))?.wgsl
+  assert.ok(taa, 'no taa-accumulate shader')
+  assert.match(taa, /let code = u32\(cur\.fitCode\);/)
+})
+
 await test('live GPU: CLI --diff --json produces strict machine-readable JSON', () => {
   if (!hasHw) return 'skip'
   const dir = mkdtempSync(join(tmpdir(), 'vw-isa-cli-'))

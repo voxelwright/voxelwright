@@ -169,26 +169,35 @@ fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
   // At an awning, a hard 10 cm shadow cuts square holes into a continuous
   // reflection. Interpolate four sky columns on a world-aligned splash
   // footprint. The 40 cm spacing divides a sector, including after a rebase.
-  if (asphWetPaving(packed)) {
-    let spacing = 4.0 * ROAD_UNIT;
-    let uv = p.xz / spacing - 0.5;
-    let f = fract(uv);
-    var visibility = 0.0;
-    for (var i = 0u; i < 4u; i++) {
-      let corner = vec2f(f32(i & 1u), f32(i >> 1u));
-      let w = mix(1.0 - f, f, corner);
-      let d = (corner - f) * spacing;
-      visibility += w.x * w.y * verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
-    }
-    return visibility;
-  }
-  let center = verticalSkyColumn(p, level);
-  if ((packed & 15u) == 6u) { return center; }
-  if (center >= 0.99) { return 1.0; }
+  // Anywhere else, the column over the point, softened by the best of its four neighbours.
+  // One loop over both footprints holds the walk up a column once: written out, its six copies were 40 KiB of the
+  // reflection trace's code (#2855).
+  let paving = asphWetPaving(packed);
+  let spacing = 4.0 * ROAD_UNIT;
+  let f = fract(p.xz / spacing - 0.5);
   let stepXZ = 1.6 / g.level[min(level, g.levels - 1u)].scale;
-  let sx = max(verticalSkyColumn(p + vec3f(stepXZ, 0.0, 0.0), level), verticalSkyColumn(p - vec3f(stepXZ, 0.0, 0.0), level));
-  let sz = max(verticalSkyColumn(p + vec3f(0.0, 0.0, stepXZ), level), verticalSkyColumn(p - vec3f(0.0, 0.0, stepXZ), level));
-  return clamp(center * 0.72 + max(sx, sz) * 0.28, 0.0, 1.0);
+  let columns = select(5u, 4u, paving);
+  var visibility = 0.0;
+  var around = 0.0;
+  for (var i = 0u; i < columns; i++) {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    let w = mix(1.0 - f, f, corner);
+    let reach = select(-stepXZ, stepXZ, (i & 1u) != 0u);
+    let beside = select(vec2f(0.0, reach), vec2f(reach, 0.0), i < 3u) * f32(min(i, 1u));
+    let d = select(beside, (corner - f) * spacing, paving);
+    let sky = verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
+    if (paving) {
+      visibility += w.x * w.y * sky;
+    } else if (i > 0u) {
+      around = max(around, sky);
+    } else {
+      visibility = sky;
+      if ((packed & 15u) == 6u) { break; }
+      if (sky >= 0.99) { visibility = 1.0; break; }
+    }
+  }
+  if (!paving && (packed & 15u) != 6u && visibility < 0.99) { visibility = clamp(visibility * 0.72 + around * 0.28, 0.0, 1.0); }
+  return visibility;
 }
 
 fn surfaceWater(p: vec3f, level: u32, packed: u32, checkRainSky: bool) -> vec2f {
