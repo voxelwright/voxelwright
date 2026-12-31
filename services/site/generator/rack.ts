@@ -46,7 +46,7 @@ export const fittingsPath = (base: string): string => sitePath(base, "/fittings/
 export const aboutPath = (base: string): string => sitePath(base, "/about/");
 
 const has = (section: SectionConfig, post: Post) => post.tags.some((t) => section.tags.includes(t.toLowerCase()));
-/** The rail's sections (site.config.mjs) with the notes whose tags put them there. */
+/** The rail's sections (site.config.ts) with the notes whose tags put them there. */
 export const sections = (site: Site, posts: Post[]): Section[] => (site.sections ?? []).map((s) => ({ ...s, posts: posts.filter((p) => has(s, p)) }));
 
 // ---------------------------------------------------------------------------

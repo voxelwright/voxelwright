@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { place } from '../page/bay.ts'
-import { loadLandmarksInto } from '../sf/landmarks.mjs'
+import { loadLandmarksInto } from '../sf/landmarks.ts'
 import type { CoreSubset } from '../page/core-abi.d.ts'
 import type { CityLandmark } from '../sf/landmark-tiles.ts'
 

@@ -1,7 +1,7 @@
 // URL rules shared by the build, the Worker, the checks and the dev server.
 // Keep the page ↔ Markdown mapping and the base path rule here and nowhere else.
 //
-// The base path (site.config.mjs `base`) is where the site is mounted on its origin. With "/" the
+// The base path (site.config.ts `base`) is where the site is mounted on its origin. With "/" the
 // site owns the whole origin: the landing at "/", the posts list at "/blog/". With any other base,
 // say "/blog/", another app owns "/" and the site lives under the base: the posts list is the base
 // itself, and every other page and file the site has is under it ("/site.css" → "/blog/site.css",

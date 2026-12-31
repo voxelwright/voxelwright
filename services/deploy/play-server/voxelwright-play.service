@@ -17,7 +17,7 @@ StateDirectoryMode=0700
 RuntimeDirectory=voxelwright-play
 RuntimeDirectoryPreserve=restart
 WorkingDirectory=/var/lib/voxelwright-play
-# run.mjs starts the version the updater has put in place, and ends one that stops answering. The world stands on the
+# run.ts starts the version the updater has put in place, and ends one that stops answering. The world stands on the
 # city voxels.world has now, read from there and checked: the pages that join come from there too.
 ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/run.mjs \
   --world /var/lib/voxelwright-play/world.log \
@@ -25,11 +25,11 @@ ExecStart=/opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/run.mjs \
   --name ${PLAY_NAME} --about ${PLAY_ABOUT} --most ${PLAY_MOST} \
   --password-file ${CREDENTIALS_DIRECTORY}/password --admin-password-file ${CREDENTIALS_DIRECTORY}/admin \
   --ice-ports ${PLAY_PORTS} --ice-address ${PLAY_ADDRESS} --ping-port ${PLAY_PING_PORT}
-# Told to run.mjs alone, which tells the server; what is left after that is killed.
+# Told to run.ts alone, which tells the server; what is left after that is killed.
 KillMode=mixed
 KillSignal=SIGINT
 TimeoutStopSec=30
-# It also ends by itself to become a newer version (update.mjs): the next start is that one.
+# It also ends by itself to become a newer version (update.ts): the next start is that one.
 Restart=always
 RestartSec=5
 UMask=0077

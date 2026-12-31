@@ -127,7 +127,7 @@ const { plain }: typeof import('../engine/player/serve.ts') = await import(join(
 const { createStudioBridge }: typeof import('../engine/studio/bridge.ts') = await import(join(ENGINE, 'studio/bridge.ts'))
 const { studioModuleHandler, STUDIO_MODULE_PREFIX }: typeof import('../engine/studio/game-hub.ts') = await import(join(ENGINE, 'studio/game-hub.ts'))
 const { acceptWebSocket }: typeof import('../engine/studio/ws-server.ts') = await import(join(ENGINE, 'studio/ws-server.ts'))
-const { createAudioWorkbenchServer }: typeof import('../engine/sound/workbench/server.mjs') = await import(join(ENGINE, 'sound/workbench/server.mjs'))
+const { createAudioWorkbenchServer }: typeof import('../engine/sound/workbench/server.ts') = await import(join(ENGINE, 'sound/workbench/server.ts'))
 
 /** A screen's folder, the browser context that stands for it, and the part its notch and home bar leave free. */
 interface Screen {

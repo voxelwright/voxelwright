@@ -86,9 +86,9 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 
 ## Settings
 
-`site.config.mjs` holds the title, description, origin (`https://zahynailo.dev`), `base: "/blog/"`, social links, `flags` and `negotiateMarkdown`.
+`site.config.ts` holds the title, description, origin (`https://zahynailo.dev`), `base: "/blog/"`, social links, `flags` and `negotiateMarkdown`.
 
-`negotiateMarkdown` turns on `src/worker.mjs`, which answers `Accept: text/markdown` on page routes with the page's `.md` twin. Both `npm run dev` (`site/cloudflare.config.ts`) and `deploy/cloudflare.config.ts` read it (off by default so zahynailo.dev stays an assets-only Worker). The `.md` addresses and alternate links work either way.
+`negotiateMarkdown` turns on `src/worker.ts`, which answers `Accept: text/markdown` on page routes with the page's `.md` twin. Both `npm run dev` (`site/cloudflare.config.ts`) and `deploy/cloudflare.config.ts` read it (off by default so zahynailo.dev stays an assets-only Worker). The `.md` addresses and alternate links work either way.
 
 ## Rules
 
@@ -101,7 +101,7 @@ The `dev-blog` skill (`.agents/skills/dev-blog/SKILL.md`) teaches agents how to 
 
 ```
 posts/<slug>/index.md   working copies of posts and their files, ignored by git
-site.config.mjs         settings
+site.config.ts         settings
 generator/              the build: posts, Markdown and embeds, pages, feeds, the kit, the front page, the landing
 generator/home.ts      the front page at /: the still, the links on its signs, the fog, and all its CSS inlined
 generator/home-controls.ts  the front page's settings unit and radio: markup, and the one inlined sheet
@@ -114,7 +114,7 @@ lib/paths.ts           the base path and page-to-Markdown rules, shared by build
 lib/editor/             shared WYSIWYG blog editor: pure-JS Markdown parser/validator, Drafts/Editor UI, and local disk store
 lib/flags.ts           feature flags (features/README.md)
 lib/session/            the ai-session/1 format, importers, redaction and rendering
-src/worker.mjs          the Markdown negotiation Worker (dev only)
+src/worker.ts          the Markdown negotiation Worker (dev only)
 static/home/            the front page's scripts and sheets, and its stills (scripts/stills.ts takes them)
 static/rack.ts          works the rack: finishes, the Light knob, shortcuts, reading progress
 static/rack/            the search and export windows, the list's contour map and its hero picture (hero.webp, when there is one)

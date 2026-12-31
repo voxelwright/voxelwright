@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs or updates the shared server and its master on the VPS from the bundle this file is in (bundle.mjs). Run as root:
+# Installs or updates the shared server and its master on the VPS from the bundle this file is in (bundle.ts). Run as root:
 #
 #   ./install.sh --master-host master.example.org --address 203.0.113.9 [--name "..."] [--about "..."] [--most 8] \
 #     [--ports 50000-50031] [--ping-port 50032] [--host play.example.org] [--front /etc/caddy/Caddyfile] [--front-service caddy] \
@@ -14,7 +14,7 @@
 # already had does not answer as it did, everything is put back and started as it was.
 # --page-origins opens the master to the pages of those sites, with spaces between them, to host games of their own; ''
 # closes it again, and it is closed until somebody opens it.
-# From then on voxelwright-update.timer keeps the game server on voxels.world's version (update.mjs).
+# From then on voxelwright-update.timer keeps the game server on voxels.world's version (update.ts).
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo "run as root" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)

@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { landmarksBin } from './sf/landmarks.mjs'
+import { landmarksBin } from './sf/landmarks.ts'
 import { tunnelsBin } from './sf/tunnels.ts'
 import { createHash } from 'node:crypto'
 import { placeRulesBin, rulesFile, type ReleaseFile, type ReleaseManifest, type ReleasePointer } from './sf/place-rules.ts'
@@ -225,7 +225,7 @@ async function rebuilt({ said, release, pointer, read }: { said: Pointer; releas
   try { return checkBuildings(buildings, said) } catch (e) { throw new Error(`release ${release}: ${(e as Error).message}`) }
 }
 
-/** Lets go of an address's other releases kept in `cache`: for a server that has the folder to itself (server.mjs) and follows a site from one to the next. */
+/** Lets go of an address's other releases kept in `cache`: for a server that has the folder to itself (server.ts) and follows a site from one to the next. */
 export function onlyRelease(cache: string, release: string) {
   let gone = 0
   for (const host of readdirSync(cache, { withFileTypes: true })) {

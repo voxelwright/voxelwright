@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { measureBufferDelta } from '../page/buffer-qa.ts'
 import { diffBufferCaptures } from '../studio/buffer-qa.ts'
 import { GameSessionHub } from '../studio/game-hub.ts'
-import { createMcpHandler } from '../studio/mcp.mjs'
+import { createMcpHandler } from '../studio/mcp.ts'
 
 function frame({ rgb = [0.25], albedo = 0.5, velocity = 0 } = {}) {
   return {

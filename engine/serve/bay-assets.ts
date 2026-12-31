@@ -179,14 +179,14 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
     if (url.pathname === '/bay/landmarks.bin') {
       const wantsBr = String(req.headers['accept-encoding'] ?? '').includes('br')
       if (wantsBr) {
-        placeLandmarksBr ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBrotliBin())
+        placeLandmarksBr ??= import('../sf/landmarks.ts').then((m) => m.landmarksBrotliBin())
         placeLandmarksBr.then(
           (bytes) => send(res, 200, bytes, 'application/octet-stream', { 'Content-Encoding': 'br', Vary: 'Accept-Encoding' }),
           (e: Error) => { placeLandmarksBr = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') },
         )
         return true
       }
-      placeLandmarks ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBin())
+      placeLandmarks ??= import('../sf/landmarks.ts').then((m) => m.landmarksBin())
       placeLandmarks.then((bytes) => send(res, 200, bytes, 'application/octet-stream', { Vary: 'Accept-Encoding' }), (e: Error) => { placeLandmarks = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') })
       return true
     }

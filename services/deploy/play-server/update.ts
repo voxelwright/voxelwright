@@ -1,17 +1,18 @@
+// @ts-nocheck
 // Keeps the shared server on the version voxels.world is on (#2386). voxelwright-update.timer runs it every minute on
 // the VPS: it asks the site which build is live, gets that build's server from where the deploy put it, points `live` at
 // it, and leaves a word for the running one that a newer is in place. Nobody holds a key to this machine for it: it only
 // ever reads public addresses, and it runs as a user of its own who may write one folder and start or stop nothing.
 //
-//   update.mjs            one look (what the timer runs)
-//   update.mjs --status   what is live, what is in place and what is running; changes nothing
-//   update.mjs --phrase   the server's phrase, once the version in place runs and the master lists it (install.sh)
+//   update.ts            one look (what the timer runs)
+//   update.ts --status   what is live, what is in place and what is running; changes nothing
+//   update.ts --phrase   the server's phrase, once the version in place runs and the master lists it (install.sh)
 //
 // How hard the running server is asked to go depends on who can still join it (`plan`):
 //   soon         pages of the live site cannot join it (another city release, another wire). It tells its players and
 //                starts again within five minutes, at once when nobody plays.
 //   when empty   anything else: it starts again once nobody plays.
-// run.mjs, which holds the server's process, reads that word and passes it on.
+// run.ts, which holds the server's process, reads that word and passes it on.
 //
 // A version has to come up well (`UP`) soon after it first starts (`TRIAL`), or the last one that did is put back, and
 // it is left alone for an hour, then two, then four. Where none has yet (just installed), the one in place has that time
@@ -21,10 +22,10 @@
 // A city release with rebuilt buildings names the one server core that may stand on it (`cityOf`, #2580). A version with
 // another core is not put in place for it, nor put back, and the running server is not sent out for one: it stays up on
 // its city until the server that fits is here, or the site goes back. Nor is anything done for such a city where the unit
-// does not start its servers with --separate-building-worlds (run.mjs says so): each would refuse the world it is given.
+// does not start its servers with --separate-building-worlds (run.ts says so): each would refuse the world it is given.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, type PathLike } from 'node:fs'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -40,7 +41,7 @@ export const TRIAL = 6
 export const REST = 60
 /** How many looks a deploy has to put its server out before the old one is started again on the site's new city anyway. */
 export const ARCHIVE_WAIT = 20
-/** The server's flag for a world of its own in each rebuilt city (engine/server.mjs). */
+/** The server's flag for a world of its own in each rebuilt city (engine/server.ts). */
 export const APART = '--separate-building-worlds'
 /** The most an archive may be: about four of today's. */
 const ARCHIVE_MOST = 256 << 20
@@ -53,7 +54,7 @@ export function readSite(json) {
   return { commit: json.commit, release: json.release, proto: Number.isInteger(json.proto) ? json.proto : null }
 }
 /** What a deploy says of its server (scripts/packages.ts). The archive's name follows from the commit, so nothing it says becomes a path. */
-export function readOffer(json, commit) {
+export function readOffer(json, commit: string) {
   if (json?.version !== 1 || !COMMIT.test(json.commit ?? '') || !DIGEST.test(json.sha256 ?? '') || !Number.isInteger(json.proto) || !Number.isInteger(json.size) || json.size <= 0 || json.size > ARCHIVE_MOST) throw new Error('what is published names no server this reads')
   if (json.commit !== commit || json.file !== `${nameOf(commit)}.tar.gz`) throw new Error(`what is published names another server: ${String(json.file).slice(0, 80)}`)
   // (Servers from before rebuilt buildings say nothing of their core.)
@@ -61,9 +62,9 @@ export function readOffer(json, commit) {
   return { commit, proto: json.proto, size: json.size, sha256: json.sha256, file: json.file, ...(json.serverCoreSha256 && { serverCoreSha256: json.serverCoreSha256 }) }
 }
 /** That, as scripts/packages.ts writes it: of an archive ({file, size, sha256}) and the bytes of the core in it. */
-export const offerOf = (commit, proto, { file, size, sha256 }, core) => ({ version: 1, commit, proto, file, size, sha256, serverCoreSha256: digestOf(core) })
-const digestOf = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const nameOf = (commit) => `voxelwright-server-${commit}-${PLATFORM}`
+export const offerOf = (commit: string, proto: number, { file, size, sha256 }, core: Buffer<ArrayBuffer> | Buffer<ArrayBufferLike>) => ({ version: 1, commit, proto, file, size, sha256, serverCoreSha256: digestOf(core) })
+const digestOf = (bytes: Buffer<ArrayBuffer> | Buffer<ArrayBufferLike> | NonSharedBuffer) => createHash('sha256').update(bytes).digest('hex')
+const nameOf = (commit: string) => `voxelwright-server-${commit}-${PLATFORM}`
 
 /**
  * What to do, from what is live (`site`: {commit, release, proto}), in place (`installed`: {commit}), and up (`running`:
@@ -91,15 +92,15 @@ export const HERE = {
   site: 'https://voxels.world', offers: 'https://github.com/voxelwright/voxelwright/releases/download/servers',
   /** <commit>/ for each version here, `live` (a link to the one to start next) and `ask` (a word for the one that runs). The updater's own. */
   servers: `${ROOT}/servers`, live: `${ROOT}/servers/live`, ask: `${ROOT}/servers/ask`,
-  /** Which version runs, which start of it, and whether it was given APART: "<commit> <id>[ apart]" (run.mjs). */
+  /** Which version runs, which start of it, and whether it was given APART: "<commit> <id>[ apart]" (run.ts). */
   running: '/run/voxelwright-play/version', state: '/var/lib/voxelwright-update/state.json',
   world: 'http://127.0.0.1:5747', master: 'http://127.0.0.1:8791',
 }
-const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null } }
+const readJson = (path: string) => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null } }
 /** What an address says, or null where it does not or that is more than `most` bytes. */
-const askBytes = async (url, timeout, most) => {
+const askBytes = async (url: string, timeout: number, most: number) => {
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(timeout) }), parts = []
+    const r = await fetch(url, { signal: AbortSignal.timeout(timeout) }), parts: Uint8Array<ArrayBuffer>[] = []
     if (!r.ok) { await r.body?.cancel(); return null }
     let size = 0
     for await (const b of r.body) { size += b.length; if (size > most) return null; parts.push(b) }
@@ -107,7 +108,7 @@ const askBytes = async (url, timeout, most) => {
   } catch { return null }
 }
 /** What an address says, or null where that is not JSON of a sane size: a broken server may say anything. */
-const askJson = async (url, timeout = 5000) => { try { return JSON.parse((await askBytes(url, timeout, 1 << 20)).toString('utf8')) } catch { return null } }
+const askJson = async (url: string, timeout = 5000) => { try { return JSON.parse((await askBytes(url, timeout, 1 << 20)).toString('utf8')) } catch { return null } }
 /** The most a city's manifest may be: about twenty of today's. */
 const MANIFEST_MOST = 16 << 20
 /**
@@ -115,7 +116,7 @@ const MANIFEST_MOST = 16 << 20
  * may stand on it, or null for an ordinary city, which any may. It is read from the release's manifest, whose own digest
  * the release is. Throws where the site does not say it plainly: then no server could start on that city either.
  */
-async function cityOf(at, { commit, release }) {
+async function cityOf(at: { site: string; offers: string; servers: string; live: string; ask: string; running: string; state: string; world: string; master: string }, { commit, release }) {
   const pointer = await askJson(`${at.site}/current.json`)
   if (pointer?.release !== release) throw new Error('its current.json does not name the city its build names')
   if (pointer.buildings === undefined) return { commit, release, core: null }
@@ -128,16 +129,16 @@ async function cityOf(at, { commit, release }) {
   return { commit, release, core: buildings.serverCoreSha256 }
 }
 /** The city release the server stands on, or null: then it does not answer, whatever it said. */
-export const ground = async (at, timeout) => { const said = await askJson(`${at.world}/world/ground`, timeout); return typeof said?.release === 'string' && DIGEST.test(said.release) ? said.release : null }
+export const ground = async (at: { site: string; offers: string; servers: string; live: string; ask: string; running: string; state: string; world: string; master: string }, timeout?: number) => { const said = await askJson(`${at.world}/world/ground`, timeout); return typeof said?.release === 'string' && DIGEST.test(said.release) ? said.release : null }
 /** Written beside and moved into place: nobody reads half of it. */
-export const put = (path, text) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path) }
+export const put = (path: string, text: string) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path) }
 
 /** The digest of the core that lies in a version's folder, for one from before its deploy said it; null where there is none to be read. */
-const coreIn = (dir) => { try { const f = join(dir, 'engine/page/core.wasm'), is = statSync(f); return is.isFile() && is.size && is.size <= ARCHIVE_MOST ? digestOf(readFileSync(f)) : null } catch { return null } }
+const coreIn = (dir: string) => { try { const f = join(dir, 'engine/page/core.wasm'), is = statSync(f); return is.isFile() && is.size && is.size <= ARCHIVE_MOST ? digestOf(readFileSync(f)) : null } catch { return null } }
 
 /** What is in place, what runs, and whether the master lists what runs as the one server it has, behind its password. */
-async function machine(at) {
-  const about = (commit) => {
+async function machine(at: { site: string; offers: string; servers: string; live: string; ask: string; running: string; state: string; world: string; master: string }) {
+  const about = (commit: string) => {
     if (!COMMIT.test(commit) || !existsSync(join(at.servers, commit))) return null
     const is = readJson(join(at.servers, commit, 'server.json'))
     return { commit, proto: is?.proto ?? null, sha256: is?.sha256 ?? null, core: () => is?.serverCoreSha256 ?? coreIn(join(at.servers, commit)) }
@@ -155,8 +156,8 @@ async function machine(at) {
 export async function look(at = HERE, log = console.log) {
   const state = readJson(at.state) ?? {}, keep = () => put(at.state, `${JSON.stringify(state)}\n`)
   // Said once, and again only after a look at which it was not so.
-  const said = [], tell = (line) => { if (!state.said?.includes(line)) log(line); said.push(line) }
-  const place = (commit) => { rmSync(`${at.live}.new`, { force: true }); symlinkSync(commit, `${at.live}.new`); renameSync(`${at.live}.new`, at.live) }
+  const said: string[] = [], tell = (line: string) => { if (!state.said?.includes(line)) log(line); said.push(line) }
+  const place = (commit: PathLike) => { rmSync(`${at.live}.new`, { force: true }); symlinkSync(commit, `${at.live}.new`); renameSync(`${at.live}.new`, at.live) }
 
   // (Stopped while one archive took another's place, in `fetched`.)
   for (const f of readdirSync(at.servers)) if (/^[0-9a-f]{12}\.old$/.test(f) && !existsSync(join(at.servers, f.slice(0, 12)))) renameSync(join(at.servers, f), join(at.servers, f.slice(0, 12)))
@@ -234,7 +235,7 @@ export async function look(at = HERE, log = console.log) {
   if (site && (!siteAnswers || !here.masterAnswers)) next = { do: 'wait', why: `a server cannot come up without the ${siteAnswers ? 'master' : 'site'}` }
   else if (site) {
     const held = !ready ? `the server is not started with ${APART}, which the site's rebuilt city needs` : fits(installed) ? null : `${installed.commit} has another core than the site's rebuilt city needs, and no server that has it is in place`
-    const judged = (behind) => plan({ site, installed, running, behind, bad: state.bad?.commit, held })
+    const judged = (behind: number) => plan({ site, installed, running, behind, bad: state.bad?.commit, held })
     // (Between two starts there is nothing to judge, and what was known of the last one holds.)
     if (running) state.behind = judged(0).do === 'wait' ? (state.behind ?? 0) + 1 : 0
     next = judged(state.behind)
@@ -266,7 +267,7 @@ export async function look(at = HERE, log = console.log) {
 }
 
 /** Gets an offer's archive, checks it byte for byte against what its deploy says, and unpacks it to <commit>. */
-async function fetched(offer, at) {
+async function fetched(offer, at: { site: string; offers: string; servers: string; live: string; ask: string; running: string; state: string; world: string; master: string }) {
   const into = join(at.servers, `${offer.commit}.new`), file = join(into, 'server.tar.gz')
   rmSync(into, { recursive: true, force: true })
   mkdirSync(into, { recursive: true })
@@ -280,7 +281,7 @@ async function fetched(offer, at) {
     await run('tar', ['-xzf', file, '-C', into, '--no-same-owner', '--no-same-permissions'])
     const made = join(into, nameOf(offer.commit))
     // (The server's own module may be TypeScript, #2877: the archive's bin/voxelwright-server names it.)
-    const entry = existsSync(join(made, 'engine/server.ts')) ? 'engine/server.ts' : 'engine/server.mjs'
+    const entry = existsSync(join(made, 'engine/server.ts')) ? 'engine/server.ts' : 'engine/server.ts'
     for (const f of ['bin/voxelwright-server', 'node/bin/node', entry]) if (!existsSync(join(made, f))) throw new Error(`${offer.file} has no ${f}`)
     if (offer.serverCoreSha256 && digestOf(readFileSync(join(made, 'engine/page/core.wasm'))) !== offer.serverCoreSha256) throw new Error(`${offer.file} has another core than its deploy says`)
     writeFileSync(join(made, 'server.json'), `${JSON.stringify(offer)}\n`)

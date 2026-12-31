@@ -11,7 +11,7 @@ export default {
   // "/" builds the whole origin, with the landing at "/".
   base: "/blog/",
 
-  // Answer `Accept: text/markdown` on page routes from src/worker.mjs (wired into both
+  // Answer `Accept: text/markdown` on page routes from src/worker.ts (wired into both
   // site/cloudflare.config.ts for `npm run dev` and deploy/cloudflare.config.ts for zahynailo.dev).
   // Off by default so zahynailo.dev stays an assets-only Worker; the static .md URLs and
   // <link rel="alternate"> work either way and cost nothing.

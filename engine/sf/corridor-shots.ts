@@ -6,7 +6,7 @@
 //   node engine/sf/corridor-shots.ts --validate
 //       Checks the six cameras (shape, ranges, inside San Francisco, each near its map anchor). No browser.
 //   node engine/sf/corridor-shots.ts --capture --out DIR [--dist DIR] [--view ID ...] [--preset FILE] [--settle-ms 2500]
-//       Drives engine/studio/mcp.mjs (the voxelwright-game MCP server): spawns a headless SF session, flies to each
+//       Drives engine/studio/mcp.ts (the voxelwright-game MCP server): spawns a headless SF session, flies to each
 //       camera, sets its hour and weather, waits for the world to settle, and keeps DIR/<id>.png (the canvas),
 //       DIR/<id>.json (the camera, the scene, the pose the engine reports, and where the full render-buffer capture
 //       was written) and DIR/manifest.json. --preset applies a Race Tuner preset (page/race-tuner.ts, as exported by
@@ -382,9 +382,9 @@ export interface ToolAnswer {
 }
 export type McpClient = ReturnType<typeof mcpClient>
 
-/** A client of `node engine/studio/mcp.mjs` over stdio: JSON-RPC lines out, lines back. */
+/** A client of `node engine/studio/mcp.ts` over stdio: JSON-RPC lines out, lines back. */
 export function mcpClient() {
-  const child = spawn(process.execPath, [join(here, '..', 'studio', 'mcp.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], cwd: join(here, '..', '..') })
+  const child = spawn(process.execPath, [join(here, '..', 'studio', 'mcp.ts')], { stdio: ['pipe', 'pipe', 'inherit'], cwd: join(here, '..', '..') })
   const waiting = new Map<number | undefined, (answer: RpcAnswer) => void>()
   let next = 1
   createInterface({ input: child.stdout }).on('line', (line) => {

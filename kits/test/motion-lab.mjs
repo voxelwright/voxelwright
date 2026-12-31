@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
-import { createMcpHandler } from '../../engine/studio/mcp.mjs'
+import { createMcpHandler } from '../../engine/studio/mcp.ts'
 import { roster } from './motion/cast.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'

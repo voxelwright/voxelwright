@@ -27,7 +27,7 @@ import { build } from "../generator/build.ts";
 import { WORLD_URL, BIO } from "../generator/front.ts";
 import { shareProblems } from "./check.ts";
 import { startServer } from "./serve.ts";
-import baseConfig from "../site.config.mjs";
+import baseConfig from "../site.config.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const REPO_ROOT = path.resolve(ROOT, "../..");
@@ -120,13 +120,13 @@ const { shotsDir, bench } = parseArgs(process.argv.slice(2));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "site-home-check-"));
 
 try {
-  // 0. Verify site.config.mjs links include a GitHub profile URL (not a repository URL).
+  // 0. Verify site.config.ts links include a GitHub profile URL (not a repository URL).
   const ghLinks = (baseConfig.links ?? []).filter((l) => {
     try { return new URL(l.url).hostname === "github.com"; } catch { return false; }
   });
-  assert.equal(ghLinks.length, 1, "site.config.mjs `links` must include one GitHub profile entry");
+  assert.equal(ghLinks.length, 1, "site.config.ts `links` must include one GitHub profile entry");
   const ghSegments = new URL(ghLinks[0].url).pathname.split("/").filter(Boolean);
-  assert.equal(ghSegments.length, 1, "GitHub link in site.config.mjs must be a profile URL, never a repository URL");
+  assert.equal(ghSegments.length, 1, "GitHub link in site.config.ts must be a profile URL, never a repository URL");
 
   // 1. Verify direct generator/build.ts stays OFF by default (for mounted /blog/ tests),
   //    while scripts/build.ts builds the personal front page ON by default without any env var.

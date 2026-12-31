@@ -1,5 +1,5 @@
 // Voxelwright Audio Studio (Audio-03) client.
-// Talks to `engine/sound/workbench/server.mjs` (REST + SSE), inherits all 9 #1351 modular
+// Talks to `engine/sound/workbench/server.ts` (REST + SSE), inherits all 9 #1351 modular
 // hardware build settings, and adopts Voxelmorphism controls served from /kit/.
 //
 // Kit lifecycle: adopt() wires .vx-craft-tabs, .vx-craft-key switch sounds, .vx-scroll.vx-craft-aperture,
@@ -2600,7 +2600,7 @@ $('#btn-mcp-info').addEventListener('click', () => {
     : `POST ${location.origin}${workbenchPath('/mcp')}  (MCP 2025-03-26, JSON-RPC 2.0)`
   mount($('#mcp-body'),
     el('p', {}, 'AI agents (Claude Code, Codex, Antigravity, Cursor) can read prompts, regenerate sounds, import files and links, save drafts and run the FM stations through the ', el('code', {}, 'voxelwright-audio'), ' MCP server.'),
-    section('Stdio MCP (wired in .mcp.json and .codex/config.toml)', el('pre', { class: 'vx-recess code' }, JSON.stringify({ mcpServers: { 'voxelwright-audio': { command: 'node', args: ['engine/sound/workbench/mcp.mjs'] } } }, null, 2))),
+    section('Stdio MCP (wired in .mcp.json and .codex/config.toml)', el('pre', { class: 'vx-recess code' }, JSON.stringify({ mcpServers: { 'voxelwright-audio': { command: 'node', args: ['engine/sound/workbench/mcp.ts'] } } }, null, 2))),
     section('Streamable HTTP endpoint (live-synced with this tab)', el('pre', { class: 'vx-recess code' }, httpHint)),
     section('Tools (17)', el('pre', { class: 'vx-recess code' }, [
       'audio_status, audio_list, audio_get, audio_update_config',
@@ -2662,7 +2662,7 @@ function connectEvents() {
   const es = new EventSource(workbenchPath('/api/events'))
   es.onmessage = (ev) => {
     try {
-      const msg: LibraryEvent | { type: 'connected' } | null = JSON.parse(ev.data) // server.mjs sends nothing else
+      const msg: LibraryEvent | { type: 'connected' } | null = JSON.parse(ev.data) // server.ts sends nothing else
       if (!msg?.type || msg.type === 'connected') return
       if (msg.type === 'draft-created') toast(`Draft created for ${msg.id}`, 'ok')
       else if (msg.type === 'draft-saved') toast(`Saved ${msg.id} to the game pack`, 'ok')

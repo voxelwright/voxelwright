@@ -24,7 +24,7 @@ export const DEFAULT_CAPTURES_DIR = join(homedir(), '.village', 'engine', 'studi
 export const DEFAULT_TURN_IDLE_MS = 90_000
 /** Default idle time (ms) before an unused headless session is closed outright (VW_STUDIO_IDLE_MS). */
 export const DEFAULT_SESSION_IDLE_MS = 10 * 60_000
-/** How long a resuming session waits for a GPU turn: less than the MCP proxy waits for its call (mcp.mjs, 11 min). */
+/** How long a resuming session waits for a GPU turn: less than the MCP proxy waits for its call (mcp.ts, 11 min). */
 export const DEFAULT_RESUME_WAIT_MS = 9 * 60_000
 /** How long past that the hub gives up itself, so that kit.mjs `turn()` normally speaks first and names the holders. */
 const RESUME_GRACE_MS = 2000

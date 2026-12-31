@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-nocheck
 // Register Voxelwright's stdio MCP servers for T3 Code's Antigravity (Neon) sessions (#376).
 //
 // T3 runs Antigravity with `--gemini-dir ~/.t3/userdata/providers/antigravity/<hash> --app-data-dir antigravity-acp`,
@@ -7,11 +8,11 @@
 // T3 has projects other than Voxelwright unless `--guarded` (recommended on multi-project machines) or `--force`
 // is given, and never reads or prints any other file inside the provider folders (they hold sign-in tokens).
 //
-//   node scripts/antigravity-mcp.mjs              # merge plain voxelwright-game and voxelwright-audio entries
-//   node scripts/antigravity-mcp.mjs --guarded    # merge guarded /bin/sh entries that only exec inside a Voxelwright checkout
-//   node scripts/antigravity-mcp.mjs --check      # exit 0 if every Antigravity provider folder has both servers (plain or guarded), else 1
-//   node scripts/antigravity-mcp.mjs --force      # register plain entries even when T3 on this machine has other projects
-//   node scripts/antigravity-mcp.mjs --t3-dir DIR # operate on a custom T3 root (for testing; default: $T3_DIR or ~/.t3)
+//   node scripts/antigravity-mcp.ts              # merge plain voxelwright-game and voxelwright-audio entries
+//   node scripts/antigravity-mcp.ts --guarded    # merge guarded /bin/sh entries that only exec inside a Voxelwright checkout
+//   node scripts/antigravity-mcp.ts --check      # exit 0 if every Antigravity provider folder has both servers (plain or guarded), else 1
+//   node scripts/antigravity-mcp.ts --force      # register plain entries even when T3 on this machine has other projects
+//   node scripts/antigravity-mcp.ts --t3-dir DIR # operate on a custom T3 root (for testing; default: $T3_DIR or ~/.t3)
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -34,7 +35,7 @@ export const GUARDED_SERVERS = Object.freeze({
   }),
 })
 
-const HELP = `Usage: node scripts/antigravity-mcp.mjs [--guarded] [--check] [--force] [--t3-dir <dir>] [--help]
+const HELP = `Usage: node scripts/antigravity-mcp.ts [--guarded] [--check] [--force] [--t3-dir <dir>] [--help]
 
 Register Voxelwright's MCP servers (voxelwright-game, voxelwright-audio) in T3 Code's
 Antigravity provider folders (<t3-dir>/userdata/providers/antigravity/<hash>/config/mcp_config.json).
@@ -47,7 +48,7 @@ Options:
   -h, --help     Show this help message and exit.
 `
 
-function isVoxelwrightName(name) {
+function isVoxelwrightName(name: string) {
   return typeof name === 'string' && name.trim().toLowerCase() === 'voxelwright'
 }
 
@@ -55,8 +56,8 @@ function isVoxelwrightName(name) {
  * Inspect T3's project registry (worktrees/ folder names and statev2.sqlite projection_projects)
  * for non-Voxelwright projects. Never touches provider folders or secrets.
  */
-export async function findOtherProjects(t3Dir) {
-  const others = new Set()
+export async function findOtherProjects(t3Dir: string) {
+  const others = new Set<string>()
 
   const worktreesDir = join(t3Dir, 'worktrees')
   if (existsSync(worktreesDir)) {
@@ -74,7 +75,7 @@ export async function findOtherProjects(t3Dir) {
       db = new DatabaseSync(dbPath, { readOnly: true })
       const cols = db.prepare("PRAGMA table_info('projection_projects')").all().map((r) => r.name)
       if (cols.includes('title') && cols.includes('workspace_root')) {
-        const where = []
+        const where: string[] = []
         if (cols.includes('deleted_at')) where.push('deleted_at IS NULL')
         if (cols.includes('archived_at')) where.push('archived_at IS NULL')
         const sql = `SELECT title, workspace_root FROM projection_projects${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`
@@ -97,7 +98,7 @@ export async function findOtherProjects(t3Dir) {
 }
 
 /** List only the top-level provider folder names under <t3Dir>/userdata/providers/antigravity. */
-export function findProviderDirs(t3Dir) {
+export function findProviderDirs(t3Dir: string) {
   const base = join(t3Dir, 'userdata', 'providers', 'antigravity')
   if (!existsSync(base)) return []
   return readdirSync(base, { withFileTypes: true })
@@ -110,11 +111,11 @@ function sameServer(actual, expected) {
   if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false
   if (actual.command !== expected.command) return false
   if (!Array.isArray(actual.args) || actual.args.length !== expected.args.length) return false
-  return actual.args.every((v, i) => v === expected.args[i])
+  return actual.args.every((v, i: string | number) => v === expected.args[i])
 }
 
 /** Read ONLY <providerDir>/config/mcp_config.json (never any other file in providerDir). */
-function readMcpConfig(configPath) {
+function readMcpConfig(configPath: string) {
   if (!existsSync(configPath)) return { exists: false, nonEmpty: false, raw: '', data: {} }
   const st = statSync(configPath)
   if (!st.isFile()) throw new Error(`${configPath} is not a regular file`)
@@ -136,7 +137,7 @@ function readMcpConfig(configPath) {
 }
 
 export async function run(argv = process.argv.slice(2), io = { out: process.stdout, err: process.stderr }) {
-  let values
+  let values: { guarded: boolean; check: boolean; force: boolean; 't3-dir'?: string; help: boolean }
   try {
     const parsed = parseArgs({
       args: argv,
@@ -204,9 +205,9 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
     const existingServers = parsed.data.mcpServers ?? {}
 
     if (values.check) {
-      const missing = []
-      const mismatched = []
-      const forms = []
+      const missing: string[] = []
+      const mismatched: string[] = []
+      const forms: { name: string; form: string }[] = []
       for (const name of Object.keys(SERVERS)) {
         const cur = existingServers[name]
         if (cur === undefined) {
@@ -221,7 +222,7 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
       }
       if (missing.length || mismatched.length) {
         ok = false
-        const parts = []
+        const parts: string[] = []
         if (missing.length) parts.push(`missing: ${missing.join(', ')}`)
         if (mismatched.length) parts.push(`mismatched: ${mismatched.join(', ')}`)
         io.err.write(`FAIL ${label} (${parts.join('; ')})\n`)
@@ -235,8 +236,8 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
       continue
     }
 
-    const added = []
-    const updated = []
+    const added: string[] = []
+    const updated: string[] = []
     const nextServers = { ...existingServers }
 
     for (const [name, spec] of Object.entries(targetServers)) {
@@ -263,7 +264,7 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
     }
     const nextData = { ...parsed.data, mcpServers: nextServers }
     writeFileSync(configPath, `${JSON.stringify(nextData, null, 2)}\n`, 'utf8')
-    const changes = []
+    const changes: string[] = []
     if (added.length) changes.push(`added ${added.join(', ')}`)
     if (updated.length) changes.push(`updated ${updated.join(', ')}`)
     io.out.write(`updated ${label} (${targetForm}): ${changes.join('; ')}\n`)

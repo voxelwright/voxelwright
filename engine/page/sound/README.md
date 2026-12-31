@@ -69,7 +69,7 @@ cd ../..
 npm run audio   # opens http://127.0.0.1:5750 (also mounts Streamable HTTP MCP at POST /mcp)
 ```
 
-The `voxelwright-audio` MCP server (`engine/sound/workbench/mcp.mjs`, configured in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`) exposes all of these operations to AI agents and syncs live with an open workbench browser tab via SSE.
+The `voxelwright-audio` MCP server (`engine/sound/workbench/mcp.ts`, configured in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`) exposes all of these operations to AI agents and syncs live with an open workbench browser tab via SSE.
 
 To ask a model for a thing's sounds, or to stand a kept instrument in a shared world:
 

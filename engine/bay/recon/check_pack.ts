@@ -1,18 +1,19 @@
+// @ts-nocheck
 // Exercise the installed page and its workers in a fresh session, with no edits.
-// node engine/bay/recon/check_pack.mjs <solids> <private pack output>
+// node engine/bay/recon/check_pack.ts <solids> <private pack output>
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { plain } from '../../player/serve.ts'
 import { launchChrome, still, turn } from '../../test/kit.mjs'
 
-const json = file => JSON.parse(readFileSync(file, 'utf8'))
+const json = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
 
-export async function checkCells(page, folder, out, entry) {
+export async function checkCells(page, folder: string, out: string, entry) {
   const { origin, size, file, sort } = entry
   const { plan } = json(join(folder, file))
   const path = '/audit-' + sort + '.cells'
-  await page.route('**' + path, route => route.fulfill({ path: join(out, sort + '.cells') }), { times: 1 })
+  await page.route('**' + path, (route) => route.fulfill({ path: join(out, sort + '.cells') }), { times: 1 })
   const result = await page.evaluate(async ({ path, origin, size, plan }) => {
     const [ox, oy, oz] = origin, [nx, ny, nz] = size, layer = nx * nz
     const bytes = await (await fetch(path)).arrayBuffer()
@@ -38,11 +39,11 @@ export async function checkCells(page, folder, out, entry) {
   return result
 }
 
-async function check(folder, out) {
+async function check(folder: string, out: string | undefined) {
   const entries = json(join(out, 'audit.json'))
   assert(entries.length)
   const done = await turn()
-  let site, browser
+  let site: import('../../player/serve.ts').PlainHost, browser
   try {
     site = await plain(join(out, 'dist'), '127.0.0.1', 0)
     browser = await launchChrome()
@@ -51,7 +52,7 @@ async function check(folder, out) {
     await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && engine.realmControls, null, { timeout: 150000 })
     for (const entry of entries) {
       await page.evaluate(({ origin, size }) => {
-        const [x, y, z] = origin.map((v, i) => (v + size[i] / 2) / 10)
+        const [x, y, z] = origin.map((v: number, i: string | number) => (v + size[i] / 2) / 10)
         if (engine.menuPaused) document.querySelector('#realm .fold')?.click()
         engine.first?.engage()
         if (engine.me?.on) engine.me.walk(false)

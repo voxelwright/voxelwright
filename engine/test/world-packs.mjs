@@ -25,7 +25,7 @@ import { groundHanded } from '../serve/world-host.ts'
 import { bridgesBytes } from '../sf/bridges.ts'
 import { kerbsBytes } from '../sf/kerbs.ts'
 import { landmarksOf } from '../sf/landing.ts'
-import { landmarksBin } from '../sf/landmarks.mjs'
+import { landmarksBin } from '../sf/landmarks.ts'
 import { marksBytes } from '../sf/marks.ts'
 import { encodePlaceRules, SF_PLACE_RULES } from '../sf/place-rules.ts'
 import { encodeTunnels, SF_TUNNELS } from '../sf/tunnels.ts'
@@ -445,7 +445,7 @@ async function apartWorlds() {
   const C = release('apart-c', ruled, rebuilt, 'survey', 'core', sha(next))
   const dir = join(scratch, 'apart'), world = join(dir, 'world.log'), password = join(scratch, 'apart-password'), attic = '/realm/attic', FLAG = '--separate-building-worlds'
   mkdirSync(dir); writeFileSync(password, 'a password\n')
-  const keeps = ['--world', world, '--password-file', password], apart = [...keeps, FLAG], start = (on, how = apart) => running(on, how, engine, 'server.mjs')
+  const keeps = ['--world', world, '--password-file', password], apart = [...keeps, FLAG], start = (on, how = apart) => running(on, how, engine, 'server.ts')
   const door = () => { const { secret, password } = JSON.parse(readFileSync(`${world}.door.json`, 'utf8')); return { secret, password } }
   const folder = (on, bytes) => join('world.rebuilt', idOf(on), sha(bytes))
   /** What is kept of one of the worlds, by its folder; the ordinary one's is all but the others and what is the server's own. */
@@ -500,7 +500,7 @@ async function apartWorlds() {
   check(true, 'a server told to keep them apart has a world for each rebuilt release and core, finds each again, and leaves the ordinary one as it was')
 
   // Refused, with nothing touched, wherever the ordinary world would be opened on rebuilt buildings or be hidden by the flag.
-  const refused = async (on, how, why, what, main = 'server.mjs', under = dir) => { const before = files(under), said = await refusal(on, how, engine, main); assert.match(said, why, what); assert.deepEqual(files(under), before, `${what}: a file was touched`) }
+  const refused = async (on, how, why, what, main = 'server.ts', under = dir) => { const before = files(under), said = await refusal(on, how, engine, main); assert.match(said, why, what); assert.deepEqual(files(under), before, `${what}: a file was touched`) }
   put(next)
   await refused(A, apart, /this server runs core/, 'a different core cannot make another archive of the same release')
   put(core)
@@ -509,13 +509,13 @@ async function apartWorlds() {
   await refused(A, ['--realms', join(dir, 'world.realms'), FLAG], /--separate-building-worlds/, 'realms alone', 'serve.ts')
   const own = join(scratch, 'apart-own'), taken = ['--world', join(own, 'world.log')]; mkdirSync(own)
   s = await start(A, taken); await s.dig(); await s.stop()
-  await refused(A, [...taken, FLAG], /was made on the rebuilt buildings of release/, 'a world on rebuilt buildings where the ordinary one is to be', 'server.mjs', own)
+  await refused(A, [...taken, FLAG], /was made on the rebuilt buildings of release/, 'a world on rebuilt buildings where the ordinary one is to be', 'server.ts', own)
   // One that is there and says nothing of what it was made on is not taken for a new one.
   const mark = join(dir, homes[1].at, 'world.log.release.json'), marked = readFileSync(mark)
   rmSync(mark); await refused(A, apart, /holds changes and names no release/, 'a kept world with no mark'); writeFileSync(mark, marked)
   // A server from before the flag, which the updater may put back.
-  const code = readFileSync(join(here, 'server.mjs'), 'utf8'), older = code.replace(/'separate-building-worlds': \{ type: 'boolean' \},?/, '')
-  assert.notEqual(older, code); rmSync(join(engine, 'server.mjs')); writeFileSync(join(engine, 'server.mjs'), older)
+  const code = readFileSync(join(here, 'server.ts'), 'utf8'), older = code.replace(/'separate-building-worlds': \{ type: 'boolean' \},?/, '')
+  assert.notEqual(older, code); rmSync(join(engine, 'server.ts')); writeFileSync(join(engine, 'server.ts'), older)
   await refused(A, apart, /Unknown option '--separate-building-worlds'/, 'an older server')
   await refused(PLAIN, apart, /Unknown option '--separate-building-worlds'/, 'an older server on the ordinary city')
   check(true, 'without the flag, with a server that does not know it, or where it would hide a world, nothing starts and no file is touched')

@@ -1,4 +1,4 @@
-// A dedicated server strangers join (#526): `server.mjs` keeps a released world and opens its door (door.ts) with the
+// A dedicated server strangers join (#526): `server.ts` keeps a released world and opens its door (door.ts) with the
 // real master server (master/, built here if it is not); pages served by a plain host of files on another port (the
 // static realm, `node sf/build.ts`) join it through the master and data channels, as strangers to the world's server.
 //
@@ -35,9 +35,9 @@ stops.push(() => master.kill('SIGINT'))
 for (let i = 0; ; i++) { try { await fetch(MASTER); break } catch { if (i > 100) { console.error('the master did not start'); finish(1) } await wait(100) } }
 
 // ── The dedicated server ──
-/** Starts server.mjs and answers its lobby's id and code once the master has listed it, with how to stop it. */
+/** Starts server.ts and answers its lobby's id and code once the master has listed it, with how to stop it. */
 async function dedicated(more = []) {
-  const p = spawn('node', ['server.mjs', '--world', file, '--release', folder, '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'a check', '--most', '2', '--admin-password-file', adminFile, '--ice-ports', `${port(4)}-${port(9)}`, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+  const p = spawn('node', ['server.ts', '--world', file, '--release', folder, '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--about', 'a check', '--most', '2', '--admin-password-file', adminFile, '--ice-ports', `${port(4)}-${port(9)}`, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   const said = []
   p.stderr.on('data', (d) => { const t = String(d); if (!/ExperimentalWarning|trace-warnings/.test(t)) process.stderr.write(`  server: ${t}`) })
   const lobby = await new Promise((done, no) => {
@@ -50,7 +50,7 @@ let server = await dedicated()
 stops.push(() => server.process.kill('SIGKILL'))
 const site = await plain(folder, '127.0.0.1', port(3))
 stops.push(() => site.stop())
-check(!!server.id && !!server.code, `server.mjs keeps the world and is listed with the master as lobby ${server.id}`)
+check(!!server.id && !!server.code, `server.ts keeps the world and is listed with the master as lobby ${server.id}`)
 const json = async (path) => { const r = await fetch(`${WORLD}${path}`); if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`); return r.json() }
 const ground = await json('/world/ground')
 const arrive = ground.arrive.at.map(Math.round)

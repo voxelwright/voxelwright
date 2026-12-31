@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Replace the surveyed skyline in a private, uncompressed release. FAR1
 // stores the survey id in fewer bits on roofs than on vertical faces.
 import assert from 'node:assert/strict'
@@ -8,12 +9,12 @@ import { dirname, join } from 'node:path'
 import { packFaces, readFaces } from '../../sf/far/codec.ts'
 import { bundleHorizon, makePack, streamPacks } from '../../sf/stream-packs.ts'
 
-const sha = bytes => createHash('sha256').update(bytes).digest('hex')
-const json = path => JSON.parse(readFileSync(path, 'utf8'))
+const sha = (bytes: Buffer<ArrayBuffer>) => createHash('sha256').update(bytes).digest('hex')
+const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 
 // Keep complete runs at all seven detail cutoffs. Each cutoff is a count
 // relative to the old start. A prefix sum remaps them without reordering.
-export function spliceFaces({ head, words, n }, remove, extra) {
+export function spliceFaces({ head, words, n }, remove: Set<number>, extra) {
   const prefix = new Uint32Array(n + 1)
   const out = new Uint32Array(5 * (n - remove.size + (extra?.n ?? 0)))
   for (let i = 0; i < n; i++) {
@@ -25,7 +26,7 @@ export function spliceFaces({ head, words, n }, remove, extra) {
     const { start, count, lods } = range
     range.start = prefix[start]
     range.count = prefix[start + count] - range.start
-    if (lods) range.lods = lods.map(c => prefix[start + c] - range.start)
+    if (lods) range.lods = lods.map((c) => prefix[start + c] - range.start)
     return range.count > 0
   }
   head.sections = head.sections.filter(remap)
@@ -78,16 +79,16 @@ function select(tiles, { plan, lot }) {
   console.log('FAR1 survey', id, 'removed', removed)
 }
 
-export function skyline(out, realm, pointer, lots) {
+export function skyline(out: string, realm, pointer: { manifest: string; offline: { manifestBytes: number; wire: number }; release: string }, lots) {
   const sf = join(out, 'dist/sf'), dir = dirname(join(sf, pointer.manifest))
   const manifest = json(join(dir, 'manifest.json')), { far } = manifest
   const groups = streamPacks(manifest)
   bundleHorizon(groups, manifest)
   const src = join(out, 'hero-src'), dest = join(out, 'hero-far'), list = join(out, 'list.json')
   writeFileSync(list, JSON.stringify(realm.bay.heroes.slice(-lots.length)))
-  const run = (name, ...args) => execFileSync(process.execPath, [join(import.meta.dirname, '../../sf/far', name), ...args], { stdio: 'inherit' })
+  const run = (name: string, ...args: string[]) => execFileSync(process.execPath, [join(import.meta.dirname, '../../sf/far', name), ...args], { stdio: 'inherit' })
   run('heroes.ts', '--out', src, '--list', list, '--bundle', join(out, 'landmarks.bin'))
-  run('pack.mjs', '--heroes', src, '--squares', join(out, 'empty'), '--place', join(out, 'empty'), '--out', dest)
+  run('pack.ts', '--heroes', src, '--squares', join(out, 'empty'), '--place', join(out, 'empty'), '--out', dest)
   const additions = json(join(dest, 'far.json'))
   assert.equal(additions.size, far.size)
   assert.deepEqual(additions.lods, far.lods)

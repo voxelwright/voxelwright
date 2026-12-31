@@ -3,7 +3,11 @@
     "engine/mind/talk.rule.js": "a creator's rule: read as text, sent to pages and run in the QuickJS sandbox, which knows no types",
     "engine/test/made-cars/roadster.js": "a creator's car program: read as text and run in the same sandbox, as a creator's own would be",
     ".agents/skills/trailer/rig/example/shots/": "camera scripts: pasted together as text (`// with places.inc.js`) and evaluated in the page",
-    "scripts/report-triage.mjs": "the scheduled report tasks, kept outside this repository, call report-triage.ts by its old name: this runs it"
+    "scripts/report-triage.mjs": "the scheduled report tasks, kept outside this repository, call report-triage.ts by its old name: this runs it",
+    "engine/studio/mcp.mjs": "agents' settings kept outside this repository start mcp.ts by its old name: this runs it",
+    "engine/sound/workbench/mcp.mjs": "agents' settings kept outside this repository start mcp.ts by its old name: this runs it",
+    "scripts/json-merge.mjs": "git's setting for all checkouts of a clone runs json-merge.ts by its old name: this runs it",
+    "engine/server.mjs": "the updater installed on the shared server's machine starts server.ts by its old name: this runs it"
   },
   "counts": {
     ".agents/skills/trailer/rig": 1,

@@ -3,7 +3,7 @@
 //    into staged drafts, waveform analysis, variation-slot replacement, local file import, HTTP URL import,
 //    draft commit/discard, and FM radio station & playlist CRUD (add/update/delete station, add/reorder/remove tracks).
 // 2) HTTP Server + Streamable HTTP MCP (`POST /mcp`) + Range audio serving + cross-origin rejection.
-// 3) Standalone stdio MCP process (`engine/sound/workbench/mcp.mjs`) end-to-end JSON-RPC 2.0 test.
+// 3) Standalone stdio MCP process (`engine/sound/workbench/mcp.ts`) end-to-end JSON-RPC 2.0 test.
 // 4) Real Chrome UI verification of the Audio Workbench web app on the Voxelmorphism kit & #1351
 //    hardware craft runtime (mode keys, search, aperture fader scrollbar, 7 modular themes,
 //    kit & craft parts in the inspector, no part or canvas build-up across 20 cue switches,
@@ -21,8 +21,8 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { AudioLibraryService } from '../sound/workbench/library.ts'
-import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
-import { createAudioWorkbenchServer } from '../sound/workbench/server.mjs'
+import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.ts'
+import { createAudioWorkbenchServer } from '../sound/workbench/server.ts'
 import { BED_ITEMS, FAL_SFX_ITEMS, MUSIC_ITEMS } from '../sound/ai-catalog.ts'
 import * as ears from './ears.mjs'
 import { chrome, has } from './kit.mjs'
@@ -307,11 +307,11 @@ try {
     check(!trAdd.result?.isError && trAdd.result?.structuredContent?.station?.tracks?.length === 1, 'HTTP MCP audio_radio_track_add imports URL track into station')
   }
 
-  console.log('3. Standalone Stdio MCP Process (`engine/sound/workbench/mcp.mjs`)')
+  console.log('3. Standalone Stdio MCP Process (`engine/sound/workbench/mcp.ts`)')
   {
     const child = spawn(
       process.execPath,
-      [join(engineRoot, 'sound', 'workbench', 'mcp.mjs'), '--direct', '--out', outDir, '--catalog', catalogPath, '--staging', stagingDir],
+      [join(engineRoot, 'sound', 'workbench', 'mcp.ts'), '--direct', '--out', outDir, '--catalog', catalogPath, '--staging', stagingDir],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     )
     const rl = createInterface({ input: child.stdout })

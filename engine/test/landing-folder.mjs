@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { brotliDecompressSync } from 'node:zlib'
-import { landmarksBin } from '../sf/landmarks.mjs'
+import { landmarksBin } from '../sf/landmarks.ts'
 import { putLandingFile, reached, writeLanding } from '../sf/landing.ts'
 import { boundTo, sideFiles } from './lib/bound-city.ts'
 

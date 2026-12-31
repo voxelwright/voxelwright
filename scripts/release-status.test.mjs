@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildReport, loadLanes, loadRubric, normalizeLaneLabel, renderNextTerminal, validateLanes, validateRubric } from './release-status.mjs'
+import { buildReport, loadLanes, loadRubric, normalizeLaneLabel, renderNextTerminal, validateLanes, validateRubric } from './release-status.ts'
 
 test('release/rubric.json validates cleanly', () => {
   const rubric = loadRubric()

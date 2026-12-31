@@ -230,7 +230,7 @@ test('openSteps: an open side with a deck a step away beside it, and a level mer
 })
 const wasm = process.env.INTRO_ROUTE_CORE ?? join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
-  const { place } = await import('../../../engine/page/bay.ts'), { bridgesBin } = await import('../../../engine/sf/bridges.ts'), { loadLandmarksInto } = await import('../../../engine/sf/landmarks.mjs')
+  const { place } = await import('../../../engine/page/bay.ts'), { bridgesBin } = await import('../../../engine/sf/bridges.ts'), { loadLandmarksInto } = await import('../../../engine/sf/landmarks.ts')
   const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(wasm)))).exports
   api.bay_begin()
   loadLandmarksInto(api)

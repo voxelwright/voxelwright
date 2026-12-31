@@ -151,9 +151,9 @@ test('the root check ends by saying it ran no engine code, passed or failed, unl
   const dir = scratch(t)
   mkdirSync(join(dir, 'scripts'))
   copyFileSync(join(ROOT, 'scripts/check.ts'), join(dir, 'scripts/check.ts'))
-  writeFileSync(join(dir, 'scripts/json-merge.mjs'), 'export const installMergeDriver = () => {}')
+  writeFileSync(join(dir, 'scripts/json-merge.ts'), 'export const installMergeDriver = () => {}')
   writeFileSync(join(dir, 'scripts/worktree-link.ts'), 'export const linkNodeModules = () => []')
-  writeFileSync(join(dir, 'scripts/checks.mjs'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
+  writeFileSync(join(dir, 'scripts/checks.ts'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
 export const ENGINE_PROFILES = {}, PROFILES = { fast: {}, car: {} }, engineCheckNames = () => [], profileProblems = () => [], failureExcerpt = () => ''`)
   mkdirSync(join(dir, 'test'))
   writeFileSync(join(dir, 'test/all.mjs'), '')
@@ -307,7 +307,7 @@ test('the page server serves a renamed module and nothing it did not before (#28
 test('the sound workbench sends /app.js from app.ts, stripped (#2877)', async (t) => {
   const dir = scratch(t)
   put(dir, 'pages/app.ts', 'export const typed: number = 1\n')
-  const { createAudioWorkbenchServer } = await import('../sound/workbench/server.mjs')
+  const { createAudioWorkbenchServer } = await import('../sound/workbench/server.ts')
   const bench = await createAudioWorkbenchServer({ port: 0, pages: join(dir, 'pages'), outDir: join(dir, 'out'), catalogPath: join(dir, 'catalog.json'), stagingDir: join(dir, 'staging'), runtimePath: join(dir, 'runtime.json'), writeRuntimeState: false })
   t.after(() => bench.close())
   const res = await fetch(new URL('/app.js', bench.url))

@@ -6,7 +6,7 @@
 # is kept for good.
 
 # Security headers on every file of the origin (build.ts keeps "/*" as it is when the site is mounted;
-# src/worker.mjs sets the same on what it answers). The CSP limits only framing, plugins and <base>:
+# src/worker.ts sets the same on what it answers). The CSP limits only framing, plugins and <base>:
 # the pages' inline scripts (speculation rules, the early theme script) stay allowed.
 /*
   X-Content-Type-Options: nosniff

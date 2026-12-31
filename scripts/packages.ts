@@ -1,4 +1,4 @@
-// The archives a host runs (#526): the master server (master/) and a dedicated server (engine/server.mjs with a
+// The archives a host runs (#526): the master server (master/) and a dedicated server (engine/server.ts with a
 // Node of its own), for macOS on Apple silicon and Linux x86-64 (glibc), written under dist-packages/. It builds and
 // never publishes: no registry, no release, no tag. What a host reads is guide/hosting.md, put in every archive as
 // README.md.
@@ -8,7 +8,7 @@
 // Beside a server's archive it writes one of the same name ending in .json, which describes it: {version, commit,
 // proto (the wire's, page/wire.ts), file, size, sha256, serverCoreSha256 (of the page/core.wasm in it, which a city with
 // rebuilt buildings names)}. A deploy publishes both, and the shared server's updater reads them
-// (services/deploy/play-server/update.mjs). --built-core takes engine/page/core.wasm and brotli.wasm as they are,
+// (services/deploy/play-server/update.ts). --built-core takes engine/page/core.wasm and brotli.wasm as they are,
 // for a deploy that has just built them.
 //
 // Needs: cargo with the rustup targets aarch64-apple-darwin and x86_64-unknown-linux-musl (the musl one links with
@@ -25,7 +25,7 @@ import { dirname, join, normalize, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { PROTO } from '../engine/page/wire.ts'
-import { offerOf } from '../services/deploy/play-server/update.mjs'
+import { offerOf } from '../services/deploy/play-server/update.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), ENGINE = join(ROOT, 'engine'), OUT = join(ROOT, 'dist-packages'), CACHE = join(OUT, '.cache')
 const run = (cmd: string, argv: readonly string[], opts: Omit<ExecFileSyncOptions, 'encoding'> = {}) => (execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }) ?? '').trim()
@@ -250,7 +250,7 @@ async function server(platform: Platform, version: string, epoch: number, files:
   mkdirSync(join(stage, 'bin'))
   writeFileSync(join(stage, 'bin', 'voxelwright-server'), [
     '#!/bin/sh',
-    '# A Voxelwright dedicated server: engine/server.mjs run by the Node in this folder. Its flags: README.md.',
+    '# A Voxelwright dedicated server: engine/server.ts run by the Node in this folder. Its flags: README.md.',
     '# Followed through any symbolic links to it, so a link in a folder on PATH works.',
     'self=$0',
     'while [ -L "$self" ]; do link=$(readlink "$self"); case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac; done',

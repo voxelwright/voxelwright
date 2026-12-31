@@ -40,7 +40,7 @@ Non-negotiables: never declare a fix without re-running the original failure; ev
 13. **Phone faults: reproduce the 2048 MiB budget.** Run `phone-memory.mjs`, `drive-soak`, and `chaos-soak` under phone tier caps (`engine/page/bay/budgets.ts`) rather than trusting desktop RAM headroom, and never interpret silent Safari `memory_pressure` as health.
 14. **Multiplayer desync: diff client vs `world.ts` to the first divergence.** Because Voxelwright syncs authoritative state from `engine/world.ts`, only the first divergence matters; log sent vs applied state per frame and flag any client-only simulation leaking into gameplay.
 15. **Avoid the three agent debugging traps.** Never confirm only your own hypothesis, never claim a fix without rerunning the original failure, and never loosen a test threshold without before/after evidence. Keep a concise command/observation trail on the issue.
-16. **Keep diagnostic tools truthful.** Tool descriptions, detector counts (`engine/studio/mcp.mjs`), and state flags (`isWorldSettled` vs `engine.settling`) must match their implementation; always read back effects before reporting `ok`.
+16. **Keep diagnostic tools truthful.** Tool descriptions, detector counts (`engine/studio/mcp.ts`), and state flags (`isWorldSettled` vs `engine.settling`) must match their implementation; always read back effects before reporting `ok`.
 
 ## Review rubric
 

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { HERE } from './play-server/update.mjs'
+import { HERE } from './play-server/update.ts'
 
 const read = (name) => readFileSync(new URL(`./play-server/${name}`, import.meta.url), 'utf8')
 /** The body of the Caddy site block that opens with `head`. */

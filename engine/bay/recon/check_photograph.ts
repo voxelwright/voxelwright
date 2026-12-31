@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Geometric verification for `photograph.mjs` (#1867).
+// @ts-nocheck
+// Geometric verification for `photograph.ts` (#1867).
 // Places single bright 10 cm cells at known world coordinates across different depths and corners,
 // photographs them across multiple headings, pitches, focal lengths and aspects (native + resampled),
 // locates each marker directly in the PNG, checks error <= 1.5 px against `world.View.project`,
@@ -10,7 +11,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
-import { cameraBasis, photographShots, projectPoint } from './photograph.mjs'
+import { cameraBasis, photographShots, projectPoint } from './photograph.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const RECON_PY = join(homedir(), '.village', 'engine', 'bay', 'recon-1867', 'venv', 'bin', 'python')
@@ -19,13 +20,13 @@ const MARKER_KIND = 15 | (20 << 8)
 const MAX_ERR_PX = 1.5
 
 /** Minimal pure-Node 8-bit RGB/RGBA PNG decoder (filters 0..4). */
-function decodePng(buf) {
+function decodePng(buf: NonSharedBuffer) {
   const sig = [137, 80, 78, 71, 13, 10, 26, 10]
   for (let i = 0; i < 8; i++) {
     if (buf[i] !== sig[i]) throw new Error('Not a valid PNG file')
   }
   let pos = 8, width = 0, height = 0, bitDepth = 0, colorType = 0
-  const idat = []
+  const idat: Buffer<ArrayBuffer>[] = []
   while (pos < buf.length) {
     const len = buf.readUInt32BE(pos)
     const type = buf.toString('ascii', pos + 4, pos + 8)
@@ -49,7 +50,7 @@ function decodePng(buf) {
   const raw = inflateSync(Buffer.concat(idat))
   const stride = width * bpp
   const out = new Uint8Array(width * height * bpp)
-  const paeth = (a, b, c) => {
+  const paeth = (a: number, b: number, c: number) => {
     const p = a + b - c
     const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
     return pa <= pb && pa <= pc ? a : (pb <= pc ? b : c)
@@ -64,7 +65,7 @@ function decodePng(buf) {
       const a = x >= bpp ? out[dstOff + x - bpp] : 0
       const b = y > 0 ? out[prevOff + x] : 0
       const c = (x >= bpp && y > 0) ? out[prevOff + x - bpp] : 0
-      let v
+      let v: number
       if (filter === 0) v = f
       else if (filter === 1) v = (f + a) & 255
       else if (filter === 2) v = (f + b) & 255
@@ -85,7 +86,7 @@ function decodePng(buf) {
  *    faces of the 10 cm cube contribute equally to its unweighted geometric centroid.
  * Returns blobs in `world.View` pixel coordinates (pixel index `ix` has centre `ix + 0.5`).
  */
-function findMarkersInPng(png) {
+function findMarkersInPng(png: { width: number; height: number; bpp: number; data: Uint8Array<ArrayBuffer> }) {
   const { width, height, bpp, data } = png
   const seedMask = new Uint8Array(width * height)
   for (let y = 0; y < height; y++) {
@@ -139,14 +140,14 @@ function findMarkersInPng(png) {
     }
   }
 
-  const blobs = []
+  const blobs: { cx: number; cy: number; pixels: number; box: number[] }[] = []
   const grownSeen = new Uint8Array(width * height)
   for (const grp of seedGroups) {
     // Estimate local sky/cloud background from the border of a padded box around the seed group.
     const pad = 20
     const bx0 = Math.max(0, grp.minX - pad), bx1 = Math.min(width - 1, grp.maxX + pad)
     const by0 = Math.max(0, grp.minY - pad), by1 = Math.min(height - 1, grp.maxY + pad)
-    const rs = [], gs = [], bs = []
+    const rs: number[] = [], gs: number[] = [], bs: number[] = []
     for (let x = bx0; x <= bx1; x++) {
       for (const y of [by0, by1]) {
         const i = (y * width + x) * bpp
@@ -212,7 +213,7 @@ function findMarkersInPng(png) {
  * Place one single cell along a camera's ray at fractional screen offset `(uFrac, vFrac)` in `[-0.5, 0.5]`
  * and forward depth `depthM` (metres), snapped to an integer 10 cm cell `[cx, cy, cz]`.
  */
-function placeMarkerCell(shot, uFrac, vFrac, depthM) {
+function placeMarkerCell(shot: { name: string; centre: number[]; heading: number; pitch: number; w: number; h: number; f: number; depth: boolean; forceResample?: boolean }, uFrac: number, vFrac: number, depthM: number) {
   const { forward, right, up } = cameraBasis(shot.heading, shot.pitch)
   const pxOff = uFrac * shot.w
   const pyOff = vFrac * shot.h
@@ -280,7 +281,7 @@ print(json.dumps(out))
   console.log(`  ok   world.py View.project parity verified (max diff ${maxDiff.toExponential(2)})`)
 }
 
-function evaluateMarkers(pngPath, shot, markers, depthPaths = null) {
+function evaluateMarkers(pngPath: string, shot: { name: string; centre: number[]; heading: number; pitch: number; w: number; h: number; f: number; depth: boolean; forceResample?: boolean }, markers: { cell: number[]; centreMetres: number[]; depthM: number; label: string; }[], depthPaths = null) {
   const png = decodePng(readFileSync(pngPath))
   if (png.width !== shot.w || png.height !== shot.h) {
     throw new Error(`${shot.name}: PNG dimensions ${png.width}x${png.height} != requested ${shot.w}x${shot.h}`)
@@ -290,7 +291,7 @@ function evaluateMarkers(pngPath, shot, markers, depthPaths = null) {
     return { ok: false, reason: 'no markers detected in PNG', blobs: 0, maxErr: Infinity, perMarker: [] }
   }
 
-  let depthU16 = null, cellsI32 = null
+  let depthU16: Uint16Array<ArrayBuffer> | null = null, cellsI32: Int32Array<ArrayBuffer> | null = null
   if (depthPaths && existsSync(depthPaths.depth) && existsSync(depthPaths.cells)) {
     const db = readFileSync(depthPaths.depth)
     const cb = readFileSync(depthPaths.cells)
@@ -298,8 +299,8 @@ function evaluateMarkers(pngPath, shot, markers, depthPaths = null) {
     cellsI32 = new Int32Array(cb.buffer, cb.byteOffset, cb.byteLength / 4)
   }
 
-  const used = new Set()
-  const perMarker = []
+  const used = new Set<number>()
+  const perMarker: { label: string; cell: number[]; pred: number[]; found: number[]; dx: number; dy: number; err: number; pixels: number; depthHitOk: boolean | null }[] = []
   let maxErr = 0
   for (const m of markers) {
     const [px, py, pd] = m.pred ?? projectPoint(shot, m.centreMetres)
@@ -318,7 +319,7 @@ function evaluateMarkers(pngPath, shot, markers, depthPaths = null) {
     if (err > maxErr) maxErr = err
 
     // Also verify `--depth` and `.cells.bin` at the predicted pixel (searching 3x3 around floor(px), floor(py) for exact hit).
-    let depthHitOk = null
+    let depthHitOk: boolean | null = null
     if (depthU16 && cellsI32) {
       const ix0 = Math.floor(px), iy0 = Math.floor(py)
       let matched = false
@@ -408,7 +409,7 @@ for (const a of camerasWithMarkers) {
 verifyAgainstWorldPy(camerasWithMarkers)
 
 // Build one cells table with all 20 single bright marker cells.
-const markerRows = []
+const markerRows: number[] = []
 for (const { markers } of camerasWithMarkers) {
   for (const m of markers) {
     const [cx, cy, cz] = m.cell

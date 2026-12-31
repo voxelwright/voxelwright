@@ -161,7 +161,7 @@ Visitors can browse music, effects and radio stations, inspect prompts and wavef
 - **Sign-in and edits**. Access protects `/studio/audio/auth/login`. The Worker verifies the JWT, issues a signed host-only session cookie, and requires the Studio origin on browser writes. Staging, drafts and event streams require owner credentials.
 - **Remote MCP**. Send Streamable HTTP requests directly to `https://voxels.world/studio/audio/mcp` with an authorized Access service token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`. Update clients to use this address directly since a cross-origin 301 can drop the POST body or credentials.
 - **Origin**. The Worker strips the `/studio/audio` mount when proxying to the VPS. The localhost service and Caddy's `/vw-audio/*` route keep their existing API paths. Set `AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://voxels.world` on the VPS. The edge fallback serves public reads and audio when the VPS is unavailable. See [audio-server/README.md](audio-server/README.md).
-- **Local workbench**. `node engine/sound/workbench/server.mjs` still serves the UI at `/` and MCP at `/mcp`. `node services/deploy/assemble-audio.ts --no-waveforms` assembles just the Studio audio asset subtree into `services/deploy/dist-audio`.
+- **Local workbench**. `node engine/sound/workbench/server.ts` still serves the UI at `/` and MCP at `/mcp`. `node services/deploy/assemble-audio.ts --no-waveforms` assembles just the Studio audio asset subtree into `services/deploy/dist-audio`.
 
 ## Redirects
 

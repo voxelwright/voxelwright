@@ -40,7 +40,7 @@ The gate hashes each selected surface. [stamps.json](https://github.com/voxelwri
 
 ## Merging stamps
 
-Two branches that verify different pages write neighbouring lines of `stamps.json`, and git's line merge calls that a conflict. A merge driver, [scripts/json-merge.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/json-merge.mjs), merges `guide/stamps.json` and `guide/mention-ignores.json` key by key instead:
+Two branches that verify different pages write neighbouring lines of `stamps.json`, and git's line merge calls that a conflict. A merge driver, [scripts/json-merge.ts](https://github.com/voxelwright/voxelwright/blob/main/scripts/json-merge.ts), merges `guide/stamps.json` and `guide/mention-ignores.json` key by key instead:
 
 | Both branches | Result |
 | --- | --- |
@@ -50,7 +50,7 @@ Two branches that verify different pages write neighbouring lines of `stamps.jso
 
 A page's stamp is one value. The driver never mixes the hashes of two stamps, because that would record a reading nobody did. For `mention-ignores.json` the same holds per page: two branches that add ignores to the same page still conflict.
 
-`.gitattributes` only names the driver (`merge=vwjson`). Git ignores the name until the repository config defines the command, so `npm run check` sets `merge.vwjson.driver` the first time it runs. Linked worktrees share the main repository's git config, so one run covers all of them. If you merge or rebase before ever running the check, run `node scripts/json-merge.mjs --install` once.
+`.gitattributes` only names the driver (`merge=vwjson`). Git ignores the name until the repository config defines the command, so `npm run check` sets `merge.vwjson.driver` the first time it runs. Linked worktrees share the main repository's git config, so one run covers all of them. If you merge or rebase before ever running the check, run `node scripts/json-merge.ts --install` once.
 
 To show a TypeScript schema in a hand-written page, put `{/* schema PATH Name,Name */}` on the line before a `ts` fence. The gate prints the named exported interfaces and type aliases from `PATH` into that fence when the page is verified, and fails the page when the fence differs from the source. Bind the same declarations with `types:Name,Name` so the stamp moves with them.
 

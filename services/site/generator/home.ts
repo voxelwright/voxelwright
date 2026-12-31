@@ -52,7 +52,7 @@ let stamp: string;
 
 /**
  * Where each link goes, by its sign's id (the realm's `signs.boards`), as a reader is told it. The social ones are
- * site.config.mjs's own; one with no address there keeps its sign and has no link.
+ * site.config.ts's own; one with no address there keeps its sign and has no link.
  */
 function signLinks(site: Site) {
   const social = new Map(frontSocials(site).map((l): [string, Link] => [l.name.toLowerCase(), l]));

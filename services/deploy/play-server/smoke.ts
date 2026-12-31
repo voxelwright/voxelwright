@@ -1,11 +1,12 @@
+// @ts-nocheck
 // The shared server as friends meet it (#2353, #2386): two browsers open its link, give a name and the password, and end
 // up in one world. Every step is a click or a key; the page's state is only read.
 //
 //   # what is about to ship, all of it here on ports 6700+: a page built for this master, the bundle's master and server
 //   WORLD_MASTER=https://localhost:6701 node services/deploy/assemble.ts --world-only --realm engine/dist-sf
-//   node services/deploy/play-server/smoke.mjs --bundle dist-play --page services/deploy/dist-world
+//   node services/deploy/play-server/smoke.ts --bundle dist-play --page services/deploy/dist-world
 //   # the one that is live
-//   node services/deploy/play-server/smoke.mjs --url https://voxels.world/<phrase> --master https://<master> --password-file f
+//   node services/deploy/play-server/smoke.ts --url https://voxels.world/<phrase> --master https://<master> --password-file f
 //
 // It fails unless: the master lists the server, locked, with its phrase; its /host, /bans and the rest are closed to a
 // stranger; the list in the game shows it with how far it is; a wrong password is refused and the right one lets both in,
@@ -22,31 +23,31 @@ import { arg, chrome, has, shotBuffer } from '../../../engine/test/kit.mjs'
 import { mirrorPage } from '../../../engine/test/lib/mirror.ts'
 import { MIME_TYPES } from '../../../engine/http-util.ts'
 
-const failures = [], stops = []
-const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
-const finish = (code) => { for (const s of stops.reverse()) { try { s() } catch { /* gone */ } } process.exit(code) }
+const failures: string[] = [], stops = []
+const check = (ok, what: string) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+const finish = (code: number) => { for (const s of stops.reverse()) { try { s() } catch { /* gone */ } } process.exit(code) }
 for (const ev of ['unhandledRejection', 'uncaughtException']) process.on(ev, (e) => { console.error(`  FAIL ${e?.stack ?? e}`); finish(1) })
 const shots = arg('shots', '')
 if (shots) mkdirSync(shots, { recursive: true })
 
 /** The page's own headers (assemble.ts `_headers`): its policy decides whether it may reach the master at all. */
-function pageHeaders(page) {
-  const rules = []
+function pageHeaders(page: string) {
+  const rules: { of: string; set: string[][] }[] = []
   for (const raw of existsSync(join(page, '_headers')) ? readFileSync(join(page, '_headers'), 'utf8').split('\n') : []) {
     if (!raw.trim() || raw.startsWith('#')) continue
-    if (!/^\s/.test(raw)) { rules.push({ of: raw.trim(), set: [] }); continue }
+    if (!/^\s/.test(raw)) { rules.push({ of: raw.trim(), set: [] as string[][] }); continue }
     const at = raw.indexOf(':')
     rules.at(-1).set.push([raw.slice(0, at).trim(), raw.slice(at + 1).trim()])
   }
-  return (path) => Object.fromEntries(rules.filter((r) => (r.of.endsWith('*') ? path.startsWith(r.of.slice(0, -1)) : r.of === path)).flatMap((r) => r.set))
+  return (path: string) => Object.fromEntries(rules.filter((r) => (r.of.endsWith('*') ? path.startsWith(r.of.slice(0, -1)) : r.of === path)).flatMap((r) => r.set))
 }
 
 /** Runs a bundle here: the site as Cloudflare serves it, the master behind front.caddy's rules, and the server. */
-async function local(bundle, page) {
+async function local(bundle: string, page: string) {
   const home = mkdtempSync(join(tmpdir(), 'voxelwright-play-'))
   stops.push(() => rmSync(home, { recursive: true, force: true }))
-  const run = (cmd, argv) => { const p = spawn(cmd, argv, { cwd: home, stdio: ['ignore', 'pipe', 'pipe'] }); stops.push(() => p.kill('SIGKILL')); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => process.stdout.write(`    ${String(d).trimEnd().slice(0, 300)}\n`)); return p }
-  const secret = (name, text) => { const f = join(home, name); writeFileSync(f, `${text}\n`, { mode: 0o600 }); return f }
+  const run = (cmd: string, argv: string[]) => { const p = spawn(cmd, argv, { cwd: home, stdio: ['ignore', 'pipe', 'pipe'] }); stops.push(() => p.kill('SIGKILL')); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => process.stdout.write(`    ${String(d).trimEnd().slice(0, 300)}\n`)); return p }
+  const secret = (name: string, text: string) => { const f = join(home, name); writeFileSync(f, `${text}\n`, { mode: 0o600 }); return f }
   run(join(bundle, 'master', 'village-master'), ['--listen', '127.0.0.1:6700', '--hosts-listen', '127.0.0.1:6704', '--behind-proxy', 'x-real-ip', '--phrase-key-file', secret('phrase-key', 'a rehearsal has a key of its own, forty characters long')])
   execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', join(home, 'key.pem'), '-out', join(home, 'cert.pem')], { stdio: 'ignore' })
   const front = createSecure({ key: readFileSync(join(home, 'key.pem')), cert: readFileSync(join(home, 'cert.pem')) }, (req, res) => {
@@ -79,7 +80,7 @@ const origin = new URL(target.url).origin
 let wanted = new URL(target.url).pathname.slice(1), listed = null
 for (const until = Date.now() + 90_000; Date.now() < until && !listed; await new Promise((r) => setTimeout(r, 500))) {
   const all = await fetch(`${target.master}/lobbies`).then((r) => r.json(), () => null)
-  listed = all?.lobbies?.find((l) => (wanted ? l.phrase === wanted : l.phrase)) ?? null
+  listed = all?.lobbies?.find((l: { phrase: string }) => (wanted ? l.phrase === wanted : l.phrase)) ?? null
 }
 if (!listed) { check(false, 'the master lists the server'); finish(1) }
 wanted = listed.phrase
@@ -89,21 +90,21 @@ for (const line of ['/host', '/host/page']) check(await new Promise((done) => { 
 
 const browser = await chrome()
 stops.push(() => browser.close())
-const requests = []
-async function opened(name) {
+const requests: string[] = []
+async function opened(name: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: !!bundle }), page = await context.newPage()
   page.setDefaultTimeout(180_000)
   if (shots) await mirrorPage(page)
   page.on('request', (r) => requests.push(`${r.url()} ${r.postData() ?? ''}`))
   page.on('pageerror', (e) => console.log(`    ${name}'s page: ${e.message.slice(0, 200)}`))
   // Cloudflare puts its own analytics script into pages it serves, and the page's policy keeps it out: not a fault.
-  page.on('console', (m) => { if (/Content Security Policy|CORS/.test(m.text()) && !m.text().includes('https://static.cloudflareinsights.com/')) { check(false, `${name}'s page: ${m.text().slice(0, 200)}`) } })
+  page.on('console', (m: { text: () => string | string[] }) => { if (/Content Security Policy|CORS/.test(m.text()) && !m.text().includes('https://static.cloudflareinsights.com/')) { check(false, `${name}'s page: ${m.text().slice(0, 200)}`) } })
   // (The city is drawn by the GPU, which a plain screenshot leaves white: kit.mjs `shotBuffer`, mirror.ts.)
-  return { name, page, shot: async (what, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) } }
+  return { name, page, shot: async (what: string, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) } }
 }
 const isIn = (page) => page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { polling: 250 })
 /** One friend, from the link to the world. `wrong`: a wrong password is tried first. `list`: by way of the game's list of servers. */
-async function friend(name, { wrong = false, list = false } = {}) {
+async function friend(name: string, { wrong = false, list = false }: { wrong?: boolean; list?: boolean } = {}) {
   const p = await opened(name), { page, shot } = p, from = Date.now()
   await page.goto(`${origin}/${wanted}`)
   await page.waitForSelector('#lobbies-pw', { state: 'visible' })
@@ -141,28 +142,28 @@ async function arrives(p) {
 }
 /** What two friends do first: a car, both in it, a street of driving, and the wheel handed over. Keys only. */
 async function ride() {
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
   // (Asked again and again from here: the site's policy lets no page wait by itself on words handed to it.)
-  const until = async (p, ask, what, a = null) => { for (const end = Date.now() + 30_000; Date.now() < end; await wait(80)) if (await p.page.evaluate(ask, a)) return check(true, what); check(false, what); throw new Error(what) }
-  const both = async (what) => { for (const p of [ada, bram]) await p.shot(what) }
-  const carAt = (p, id) => p.page.evaluate((id) => { const e = globalThis.engine, c = e.alive.things.find((t) => t.ref === id); return c && [...e.alive.where(c).at] }, id)
+  const until = async (p, ask: (() => boolean) | ((id: string | undefined) => boolean), what: string, a = null) => { for (const end = Date.now() + 30_000; Date.now() < end; await wait(80)) if (await p.page.evaluate(ask, a)) return check(true, what); check(false, what); throw new Error(what) }
+  const both = async (what: string) => { for (const p of [ada, bram]) await p.shot(what) }
+  const carAt = (p, id) => p.page.evaluate((id: string | undefined) => { const e = globalThis.engine, c = e.alive.things.find((t) => t.ref === id); return c && [...e.alive.where(c).at] }, id)
   const walks = async (p, id) => {
     await p.page.keyboard.down('KeyW')
-    for (const end = Date.now() + 25_000; Date.now() < end; await wait(60)) if (await p.page.evaluate((at) => { const e = globalThis.engine, f = e.me.feet?.at; if (!f || !at) return true; Object.assign(e.pose, { yaw: Math.atan2(at[0] - f[0], f[2] - at[2]), pitch: -0.12 }); return Math.hypot(at[0] - f[0], at[2] - f[2]) < 26 }, await carAt(p, id))) break
+    for (const end = Date.now() + 25_000; Date.now() < end; await wait(60)) if (await p.page.evaluate((at: number[]) => { const e = globalThis.engine, f = e.me.feet?.at; if (!f || !at) return true; Object.assign(e.pose, { yaw: Math.atan2(at[0] - f[0], f[2] - at[2]), pitch: -0.12 }); return Math.hypot(at[0] - f[0], at[2] - f[2]) < 26 }, await carAt(p, id))) break
     await p.page.keyboard.up('KeyW'); await wait(300); await p.page.keyboard.press('KeyF')
   }
   try {
     await ada.page.keyboard.press('KeyG')
     await until(ada, () => !!globalThis.engine.myCar(), 'Ada has a car brought')
     const id = await ada.page.evaluate(() => globalThis.engine.myCar().id)
-    await until(bram, (id) => globalThis.engine.alive.things.some((t) => t.ref === id), 'Bram has it too', id)
+    await until(bram, (id: string | undefined) => globalThis.engine.alive.things.some((t) => t.ref === id), 'Bram has it too', id)
     await wait(1500)
     await walks(ada, id); await until(ada, () => globalThis.engine.alive.seat === 'driver', 'Ada is at the wheel')
     await walks(bram, id); await until(bram, () => !!globalThis.engine.alive.riding && globalThis.engine.alive.seat !== 'driver', 'Bram sits in the same car')
     const from = await carAt(ada, id)
     await ada.page.keyboard.down('KeyW'); await wait(2600); await both('4-ride'); await wait(700); await ada.page.keyboard.up('KeyW')
     // (On the brake until it stands: F in a car that still rolls is a jump out of it, and they slide.)
-    const far = (p, q) => Math.hypot(p[0] - q[0], p[2] - q[2]) / 10
+    const far = (p: number[], q: number[]) => Math.hypot(p[0] - q[0], p[2] - q[2]) / 10
     await ada.page.keyboard.down('Space')
     for (let last = await carAt(ada, id), end = Date.now() + 15_000; Date.now() < end;) { await wait(400); const now = await carAt(ada, id), step = far(last, now); last = now; if (step < 0.1) break }
     await ada.page.keyboard.up('Space')

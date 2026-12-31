@@ -1,12 +1,13 @@
 #!/usr/bin/env node
+// @ts-nocheck
 // Capture pixel-aligned game frames at exact street-photograph pinhole cameras (#1867).
 //
-//   node engine/bay/recon/photograph.mjs --shots shots.json --out ~/.cache/vw-1867/out \
+//   node engine/bay/recon/photograph.ts --shots shots.json --out ~/.cache/vw-1867/out \
 //     [--cells ~/.cache/vw-1867/dist-base/recon/b01.json:floor] [--dist ~/.cache/vw-1867/dist-base] \
 //     [--hour 14] [--depth] [--overlay] [--resample] [--timeout 120000]
 //
 // Or a single shot on the command line:
-//   node engine/bay/recon/photograph.mjs --name b01 --centre 50973.03,21.62,70832.89 \
+//   node engine/bay/recon/photograph.ts --name b01 --centre 50973.03,21.62,70832.89 \
 //     --heading 1.7456 --pitch 0.18 --w 1200 --h 1200 --f 800 --hour 14 \
 //     --cells ~/.cache/vw-1867/dist-base/recon/b01.json:floor --out ~/.cache/vw-1867/out
 import { execFileSync } from 'node:child_process'
@@ -30,7 +31,7 @@ const HFOV_CAP_TAN = Math.tan((95 * Math.PI) / 360)
 const MAX_SECTORS_PER_EDIT = 128
 
 /** Exact pinhole basis matching `engine/bay/recon/world.py`'s `View`. */
-export function cameraBasis(heading, pitch) {
+export function cameraBasis(heading: number, pitch: number) {
   const ch = Math.cos(heading), sh = Math.sin(heading)
   const cp = Math.cos(pitch), sp = Math.sin(pitch)
   const forward = [sh * cp, sp, -ch * cp]
@@ -44,7 +45,7 @@ export function cameraBasis(heading, pitch) {
 }
 
 /** Project a world point (metres) to pixel coordinates `[x, y, depth]`, matching `world.View.project`. */
-export function projectPoint(shot, pointMetres) {
+export function projectPoint(shot, pointMetres: number[]) {
   const { forward, right, up } = cameraBasis(shot.heading, shot.pitch)
   const vx = pointMetres[0] - shot.centre[0]
   const vy = pointMetres[1] - shot.centre[1]
@@ -60,7 +61,7 @@ export function projectPoint(shot, pointMetres) {
  * Invert `engine/page/fov.ts`'s `cappedTanHalf` so wide aspects (>16:9) still obtain the exact requested `tanHalf`.
  * Returns the vertical FOV in degrees to assign to `engine.fov`.
  */
-export function askFovDeg(wantTanHalf, aspect) {
+export function askFovDeg(wantTanHalf: number, aspect: number) {
   let tAsk = wantTanHalf
   if (aspect > FOV_HOLD_ASPECT && wantTanHalf > HFOV_CAP_TAN / aspect) {
     tAsk = (wantTanHalf * aspect) / FOV_HOLD_ASPECT
@@ -73,7 +74,7 @@ export function askFovDeg(wantTanHalf, aspect) {
  * Uses native 1:1 pinhole rendering whenever the engine supports it directly;
  * otherwise plans a wider pinhole render that strictly covers the asked frustum for resampling.
  */
-export function planProjection(shot, { forceResample = false } = {}) {
+export function planProjection(shot, { forceResample = false }: { forceResample?: boolean } = {}) {
   const w = Math.round(shot.w), h = Math.round(shot.h), f = Number(shot.f)
   if (!Number.isInteger(w) || !Number.isInteger(h) || w < 16 || h < 16) {
     throw new Error(`Shot ${shot.name}: invalid dimensions ${shot.w}x${shot.h}`)
@@ -122,7 +123,7 @@ export function planProjection(shot, { forceResample = false } = {}) {
 }
 
 /** Parse a `path` or `path:key` cells specifier (avoiding Windows-style issues while supporting POSIX paths). */
-function splitCellsPath(spec) {
+function splitCellsPath(spec: string) {
   if (typeof spec !== 'string') return { path: null, key: null }
   const expanded = spec.startsWith('~/') ? join(homedir(), spec.slice(2)) : spec
   if (existsSync(expanded)) return { path: resolve(expanded), key: null }
@@ -139,7 +140,7 @@ function splitCellsPath(spec) {
  * Normalize one cells source (file path, `path:key`, `{path, key}`, or inline `{runs|rows, box}`) into
  * `{ label, runs: Int32Array, box: [x0,y0,z0,x1,y1,z1] }`.
  */
-export function loadCellsSpec(spec, fallbackKey = null) {
+export function loadCellsSpec(spec: string, fallbackKey = null) {
   let raw, label, chosenKey = fallbackKey
   if (typeof spec === 'string') {
     const { path, key } = splitCellsPath(spec)
@@ -173,7 +174,7 @@ export function loadCellsSpec(spec, fallbackKey = null) {
     )
   }
 
-  let flat
+  let flat: Int32Array<ArrayBuffer>
   if (Array.isArray(table)) {
     if (table.length && Array.isArray(table[0])) {
       flat = new Int32Array(table.length * 5)
@@ -238,9 +239,9 @@ export function chunkRuns(runs, maxSectors = MAX_SECTORS_PER_EDIT) {
     return (runs[oa + 2] - runs[ob + 2]) || (runs[oa + 3] - runs[ob + 3]) || (runs[oa] - runs[ob])
   })
 
-  const chunks = []
+  const chunks: { runs: Int32Array<ArrayBuffer>; box: number[] }[] = []
   let cur = []
-  let sectors = new Set()
+  let sectors = new Set<string>()
   let bx0 = Infinity, by0 = Infinity, bz0 = Infinity, bx1 = -Infinity, by1 = -Infinity, bz1 = -Infinity
 
   const flush = () => {
@@ -257,7 +258,7 @@ export function chunkRuns(runs, maxSectors = MAX_SECTORS_PER_EDIT) {
     const rx0 = runs[i], rx1 = runs[i + 1], ry = runs[i + 2], rz = runs[i + 3], kind = runs[i + 4]
     const sx0 = Math.floor(rx0 / 64), sx1 = Math.floor((rx1 - 1) / 64)
     const sy = Math.floor(ry / 64), sz = Math.floor(rz / 64)
-    const added = []
+    const added: string[] = []
     for (let sx = sx0; sx <= sx1; sx++) {
       const key = `${sx},${sy},${sz}`
       if (!sectors.has(key)) added.push(key)
@@ -297,7 +298,7 @@ function cellsSignature(tables) {
   return tables.map((t) => `${t.label}:${t.runs.length}:${t.box.join(',')}`).join('|')
 }
 
-async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
+async function openWorldPage(browser, siteUrl: string, shot, hour, timeout: number) {
   const plan = planProjection(shot, { forceResample: Boolean(shot.forceResample) })
   const context = await browser.newContext({
     viewport: { width: plan.renderW, height: plan.renderH },
@@ -305,7 +306,7 @@ async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
   })
   const page = await context.newPage()
   const pageErrors = []
-  const httpErrors = []
+  const httpErrors: string[] = []
   page.on('pageerror', (err) => pageErrors.push(err.message))
   page.on('response', (res) => { if (res.status() >= 500) httpErrors.push(`${res.status()} ${res.url()}`) })
 
@@ -371,11 +372,11 @@ async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
   return { context, page, pageErrors, httpErrors }
 }
 
-async function applyAndVerifyCells(page, tables, timeout) {
+async function applyAndVerifyCells(page, tables, timeout: number) {
   if (!tables.length) {
     return { loaded: 0, equal: 0, allEqual: true, chunks: 0, files: [] }
   }
-  const allChunks = []
+  const allChunks: { runs: Int32Array<ArrayBuffer>; box: number[] }[] = []
   for (const t of tables) {
     for (const c of chunkRuns(t.runs)) allChunks.push(c)
   }
@@ -438,7 +439,7 @@ async function applyAndVerifyCells(page, tables, timeout) {
       else if (mismatches.length < 10) mismatches.push({ x, y, z, want, got })
     }
     return { loaded: expected.size, equal, intruders, intruding, mismatches, editSeq: e.world.editCount ?? e.world.editSeq ?? 0 }
-  }, tables.map((t) => Array.from(t.runs)))
+  }, tables.map((t: { runs: Iterable<unknown> | ArrayLike<unknown> }) => Array.from(t.runs)))
 
   // Something else of the city (a shop's interior, a lamp post) may stand itself up again in air that was cleared.
   // That is the city's doing and is reported. A wrong solid cell is ours, and no picture is taken of it.
@@ -569,7 +570,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     const rawDataUrl = worldCanvas.toDataURL('image/png')
 
     // Queue GPU readback of vis0Texture & vis1Texture immediately while this exact frame's vis buffers are resident.
-    let visRead = null
+    let visRead: { vw: number; vh: number; bytesPerRow: number; buf0: GPUBuffer; buf1: GPUBuffer } | null = null
     if (wantDepth) {
       const device = e.gpu?.device
       const vis0Tex = e.march?.vis0Texture
@@ -607,7 +608,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
       return { needWider: true, cw, ch, tanHalf: v.tanHalf, renderedF }
     }
 
-    const toB64 = (bytes) => {
+    const toB64 = (bytes: Uint8Array<ArrayBuffer>) => {
       let s = ''
       for (let i = 0; i < bytes.length; i += 0x8000) {
         s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
@@ -616,7 +617,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     }
 
     // Separable Lanczos-3 resampler for exact pinhole alignment when native 1:1 could not be used.
-    const lanczos3 = (x) => {
+    const lanczos3 = (x: number) => {
       const ax = Math.abs(x)
       if (ax < 1e-8) return 1
       if (ax >= 3) return 0
@@ -1055,8 +1056,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (opts.help || (!opts.shots && !opts.centre)) {
     console.log(
       'Usage:\n' +
-      '  node engine/bay/recon/photograph.mjs --shots <shots.json> --out <dir> [--cells path[:key]] [--dist <dir>] [--hour 14] [--depth] [--overlay] [--resample] [--timeout 120000]\n' +
-      '  node engine/bay/recon/photograph.mjs --name <name> --centre x,y,z --heading <rad> --pitch <rad> --w <px> --h <px> --f <px> --out <dir> [options]',
+      '  node engine/bay/recon/photograph.ts --shots <shots.json> --out <dir> [--cells path[:key]] [--dist <dir>] [--hour 14] [--depth] [--overlay] [--resample] [--timeout 120000]\n' +
+      '  node engine/bay/recon/photograph.ts --name <name> --centre x,y,z --heading <rad> --pitch <rad> --w <px> --h <px> --f <px> --out <dir> [options]',
     )
     process.exit(opts.help ? 0 : 2)
   }

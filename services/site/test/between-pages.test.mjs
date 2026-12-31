@@ -19,7 +19,7 @@ const walk = (dir, rel = "") => fs.readdirSync(path.join(dir, rel), { withFileTy
 const files = walk(out).filter((f) => f !== "/_headers");
 const pages = files.filter((f) => f.endsWith("/index.html") || f === "/404.html");
 const assets = directoryAssets(out);
-// site.config.mjs mounts the site under /blog/; "/" is the realm's, not built here
+// site.config.ts mounts the site under /blog/; "/" is the realm's, not built here
 const get = (p, headers) => assets.fetch(new Request("http://site.test" + p, { headers }));
 
 test("only files named by their content are kept for good; pages, twins, feeds and scripts are checked every time", async () => {

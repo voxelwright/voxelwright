@@ -17,7 +17,7 @@ import { boxes, moverEdit } from '../../../engine/page/edits.ts'
 import { isBurst, isPiece, pieceEdges } from '../../../engine/page/joinery-damage.ts'
 import { withHouses } from '../../../engine/page/building-inputs.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
-import { loadLandmarksInto } from '../../../engine/sf/landmarks.mjs'
+import { loadLandmarksInto } from '../../../engine/sf/landmarks.ts'
 import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.ts'
 import { noShops, placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.ts'
 

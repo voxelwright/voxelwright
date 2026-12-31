@@ -277,7 +277,7 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
 
   # The dedicated server of the commit that has just gone live, for the shared server to follow
-  # (play-server/update.mjs). Built after the site, in a job of its own: a failure here is red, and takes nothing back.
+  # (play-server/update.ts). Built after the site, in a job of its own: a failure here is red, and takes nothing back.
   server:
     needs: deploy
     if: >-

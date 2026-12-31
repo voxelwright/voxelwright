@@ -363,7 +363,7 @@ function assemble(folder: string, entries: Map<string, Placed>, headers: string,
       commit: realmCommit ?? '',
       main: ownMain,
       ...(ownRelease ? { release: ownRelease } : {}),
-      // What the pages speak to a shared server: play-server/update.mjs keeps the owner's on one they can join.
+      // What the pages speak to a shared server: play-server/update.ts keeps the owner's on one they can join.
       ...(realmProto === null ? {} : { proto: realmProto }),
       builds,
       ...(releases.length ? { releases } : {}),

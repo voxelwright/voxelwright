@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-nocheck
 // Voxelwright Audio Workbench HTTP + MCP Server.
 // Local loopback-only developer tool for browsing, auditioning, regenerating (fal.ai / Gemini Lyria 3),
 // uploading, importing by link, and saving game sound effects, ambient/vehicle beds, place music,
@@ -6,7 +7,7 @@
 //
 // Usage:
 //   npm run audio
-//   node engine/sound/workbench/server.mjs [--port 5750]
+//   node engine/sound/workbench/server.ts [--port 5750]
 
 import { randomBytes } from 'node:crypto'
 import { readBody as readHttpBody, safeEqual as timingSafeEqualStr } from '../../http-util.ts'
@@ -24,8 +25,13 @@ import {
   sanitizeItemForPublic,
   sanitizeStationForPublic,
   sanitizeStatusForPublic,
+  type AddTrackResult
+  type LibraryStatus
+  type PublicSound
+  type SoundDetail
+  type TakeResult,
 } from './library.ts'
-import { createAudioMcpHandler } from './mcp.mjs'
+import { createAudioMcpHandler } from './mcp.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const publicDir = join(here, 'public')
@@ -35,7 +41,7 @@ const engineDir = resolve(here, '../..')
 const KIT_ROOTS = ['kit', 'blocks', 'probe']
 // Of engine/page only the modules that renderer imports: the rest of the folder is the game.
 let pageModules
-const isPageModule = (file) => (pageModules ??= engineModules()).has(file.split(sep).join('/'))
+const isPageModule = (file: string) => (pageModules ??= engineModules()).has(file.split(sep).join('/'))
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -57,8 +63,8 @@ const MIME = {
 }
 
 /** Sends a file of the kit or of the renderer it draws with; TypeScript goes out with its types stripped. */
-function serveKitFile(res, path) {
-  let rel
+function serveKitFile(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, path: string) {
+  let rel: string
   try {
     rel = decodeURIComponent(path).replace(/^\/+/, '')
   } catch {
@@ -84,14 +90,14 @@ function serveKitFile(res, path) {
   res.end(readFileSync(file))
 }
 
-function isAllowedHost(host, extraHosts = []) {
+function isAllowedHost(host: string | undefined, extraHosts = []) {
   if (!host) return false
   const hostname = String(host).replace(/:\d+$/, '').toLowerCase()
   if (hostname === '[::1]' || named(host)) return true
   return extraHosts.includes(hostname)
 }
 
-function isAllowedOrigin(req, extraOrigins = []) {
+function isAllowedOrigin(req: import('node:http').IncomingMessage, extraOrigins: string[] = []) {
   const origin = req.headers.origin
   if (!origin) return true
   if (!foreign(req)) return true
@@ -104,22 +110,22 @@ function isAllowedOrigin(req, extraOrigins = []) {
   }
 }
 
-function safeEqual(a, b) {
+function safeEqual(a: string, b: string) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a.length) return false
   return timingSafeEqualStr(a, b)
 }
 
-function isLoopbackOnlyHost(host) {
+function isLoopbackOnlyHost(host: string | undefined) {
   if (!host) return false
   const h = String(host).replace(/:\d+$/, '').toLowerCase()
   return h === '127.0.0.1' || h === 'localhost' || h === '[::1]'
 }
 
-function readBody(req, limit = MAX_UPLOAD_BYTES) {
+function readBody(req: import('node:http').IncomingMessage, limit = MAX_UPLOAD_BYTES) {
   return readHttpBody(req, limit)
 }
 
-async function readJson(req, limit = 8 * 1024 * 1024) {
+async function readJson(req: import('node:http').IncomingMessage, limit = 8 * 1024 * 1024) {
   const buf = await readBody(req, limit)
   if (!buf.length) return {}
   try {
@@ -129,7 +135,7 @@ async function readJson(req, limit = 8 * 1024 * 1024) {
   }
 }
 
-function sendJson(res, code, data) {
+function sendJson(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, code: number, data) {
   const body = JSON.stringify(data)
   res.writeHead(code, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -138,7 +144,7 @@ function sendJson(res, code, data) {
   res.end(body)
 }
 
-function sendText(res, code, text, contentType = 'text/plain; charset=utf-8') {
+function sendText(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, code: number, text: string, contentType = 'text/plain; charset=utf-8') {
   res.writeHead(code, {
     'Content-Type': contentType,
     'Cache-Control': 'no-store',
@@ -147,8 +153,8 @@ function sendText(res, code, text, contentType = 'text/plain; charset=utf-8') {
 }
 
 /** Streams an audio file with HTTP Range support so browser audio scrubbing is instant. */
-function serveAudioFile(req, res, baseDir, relPath, { cacheControl = 'no-store' } = {}) {
-  let decoded
+function serveAudioFile(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, baseDir: string, relPath: string, { cacheControl = 'no-store' }: { cacheControl?: string } = {}) {
+  let decoded: string
   try {
     decoded = decodeURIComponent(relPath)
   } catch {
@@ -226,7 +232,7 @@ export async function createAudioWorkbenchServer({
     throw new Error('hosted mode requires ownerEmail (AUDIO_WORKBENCH_OWNER_EMAIL)')
   }
   const extraHosts = [...allowedHosts]
-  const extraOrigins = []
+  const extraOrigins: string[] = []
   if (publicOrigin) {
     try {
       const u = new URL(publicOrigin)
@@ -237,7 +243,7 @@ export async function createAudioWorkbenchServer({
     }
   }
 
-  const sseClients = new Set()
+  const sseClients = new Set<import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }>()
   const broadcast = (event) => {
     const payload = `data: ${JSON.stringify(event)}\n\n`
     for (const res of sseClients) {
@@ -258,10 +264,10 @@ export async function createAudioWorkbenchServer({
     onChange: broadcast,
   })
 
-  let boundUrl = null
+  let boundUrl: string | null = null
   const mcp = createAudioMcpHandler(library, { getServerUrl: () => boundUrl })
 
-  const authInfoFor = (req) => {
+  const authInfoFor = (req: import('node:http').IncomingMessage) => {
     if (!hosted) {
       return {
         mode: 'local',
@@ -284,7 +290,7 @@ export async function createAudioWorkbenchServer({
     }
   }
 
-  const buildStatusPayload = (auth) => {
+  const buildStatusPayload = (auth: { mode: string; authenticated: boolean; canEdit: boolean; email: string | null; loginUrl: string | null; logoutUrl: string | null }) => {
     const raw = library.getStatus({ serverUrl: hosted ? null : boundUrl })
     if (!auth.canEdit) return sanitizeStatusForPublic(raw, auth)
     if (hosted) {
@@ -619,7 +625,7 @@ export async function createAudioWorkbenchServer({
     }
   })
 
-  await new Promise((resolveListen, rejectListen) => {
+  await new Promise<void>((resolveListen, rejectListen) => {
     server.once('error', rejectListen)
     server.listen(port, host, () => {
       server.off('error', rejectListen)
@@ -654,7 +660,7 @@ export async function createAudioWorkbenchServer({
         // Ignore cleanup errors.
       }
     }
-    await new Promise((r) => server.close(() => r()))
+    await new Promise<void>((r) => server.close(() => r()))
   }
 
   return { server, url: boundUrl, port: addr.port, secret, library, mcp, close }
@@ -662,7 +668,7 @@ export async function createAudioWorkbenchServer({
 
 async function main() {
   const args = process.argv.slice(2)
-  const flag = (name, fallback) => {
+  const flag = (name: string, fallback: string | null) => {
     const i = args.indexOf(`--${name}`)
     return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback
   }
@@ -684,7 +690,7 @@ async function main() {
   console.log(`Voxelwright Audio Workbench (${mode}) running at ${inst.url}`)
   console.log(`  Library: ${st.counts.sfx} SFX · ${st.counts.beds} beds · ${st.counts.music} music · ${st.counts.radioStations} FM stations (${st.counts.radioTracks} tracks)`)
   console.log(`  Keys:    fal.ai=${st.providers.falKeyPresent ? 'ready' : 'missing'} · Gemini Lyria=${st.providers.geminiKeyPresent ? 'ready' : 'missing'}`)
-  if (mode !== 'hosted') console.log(`  MCP:     POST ${inst.url}/mcp  (and stdio: node engine/sound/workbench/mcp.mjs)`)
+  if (mode !== 'hosted') console.log(`  MCP:     POST ${inst.url}/mcp  (and stdio: node engine/sound/workbench/mcp.ts)`)
 
   const shutdown = () => {
     void inst.close().then(() => process.exit(0))

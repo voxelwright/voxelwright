@@ -1,7 +1,7 @@
 // Core Audio Library & Workbench Service for Voxelwright.
 // Single source of truth used by:
-//   1. The Audio Workbench dev web app (`engine/sound/workbench/server.mjs`)
-//   2. The `voxelwright-audio` MCP server (`engine/sound/workbench/mcp.mjs`)
+//   1. The Audio Workbench dev web app (`engine/sound/workbench/server.ts`)
+//   2. The `voxelwright-audio` MCP server (`engine/sound/workbench/mcp.ts`)
 //   3. Direct Node scripts and automated tests (`engine/test/audio-workbench.mjs`)
 //
 // Manages:

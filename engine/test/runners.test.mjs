@@ -12,7 +12,7 @@ import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.ts'
 import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.ts'
-import { createMcpHandler } from '../studio/mcp.mjs'
+import { createMcpHandler } from '../studio/mcp.ts'
 // Its tests run with these: what the runners, the builds and the measuring tools refuse (#2872).
 import './tooling-guards.test.mjs'
 const { coreRerunPassed, coreTimingFailures, here } = kit

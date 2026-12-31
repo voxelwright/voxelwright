@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Streamed San Francisco landmark pack loader (`LNDB` / `LND1`, #1505).
 // Reads the pre-baked Brotli-compressed `engine/sf/landmarks/landmarks.bin.br`
 // produced by `engine/sf/landmark-baker` so `core.wasm` contains zero hardcoded
@@ -6,12 +7,15 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
+import type { LandmarkCore } from '../bay/landmark_lots.ts'
+import type { CoreSubset } from '../page/core-abi'
+import type { FacesCore } from './far/landmark-faces.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const LANDMARKS_BR_PATH = join(HERE, 'landmarks', 'landmarks.bin.br')
 export const LANDMARKS_BIN_PATH = join(HERE, 'landmarks', 'landmarks.bin')
 
-let cached = null
+let cached: Uint8Array<ArrayBuffer> | null = null
 
 /** Returns raw `LNDB` bytes for San Francisco's streamed landmarks. */
 export function landmarksBin() {
@@ -36,7 +40,7 @@ export function landmarksBrotliBin() {
 }
 
 /** Stages and loads SF's streamed `LNDB` landmarks into a Wasm core instance. */
-export function loadLandmarksInto(core, bytes) {
+export function loadLandmarksInto(core, bytes?: Uint8Array<ArrayBufferLike> | NonSharedBuffer | Uint8Array<ArrayBuffer> | undefined) {
   if (typeof core.world_landmark_load !== 'function') return 0
   bytes ??= landmarksBin()
   const ptr = core.bay_room(bytes.length)
@@ -47,7 +51,7 @@ export function loadLandmarksInto(core, bytes) {
 }
 
 /** Place the same authored volumes for survey clearance and bridge decks. */
-export async function placeLandmarks(api, heroes, bytes) {
+export async function placeLandmarks(api: import('../page/core-abi').CoreSubset<'bay_room' | 'bay_begin' | 'bay_bridges' | 'bay_bridge_y'> | import('../page/core-abi').CoreExports, heroes: readonly import('./marks.ts').PlacedLandmark[], bytes?: Uint8Array<ArrayBufferLike> | undefined) {
   const { place } = await import('../page/bay.ts')
   loadLandmarksInto(api, bytes)
   for (const h of heroes) {
@@ -59,7 +63,7 @@ export async function placeLandmarks(api, heroes, bytes) {
 
 /** FAR1 has no near-pane shader. Indices 242–255 on glass store room
  * lighting. Zero selects the glass material and avoids pink panes at 242. */
-export function landmarkPaint(kind) {
+export function landmarkPaint(kind: number) {
   const colour = kind >> 8
   return (kind & 15) === 11 && colour >= 242 ? 0 : colour
 }

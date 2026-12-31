@@ -48,7 +48,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 
 ## What the build writes
 
-[site.config.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/site.config.mjs) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/paths.ts) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
+[site.config.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/site.config.ts) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/paths.ts) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
 
 | Address | What it is |
 | --- | --- |
@@ -56,7 +56,7 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/lite/` and `/lite.md` | The front page as words (`generator/front.ts`): the name, one line and the links, with no picture and no script. Listed in `llms.txt` and the sitemap beside `/`. |
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
-| `/blog/topics/<slug>/` | A section of the side rail: the posts with any of its tags (`sections` in `site.config.mjs`). |
+| `/blog/topics/<slug>/` | A section of the side rail: the posts with any of its tags (`sections` in `site.config.ts`). |
 | `/blog/fittings/` | Finish & Fittings: try on an enclosure, caps, lights and a switch sound, and keep the build for every page. |
 | `/blog/about/` | About the site and the world it writes about. |
 | `/blog/notes.json` | The posts' words for the search window. Fetched when it first opens. |
@@ -126,7 +126,7 @@ The full format, the redaction rules and the importers for each tool are in [not
 
 ## Feature flags
 
-A feature is a folder, `features/<name>/`, that ships only when `site.config.mjs` sets `flags: { "<name>": true }`. With the flag off the build never reads the folder, so the output is identical file for file. [lib/flags.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/flags.ts) reads the flags. A dev build (`npm --prefix services/site run dev`) also turns on the names in `SITE_FLAGS`; a production build ignores it.
+A feature is a folder, `features/<name>/`, that ships only when `site.config.ts` sets `flags: { "<name>": true }`. With the flag off the build never reads the folder, so the output is identical file for file. [lib/flags.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/flags.ts) reads the flags. A dev build (`npm --prefix services/site run dev`) also turns on the names in `SITE_FLAGS`; a production build ignores it.
 
 A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own, and add static files. It may never replace a page or a file. `npm --prefix services/site run flag-proof` proves a flag-off change leaves the site unchanged, and its `--strict` mode is how a change written by an agent is checked. Turning a flag on is the owner's step. The rules are in [features/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/features/README.md).
 
@@ -206,11 +206,11 @@ It carries easter eggs: break the B off BLOG to leave LOG, IDDQD, the moon that 
 
 ## Markdown by Accept header
 
-`site/src/worker.mjs` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix services/site run dev`. The deployed zahynailo.dev has a Worker of its own, for the drafts editor and posts published since the last deploy (see [deploy](/deploy)); it does not negotiate. The `.md` addresses and alternate links work either way.
+`site/src/worker.ts` answers `Accept: text/markdown` on page routes with the page's twin. It runs only under `npm --prefix services/site run dev`. The deployed zahynailo.dev has a Worker of its own, for the drafts editor and posts published since the last deploy (see [deploy](/deploy)); it does not negotiate. The `.md` addresses and alternate links work either way.
 
 ## Security headers
 
-`static/_headers` sets these on every file of the origin, and `src/worker.mjs` sets the same (`SECURITY_HEADERS`) on what it answers, HTML and Markdown alike:
+`static/_headers` sets these on every file of the origin, and `src/worker.ts` sets the same (`SECURITY_HEADERS`) on what it answers, HTML and Markdown alike:
 
 | Header | Value |
 | --- | --- |

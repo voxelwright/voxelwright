@@ -1,4 +1,4 @@
-// A server's phrase, its ping port and the password it asks for once (#2386), on the real master and server.mjs with
+// A server's phrase, its ping port and the password it asks for once (#2386), on the real master and server.ts with
 // clients on the wire (test/lobby.mjs; no page): the phrase finds the server through restarts of either end, and
 // whoever gave the password that holds is let in again without it, and nobody else is.
 //
@@ -34,7 +34,7 @@ async function openMaster() {
   for (let i = 0; ; i++) { try { await fetch(MASTER); return p } catch { if (i > 100) throw new Error('the master did not start'); await wait(100) } }
 }
 async function openServer(password, more = []) {
-  const p = spawn('node', ['server.mjs', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--password-file', file('password', password), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+  const p = spawn('node', ['server.ts', '--world', file('world.log'), '--port', String(port(2)), '--master', MASTER, '--name', 'Fern Hollow', '--password-file', file('password', password), '--admin-password-file', file('admin', 'amber-lantern-42'), '--ice-ports', `${port(4)}-${port(9)}`, '--ping-port', String(port(3)), ...more], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   stops.push(() => p.kill('SIGKILL'))
   const said = []
   p.stderr.on('data', (d) => { const t = String(d); if (!/ExperimentalWarning|trace-warnings/.test(t)) process.stderr.write(`  server: ${t}`) })
