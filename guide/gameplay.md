@@ -458,7 +458,7 @@ The first count requires the feet to reach two metres beyond the wall within fiv
 
 ### Check the opening above a window sill
 
-Run `node --test games/voxels-world/test/house-rooms.mjs kits/test/motion/window-entry.test.ts` for the generated café and the smaller traversal fixtures. Breaking the lower pane alone leaves a rail across the opening. Breaking the middle rail too lets the walker clear the remaining inner lip by raising the feet one cell while keeping the hands on the original sill. The probe reports the higher path in `crossingY`. A shoulder against the stone divider still blocks entry.
+Run `node games/voxels-world/test/house-rooms.mjs` and `node kits/test/motion/window-entry.test.ts` for the generated café and the smaller traversal fixtures. Breaking the lower pane alone leaves a rail across the opening. Breaking the middle rail too lets the walker clear the remaining inner lip by raising the feet one cell while keeping the hands on the original sill. The probe reports the higher path in `crossingY`. A shoulder against the stone divider still blocks entry.
 
 An `open` result checks the current static opening and the landing. Check again after an edit or a collapse. The test does not play a climb or sweep the walker against moving fragments.
 
