@@ -4,8 +4,11 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, statSync } from 'node:fs'
 import { createMcpHandler } from '../../engine/studio/mcp.ts'
+import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
+import { WEAPONS } from '../combat/combat-tools.ts'
 import { file, player, roster } from './motion/cast.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
+import { RUN_ENTER_PACE } from '../characters/character-graph.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
 import { wearMotion } from '../characters/motion-match.ts'
 import { parseMotionSet } from '../characters/motion-set.ts'
@@ -121,6 +124,46 @@ assert.ok(Object.keys(fuzz.trace.transitions).length > 5)
 assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
 
 const fitted = wearMotion(player, parseMotionSet(file('sf/characters/player.mot')), sampleClipPose)
+
+// Clay's lowered sidearm used to replace the whole braking step with Idle as the
+// graph dropped out of its run, with about 20 cm still to travel (#3041).
+const sidearm = { model: WEAPON_MESHES.sixSeven, anim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }
+for (const fps of [30, 60, 120]) {
+  const c = course({ asset: fitted, fps })
+  c.me.weapon = sidearm
+  c.me.weaponSpeed = WEAPONS.sixSeven.maxMoveSpeed
+  let crossed = false
+  for (let i = 0; i < 4 * fps; i++) {
+    const { inst, p, pose } = c.step(i < 2 * fps ? ['KeyW', 'ShiftLeft'] : [])
+    if (i < 2 * fps) continue
+    const pace = p.footMotion.measured
+    assert.ok(inst.matched, `${fps} Hz frame ${i}, ${pace.toFixed(1)} cells/s switched to ${pose.activeClipName}`)
+    assert.ok(inst.upperLowCarry && inst.carryWeight === 1, 'keep the lowered grip')
+    assert.ok(Math.abs(inst.facing) < 0.15, 'brake straight ahead')
+    if (!crossed && pace <= RUN_ENTER_PACE) {
+      assert.ok(pace > 10 && pose.activeClipName.startsWith('motion:stop-'), 'still taking the braking step')
+      crossed = true
+    }
+  }
+  assert.ok(crossed && fitted.clips[c.inst.activeClip].name.startsWith('motion:idle'), 'settle into a recorded idle')
+  assert.ok(c.me.handR?.[4] > 0.65, 'barrel hangs down at rest')
+}
+
+// Full-body weapon actions still take priority when standing. Lowering the
+// weapon should return to the motion set without waiting for a new stride.
+const armed = course({ asset: fitted })
+for (const [slot, action] of [
+  ['pistolAim2h', { ads: true }],
+  ['pistolFire67', { fireAge: 0.05, fireSeq: 1 }],
+  ['pistolDraw', { transition: { kind: 'pistolDraw', t: 0.2, duration: 0.6 } }],
+]) {
+  armed.me.weapon = { ...sidearm, anim: { ...sidearm.anim, ...action } }
+  armed.step()
+  assert.ok(!armed.inst.matched && armed.inst.activeClip === fitted.clipAliases[slot], slot)
+  armed.me.weapon = sidearm
+  armed.step()
+  assert.ok(armed.inst.matched && armed.inst.upperLowCarry, `lower after ${slot}`)
+}
 
 // Release Shift+W after two seconds. Once the runner has braked, changing takes mid-step must
 // not throw a shoe across the road (#2962). A 30 cm shuffle in 0.3 s peaks near 1.5 m/s,

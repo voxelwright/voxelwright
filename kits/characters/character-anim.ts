@@ -2114,7 +2114,8 @@ const BOUND = { x: 0, z: 0, vx: 0, vz: 0, goalX: 0, goalZ: 0, yaw: 0, quick: 150
 function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluation, override: CharacterClipOverride | null | undefined, lodTier: number, teleported: boolean, dt: number): ClipChoice | null {
   const { asset } = inst, worn = motionOf(asset), a = asset.clipAliases, base = plan.base.clip
   const fits = !!worn && plan.state === 'locomotion' && lodTier === 0 && !override?.clip && !p.crouching && !p.frame && !p.inCar && !p.carEntry && !p.struck && !p.carry && (p.down ?? 0) < 0.05 &&
-    (!armed(p) || followsTravel(p)) && !isAimingFacing(p) && plan.upper !== plan.base &&
+    // Below run pace on release the graph uses Idle for both layers. A lowered sidearm only needs its arm.
+    (!armed(p) || followsTravel(p)) && !isAimingFacing(p) && (plan.upper !== plan.base || plan.upper.lowCarry) &&
     (base === a.idle || base === a.walk || base === a.briskWalk || base === a.stroll || base === a.run || base === a.sprint)
   if (!fits) {
     inst.matched = false
