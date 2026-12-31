@@ -1445,6 +1445,20 @@ await test('a capture without source: each engine pass is found by its labels, a
   assert.equal(depth.wgsl, (await extractEnginePassShaders('far', { pipeline: 'far depth' }))[0].wgsl)
 })
 
+await test('a capture without source: every pipeline of every engine pass is found from its own label alone', async () => {
+  let count = 0
+  for (const pass of ENGINE_PASSES) {
+    const specs = await extractEnginePassShaders(pass, pass === 'puffs' ? { pipeline: 'all' } : {})
+    for (const s of specs) {
+      const [got] = await extractFrameCapturePipelines({ passes: [{ label: 'x', pipelines: [pipe(s.label, undefined, [s.entryPoint], s.overrides)] }] })
+      assert.deepEqual([got.enginePass, got.entryPoint, got.overrides, got.ignoredConstants], [pass, s.entryPoint, s.overrides, []], s.label)
+      assert.equal(got.wgsl === s.wgsl, true, `${s.label} gets its own source`)
+      count++
+    }
+  }
+  assert.ok(count >= 108, `${count} pipelines`)
+})
+
 await test('a capture without source: a pipeline that no engine pass makes is a usage error, and a filter leaves it out', async () => {
   const none = bareCapture([
     { label: 'gi-vox-c0', pipelines: [pipe('gi-world-voxelize', 'gi-world-voxelize', ['cs_voxelize_world'])] },
@@ -1517,6 +1531,17 @@ await test('inspectFromFrame: exact constants reach the inspector, CLI edits go 
     assert.equal(m.variants[1].deltas.registers, 1)
     assert.match(formatReport(m), /ISA matrix \(.*raw-frame-shade\.json march-shade\)/)
     await assert.rejects(inspectFromFrame(file, { matrix, inspectWgsl: fakeInspector([]) }), (e) => e.exitCode === 2 && /needs one pipeline, and 3 match/.test(e.message))
+
+    // --replace edits the one pipeline: another that only matched the filter need not have the text.
+    const other = capture()
+    other.passes[2].pipelines[1].code = SHADE_WGSL.replace('f32(FLAGS)', '1.0')
+    writeFileSync(file, JSON.stringify(other))
+    seen = []
+    const replaced = { pipeline: 'march-shade', matrix, inspectWgsl: fakeInspector(seen) }
+    await inspectFromFrame(file, { ...replaced, replace: [['f32(FLAGS)', '2.0']] })
+    assert.deepEqual(seen.map((c) => c.wgsl.includes('vec4f(2.0)')), [true, true])
+    await assert.rejects(inspectFromFrame(file, { ...replaced, replace: [['NOPE', 'x']] }), (e) => e.exitCode === 2 && /Missing WGSL text/.test(e.message))
+    assert.equal(seen.length, 2, 'text that is missing there is refused before anything is inspected')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1543,6 +1568,12 @@ await test('--analyze-ir: every mode attaches irAnalysis, prints it, and does no
 
   const single = await inspectEnginePass('gtao', { pipeline: 'gtao-horizon-vis', analyzeIr: true, inspectWgsl: fakeInspector([]) })
   assert.match(formatReport(single), /SASS: 4 instructions[\s\S]*hot block block 0 @0x0000[\s\S]*WGSL \(estimate\)/)
+
+  // Without --entry the WGSL side counts from the entry point that was compiled, not from all of them.
+  const compiled = await inspectMatrix({ specs: [{ label: 'two', stage: 'fragment', overrides: { FLAGS: 1 }, wgsl: SHADE_WGSL }] }, [{ name: 'a' }], {
+    analyzeIr: true, inspectWgsl: async (w, o) => ({ ...await fakeInspector([])(w, o), entryPoint: 'fs' }),
+  })
+  assert.deepEqual(compiled.variants[0].executables[0].irAnalysis.wgslRisk.entryPoints, ['fs'])
 
   const none = await inspectEnginePass('gtao', { pipeline: 'gtao-horizon-vis', analyzeIr: true, inspectWgsl: fakeInspector([], { ir: null }) })
   assert.equal(none.executables[0].irAnalysis.available, false)

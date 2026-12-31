@@ -102,6 +102,50 @@ test('spills far apart make two clusters, and a lone one makes none', () => {
   assert.equal(analyzeSassIr(text, { top: 1 }).spillClusters.length, 1)
 })
 
+test('fixed stack slots: negative offsets and the uniform zero register count, a computed address does not', () => {
+  for (const line of ['STL [R1-0x10], R4 ;', 'LDL R4, [R1 - 0x10] ;', 'STL [R1+URZ+0x10], R5 ;', 'STL [R1+URZ], R5 ;', 'LDL R4, [R1+-0x8] ;', 'LDL R4, [R1] ;']) {
+    assert.deepEqual([analyzeSassIr(line).spills.fixedSlot, analyzeSassIr(line).spills.indexed], [1, 0], line)
+  }
+  for (const line of ['LDL R4, [R1+R2] ;', 'LDL R4, [R1+UR4+0x10] ;', 'LDL R4, [R10+0x10] ;']) {
+    assert.deepEqual([analyzeSassIr(line).spills.fixedSlot, analyzeSassIr(line).spills.indexed], [0, 1], line)
+  }
+})
+
+const irOf = (...texts: string[]) => analyzeExecutableIr({ internalRepresentations: texts.map((text) => ({ name: 'IR', isText: true, text })) })
+
+test('GLASM is not SASS: its registers are not allocated, so it must not read as zero spills', () => {
+  const body = 'TEMP R0;\nMOV.F R0, fragment.position;\nADD.F R0, R0, R0;\nTEX.F R0, R0, texture[0], 2D;\nEND\n'
+  for (const header of ['!!NVfp5.0', '!!NVcp5.0', '  !!NVvp5.0', '!!ARBfp1.0', '# made by the driver\n!!NVfp5.0']) {
+    const a = irOf(`${header}\nOPTION NV_bindless_texture;\n${body}`)
+    assert.ok(!a.available, header)
+    assert.match(a.reason, /GLASM \(NV_gpu_program assembly, !!(?:NV|ARB)\w+\.0\), not SASS/)
+  }
+  assert.ok(!irOf('!!NVfp5.0 TEMP R0; MOV.F R0, fragment.position; ADD.F R0, R0, R0; END').available)
+  assert.ok(!irOf(body).available, 'nor without its header')
+  // The SASS beside it is still read, in either order.
+  for (const texts of [[`!!NVfp5.0\n${body}`, LISTING], [LISTING, `!!NVfp5.0\n${body}`]]) {
+    const both = irOf(...texts)
+    assert.ok(both.available)
+    assert.equal(both.spills.total, 5)
+  }
+})
+
+test('prose that starts with an opcode is not SASS, and a short listing without addresses still is', () => {
+  for (const text of ['OUT of registers\nEXIT code 0', 'RED flag\nCALL failed', 'EXIT\nOUT', 'RET R1 is the stack pointer', 'NOTE R1 is the stack pointer', 'MOV R0;\nFOO R0;\nBAZ R1;\nQUX R2;']) {
+    const a = irOf(text)
+    assert.ok(!a.available, text)
+    assert.match(a.reason, /no NVIDIA SASS/)
+  }
+  for (const [text, count] of [
+    ['EXIT ;\nNOP ;\nMOV R0, R1 ;', 3], ['MOV R0, 0x1\nEXIT', 2], ['/*0000*/ EXIT ;', 1], ['FADD R0, R1.reuse, -R2\nMOV R20, 32@lo(fn)', 2],
+    ['LDG.E R0, desc[UR4][R2.64]\nAST a[0x70], R0\nBRA `(some_label)\nBMOV.32.CLEAR R2, B0\nBSYNC B0\nS2R R0, SR_TID.X', 6],
+  ] as const) {
+    const a = irOf(text)
+    assert.ok(a.available, text)
+    assert.equal(a.totalInstructions, count, text)
+  }
+})
+
 test('text without instructions gives zeros', () => {
   for (const text of ['', 'nothing here\n', '/* 0x000fe200078e00ff */']) {
     const a = analyzeSassIr(text)
@@ -201,6 +245,12 @@ test('a saved report of any mode: every executable, under the name nearest to it
   const found = analyzeSavedReport({ passes: { taa: { pipelines: [{ label: 'taa', executables }, { label: 'taa-meta', executables }] } } })
   assert.deepEqual(found.map((f) => f.label), ['taa [Fragment]', 'taa-meta [Fragment]'])
   assert.ok(found.every((f) => f.analysis.available))
+
+  // The WGSL counts from the entry point that was compiled, unless the caller names one.
+  const roots = (options: { wgsl: string; entryPoint?: string }) =>
+    analyzeSavedReport({ source: 'a.wgsl', entryPoint: 'fs', executables }, options)[0].analysis.wgslRisk?.entryPoints
+  assert.deepEqual(roots({ wgsl: WGSL }), ['fs'])
+  assert.deepEqual(roots({ wgsl: WGSL, entryPoint: 'cs' }), ['cs'])
 })
 
 test('the command: text and JSON in, summary and JSON out, exit 2 on a file it cannot use', () => {

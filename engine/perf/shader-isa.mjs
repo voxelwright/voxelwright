@@ -690,7 +690,7 @@ function withIrAnalysis(report, opts, wgsl) {
   return {
     ...report,
     executables: report.executables.map((e) => (
-      e.irAnalysis ? e : { ...e, irAnalysis: analyzeExecutableIr(e, { wgsl, entryPoint: opts.entryPoint }) }
+      e.irAnalysis ? e : { ...e, irAnalysis: analyzeExecutableIr(e, { wgsl, entryPoint: opts.entryPoint ?? report.entryPoint }) }
     )),
   }
 }
@@ -1456,8 +1456,8 @@ const wgslOf = (o) => [o.code, o.wgsl].find((v) => typeof v === 'string' && v.tr
 
 /** Start of a shader module, frame pass or pipeline label to the engine pass that makes it. The first match counts. */
 const CAPTURE_LABELS = [
-  [/^march-shade\b/, 'marchShade'], [/^march-vis\b/, 'marchVis'], [/^march-(refl|env-probe)\b/, 'marchRefl'],
-  [/^taa\b/, 'taa'], [/^puffs?\b/, 'puffs'], [/^paged-cascade-mips\b/, 'pagedCascadeMips'], [/^(far|hiz-spd)\b/, 'far'],
+  [/^march-(refl|env-probe|shade-tile-spans)\b/, 'marchRefl'], [/^march-?shade\b/i, 'marchShade'], [/^march-?vis\b/i, 'marchVis'],
+  [/^(taa|fsr)\b/, 'taa'], [/^(puffs?|billows|flame-tongues)\b/, 'puffs'], [/^paged-cascade-mips\b/, 'pagedCascadeMips'], [/^(far|hiz-spd)\b/, 'far'],
   [/^gi\b/, 'gi'], [/^(gtao|contact-shadow)\b/, 'gtao'], [/^froxel\b/, 'froxelFog'], [/^glow\b/, 'glow'],
 ]
 
@@ -1670,8 +1670,9 @@ function loadFrameCapture(filePath) {
 export async function inspectFromFrame(filePath, opts = {}) {
   const variants = opts.matrix === undefined ? null : validateMatrix(opts.matrix)
   const { abs, json } = loadFrameCapture(filePath)
-  // A variant's constants may be declared only by its own replacements, so the matrix layers the CLI's itself.
-  let specs = await extractFrameCapturePipelines(json, { ...opts, sourceLabel: abs, ...(variants ? { overrides: {} } : {}) })
+  // A variant's constants may be declared only by its own replacements, so the matrix layers the CLI's itself. It also
+  // makes the CLI's replacements, once the one pipeline is known: the others that match need not have the text.
+  let specs = await extractFrameCapturePipelines(json, { ...opts, sourceLabel: abs, ...(variants ? { overrides: {}, replace: undefined } : {}) })
   const frame = { file: abs, pipelines: specs.map(({ wgsl: _, ...spec }) => spec) }
   if (!variants) {
     const report = await inspectExtractedPassSpecs('frame', specs, opts)

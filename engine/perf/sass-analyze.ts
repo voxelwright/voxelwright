@@ -75,17 +75,31 @@ interface Parsed {
   instructions: SassInstruction[]
   /** Label to the index of the instruction after it. */
   labels: Map<string, number>
+  /** Why the text is not SASS, although lines of it may look like instructions. Null when nothing speaks against it. */
+  refused: string | null
 }
 
 const ADDRESS = /^(?:\/\*([0-9a-fA-F]+)\*\/|(?:0x)?([0-9a-fA-F]{4,16}):(?=\s))\s*/
 const LABEL = /^(\.?[A-Za-z_$][\w$.]*):$/
 const PREDICATE = /^@!?U?P(?:\d+|T)\s+/
 const OPCODE = /^([A-Z][A-Z0-9_]*(?:\.[A-Za-z0-9_]+)*)(?=[\s;,]|$)\s*(.*)$/
+/** Known opcodes that are also English words or opcodes of NVIDIA's older assembly: alone they do not prove SASS. */
+const COMMON_WORDS = new Set('ATOM BAR BFE BFI BREAK BRK CAL CALL CONT EXIT IPA JMP KIL KILL LD LDC LEA MATCH MEMBAR MOV NOP OUT RED RET SEL SHL SHR ST SYNC TEX TXD TXQ VOTE YIELD'.split(' '))
+/** The header of a program in ARB or NV_gpu_program assembly (GLASM). */
+const GLASM = /^\s*(!!(?:NV|ARB)[\w.]*)/m
+const FIRST_OPERAND = /^[-+~!|]*(?:(?:U?R(?:\d+|Z)|U?P(?:\d+|T)|SR_\w+|S?B\d+|CC|0x[\da-fA-F]+)\b|[a-z]{0,4}\[|`\(|\.L|\(\*)/
+/** A bare lower-case word. Modifiers (`R4.reuse`), relocations (`32@lo`) and memory spaces (`desc[`) are not one. */
+const PROSE = /(?<![\w.@])[a-z]{2,}(?!\w*\[)/
+const looksLikeOperands = (text: string): boolean => FIRST_OPERAND.test(text) && !PROSE.test(text.replace(/(?:`|@\w+)\([^)]*\)/g, ''))
 const OPERAND = /\b(?:U?R(?:\d+|Z)|U?P(?:\d|T)|SR_\w+)\b/
 
 function parseSass(text: string): Parsed {
   const instructions: SassInstruction[] = []
   const labels = new Map<string, number>()
+  const glasm = GLASM.exec(text)
+  if (glasm) return { instructions, labels, refused: `the driver returned GLASM (NV_gpu_program assembly, ${glasm[1]}), not SASS: it is written before registers are allocated and shows no spills` }
+  // An address or an opcode that only SASS has proves it. Without either, the text has to read like a listing.
+  let proven = false, shaped = false
   const lines = text.split(/\r\n?|\n/)
   for (let n = 0; n < lines.length; n++) {
     let rest = lines[n].trim()
@@ -106,14 +120,23 @@ function parseSass(text: string): Parsed {
     const op = OPCODE.exec(rest.replace(PREDICATE, ''))
     if (!op) continue
     const category = categoryOf(op[1])
-    // An unknown word is an instruction only when the line has the shape of one, so that headings are not counted.
-    if (category === null && address === null && !rest.endsWith(';') && !OPERAND.test(op[2])) continue
+    // Without an address or a semicolon the line must have the shape of an instruction, so that prose is not counted.
+    if (address === null && !rest.endsWith(';')) {
+      if (op[2] ? !looksLikeOperands(op[2]) : category === null) continue
+      if (category === null && !OPERAND.test(op[2])) continue
+    }
+    if (category !== null) {
+      proven ||= address !== null || !COMMON_WORDS.has(op[1].split('.', 1)[0])
+      shaped ||= op[2] !== ''
+    }
     instructions.push({
       index: instructions.length, line: n + 1, address, opcode: op[1],
       operands: op[2].replace(/;\s*$/, '').trim(), category: category ?? 'other',
     })
   }
-  return { instructions, labels }
+  const known = instructions.filter((i) => i.category !== 'other').length
+  const refused = proven || (shaped && known * 2 > instructions.length) ? null : 'the text the driver returned holds no NVIDIA SASS instruction'
+  return { instructions, labels, refused }
 }
 
 // ── Blocks and spills ────────────────────────────────────────────────────────
@@ -186,8 +209,11 @@ function jumpTarget(operands: string, labels: Map<string, number>, byAddress: Ma
 }
 
 /** Counts and locates local-memory traffic in SASS text. Text with no instruction in it gives zeros, not an error. */
-export function analyzeSassIr(text: string, { top = 5, clusterGap = 6 }: SassOptions = {}): SassAnalysis {
-  const { instructions, labels } = parseSass(text)
+export function analyzeSassIr(text: string, options: SassOptions = {}): SassAnalysis {
+  return analyzeParsed(parseSass(text), options)
+}
+
+function analyzeParsed({ instructions, labels }: Parsed, { top = 5, clusterGap = 6 }: SassOptions = {}): SassAnalysis {
   const mix: Record<Category, number> = {
     localMem: 0, tex: 0, surface: 0, globalMem: 0, sharedMem: 0, constMem: 0, control: 0, barrier: 0, fp32: 0,
     fp16: 0, fp64: 0, int: 0, special: 0, convert: 0, move: 0, predicate: 0, attribute: 0, subgroup: 0, nop: 0, other: 0,
@@ -208,7 +234,7 @@ export function analyzeSassIr(text: string, { top = 5, clusterGap = 6 }: SassOpt
     }
     if (i.category !== 'localMem') continue
     if (isStore(i)) stores++
-    if (/\[\s*R1\s*(?:\+\s*-?(?:0x)?[0-9a-fA-F]+\s*)?\]/.test(i.operands)) fixedSlot++
+    if (/\[\s*R1(?:\s*\+\s*URZ)?\s*(?:[+-]\s*-?(?:0x)?[0-9a-fA-F]+\s*)?\]/.test(i.operands)) fixedSlot++
   }
   for (const address of repeated) byAddress.delete(address)
 
@@ -576,24 +602,25 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 /**
  * Analyses the text a driver gave for one executable (`internalRepresentations` of `vk-shader-isa --dump-ir`). When it
- * gave several, the one with the most known SASS instructions is read. When it gave none, the result says so.
+ * gave several, the one with the most known SASS instructions is read. When none of them is SASS, the result says why.
  */
 export function analyzeExecutableIr(executable: unknown, { wgsl, entryPoint }: { wgsl?: string; entryPoint?: string } = {}): IrAnalysis {
   const wgslRisk = wgsl === undefined ? null : analyzeWgslRisk(wgsl, { entryPoint })
   const listed = isRecord(executable) && Array.isArray(executable.internalRepresentations) ? executable.internalRepresentations : []
   let best: { representation: string; known: number; sass: SassAnalysis } | null = null
-  let texts = 0
+  const refusals: string[] = []
   for (const ir of listed) {
     if (!isRecord(ir) || typeof ir.text !== 'string' || !ir.text.trim()) continue
-    texts++
-    const sass = analyzeSassIr(ir.text)
+    const parsed = parseSass(ir.text)
+    if (parsed.refused) { refusals.push(parsed.refused); continue }
+    const sass = analyzeParsed(parsed)
     const known = sass.totalInstructions - sass.mix.other
     if (known > (best?.known ?? 0)) best = { representation: typeof ir.name === 'string' ? ir.name : 'IR', known, sass }
   }
   if (best) return { available: true, representation: best.representation, ...best.sass, wgslRisk }
   return {
     available: false,
-    reason: texts ? 'the text the driver returned holds no NVIDIA SASS instruction' : 'the driver returned no text representation',
+    reason: refusals.find((r) => r.includes('GLASM')) ?? refusals[0] ?? 'the driver returned no text representation',
     wgslRisk,
   }
 }
@@ -641,18 +668,22 @@ class UsageError extends Error {}
 
 export interface LabelledAnalysis { label: string; analysis: IrAnalysis }
 
-/** Every executable with a driver's text in a saved report, whatever mode of `shader-isa.mjs` saved it. */
+/**
+ * Every executable with a driver's text in a saved report, whatever mode of `shader-isa.mjs` saved it. The WGSL counts
+ * from `entryPoint`, or else from the one the report says was compiled.
+ */
 export function analyzeSavedReport(report: unknown, { wgsl, entryPoint }: { wgsl?: string; entryPoint?: string } = {}): LabelledAnalysis[] {
   const found: LabelledAnalysis[] = []
-  const visit = (node: unknown, label: string): void => {
-    if (Array.isArray(node)) { for (const item of node) visit(item, label); return }
+  const visit = (node: unknown, label: string, compiled?: string): void => {
+    if (Array.isArray(node)) { for (const item of node) visit(item, label, compiled); return }
     if (!isRecord(node)) return
     if (Array.isArray(node.internalRepresentations)) {
-      found.push({ label: typeof node.name === 'string' ? `${label} [${node.name}]` : label, analysis: analyzeExecutableIr(node, { wgsl, entryPoint }) })
+      found.push({ label: typeof node.name === 'string' ? `${label} [${node.name}]` : label, analysis: analyzeExecutableIr(node, { wgsl, entryPoint: entryPoint ?? compiled }) })
       return
     }
     const named = [node.label, node.source, node.name].find((v) => typeof v === 'string')
-    for (const child of Object.values(node)) visit(child, typeof named === 'string' ? named : label)
+    const entry = typeof node.entryPoint === 'string' ? node.entryPoint : compiled
+    for (const child of Object.values(node)) visit(child, typeof named === 'string' ? named : label, entry)
   }
   visit(report, 'shader')
   return found
