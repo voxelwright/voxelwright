@@ -1,6 +1,7 @@
 // #2969. A local tool owns one press until hit, miss or interruption. Only a
 // completed solo mover step can deliver it. Sleeping walkers omit LIVE, so
 // retain confirmed support for that body, never its previous running speed.
+import { EVENT_BANNER_SLOT, eventBannerView, renderEventBanner, type EventBannerView } from '../../../../../engine/page/hud-shell.ts'
 import type { Input, Mode } from '../../../../../engine/page/input.ts'
 import type { Core } from '../../../../../engine/page/main/types.ts'
 import { passiveMode } from '../../../../../engine/page/passive.ts'
@@ -21,6 +22,33 @@ export function strikeEnabled(query: URLSearchParams, realm: string | undefined,
   return realm === 'sf' && !released && !shared && query.get('poweredStrike') === '1'
 }
 
+const banner = (headline: string, detail: string, progress?: number) =>
+  eventBannerView({ tone: 'mission', headline, detail, progress }, 0)
+const ready = banner('Ready', 'Release', 1), released = banner('Strike', 'Released')
+
+// One live strip in the existing desktop/phone notice stack. Keep it out
+// of the timed notice queue so a long hold can't expire or evict a notice.
+export function strikeHud(notices: HTMLElement, tool: ReturnType<typeof localStrike>) {
+  const strip = document.createElement('div')
+  strip.className = 'vx-event-banner vx-machined sm'
+  Object.assign(strip.dataset, { panel: 'powered-strike', slot: EVENT_BANNER_SLOT, vxSurface: 'hardware', vxGpuReady: '', vxGlass: '', vxDepth: '3' })
+  strip.style.cssText = 'width: 160px; max-width: 100%; padding-inline: 10px; font-variant-numeric: tabular-nums'
+  strip.innerHTML = '<span class="vx-event-banner-title"></span><span class="vx-event-banner-detail" style="color:var(--vx-hw-ink)"></span>'
+  const detail = strip.querySelector('.vx-event-banner-detail')!
+  let shown: EventBannerView | null = null
+  return (gapMs: number) => {
+    const view = tool.feedback(gapMs)
+    if (view === shown || (view?.fill != null && view.fill === shown?.fill)) return
+    shown = view
+    if (!view) { strip.remove(); return }
+    // Announce the change to ready once, without reading each percentage.
+    const hideNumber = view.fill !== null && view.fill < 1 ? 'true' : null
+    if (detail.ariaHidden !== hideNumber) detail.ariaHidden = hideNumber
+    renderEventBanner(strip, view)
+    if (!strip.parentNode) notices.append(strip)
+  }
+}
+
 export function localStrike(
   controls: Pick<Input, 'push' | 'live' | 'movementBlocked'>, me: Me,
   core: Pick<Core, 'world_kind' | 'world_stops'>,
@@ -34,7 +62,9 @@ export function localStrike(
   })
   let leave: (() => void) | null = null
   let grounded = 0, owner = 0, pressed = false, pending = false
+  let result: { id: number; view: EventBannerView; leftMs: number; shown: boolean } | null = null
   const cancel = () => {
+    result = null
     owner = 0
     pending = pressed = false
     advance(0, false, null, true)
@@ -50,7 +80,7 @@ export function localStrike(
   const mode: Mode = {
     name: 'fighting', keepHeld: true, cancel,
     pointerDown() {
-      if (!owner && allowed()) { owner = me.id; pending = pressed = true }
+      if (!owner && allowed()) { result = null; owner = me.id; pending = pressed = true }
       return true
     },
     pointerUp() {
@@ -67,6 +97,22 @@ export function localStrike(
   }
   return {
     tool: { name: 'Powered Strike', use: () => null },
+    feedback(gapMs: number) {
+      // Only the brief result ages on HUD frames. Neither the hold nor
+      // the contact window advances until the mover replies.
+      if (result) {
+        if (result.shown) result.leftMs -= gapMs
+        result.shown = true
+        if (result.leftMs <= 0 || result.id !== me.id || !allowed()) result = null
+        return result?.view ?? null
+      }
+      if (!owner || owner !== me.id || !allowed()) return null
+      if (!pressed) return released
+      const charge = advance.charge() ?? 0
+      if (charge === 1) return ready
+      const percent = Math.min(99, Math.round(charge * 100))
+      return banner('Charging', `${percent}%`, percent / 100)
+    },
     pick(selected: boolean) {
       cancel()
       if (!selected) { leave?.(); leave = null; return }
@@ -94,7 +140,13 @@ export function localStrike(
       // when the button already came up between two physics replies.
       if (pending && !pressed) advance(dt, true, runner)
       pending = false
-      if (advance(dt, pressed, runner)) cancel()
+      const event = advance(dt, pressed, runner)
+      if (!event) return
+      cancel()
+      if (event.outcome !== 'cancelled') {
+        const missed = event.outcome === 'miss'
+        result = { id: me.id, view: banner('Strike', missed ? 'Missed' : 'Contact'), leftMs: missed ? 900 : 450, shown: false }
+      }
     },
   }
 }
