@@ -13,7 +13,7 @@ import { mirrorPage } from '../test/lib/mirror.ts'
 import { plain } from '../player/serve.ts'
 import type { TurnOptions, Vec3 } from './shapes.ts'
 import { streetCore, type StreetGraph } from './street-core.ts'
-import { settleStreet, streetFrame, watchStreetFrame } from './street-frame.ts'
+import { settleStreet, streetFrame, streetShotUrl, verifyStreetCamera, watchStreetFrame } from './street-frame.ts'
 import type { Browser } from 'playwright'
 
 /** A street of the recognition panel (bay/neighbourhoods.json): the photograph it is compared with, and which way that looks, in degrees. */
@@ -104,9 +104,19 @@ try {
   const page = await context.newPage(), errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const start = cameras[0]
-  await page.goto(site.url + '/sf/index.html?intro=0&arrival=0&first=0&fly=1&hour=12.5&street=0&people=0&sound=0&scale=1&at=' +
-    [start.x, start.y, start.z] + arg('query', ''))
-  await page.waitForFunction(() => globalThis.engine?.seen?.first, null, { timeout: 180_000 })
+  await page.goto(streetShotUrl(site.url, start, arg('query', '')))
+  // The first picture can come before the controls do in a build older than #3024, where a write to them is lost.
+  // `hasStreetCameraControls` (street-frame.ts) again, inline: this function runs in the page.
+  await page.waitForFunction(() => {
+    const e = globalThis.engine
+    return e?.seen?.first && ['fov', 'hour', 'flags'].every((key) => {
+      for (let o: object | null = e; o; o = Object.getPrototypeOf(o)) {
+        const own = Object.getOwnPropertyDescriptor(o, key)
+        if (own) return typeof own.set === 'function'
+      }
+      return false
+    })
+  }, null, { timeout: 180_000 })
   await page.addStyleTag({ content: 'body > :not(canvas) {visibility:hidden!important}' })
   for (const { name, grade, ...camera } of cameras) {
     await page.evaluate(({ fov, ...pose }) => {
@@ -119,6 +129,7 @@ try {
     for (const size of [1, 2]) {
       await page.setViewportSize({ width: W * size, height: H * size })
       const info = await settleStreet(page)
+      verifyStreetCamera(camera, info, `${name} (${size}x)`, (W * size) / (H * size))
       if (info.release !== identity.release || info.width !== W * size || info.height !== H * size || errors.length) {
         throw Error('Incomplete ' + name + ' ' + JSON.stringify({ info, errors }))
       }
@@ -126,15 +137,18 @@ try {
       writeFileSync(join(out, name + (size === 2 ? '@2x' : '') + '.png'), png)
       if (size === 1) {
         const { grid, ...view } = await streetFrame(page, W, H, { first: Math.round(H * 0.45), dx: 12, dy: 9 })
+        verifyStreetCamera(camera, view, `${name} (frame)`, W / H)
         // An entire sidewalk can be in a building's shadow opposite a sunlit
         // carriageway. Give the contrast check an equally lit pair at these
         // same pixels. Keep both normal frames for every other measurement.
         const flags = await page.evaluate(() => globalThis.engine.flags)
+        if (typeof flags !== 'number') throw Error('Missing lighting flags at ' + name)
         let control = png
         if (flags & 1) {
           try {
             await page.evaluate(() => { globalThis.engine.flags &= ~1 })
             const sun = await settleStreet(page)
+            verifyStreetCamera(camera, sun, `${name} (@sun)`, W / H)
             if (sun.width !== W || sun.height !== H || sun.hour !== info.hour ||
                 JSON.stringify([sun.eye, sun.forward, sun.tanHalf]) !== JSON.stringify([info.eye, info.forward, info.tanHalf]) ||
                 await page.evaluate(() => globalThis.engine.flags & 1)) throw Error('Moved street lighting control at ' + name)

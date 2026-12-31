@@ -545,6 +545,7 @@ const ALL_CHECKS = [
   ['plaster-chrome', 'node', ['--test', 'test/plaster-chrome.mjs'], false, here, { noCore: true }],
   ['contrast-tuning', 'node', ['--test', 'test/contrast-tuning.mjs'], false, here, { noCore: true }],
   ['entrance-check', 'node', ['--test', 'test/entrance-check.mjs'], false, here, { noCore: true }],
+  ['street-frame-unit', 'node', ['--test', 'sf/street-frame.test.ts'], false, here, { noCore: true }],
   ['road-marks', 'node', ['--test', 'sf/road-marks-test.ts'], false, here, { noCore: true }],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
   ['cs-surface-gbuf', 'node', ['--test', 'test/cs-surface-gbuf.mjs'], false, here, { noCore: true }],

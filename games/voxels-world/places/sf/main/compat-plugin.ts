@@ -37,6 +37,8 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
     requires: ['place-runtime'],
     boot(ctx) {
       const { env, gpu: gpuSvc, camera: camSvc, compat } = ctx.services
+      const camera = camSvc.controller
+      if (!camera) throw new Error('compat-harness needs the camera, which boots before it')
       compat.mount()
       compat.define({
         get runtime() { return ctx.engine },
@@ -47,13 +49,13 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
         get shaders() { return gpuSvc.pipelines?.shaders ?? null },
         get settingsTrace() { return gpuSvc.pipelines?.settingsTrace() ?? null },
         get pipelines() { return gpuSvc.device ? getPipelineRegistrySnapshot(gpuSvc.device) : null },
-        pose: camSvc.controller!.pose,
+        pose: camera.pose,
         input: env.controls,
         hud: env.over,
-        view: camSvc.controller!.view,
+        view: camera.view,
         seen: env.seen,
         off: env.off,
-        first: camSvc.controller!.first,
+        first: camera.first,
         pace: {
           status: paceStatus,
           reset: paceReset,
@@ -65,6 +67,18 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
         },
         get scale() { return gpuSvc.graphics!.scale },
         set scale(v: number) { gpuSvc.graphics!.scale = v; env.pacing!.governor.pin(v) },
+        // Tier 2 defines these again over the same services (local-ui.ts, tools-api.ts). Until then a write must reach them too:
+        // on a facade with no setter it made a property that Tier 2 threw away (#3024).
+        get fov() { return camera.fov },
+        set fov(v: number) { camera.fov = v },
+        get rests() { return camera.rests },
+        set rests(on: boolean) { camera.rests = on },
+        get flags() { return env.flags },
+        set flags(v: number) { env.flags = v },
+        get hour() { return gpuSvc.atmos?.hour ?? null },
+        set hour(h: number | null) { gpuSvc.atmos?.setHour(h) },
+        get rain() { return gpuSvc.pipelines?.march.rain ?? 0 },
+        set rain(v: number) { if (gpuSvc.pipelines) gpuSvc.pipelines.march.rain = v },
         renderGraphStats: () => ({
           march: gpuSvc.pipelines?.march.renderGraphStats?.() ?? null,
           overlay: gpuSvc.overlayRenderer?.renderGraphStats?.() ?? gpuSvc.overlayRenderer?.renderGraph?.stats() ?? null,

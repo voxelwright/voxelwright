@@ -113,6 +113,7 @@ export const RULES = [
   [/^engine\/sf\/(ship-cars|factory-car|vlod-read)\.ts$/, "restocking and pinning mesh and 5-tier sculpted cars into an SF release (#584, #1214, #1260, #2161)", ['ship-cars', 'podium', 'valet-pipeline', 'valet-portraits', 'valet-drive', 'garage']],
   [/^engine\/page\/valet\/[^/]+\.json$/, 'what the Valet delivers and how it drives (#1861)', ['valet-pipeline', 'valet-drive', 'garage', 'drive-lab', 'fleet-handling']],
   [/^engine\/(sf\/release|bay\/(test_)?panel_gate)\.py$/, 'staging a release again with new parts, the generated city among them (#2844)', ['release-restock', 'ship-cars']],
+  [/^engine\/sf\/street-(frame|shots)(\.test)?\.ts$/, 'the street shots: the camera asked for and the one drawn (#3024)', ['types', 'street-frame-unit', 'street', ...REALM]],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(page\/sliced-upload\.ts|page\/sculpted-car-runtime\/(upload|residency)\.ts|test\/sliced-upload\.mjs)$/, 'car tiers written over frames, not in one task (#2269)', ['types', 'sliced-upload', 'car-read-ahead', 'sculpted-car-integration', 'sculpted-car-decode']],
   [/^engine\/(page\/sculpted-car-runtime\/read-ahead\.ts|test\/car-read-ahead\.mjs)$/, 'the next car decoded while one uploads (#2269)', ['types', 'car-read-ahead', 'sculpted-car-decode']],
