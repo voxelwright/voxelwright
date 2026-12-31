@@ -5,6 +5,8 @@ mod batches;
 mod gather;
 mod islands;
 mod post_solve;
+#[cfg(test)]
+mod rest_seat;
 
 #[cfg(test)]
 use batches::island_solver_schedule;
@@ -813,8 +815,53 @@ impl Bodies {
         // one beside it was otherwise a drum lying in the street, and the row of them stopped there.
         // Only what a blast threw: a drum that rolls over when it is set down does not.
         let lit: Vec<[i32; 3]> = runs.iter().filter(|r| body.thrown && charged(r.kind)).take(1).map(|r| [r.x0, r.y, r.z]).collect();
+        // A blast lump can span several unconnected pieces. After sampling and clipping, only
+        // face-connected cells share a foot. A touch against a wall cannot hold up a splinter.
+        let mut spill = Vec::new();
+        let mut spill_fire = Vec::new();
+        if body.lump && body.thrown && body.count < SMALL && !is_sbv && !pours(body.stuff) && lit.is_empty() {
+            let mut loose = crate::hash::FastSet::default();
+            let mut held = Vec::new();
+            for r in &runs {
+                for x in r.x0..r.x1 {
+                    let cell = [x, r.y, r.z];
+                    if self.ground.stops(x, r.y - 1, r.z) {
+                        held.push(cell);
+                    } else {
+                        loose.insert(cell);
+                    }
+                }
+            }
+            while let Some(c) = held.pop() {
+                if loose.is_empty() { break; }
+                for axis in 0..3 {
+                    for d in [-1, 1] {
+                        let mut next = c;
+                        next[axis] += d;
+                        if loose.remove(&next) {
+                            held.push(next);
+                        }
+                    }
+                }
+            }
+            // A contiguous run belongs to just one component. Preserve bottom-up order for heap.
+            if !loose.is_empty() {
+                runs.retain(|r| {
+                    if !loose.contains(&[r.x0, r.y, r.z]) { return true; }
+                    spill.extend((r.x0..r.x1).map(|x| ([x, r.y, r.z], r.kind)));
+                    false
+                });
+                spill_fire = self.fire.laying.extract_if(.., |c| loose.contains(c)).collect();
+            }
+        }
         self.fire_laid(Some(&runs));
         self.deliver_settled_runs(runs, is_sbv);
+        // Lay the supported siblings first so falling bits cannot occupy their cells.
+        if !spill.is_empty() {
+            self.fire.laying = spill_fire;
+            self.heap(&spill);
+            self.fire_laid(None);
+        }
         self.go_up(&lit);
         // Where it lies is told once more, so that it is drawn there until the cells are in the picture.
         let words = self.origin.placed(&body);
