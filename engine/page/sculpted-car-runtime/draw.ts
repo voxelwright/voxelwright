@@ -6,6 +6,7 @@ import {
 } from '../vehicle-damage-understructure.ts'
 import { SCULPTED_LOD_COUNT } from '../sculpted-car-decode.ts'
 import { sculptedVisiblePartRanges, type SculptedVisibleSpan } from '../sculpted-car-rig.ts'
+import type { HuskGlassFilter, HuskGlassSplit } from '../husk-street.ts'
 import type { GhostDraw } from '../ghost-look.ts'
 import { drawStats } from './stats.ts'
 import type { SculptedModelDrawStats } from './types.ts'
@@ -27,7 +28,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
   const underSpanScratch: UnderstructureVisibleSpan[] = []
   const visibleSpanScratch: SculptedVisibleSpan[] = []
 
-  function tallyDraws(slot: SculptedModelSlot): SculptedModelDrawStats {
+  function tallyDraws(slot: SculptedModelSlot, split?: HuskGlassSplit): SculptedModelDrawStats {
     // Precompute frame draw/triangle stats matching what `draw()` will issue (intact + damaged, settled + fading).
     const tallyRanges = (ranges: readonly TierInstanceRange[], perCarDamaged: boolean) => {
       for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
@@ -37,43 +38,23 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
         const batches = tier.batches
         for (let bi = 0; bi < batches.length; bi++) {
           const batch = batches[bi]
+          const glass = batch.glass && batch.group ? split : undefined
           let run = 0
+          let runCockpit = false
           for (let k = 0; k < range.count; k++) {
             const inst = range.first + k
             const partMask = slot.instPartMask[inst]
             const shattered = slot.instShatteredGlass[inst]
             const panes = slot.instShatteredPanes[inst]
-            if (perCarDamaged) {
-              if (partMask === 0xffffffff && shattered === 0 && panes === 0) {
-                slot.drawsNow++
-                slot.damagedDrawsNow++
-                if (!batch.glass) slot.solidDrawsNow++
-                slot.trianglesNow += batch.count / 3
-              } else {
-                const spans = sculptedVisiblePartRanges(
-                  batch.partRanges,
-                  partMask,
-                  shattered,
-                  batch.glass || tier.tierKind === 'coarse',
-                  visibleSpanScratch,
-                  panes,
-                )
-                for (let si = 0; si < spans.length; si++) {
-                  slot.drawsNow++
-                  slot.damagedDrawsNow++
-                  if (!batch.glass) slot.solidDrawsNow++
-                  slot.trianglesNow += spans[si].count / 3
-                }
-              }
-              continue
+            const cockpit = glass !== undefined && slot.ordered[inst].car.key === glass.carKey
+            const masked = partMask !== 0xffffffff || shattered !== 0 || panes !== 0
+            if (run > 0 && (masked || cockpit !== runCockpit)) {
+              slot.drawsNow++
+              if (!batch.glass) slot.solidDrawsNow++
+              slot.trianglesNow += (batch.count * run) / 3
+              run = 0
             }
-            if (partMask !== 0xffffffff || shattered !== 0 || panes !== 0) {
-              if (run > 0) {
-                slot.drawsNow++
-                if (!batch.glass) slot.solidDrawsNow++
-                slot.trianglesNow += (batch.count * run) / 3
-                run = 0
-              }
+            if (masked) {
               const spans = sculptedVisiblePartRanges(
                 batch.partRanges,
                 partMask,
@@ -82,13 +63,25 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
                 visibleSpanScratch,
                 panes,
               )
+              if (!spans.length) continue
               for (let si = 0; si < spans.length; si++) {
                 slot.drawsNow++
+                if (perCarDamaged) slot.damagedDrawsNow++
                 if (!batch.glass) slot.solidDrawsNow++
                 slot.trianglesNow += spans[si].count / 3
               }
+            } else if (perCarDamaged) {
+              slot.drawsNow++
+              slot.damagedDrawsNow++
+              if (!batch.glass) slot.solidDrawsNow++
+              slot.trianglesNow += batch.count / 3
             } else {
+              runCockpit = cockpit
               run++
+            }
+            if (glass) {
+              if (cockpit) glass.hasCockpit = true
+              else glass.hasOther = true
             }
           }
           if (run > 0) {
@@ -162,6 +155,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     wantGlass: boolean,
     boundPipeRef: { bound: boolean },
     perCarDamaged: boolean,
+    filter?: HuskGlassFilter,
   ): void {
     if (range.count <= 0) return
     let boundGeo = false
@@ -170,6 +164,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
       if (perCarDamaged) {
         for (let k = 0; k < range.count; k++) {
           const inst = range.first + k
+          if (filter && (slot.ordered[inst].car.key === filter.carKey) !== (filter.mode === 'only')) continue
           const crashView = slot.instCrashViews[inst]
           const prevCrashView = slot.instPrevCrashViews[inst] ?? damageBridge.fallbackView
           const bg = crashView ? damagedBatchGroupFor(slot, tier, batch, crashView, prevCrashView) : batch.group
@@ -241,6 +236,10 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
 
       for (let k = 0; k < range.count; k++) {
         const inst = range.first + k
+        if (filter && (slot.ordered[inst].car.key === filter.carKey) !== (filter.mode === 'only')) {
+          flushIntact()
+          continue
+        }
         const partMask = slot.instPartMask[inst]
         const shattered = slot.instShatteredGlass[inst]
         const panes = slot.instShatteredPanes[inst]
@@ -278,7 +277,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
   }
 
-  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive = false): void {
+  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive = false, filter?: HuskGlassFilter): void {
     if (state.unloaded || !frame.worldGroup) return
     const wantGlass = kind === 'glass'
     const useReact = wantGlass && Boolean(frame.velocityFlag) && withReactive
@@ -317,7 +316,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
         for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
           const tier = slot.tiers[tierIdx]
           if (!tier) continue
-          recordTierBatches(pass, settledPipe, slot, tier, slot.settledRanges[tierIdx], wantGlass, boundRef, false)
+          recordTierBatches(pass, settledPipe, slot, tier, slot.settledRanges[tierIdx], wantGlass, boundRef, false, filter)
         }
       }
     }
@@ -331,7 +330,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
         for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
           const tier = slot.tiers[tierIdx]
           if (!tier) continue
-          recordTierBatches(pass, damagedSettledPipe, slot, tier, slot.damagedSettledRanges[tierIdx], wantGlass, boundRef, true)
+          recordTierBatches(pass, damagedSettledPipe, slot, tier, slot.damagedSettledRanges[tierIdx], wantGlass, boundRef, true, filter)
         }
       }
     }
@@ -345,7 +344,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
         for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
           const tier = slot.tiers[tierIdx]
           if (!tier) continue
-          recordTierBatches(pass, ditherPipe, slot, tier, slot.fadingRanges[tierIdx], wantGlass, boundRef, false)
+          recordTierBatches(pass, ditherPipe, slot, tier, slot.fadingRanges[tierIdx], wantGlass, boundRef, false, filter)
         }
       }
     }
@@ -359,7 +358,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
         for (let tierIdx = 0; tierIdx < SCULPTED_LOD_COUNT; tierIdx++) {
           const tier = slot.tiers[tierIdx]
           if (!tier) continue
-          recordTierBatches(pass, damagedDitherPipe, slot, tier, slot.damagedFadingRanges[tierIdx], wantGlass, boundRef, true)
+          recordTierBatches(pass, damagedDitherPipe, slot, tier, slot.damagedFadingRanges[tierIdx], wantGlass, boundRef, true, filter)
         }
       }
     }

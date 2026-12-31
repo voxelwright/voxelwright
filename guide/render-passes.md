@@ -50,7 +50,11 @@ Adjacent passes sharing `(scene-color, taa-reactive)` attachments auto-merge int
 
 With volumetric fog active, SF draws the prepared wire ribbons once in `post-froxel-wires`, after the background fog and before plugins and temporal resolve. This also applies on frames that reuse the previous volume. Each fragment samples the integrated volume at its own forward distance (`NEAR / position.z`). Its coverage weights both the transmitted material colour and the scattered light. The uncovered part keeps the fogged background, even where a cable crosses from a wall into the sky.
 
-Wires depth-test without writing depth and supply motion vectors when temporal resolve is active. From the seat, the refraction snapshot and vehicle panes follow the wires so the windshield can show them. Other depthless effects such as smoke and passive characters still draw earlier and can appear behind a wire. With volumetric fog disabled, wires remain in the shared overlay pass.
+Wires depth-test without writing depth and supply motion vectors when temporal resolve is active. In cockpit view (`alive.inside`), only the sculpted car whose mesh key matches `alive.riding.id` draws its glass after the wires. This includes mirrors and ceramic frit, even when the windshield is broken. All other sculpted glass uses the early refraction snapshot and writes its reactive mask before fog. Voxel glass stays early too, including falling pieces. Its nearest-depth shader already discards panes when the eye is inside the piece.
+
+The order is street glass, background fog, wires, then cockpit glass. With refraction enabled, each group with visible sculpted glass takes a snapshot immediately before drawing, reusing the same texture. The cockpit snapshot includes the fogged wires. Fog preserves the early reactive mask, and the cockpit pass loads the result. Without refraction or a reactive attachment the cockpit shares the wire pass. With volumetric fog disabled, wires remain in the shared overlay pass.
+
+Chase view keeps all glass early. A foreground surface that leaves depth unchanged, such as exterior sculpted glass, smoke or a passive character, can still appear behind a wire. The same limitation applies to tint seen from inside a voxel vehicle.
 
 ## Pre-bloom driving, combat & atmosphere optics Render Graphs (`#1566`, `#1567`, `#1568`)
 

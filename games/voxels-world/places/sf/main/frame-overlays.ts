@@ -210,6 +210,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     sceneColorUvScale: null,
     sceneColorUvClamp: null,
   }
+  const streetGlass = { carKey: 0, mode: 'except' as const, hasCockpit: false, hasOther: false }
+  const cockpitGlass = { carKey: 0, mode: 'only' as const }
   const huskDriverScratch = { carKey: 0, rpm: 0, kmh: 0, gear: 0, throttle: 0 }
   const probeSizeScratch: [number, number, number] = [44, 15, 20]
   const probeOffScratch: [number, number, number] = [0, 7, 0]
@@ -269,17 +271,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const lateColor = loadColor(), lateVelocity = loadColor(), lateReactive = loadColor()
   const lateTargets = [[lateColor], [lateColor, lateVelocity], [lateColor, lateVelocity, lateReactive]]
   const wireDepth: GPURenderPassDepthStencilAttachment = { view: null as unknown as GPUTextureView, depthReadOnly: true }
-  const paneDepth: GPURenderPassDepthStencilAttachment = { view: null as unknown as GPUTextureView, depthLoadOp: 'load', depthStoreOp: 'store' }
-  const lateDesc: GPURenderPassDescriptor = { colorAttachments: lateTargets[0] }
-  const beginLate = (frame: OverlayFrameInput, label: string, reactive: GPUTextureView | null, voxelGlass: boolean) => {
+  const lateDesc: GPURenderPassDescriptor = { colorAttachments: lateTargets[0], depthStencilAttachment: wireDepth }
+  const beginLate = (frame: OverlayFrameInput, label: string, reactive: GPUTextureView | null) => {
     const { to, encoder, taaActive } = frame
     lateColor.view = to.color
     if (taaActive) lateVelocity.view = march.velocityView
     if (reactive) lateReactive.view = reactive
     lateDesc.label = label
     lateDesc.colorAttachments = lateTargets[reactive ? 2 : taaActive ? 1 : 0]
-    lateDesc.depthStencilAttachment = voxelGlass ? paneDepth : wireDepth
-    lateDesc.depthStencilAttachment.view = to.depth
+    wireDepth.view = to.depth
     const pass = encoder.beginRenderPass(lateDesc)
     pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
     pass.setScissorRect(0, 0, to.size[0], to.size[1])
@@ -699,6 +699,53 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       piecesMainRingScratch.tubeLights = march.tubeLights.buffer
       const drawPieces = Boolean(!showSource && falling && !off.has('pieces') && !off.has('fine') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, activeProbe ? undefined : encoder, overlayTemporal, true, piecesMainRingScratch))
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
+      // Analytic overhead catenary wires (#836) + dynamic GPU spring-mass cloth street banners (#1561).
+      let drawWires = false
+      let drawBanners = false
+      const bannersWanted = Boolean(
+        !podiumActive && march.tubeLights.darkBackdrop <= 0.01 && !isDebugOrPlain
+        && clothBanners && clothBanners.count > 0 && !phone && !off.has('wind') && !off.has('banners')
+        && ((frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)).windField || query.get('wind') === '1' || query.get('banners') === '1'),
+      )
+      if ((catenaryWanted && catenaryWires && catenaryWires.count > 0) || bannersWanted) {
+        const sunC = march.overlaySun
+        const ambC = march.overlayAmbient
+        const horC = march.overlayHorizon
+        const fogC = march.overlayFogTint
+        const fogAir = fogLvl * (1 - 0.85 * getSkyControls().fogLowLying * fogBank(fogLvl))
+        const fogMix = Math.min(1, fogAir * 1.15 + march.rain * 0.55 + march.cloud * 0.35)
+        const gMix = goldenHaze * (1 - fogMix)
+        // Ground distant wire haze in shaded ambient + damped horizon/fog so wires never glow brighter than shadowed streets behind them (`froxelFog` also runs after `overlay-tbdr`).
+        const hScale = 0.24 + 0.20 * fogMix
+        catenaryHazeScratch[0] = ambC[0] * 0.32 + (horC[0] + (fogC[0] - horC[0]) * fogMix) * hScale + gMix * 0.14
+        catenaryHazeScratch[1] = ambC[1] * 0.32 + (horC[1] + (fogC[1] - horC[1]) * fogMix) * hScale + gMix * 0.07
+        catenaryHazeScratch[2] = ambC[2] * 0.32 + (horC[2] + (fogC[2] - horC[2]) * fogMix) * hScale - gMix * 0.03
+        const hazeNear = fogLvl > 0.45 ? 240 : 360
+        const hazeDensity = 0.00007 * aerialStrength + gMix * 0.00010 + fogAir * 0.00042 + march.rain * 0.00022
+        catenarySunScratch[0] = sunC[0]; catenarySunScratch[1] = sunC[1]; catenarySunScratch[2] = sunC[2]
+        catenaryAmbientScratch[0] = ambC[0]; catenaryAmbientScratch[1] = ambC[1]; catenaryAmbientScratch[2] = ambC[2]
+        catenaryLightingScratch.sunDir = march.sun.s
+        catenaryLightingScratch.hazeDensity = hazeDensity
+        catenaryLightingScratch.hazeNear = hazeNear
+        catenaryLightingScratch.day = march.day
+        catenaryLightingScratch.goldenLow = shownLow * march.day * shownDirect * (1 - fogMix * 0.85)
+        catenaryLightingScratch.fadeStart = phone ? 1100 : 1500
+        catenaryLightingScratch.maxDist = phone ? 1900 : 2750
+        if (catenaryWanted && catenaryWires && catenaryWires.count > 0) {
+          drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
+        }
+        if (bannersWanted && clothBanners) {
+          drawBanners = clothBanners.prepare(to, v, catenaryLightingScratch as CatenaryLighting, overlayTemporal)
+        }
+      }
+      lastCatenaryActive = drawWires
+      // A carried volume still composites every frame. Never use the refresh flag to select this route.
+      const wireFog = drawWires && frameInput.froxelFogActive && !frameInput.studioDarkBackdrop ? froxelFog : null
+      const inlineWires = drawWires && !wireFog
+      // Only a prepared fogged wire needs a separate cockpit snapshot. Living mesh keys are
+      // physical thing IDs, independent of driver telemetry and of the street car's plate.
+      const cockpitKey = wireFog && ph?.alive.inside ? ph.alive.riding?.id : undefined
+      if (cockpitKey !== undefined) streetGlass.carKey = cockpitGlass.carKey = cockpitKey
       // Generated cars drawn as their HSK1 meshes on the street (#961, `?huskCar=` / `?huskCars=`): intact voxel looks were hidden in collectAll.
       // Prepare the opaque scene-color snapshot for vehicle glass refraction on tier >= med (1x1 fallback + 0 copy cost on min/low, #2181).
       const husk = huskActive; let drawHusk = false
@@ -789,6 +836,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         } else {
           h.driver = undefined
         }
+        h.glassSplit = cockpitKey === undefined ? undefined : streetGlass
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
         const wheelSparks = husk.wheelSparks?.()
         if (wheelSparks && wheelSparks.length > 0 && debris && !huskReducedMotion?.matches && dt > 0) {
@@ -891,49 +939,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (treeWorld) streetTrees.followEdits(treeWorld)
         drawStreetTrees = streetTreeView.prepare(to, v, streetTrees, march, seconds, overlayTemporal)
       }
-      // Analytic overhead catenary wires (#836) + dynamic GPU spring-mass cloth street banners (#1561).
-      let drawWires = false
-      let drawBanners = false
-      const bannersWanted = Boolean(
-        !podiumActive && march.tubeLights.darkBackdrop <= 0.01 && !isDebugOrPlain
-        && clothBanners && clothBanners.count > 0 && !phone && !off.has('wind') && !off.has('banners')
-        && ((frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)).windField || query.get('wind') === '1' || query.get('banners') === '1'),
-      )
-      if ((catenaryWanted && catenaryWires && catenaryWires.count > 0) || bannersWanted) {
-        const sunC = march.overlaySun
-        const ambC = march.overlayAmbient
-        const horC = march.overlayHorizon
-        const fogC = march.overlayFogTint
-        const fogAir = fogLvl * (1 - 0.85 * getSkyControls().fogLowLying * fogBank(fogLvl))
-        const fogMix = Math.min(1, fogAir * 1.15 + march.rain * 0.55 + march.cloud * 0.35)
-        const gMix = goldenHaze * (1 - fogMix)
-        // Ground distant wire haze in shaded ambient + damped horizon/fog so wires never glow brighter than shadowed streets behind them (`froxelFog` also runs after `overlay-tbdr`).
-        const hScale = 0.24 + 0.20 * fogMix
-        catenaryHazeScratch[0] = ambC[0] * 0.32 + (horC[0] + (fogC[0] - horC[0]) * fogMix) * hScale + gMix * 0.14
-        catenaryHazeScratch[1] = ambC[1] * 0.32 + (horC[1] + (fogC[1] - horC[1]) * fogMix) * hScale + gMix * 0.07
-        catenaryHazeScratch[2] = ambC[2] * 0.32 + (horC[2] + (fogC[2] - horC[2]) * fogMix) * hScale - gMix * 0.03
-        const hazeNear = fogLvl > 0.45 ? 240 : 360
-        const hazeDensity = 0.00007 * aerialStrength + gMix * 0.00010 + fogAir * 0.00042 + march.rain * 0.00022
-        catenarySunScratch[0] = sunC[0]; catenarySunScratch[1] = sunC[1]; catenarySunScratch[2] = sunC[2]
-        catenaryAmbientScratch[0] = ambC[0]; catenaryAmbientScratch[1] = ambC[1]; catenaryAmbientScratch[2] = ambC[2]
-        catenaryLightingScratch.sunDir = march.sun.s
-        catenaryLightingScratch.hazeDensity = hazeDensity
-        catenaryLightingScratch.hazeNear = hazeNear
-        catenaryLightingScratch.day = march.day
-        catenaryLightingScratch.goldenLow = shownLow * march.day * shownDirect * (1 - fogMix * 0.85)
-        catenaryLightingScratch.fadeStart = phone ? 1100 : 1500
-        catenaryLightingScratch.maxDist = phone ? 1900 : 2750
-        if (catenaryWanted && catenaryWires && catenaryWires.count > 0) {
-          drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
-        }
-        if (bannersWanted && clothBanners) {
-          drawBanners = clothBanners.prepare(to, v, catenaryLightingScratch as CatenaryLighting, overlayTemporal)
-        }
-      }
-      lastCatenaryActive = drawWires
-      // A carried volume still composites every frame. Never use the refresh flag to select this route.
-      const wireFog = drawWires && frameInput.froxelFogActive && !frameInput.studioDarkBackdrop ? froxelFog : null
-      const inlineWires = drawWires && !wireFog
       const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (drawBeacons ? 1024 : 0) | (inlineWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0) | (drawGlow ? 65536 : 0) | (drawStreetTrees ? 131072 : 0) | (drawFittings ? 262144 : 0)
       overlayPasses.mask = overlayMask | (wireFog ? 2048 : 0)
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (inlineWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0) + (drawGlow ? 1 : 0) + (drawStreetTrees ? 1 : 0) + (drawFittings ? 1 : 0)
@@ -946,13 +951,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawPeopleAux = Boolean(runOverlayAux && drawPeople && folk?.hasSkinned)
       const anyOverlayAux = drawSourceAux || drawHuskAux || drawPeopleAux
       const drawVoxelGlass = Boolean(drawPieces && falling?.hasGlass)
-      // In the seat the panes surround the eye. Include the ribbons in the refraction snapshot and
-      // let voxel glass lay down its nearest depth only after they have been seen through it.
-      const cockpitGlass = Boolean(wireFog && ph?.alive.inside)
       const sculptedGlass = drawHusk && (husk?.hasGlass ?? true)
-      const copySceneColorForGlass = Boolean(!cockpitGlass && sceneColorSnap.enabled && sculptedGlass)
+      const deferCockpit = sculptedGlass && cockpitKey !== undefined && streetGlass.hasCockpit
+      const earlyGlass = sculptedGlass && (!deferCockpit || streetGlass.hasOther)
+      const copySceneColorForGlass = sceneColorSnap.enabled && earlyGlass
       const glassReactiveView =
-        drawHusk && husk && taaActive && taaPass && husk.glassReactiveReady?.()
+        sculptedGlass && husk && taaActive && taaPass && husk.glassReactiveReady?.()
           ? taaPass.reactiveTarget(to.allocSize ?? to.size)
           : null
       const inlineCarplay = Boolean(overlayMask && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
@@ -1012,7 +1016,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
         if (drawGlow) glowing?.record(tail)
-        const glassInlineReactive = Boolean(copySceneColorForGlass && glassReactiveView && !drawSource && !drawVoxelGlass)
+        const glassInlineReactive = Boolean(copySceneColorForGlass && glassReactiveView && !drawSource)
         // Opaque -> scene-color snapshot copy -> transparent vehicle glass split (#2181, tier >= med, 0 copy cost on min/low).
         if (copySceneColorForGlass) {
           sceneColorCopyEncoder = encoder
@@ -1025,13 +1029,21 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
-        if (!cockpitGlass && drawHusk && husk) {
-          if (glassReactiveView && !glassInlineReactive) tail = overlayPass.carGlass(encoder, tail, to.size, glassReactiveView)
-          husk.recordGlass(tail, Boolean(glassReactiveView))
+        if (earlyGlass && husk) {
+          if (glassReactiveView && !glassInlineReactive) {
+            tail = overlayPass.carGlass(encoder, tail, to.size, glassReactiveView)
+            overlayPasses.passes++
+          }
+          husk.recordGlass(tail, Boolean(glassReactiveView), deferCockpit ? streetGlass : undefined)
           glassWroteReactive = Boolean(glassReactiveView)
-          if (glassReactiveView && !glassInlineReactive && drawVoxelGlass && falling) tail = overlayPass.tail(encoder, tail, to.size, false)
+          // Voxel glass has no third colour target. Drop it only after the sculpted draw.
+          if (glassReactiveView && drawVoxelGlass) {
+            tail = overlayPass.tail(encoder, tail, to.size, false)
+            overlayPasses.passes++
+          }
         }
-        if (!cockpitGlass && drawVoxelGlass && falling) falling.recordGlass(tail)
+        // Voxel fs_near already discards panes containing the eye. Other panes need their depth before fog.
+        if (drawVoxelGlass && falling) falling.recordGlass(tail)
         tail.end()
         if (anyOverlayAux) {
           // Declarative Render Graph auto-merges adjacent overlay-aux passes sharing `(surfaceAuxView, to.depth)` into ONE pass (#1495).
@@ -1103,26 +1115,18 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       resultScratch.lastCatenaryActive = lastCatenaryActive
       postFx.record(frameInput, resultScratch)
       if (wireFog && catenaryWires) {
-        // Keep compatible panes in the same pass. Only the snapshot and a change of reactive
-        // attachment require a split. Only a voxel pane may write depth.
-        const lateHusk = cockpitGlass && sculptedGlass ? husk : null
-        const lateVoxel = cockpitGlass && drawVoxelGlass ? falling : null
-        const splitGlass = lateHusk && (sceneColorSnap.enabled || glassReactiveView)
-        let pass = beginLate(frameInput, 'post-froxel-wires', null, Boolean(lateVoxel && !splitGlass))
+        let pass = beginLate(frameInput, 'post-froxel-wires', null)
         catenaryWires.record(pass, wireFog)
-        if (lateHusk) {
-          if (splitGlass) {
+        if (deferCockpit && husk) {
+          // Reuse the early snapshot texture after its readers finish. Without refraction or
+          // a reactive attachment the cockpit can share the wire pass and its read-only depth.
+          if (sceneColorSnap.enabled || glassReactiveView) {
             pass.end()
             if (sceneColorSnap.enabled) sceneColorCopy.copyFrom(encoder, to.texture, to.size)
-            pass = beginLate(frameInput, 'cockpit-glass', glassReactiveView, Boolean(lateVoxel && !glassReactiveView))
+            pass = beginLate(frameInput, 'cockpit-glass', glassReactiveView)
           }
-          lateHusk.recordGlass(pass, Boolean(glassReactiveView))
-          if (lateVoxel && glassReactiveView) {
-            pass.end()
-            pass = beginLate(frameInput, 'cockpit-voxel-glass', null, true)
-          }
+          husk.recordGlass(pass, Boolean(glassReactiveView), cockpitGlass)
         }
-        lateVoxel?.recordGlass(pass)
         pass.end()
       }
 
