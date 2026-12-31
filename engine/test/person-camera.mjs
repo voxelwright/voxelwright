@@ -122,6 +122,18 @@ for (const hz of [30, 60, 120]) {
   check(!missing && nearest > 32, `uphill at ${hz} Hz: ${missing} missing figures, nearest eye ${nearest.toFixed(2)} cells back`)
   smoothly(`uphill at ${hz} Hz`, r)
 }
+// A run off a ledge (the upper floor of the first box), down to the ground short of the wall across from it, then the body swung 6 cells back
+// towards the ledge for about a tenth of a second and on again, which is what the start of a wall climb does to it (#3096). The camera looks
+// ahead along the way the head goes: taking that short swing for a run at the ledge behind put the eye in the head, and nobody was drawn.
+for (const hz of [30, 60, 120]) {
+  const at = (t) => [1000, 1014 - 60 * Math.max(0, 1.2 - t) - 6 * smooth(1.35, 1.5, t) + 4 * smooth(1.6, 1.95, t), 40 * (1 - smooth(0.85, 1.2, t))]
+  let missing = 0, nearest = Infinity
+  const r = play({
+    dts: [1 / hz], at, yaw: () => PI, seconds: 2.5, kind: world(box(900, 1100, F, F + 40, 800, 990), box(900, 1100, F, F + 60, 1018, 1030)), grounded: true,
+    draw(me, figures) { if (!me.visible || figures.length !== 1) missing++; nearest = Math.min(nearest, me.back) },
+  })
+  check(!missing && nearest > 9 && r.inside === 0, `swung back from a wall towards a ledge at ${hz} Hz: ${missing} missing figures, nearest eye ${nearest.toFixed(2)} cells back, ${r.inside} frames in a wall`)
+}
 for (const view of ['wall', 'head', 'scoped']) {
   const kind = view === 'wall' ? world((_x, _y, z) => z >= 7) : world()
   let hidden = true

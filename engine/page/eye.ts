@@ -148,6 +148,10 @@ const COME = 42, STEEP = 45, SHALLOW = 22
 /** The furthest round and up it looks ahead of a turn (radians), the seconds it looks ahead along the way the head goes, and how far apart the places
  *  it looks from there are (cells, fixed on the ground as the ways round are): so close as far as `NEAR`, then every other one, and none past `FURTHEST`. */
 const ROUND_MOST = 0.85, UP_MOST = 0.36, ON_MOST = 1, PACES = 2, NEAR = 20, FURTHEST = 48
+/** It looks ahead at no more than KEPT_TIMES the speed the head has kept up: its speed that way, smoothed at KEPT (1/s), far slower than the one it
+ *  hears (HEARS). A wall climb begins by swinging the body about 6 cells back for a tenth of a second. Looked ahead along, that read as a fast run at
+ *  the wall behind, the eye went right onto the runner, and nobody that near is drawn (#3096). */
+const KEPT = 4, KEPT_TIMES = 2
 /** How fast the eye comes in, goes out again, and stops coming in for what has gone (1/s): three lags in a row, as the drive camera's. */
 const IN = 13, OUT = 4.4, STOP = 8, HEARS = 21
 /** The most one frame takes it from where its last speed would have (cells): a long frame holds much of a move, and is seen as a step of it. And how
@@ -189,7 +193,7 @@ export function footEye(stands: StandsFn): FootEye {
   // Whether something slim stands on the way straight back: it is seen past.
   let hides = false
   // The way back last frame and how fast it turns; where the head was and how fast it goes.
-  let roundWas = 0, turning = 0, upWas = 0, rising = 0, wasX = 0, wasY = 0, wasZ = 0, goX = 0, goZ = 0, farWas = 0
+  let roundWas = 0, turning = 0, upWas = 0, rising = 0, wasX = 0, wasY = 0, wasZ = 0, goX = 0, goZ = 0, keptX = 0, keptZ = 0, farWas = 0
   // How far aside of its way it is and how fast it goes there, and that as a step on the ground.
   const beside = new Float64Array(2)
   let besideX = 0, besideZ = 0
@@ -263,9 +267,9 @@ export function footEye(stands: StandsFn): FootEye {
       }
     }
     // And from where the head will be, as far as it can go.
-    const walks = Math.hypot(goX, goZ)
+    const goes = Math.hypot(goX, goZ), walks = Math.min(goes, KEPT_TIMES * Math.max(0, keptX * goX + keptZ * goZ) / Math.max(1e-3, goes))
     if (walks > 2) {
-      const dirX = goX / walks, dirZ = goZ / walks, here = head[0] * dirX + head[2] * dirZ, reach = Math.min(FURTHEST, walks * ON_MOST + PACES)
+      const dirX = goX / goes, dirZ = goZ / goes, here = head[0] * dirX + head[2] * dirZ, reach = Math.min(FURTHEST, walks * ON_MOST + PACES)
       way[0] = dirX * reach; way[1] = 0; way[2] = dirZ * reach
       const free = clearWay(stands, head, way) * reach
       // (Every other one of those further off will do.)
@@ -378,7 +382,7 @@ export function footEye(stands: StandsFn): FootEye {
       const goesOn = held, before = short
       let to = 0, put = !goesOn
       if (!held) {
-        turning = rising = goX = goZ = vel = push = pace = hidden = 0
+        turning = rising = goX = goZ = keptX = keptZ = vel = push = pace = hidden = 0
         beside.fill(0); besideX = besideZ = 0; kept = false
         seen.fill(-Infinity); afresh = -Infinity // (All of them, this once.)
         short = far - may(head, off, far, round, up)
@@ -387,6 +391,8 @@ export function footEye(stands: StandsFn): FootEye {
         const e = 1 - Math.exp(-dt * HEARS)
         turning += (turned / dt - turning) * e; rising += (rose / dt - rising) * e
         goX += (movedX / dt - goX) * e; goZ += (movedZ / dt - goZ) * e
+        const k = 1 - Math.exp(-dt * KEPT)
+        keptX += (movedX / dt - keptX) * k; keptZ += (movedZ / dt - keptZ) * k
         const sees = sight ? inSight(head, off, far, sight) : far
         // (To the side once it is in: on the way there it would go through the thing.)
         if (sight && keeps) { kept = true; keptAt = sees } else if (Math.abs(beside[0]) < 1) kept = false
