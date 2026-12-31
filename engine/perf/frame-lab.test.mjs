@@ -1,14 +1,19 @@
 // node engine/perf/frame-lab.test.mjs [--unit]
 // Live proof uses the kit's GPU turn for SF startup and all turns for timestamp measurements.
 import { strict as assert } from 'node:assert'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
 import { abba, checked, clockDriftWarning, comparePixels, encodePNG, matrixFor, pairedStats, pixelFormat,
   readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize } from './frame-lab-lib.mjs'
-import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, markdown, VIEWS, withFrame } from './frame-lab.mjs'
+import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, formatPassTimings, inspectReport, main, markdown, VIEWS, withFrame } from './frame-lab.mjs'
+
+const FRAME_LAB_CLI = fileURLToPath(new URL('./frame-lab.mjs', import.meta.url))
+const PERF_CLI = fileURLToPath(new URL('./cli.mjs', import.meta.url))
 
 const bytes = array => new Uint8Array(array.buffer)
 test('ABBA pairs adjacent runs in either order and reports paired savings', () => {
@@ -253,6 +258,266 @@ test('detectStaleLinkedDist checks engine/sf and engine/bay (never engine/page) 
     writeFileSync(join(localEngine, 'dist-sf', 'sf', 'index.html'), '<!doctype html>')
     assert.equal(detectStaleLinkedDist({ engineDir: localEngine, envDist: '', spawn: dirtySfSpawn }), null)
     assert.equal(detectStaleCoreWasm({ engineDir: localEngine, spawn: dirtyCoreSpawn }), null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('markdown default parity and --passes per-subpass formatting with escaping and missing-number guards', () => {
+  const rowWithPasses = {
+    name: 'no-MIRRORS',
+    differingPixels: 42,
+    totalPixels: 1000,
+    ...pairedStats([4.0, 3.0, 3.0, 4.0]),
+    passTimings: [
+      { label: 'march-vis-coarse', baseMs: 1.25, candMs: 0.95, medianSavedMs: 0.3, minSavedMs: 0.25, maxSavedMs: 0.35 },
+      { label: 'march-vis|edges\r\npass', baseMs: 2.75, candMs: NaN, medianSavedMs: undefined, minSavedMs: -0.1, maxSavedMs: Infinity },
+      { label: '', baseMs: 0.1, candMs: 0.1, medianSavedMs: 0, minSavedMs: 0, maxSavedMs: 0 },
+    ],
+  }
+  const rowWithoutPasses = {
+    name: 'unchanged',
+    differingPixels: 0,
+    totalPixels: 1000,
+    ...pairedStats([4.0, 4.0, 4.0, 4.0]),
+    passTimings: [],
+  }
+  const rows = [rowWithPasses, rowWithoutPasses]
+
+  // Default markdown(rows) is 100% byte-identical and omits subpass tables even when passTimings exist.
+  const expectedDefault = [
+    '| Variant | Base ms | Candidate ms | Median saved ms | Min saved | Max saved | Saved % | Differing / total |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| no-MIRRORS | 4.0000 | 3.0000 | 1.0000 | 1.0000 | 1.0000 | 25.00 | 42 / 1000 |',
+    '| unchanged | 4.0000 | 4.0000 | 0.0000 | 0.0000 | 0.0000 | 0.00 | 0 / 1000 |',
+  ].join('\n')
+  assert.equal(markdown(rows), expectedDefault)
+  assert.equal(markdown(rows, { passes: false }), expectedDefault)
+
+  // formatPassTimings renders only rows with non-empty passTimings, escaping pipes/CR/LF and handling non-finite values.
+  const sub = formatPassTimings(rows)
+  assert.ok(sub.includes('### Subpass timings: no-MIRRORS'))
+  assert.equal(sub.includes('### Subpass timings: unchanged'), false)
+  assert.ok(sub.includes('| Subpass | Base ms | Candidate ms | Median saved ms | Min saved | Max saved |'))
+  assert.ok(sub.includes('| march-vis-coarse | 1.2500 | 0.9500 | 0.3000 | 0.2500 | 0.3500 |'))
+  assert.ok(sub.includes('| march-vis\\|edges pass | 2.7500 | n/a | n/a | -0.1000 | n/a |'))
+  assert.ok(sub.includes('| (unlabelled) | 0.1000 | 0.1000 | 0.0000 | 0.0000 | 0.0000 |'))
+
+  const withPasses = markdown(rows, { passes: true })
+  assert.equal(withPasses, expectedDefault + '\n\n' + sub)
+
+  // Rows without any passTimings produce identical output with passes: true.
+  assert.equal(markdown([rowWithoutPasses], { passes: true }), markdown([rowWithoutPasses]))
+
+  // Default markdown(rows) preserves LF/CR/CRLF in variant names byte-identically to origin/main,
+  // while formatPassTimings sanitizes CR/LF inside subpass headings and labels.
+  const crlfRows = [
+    {
+      name: 'a\nb',
+      differingPixels: 1,
+      totalPixels: 10,
+      ...pairedStats([4.0, 3.0, 3.0, 4.0]),
+      passTimings: [{ label: 'sub\npass', baseMs: 1, candMs: 0.5, medianSavedMs: 0.5, minSavedMs: 0.5, maxSavedMs: 0.5 }],
+    },
+    {
+      name: 'c\rd',
+      differingPixels: 0,
+      totalPixels: 10,
+      ...pairedStats([4.0, 4.0, 4.0, 4.0]),
+      passTimings: [{ label: 'sub\rpass', baseMs: 1, candMs: 1, medianSavedMs: 0, minSavedMs: 0, maxSavedMs: 0 }],
+    },
+    {
+      name: 'e\r\nf|g',
+      differingPixels: 2,
+      totalPixels: 10,
+      ...pairedStats([4.0, 3.5, 3.5, 4.0]),
+      passTimings: [{ label: 'sub\r\npass|x', baseMs: 1, candMs: 0.8, medianSavedMs: 0.2, minSavedMs: 0.2, maxSavedMs: 0.2 }],
+    },
+  ]
+  const expectedCrlfDefault = [
+    '| Variant | Base ms | Candidate ms | Median saved ms | Min saved | Max saved | Saved % | Differing / total |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| a\nb | 4.0000 | 3.0000 | 1.0000 | 1.0000 | 1.0000 | 25.00 | 1 / 10 |',
+    '| c\rd | 4.0000 | 4.0000 | 0.0000 | 0.0000 | 0.0000 | 0.00 | 0 / 10 |',
+    '| e\r\nf\\|g | 4.0000 | 3.5000 | 0.5000 | 0.5000 | 0.5000 | 12.50 | 2 / 10 |',
+  ].join('\n')
+  assert.equal(markdown(crlfRows), expectedCrlfDefault)
+  assert.equal(markdown(crlfRows, { passes: false }), expectedCrlfDefault)
+  const crlfSub = formatPassTimings(crlfRows)
+  assert.ok(crlfSub.includes('### Subpass timings: a b'))
+  assert.ok(crlfSub.includes('### Subpass timings: c d'))
+  assert.ok(crlfSub.includes('### Subpass timings: e f|g'))
+  assert.ok(crlfSub.includes('| sub pass |'))
+  assert.ok(crlfSub.includes('| sub pass\\|x |'))
+})
+
+test('offline frame-lab inspect handles ablate/raw-frame and single-row bench JSON plus error paths', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-frame-inspect-'))
+  try {
+    const ablateRow = {
+      name: 'no-FAR_MODEL',
+      pairs: 2,
+      baseMs: 5.0,
+      candMs: 4.1,
+      medianSavedMs: 0.9,
+      savedPct: 18.0,
+      minSavedMs: 0.8,
+      maxSavedMs: 1.0,
+      differingPixels: 120,
+      totalPixels: 10000,
+      passTimings: [
+        { label: 'march-vis-coarse', baseMs: 1.0, candMs: 0.85, medianSavedMs: 0.15, minSavedMs: 0.1, maxSavedMs: 0.2 },
+        { label: 'march-vis-edges', baseMs: 3.0, candMs: 2.3, medianSavedMs: 0.7, minSavedMs: 0.65, maxSavedMs: 0.75 },
+      ],
+    }
+    const ablateReport = {
+      frame: { view: 'clay-wide', width: 3384, height: 1289, passes: [{ label: 'march-vis-coarse' }] },
+      clockDriftWarning: null,
+      staleDistWarning: null,
+      staleCoreWarning: null,
+      rows: [ablateRow],
+      markdown: markdown([ablateRow]),
+    }
+    const ablateFile = join(dir, 'raw-frame-vis.json')
+    writeFileSync(ablateFile, JSON.stringify(ablateReport, null, 2))
+
+    const benchReport = {
+      frame: { view: 'clay-calm', width: 1920, height: 1080, passes: [{ label: 'march-shade' }] },
+      clockDriftWarning: null,
+      name: 'candidate',
+      pairs: 2,
+      baseMs: 3.8,
+      candMs: 3.4,
+      medianSavedMs: 0.4,
+      savedPct: 10.5263,
+      minSavedMs: 0.35,
+      maxSavedMs: 0.45,
+      differingPixels: 0,
+      totalPixels: 2073600,
+      passTimings: [
+        { label: 'march-shade', baseMs: 3.8, candMs: 3.4, medianSavedMs: 0.4, minSavedMs: 0.35, maxSavedMs: 0.45 },
+      ],
+      outputs: [],
+    }
+    const benchFile = join(dir, 'bench-shade.json')
+    writeFileSync(benchFile, JSON.stringify(benchReport, null, 2))
+
+    // Subprocess: ablate default & --passes & --json
+    const ablateDefault = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', ablateFile], { encoding: 'utf8' })
+    assert.equal(ablateDefault.status, 0, ablateDefault.stderr)
+    assert.equal(ablateDefault.stdout.trim(), markdown([ablateRow]))
+    assert.equal(ablateDefault.stdout.includes('### Subpass timings:'), false)
+
+    const ablatePasses = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', ablateFile, '--passes'], { encoding: 'utf8' })
+    assert.equal(ablatePasses.status, 0, ablatePasses.stderr)
+    assert.equal(ablatePasses.stdout.trim(), markdown([ablateRow], { passes: true }))
+    assert.match(ablatePasses.stdout, /### Subpass timings: no-FAR_MODEL/)
+    assert.match(ablatePasses.stdout, /\| march-vis-edges \| 3\.0000 \| 2\.3000 \| 0\.7000 \| 0\.6500 \| 0\.7500 \|/)
+
+    const ablateJson = spawnSync(process.execPath, [PERF_CLI, 'frame', 'inspect', ablateFile, '--passes', '--json'], { encoding: 'utf8' })
+    assert.equal(ablateJson.status, 0, ablateJson.stderr)
+    const parsedAblate = JSON.parse(ablateJson.stdout)
+    assert.equal(parsedAblate.kind, 'ablate')
+    assert.equal(parsedAblate.rows.length, 1)
+    assert.match(parsedAblate.markdown, /### Subpass timings: no-FAR_MODEL/)
+
+    // Subprocess: single-row bench report
+    const benchPasses = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', benchFile, '--passes'], { encoding: 'utf8' })
+    assert.equal(benchPasses.status, 0, benchPasses.stderr)
+    assert.match(benchPasses.stdout, /\| candidate \| 3\.8000 \| 3\.4000 \| 0\.4000 \|/)
+    assert.match(benchPasses.stdout, /### Subpass timings: candidate/)
+    assert.match(benchPasses.stdout, /\| march-shade \| 3\.8000 \| 3\.4000 \| 0\.4000 \|/)
+
+    const benchJson = JSON.parse(await inspectReport(benchFile, { json: true }))
+    assert.equal(benchJson.kind, 'bench')
+    assert.equal(benchJson.rows.length, 1)
+    assert.equal(benchJson.rows[0].name, 'candidate')
+
+    // Error handling: missing file, directory, invalid JSON, wrong schema, empty rows, bad flags
+    const missing = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', join(dir, 'nope.json')], { encoding: 'utf8' })
+    assert.notEqual(missing.status, 0)
+    assert.match(missing.stderr, /not found/)
+
+    const dirErr = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', dir], { encoding: 'utf8' })
+    assert.notEqual(dirErr.status, 0)
+    assert.match(dirErr.stderr, /got a directory/)
+
+    const badJsonFile = join(dir, 'broken.json')
+    writeFileSync(badJsonFile, '{not valid json')
+    const badJson = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', badJsonFile], { encoding: 'utf8' })
+    assert.notEqual(badJson.status, 0)
+    assert.match(badJson.stderr, /not valid JSON/)
+
+    const emptyRowsFile = join(dir, 'empty.json')
+    writeFileSync(emptyRowsFile, JSON.stringify({ rows: [] }))
+    const emptyRows = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', emptyRowsFile], { encoding: 'utf8' })
+    assert.notEqual(emptyRows.status, 0)
+    assert.match(emptyRows.stderr, /empty "rows"/)
+
+    const wrongShapeFile = join(dir, 'wrong.json')
+    writeFileSync(wrongShapeFile, JSON.stringify({ hello: 'world' }))
+    const wrongShape = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', wrongShapeFile], { encoding: 'utf8' })
+    assert.notEqual(wrongShape.status, 0)
+    assert.match(wrongShape.stderr, /not a frame-lab report/)
+
+    // Incomplete bench and ablation rows missing required timing or pixel fields must be rejected.
+    const incompleteBenchFile = join(dir, 'incomplete-bench.json')
+    writeFileSync(incompleteBenchFile, JSON.stringify({ name: 'x', baseMs: 2 }))
+    const incompleteBench = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', incompleteBenchFile], { encoding: 'utf8' })
+    assert.notEqual(incompleteBench.status, 0)
+    assert.match(incompleteBench.stderr, /not a frame-lab report/)
+
+    const incompleteAblateFile = join(dir, 'incomplete-ablate.json')
+    writeFileSync(incompleteAblateFile, JSON.stringify({ rows: [{ name: 'x', baseMs: 2 }] }))
+    const incompleteAblate = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', incompleteAblateFile], { encoding: 'utf8' })
+    assert.notEqual(incompleteAblate.status, 0)
+    assert.match(incompleteAblate.stderr, /invalid row entries/)
+
+    const negativePixelsFile = join(dir, 'negative-pixels.json')
+    writeFileSync(negativePixelsFile, JSON.stringify({
+      name: 'x', baseMs: 2, candMs: 1.5, medianSavedMs: 0.5, minSavedMs: 0.4, maxSavedMs: 0.6,
+      differingPixels: -1, totalPixels: 100,
+    }))
+    const negativePixels = spawnSync(process.execPath, [FRAME_LAB_CLI, 'inspect', negativePixelsFile], { encoding: 'utf8' })
+    assert.notEqual(negativePixels.status, 0)
+    assert.match(negativePixels.stderr, /not a frame-lab report/)
+
+    await assert.rejects(main(['inspect']), /single report JSON file path/)
+    await assert.rejects(main(['inspect', ablateFile, '--view', 'clay-wide']), /inspect is offline/)
+    await assert.rejects(main(['inspect', ablateFile, '--view=']), /inspect is offline/)
+    await assert.rejects(main(['inspect', ablateFile, '--iters=']), /inspect is offline/)
+    await assert.rejects(main(['list', '--passes']), /list takes view options only/)
+
+    // Offline isolation: importing frame-lab.mjs and running inspect must NEVER load kit.mjs, sf-overlay.mjs, or player/serve.ts
+    // and must NOT register process exit handlers (e.g. kit.mjs GPU-turn cleanup).
+    const isolationProbe = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `
+        import assert from 'node:assert/strict'
+        import { registerHooks } from 'node:module'
+        import { pathToFileURL } from 'node:url'
+        const loaded = []
+        registerHooks({
+          resolve(specifier, context, nextResolve) {
+            const res = nextResolve(specifier, context)
+            loaded.push(res.url)
+            return res
+          },
+        })
+        const beforeExit = process.listeners('exit').length
+        const mod = await import(pathToFileURL(process.argv[1]).href)
+        const out = await mod.main(['inspect', process.argv[2], '--passes'])
+        assert.match(out, /Subpass timings: no-FAR_MODEL/)
+        assert.equal(process.listeners('exit').length, beforeExit, 'inspect must not register process exit handlers')
+        for (const forbidden of ['/test/kit.mjs', '/test/sf-overlay.mjs', '/player/serve.ts']) {
+          assert.equal(loaded.some(u => u.includes(forbidden)), false, 'inspect must not import ' + forbidden)
+        }
+      `,
+      FRAME_LAB_CLI,
+      ablateFile,
+    ], { encoding: 'utf8' })
+    assert.equal(isolationProbe.status, 0, isolationProbe.stderr)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
