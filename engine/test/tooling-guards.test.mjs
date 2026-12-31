@@ -207,6 +207,8 @@ test('a rule of --changed, a workflow, a git hook and a shell script name files 
   // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
   const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n')
   const there = (name) => files.some((file) => file.endsWith(name)), gone = []
+  /** Names of files on another machine that a script has to know by their old name: it removes them there. */
+  const OLD = new Set(['services/deploy/play-server/install.sh: update.mjs'])
   /** Each name a pattern gives with its extension, by itself or in a group. */
   const named = (pattern) => [...pattern.replaceAll('\\', '').matchAll(/(?:\((?:\?:)?([\w|/-]+)\)|([\w-]+))\.(m?js|ts)\b/g)].flatMap(([, group, one, ext]) => (group ?? one).split('|').map((name) => `${name}.${ext}`))
   for (const [rule, what] of RULES) {
@@ -216,7 +218,10 @@ test('a rule of --changed, a workflow, a git hook and a shell script name files 
   for (const file of files.filter((name) => name.startsWith('.github/workflows/')))
     gone.push(...named(read(file)).filter((name) => !there(name)).map((name) => `${file}: ${name}`))
   for (const file of files.filter((name) => (name.endsWith('.sh') || name.startsWith('.githooks/')) && existsSync(join(ROOT, name))))
-    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`)) gone.push(`${file}: ${name}`)
+    for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`) && !OLD.has(`${file}: ${name}`)) gone.push(`${file}: ${name}`)
+  // `$here/pack.mjs` is the file beside the script, whatever else has that name.
+  for (const file of files.filter((name) => name.endsWith('.sh') && existsSync(join(ROOT, name))))
+    for (const [, name] of read(file).matchAll(/\$here\/([\w/-]+\.(?:mjs|ts))\b/g)) if (!files.includes(join(dirname(file), name))) gone.push(`${file}: $here/${name}`)
   assert.deepEqual(gone, [])
 })
 
