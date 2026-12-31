@@ -7,6 +7,7 @@ import { BODY } from '../../engine/page/person.ts'
 import { Section, createTraverse, isEnd, movesFor, readAhead } from '../../engine/page/traverse.ts'
 import { FLOOR, RULED, course, onCar, outline } from './motion/course.mjs'
 import { breachApproach } from './motion/breach.ts'
+import { compareDebris } from './motion/breach-debris.ts'
 
 const FAST = ['KeyW', 'ShiftLeft']
 /** Runs a course by `keys(state)` for `seconds`, and tells what happened. */
@@ -23,6 +24,32 @@ function run({ seconds = 4, fps = 60, keys, can = null, ...o }) {
 const within = (rows, blocks) => rows.find((r) => blocks.some(([x0, y0, z0, x1, y1, z1]) => r.at[0] > x0 && r.at[0] < x1 && r.at[2] > z0 + 0.6 && r.at[2] < z1 - 0.6 && r.at[1] + 15 > y0 + 0.6 && r.at[1] + 11 < y1 - 0.6))
 const smooth = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.hypot(...r.at.map((v, a) => v - rows[i].at[a]))))
 const say = (what, r) => console.log(`  ${what}: ${r.did.join(', ') || 'nothing'} (${r.busy.toFixed(1)} s); ends at ${r.end.at.map((v) => (v / 10).toFixed(1)).join(', ')} m, up to ${(r.high / 10).toFixed(1)} m, ${(smooth(r.rows) / 10).toFixed(2)} m a frame at the most`)
+
+// The experiment can change only fragments emitted by the blast. It
+// must leave a strong wall standing and an unobstructed sprint alone.
+for (const material of ['glass', 'steel', 'brick']) {
+  const { strike, runs } = compareDebris(material, 60, -1, 0.2, 'struck')
+  assert.ok(strike.inside)
+  assert.deepEqual(runs.map(r => r.mode), ['normal', 'dust-at-rest', 'remove-at-birth'])
+  if (material === 'glass') {
+    assert.equal(strike.bodies, 0)
+    assert.ok(runs.every(r => r.clearedMs && r.crossing.speedMps >= 6))
+  } else if (material === 'steel') {
+    assert.ok(runs.every(r => r.crossing === null && r.clearedMs === null))
+  } else {
+    assert.ok(strike.bodies > 0 && strike.cells >= strike.bodies)
+    assert.ok(runs[2].clearedMs && runs[2].crossing.speedMps >= 6)
+    assert.ok(runs[1].clearedMs, 'without settled bricks the runner gets through')
+    assert.equal(runs[1].refilled, 0)
+    assert.equal(runs[2].refilled, 0)
+    assert.equal(runs[2].removedCells, strike.cells)
+    assert.equal(runs[0].removedCells, 0)
+    assert.equal(runs[1].removedCells, 0)
+  }
+}
+const rounded = compareDebris('brick', 60, -1, 0.2, 'rounded')
+assert.equal(rounded.strike.inside, false, 'rounding the front face puts this shot outside')
+assert.ok(rounded.runs[2].clearedMs && rounded.runs[2].crossing.speedMps >= 6)
 
 // The same runner and wall with only the strike moved to one side (#2961).
 // The two shots must both remove glass. Only the first opens the runner's path.

@@ -429,6 +429,27 @@ The raw `solverSteps` start with the sample just before the edit and continue th
 
 Raw positions and sizes use 10 cm cells, speeds use cells per second and the camera uses metres. This injected blast has no projectile flight, rendered frames or audio. Neither the cleared cell nor a foot crossing establishes full body clearance or what the opening looks like in the street.
 
+### Separate moving fragments from settled rubble
+
+Use a second offline control to see why a straight sprint slows down. It uses the same supported floor, a 30 cm wall and the rocket pressure wave. It traces a ray at one second and immediately applies the impact. There is no projectile flight. Start with one material and rate. Omit both filters to run brick, plaster, wood, glass and steel at 30, 60 and 120 Hz.
+
+```sh
+node kits/test/motion/breach-debris.ts --material brick --fps 60
+node kits/test/motion/breach-debris.ts --material brick --fps 60 --struck
+runs=$(mktemp -d)
+node kits/test/motion/breach-debris.ts --json > "$runs/debris.json"
+```
+
+Each group shoots from both sides with two aim offsets. The default rounds the face position like the SF weapon. The experimental `--struck` option puts the voxel blast in the first solid cell. Both keep the pressure wave at the face. Compare these three runs within each shot.
+
+- `normal` records what the solver does on its own.
+- `dust-at-rest` marks the initial fragments as passing. They can still hit the runner, then disappear on settling. This flag also affects how other bodies pile up.
+- `remove-at-birth` cuts away those same fragments immediately. The initial rubble and surviving wall remain. This gives a control for how much the loose bodies affect entry.
+
+The last two runs are diagnostic interventions. Both verify the starting panel, the initial fragments and the opening before movement resumes. A change can also wake neighbours or affect subsequent contacts. Keep the ordinary run as the gameplay result.
+
+The first count requires the feet to reach two metres beyond the wall within five seconds from the start. The second also requires at least 4 m/s of solver speed at the first far-face crossing. Use `--json` to check shot placement, lateral drift, speeds and the number of cells that filled in again (`refilled`). That count samples a fixed strip two seconds from the start. It covers the central 40 cm, from 30 cm to 1.7 m above the floor, through the wall and 30 cm beyond each face. It counts standing cells that were clear immediately after the blast. A moving body can still be in the way when that count is zero.
+
 ### Checks by area
 
 Run checks from the repository root (or `npm --prefix engine run check -- --only <name>`):
