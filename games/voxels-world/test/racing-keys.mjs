@@ -37,7 +37,7 @@ test('SF race keys do not replace another always-handler', () => {
 })
 
 // Exercise the SF bridge itself. A single local square makes ground readiness asynchronous without a tile server.
-test('F6 prevents late SF grid placement and mounting after a restart', async (t) => {
+test('F6 prevents late SF grid placement and mounting after a restart', { timeout: 5000 }, async (t) => {
   const location = globalThis.location
   t.after(() => { if (location) globalThis.location = location; else delete globalThis.location })
   globalThis.location = new URL('http://localhost/?bay=551.7_4183.5')
@@ -53,6 +53,7 @@ test('F6 prevents late SF grid placement and mounting after a restart', async (t
   let spawns = 0
   const alive = {
     riding: car(), race: { hold: false, boost: null, keep: false },
+    get driving() { return this.riding }, // Every mount in this test takes the driver's seat.
     async spawn() { if (++spawns > 1) return current; spawning.resolve(); return late.promise },
     place(c, [x, , z]) { moves.push(c); pose.x = x / 10; pose.z = z / 10 },
     kick(c) { moves.push(c) }, mount(c) { moves.push(c); this.riding = c },
