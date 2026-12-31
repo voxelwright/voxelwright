@@ -194,6 +194,7 @@ test('SF tap between replies and charge after the real walker sleeps', t => {
   }
   for (let i = 0; i < 150; i++) walk()
   assert.equal(core.bodies_count(), 0)
+  assert.ok(typeof controls.press === 'function')
   assert.equal(controls.press(true), false)
   tool.pick(true)
   controls.press(false)
@@ -212,6 +213,7 @@ test('SF tap between replies and charge after the real walker sleeps', t => {
   controls.press(false)
   walk()
   walk()
+  assert.ok(me.feet)
   const [x, y] = me.feet.at
   const cell = [Math.floor(x), Math.floor(y + 11), START[1] - 7]
   assert.deepEqual(edits, [[cell, 1, false], [cell, 5, false]])
@@ -247,6 +249,7 @@ test('SF uses the matching live speed and current feet, cancellation survives re
   controls.hold('KeyW', true)
   controls.hold('ShiftLeft', true)
   tool.pick(true)
+  assert.ok(typeof controls.press === 'function')
   controls.press(true)
   controls.press(false)
   reply(0)
